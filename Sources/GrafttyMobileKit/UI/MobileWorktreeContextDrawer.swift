@@ -20,6 +20,8 @@ struct MobileWorktreeContextDrawer: ViewModifier {
     var theme: GhosttyThemeColors = .fallback
     var showsStandaloneControl = false
     var onShowAgent: ((String) -> Void)? = nil
+    /// The phone's sidebar of agent cards, shown in place of the context panel. It receives the drawer's close action.
+    var sidebar: ((@escaping () -> Void) -> AnyView)? = nil
     @Environment(\.biometricGate) private var gate
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -32,7 +34,7 @@ struct MobileWorktreeContextDrawer: ViewModifier {
         content
             // iPad owns one drawer around its panes. A pane's empty local
             // modifier must preserve that enclosing drawer's action.
-            .environment(\.openWorktreeContext, context == nil ? inheritedOpen : open)
+            .environment(\.openWorktreeContext, isAvailable ? open : inheritedOpen)
             .accessibilityHidden(isPresented)
             .background {
                 GeometryReader { geometry in
@@ -42,7 +44,7 @@ struct MobileWorktreeContextDrawer: ViewModifier {
                 }
             }
             .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
-                guard context != nil, !isPresented else { return }
+                guard isAvailable, !isPresented else { return }
                 if MobileContextDrawerGesture.shouldOpen(startX: value.startLocation.x, width: width,
                     x: value.translation.width, y: value.translation.height) { open() }
             })
@@ -55,23 +57,29 @@ struct MobileWorktreeContextDrawer: ViewModifier {
                 }
             }
             .overlay {
-                if isPresented, let context {
+                if isPresented, isAvailable {
                     GeometryReader { geometry in
                         ZStack(alignment: .trailing) {
                             Color.black.opacity(0.25)
                                 .contentShape(Rectangle())
                                 .onTapGesture { close() }
-                                .accessibilityLabel("Close context")
+                                .accessibilityLabel("Close sidebar")
                                 .accessibilityAddTraits(.isButton)
-                            WorktreeContextPanel(context: context, theme: theme, hostLabel: context.worktree.origin?.deviceLabel, showAgent: onShowAgent.map { action in
-                                { id in action(id); close() }
-                            }, onClose: close)
-                                .environment(\.worktreeContextActions, navigationActions)
-                                .accessibilityAddTraits(.isModal)
-                                .frame(width: min(420, max(0, geometry.size.width - 20)))
-                                .frame(maxHeight: .infinity)
-                                .environment(\.colorScheme, theme.isDark ? .dark : .light)
-                                .shadow(color: .black.opacity(0.2), radius: 18, x: -4)
+                            Group {
+                                if let sidebar {
+                                    sidebar(close)
+                                } else if let context {
+                                    WorktreeContextPanel(context: context, theme: theme, hostLabel: context.worktree.origin?.deviceLabel, showAgent: onShowAgent.map { action in
+                                        { id in action(id); close() }
+                                    }, onClose: close)
+                                }
+                            }
+                            .environment(\.worktreeContextActions, navigationActions)
+                            .accessibilityAddTraits(.isModal)
+                            .frame(width: min(420, max(0, geometry.size.width - 20)))
+                            .frame(maxHeight: .infinity)
+                            .environment(\.colorScheme, theme.isDark ? .dark : .light)
+                            .shadow(color: .black.opacity(0.2), radius: 18, x: -4)
                         }
                     }
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing))
@@ -80,8 +88,10 @@ struct MobileWorktreeContextDrawer: ViewModifier {
             }
             .onChange(of: scenePhase) { _, phase in if phase != .active { close() } }
             .onChange(of: gate?.state) { _, state in if state == .locked { close() } }
-            .onChange(of: context == nil) { _, missing in if missing { close() } }
+            .onChange(of: isAvailable) { _, available in if !available { close() } }
     }
+
+    private var isAvailable: Bool { context != nil || sidebar != nil }
 
     private var navigationActions: WorktreeContextActions? {
         contextActions.map { actions in

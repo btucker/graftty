@@ -129,11 +129,11 @@ struct RenderedTerminalViewportTests {
         try await waitForLayout("agent header accessibility") {
             fixture.host.view.layoutIfNeeded()
             let labels = accessibilityObjects(in: fixture.host.view).compactMap(\.accessibilityLabel)
-            return labels.contains("Preview") && labels.contains(where: { $0.hasPrefix("Agents,") })
+            return labels.contains("Preview") && labels.contains(where: { $0.contains(", Phone header") })
         }
         let objects = accessibilityObjects(in: fixture.host.view)
         let back = try #require(objects.first { $0.accessibilityLabel?.hasPrefix("Back to worktrees") == true })
-        let switcher = try #require(objects.first { $0.accessibilityLabel?.hasPrefix("Agents,") == true })
+        let switcher = try #require(objects.first { $0.accessibilityLabel?.contains(", Phone header") == true })
         let preview = try #require(objects.first { $0.accessibilityLabel == "Preview" })
         for control in [back, switcher, preview] {
             #expect(control.accessibilityFrame.width >= 44 - 0.001)

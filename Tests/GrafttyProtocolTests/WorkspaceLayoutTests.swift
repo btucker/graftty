@@ -117,6 +117,18 @@ struct WorkspaceLayoutTests {
         #expect(layout.showsGallery(agentCount: 1))
     }
 
+    @Test("@spec IPAD-1.41: When the user taps the sidebar button in the iPad toolbar, the application shall show the agent sidebar when it is hidden and hide it when it is shown, and the toolbar shall hold no new-agent button, because the sidebar holds the new-agent tile.")
+    func theToolbarButtonTogglesTheSidebar() {
+        var layout = WorkspaceLayout<String>()
+        layout.toggleGallery(agentCount: 1)
+        #expect(layout.showsGallery(agentCount: 1), "One agent hides the sidebar by default, so the button shows it")
+        layout.toggleGallery(agentCount: 1)
+        #expect(!layout.showsGallery(agentCount: 1))
+        var busy = WorkspaceLayout<String>()
+        busy.toggleGallery(agentCount: 3)
+        #expect(!busy.showsGallery(agentCount: 3), "Several agents show the sidebar by default, so the button hides it")
+    }
+
     @Test("@spec LAYOUT-2.255: When a stage change would hide a shell, such as removing its pane from a split stage or putting an agent on stage in its place, the application shall return the shell to the terminal drawer, because a shell has no gallery tile.")
     func hiddenShellsReturnToTheDrawer() throws {
         var layout = WorkspaceLayout<String>()

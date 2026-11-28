@@ -274,19 +274,14 @@ struct MobileAgentGalleryColumn: View {
     let onJump: (String, String) -> Void
     let onNewAgent: (String) -> Void
     let onMove: (String, String, Bool) -> Void
-    let onCollapse: () -> Void
     var chatSwitch: (String) -> AnyView? = { _ in nil }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Agents").font(.footnote.weight(.semibold)).foregroundStyle(theme.foreground.opacity(0.55))
-                Spacer()
-                Button(action: onCollapse) { Image(systemName: "sidebar.trailing").frame(width: 44, height: 44) }
-                    .buttonStyle(.plain).foregroundStyle(theme.foreground.opacity(0.6))
-                    .accessibilityLabel("Hide agents")
-            }
-            .padding(.leading, 12)
+            // The toolbar's sidebar button hides the column (IPAD-1.41).
+            Text("Agents").font(.footnote.weight(.semibold)).foregroundStyle(theme.foreground.opacity(0.55))
+                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                .padding(.leading, 12)
             // Tiles scroll unclipped so rail cards can spill out; they pass under the header.
             .background { theme.background.overlay(theme.foreground.opacity(0.03)) }
             .zIndex(1)
@@ -307,9 +302,9 @@ struct MobileAgentGalleryColumn: View {
     }
 }
 
-/// The phone's gallery: every agent, two by two or two stacked, filling the
-/// screen (IOS-13.32). Typing happens only on the stage, so tiles are watch-only.
-struct MobileAgentGalleryScreen: View {
+/// The phone's sidebar: the worktree's purpose and a card for every agent, in a
+/// drawer from the trailing edge as on the iPad and the Mac (IOS-13.35).
+struct MobileAgentSidebar: View {
     let host: Host
     let worktree: WorktreePanes
     let context: SidebarWorktreeContext
@@ -319,16 +314,10 @@ struct MobileAgentGalleryScreen: View {
     let onNewAgent: (String) -> Void
     var onOpenTerminal: (() -> Void)? = nil
     let onClose: () -> Void
-    @Environment(\.openWorktreeContext) private var openContext
-
-    @AppStorage("workspace.iphone.gallery.density") private var densityValue = AgentGalleryDensity.four.rawValue
-    private var density: AgentGalleryDensity { AgentGalleryDensity(rawValue: densityValue) ?? .four }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
-                Button(action: onClose) { Image(systemName: "chevron.down").frame(width: 44, height: 44) }
-                    .accessibilityLabel("Back to the terminal")
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Agents").font(.headline)
                     Text(CompactAgentBar.location(worktree: worktree, hostLabel: host.label))
@@ -339,43 +328,33 @@ struct MobileAgentGalleryScreen: View {
                     Button(action: onOpenTerminal) { Image(systemName: "apple.terminal").frame(width: 44, height: 44) }
                         .accessibilityLabel("Terminal").accessibilityIdentifier("workspace.terminal.open")
                 }
-                if let openContext {
-                    Button { onClose(); openContext() } label: { Image(systemName: "info.circle").frame(width: 44, height: 44) }
-                        .accessibilityLabel("About this worktree").accessibilityIdentifier("workspace.about.open")
-                }
+                Button(action: onClose) { Image(systemName: "sidebar.right").frame(width: 44, height: 44) }
+                    .accessibilityLabel("Hide agents and context").accessibilityIdentifier("worktree.context.close")
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, 8)
-            // Tiles scroll unclipped so rail cards can spill out; they pass under the header.
+            .padding(.leading, 14).padding(.trailing, 4)
+            // Cards scroll unclipped so rail cards can spill out; they pass under the header.
             .background(theme.background)
             .zIndex(1)
             GeometryReader { geometry in
-                let size = density.tileSize(in: CGSize(width: geometry.size.width - 24, height: geometry.size.height - 12),
-                                            spacing: 10)
                 ScrollView(.vertical) {
-                    if let brief = context.brief {
-                        WorktreePurposeBlock(brief: brief, foreground: theme.foreground)
-                            .padding(.horizontal, 12).padding(.top, 6)
+                    VStack(spacing: 10) {
+                        if let brief = context.brief { WorktreePurposeBlock(brief: brief, foreground: theme.foreground) }
+                        MobileAgentGalleryGrid(host: host, worktree: worktree, context: context,
+                            agents: MobileGalleryAgent.agents(in: worktree, context: context), onStage: [stagedSession],
+                            columns: 1, tileSize: CGSize(width: max(0, geometry.size.width - 24), height: 150), theme: theme,
+                            onSelect: onSelect, onJump: { session, eventID in
+                                onSelect(session)
+                                MobileGalleryJump.reveal(eventID, in: session, context: context)
+                            }, onNewAgent: onNewAgent)
                     }
-                    MobileAgentGalleryGrid(host: host, worktree: worktree, context: context,
-                        agents: MobileGalleryAgent.agents(in: worktree, context: context), onStage: [stagedSession],
-                        columns: density.columns, tileSize: size, theme: theme,
-                        onSelect: onSelect, onJump: { session, eventID in
-                            onSelect(session)
-                            MobileGalleryJump.reveal(eventID, in: session, context: context)
-                        }, onNewAgent: onNewAgent)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .animation(.snappy, value: densityValue)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
                 }
                 .scrollClipDisabled()
-                .simultaneousGesture(MagnifyGesture().onEnded { value in
-                    densityValue = density.after(pinchScale: value.magnification).rawValue
-                })
             }
         }
         .foregroundStyle(theme.foreground)
         .background(theme.background.ignoresSafeArea())
-        .environment(\.colorScheme, theme.isDark ? .dark : .light)
     }
 }
 #endif

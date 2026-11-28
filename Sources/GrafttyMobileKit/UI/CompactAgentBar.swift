@@ -3,12 +3,11 @@ import SwiftUI
 import GrafttyProtocol
 import GrafttyCommandUI
 
-/// The agent's name at the top of the phone's stage. Tapping it opens the
-/// gallery, which lists every agent in the worktree (IOS-13.32).
+/// The agent's name at the top of the phone's stage. It is a label: the
+/// header's sidebar button lists every agent in the worktree (IOS-13.35).
 struct CompactAgentBar: View {
     let worktree: WorktreePanes
     let session: String
-    let onOpenGallery: () -> Void
     var host: Host? = nil
     var theme: GhosttyThemeColors = .fallback
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -32,11 +31,10 @@ struct CompactAgentBar: View {
     private var selectedAgent: AgentSessionInfo? { worktree.agents?.first { $0.presentationSessionName == session } }
 
     var body: some View {
-        Button(action: onOpenGallery) { label }
-            .buttonStyle(.plain)
+        label
             .foregroundStyle(theme.foreground)
             .environment(\.colorScheme, theme.isDark ? .dark : .light)
-            .accessibilityIdentifier("workspace.agent.switcher")
+            .accessibilityIdentifier("workspace.agent.name")
     }
 
     private var label: some View {
@@ -55,14 +53,13 @@ struct CompactAgentBar: View {
                         .lineLimit(1).truncationMode(.middle)
                 }
             }
-            Image(systemName: "chevron.down").font(.caption2)
         }
         .font(.callout)
         .padding(.leading, 4).padding(.trailing, 12)
         .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
-        .accessibilityLabel("Agents, \(selectedAgent == nil ? worktree.displayName : worktree.workspaceSessionTitle(session)), \(Self.location(worktree: worktree, hostLabel: host?.label))")
-        .accessibilityHint("Shows every agent in this worktree")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(selectedAgent == nil ? worktree.displayName : worktree.workspaceSessionTitle(session)), \(Self.location(worktree: worktree, hostLabel: host?.label))")
     }
 }
 

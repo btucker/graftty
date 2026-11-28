@@ -21,6 +21,8 @@ struct MultiPaneDetailView: View {
     var attentionContext: SidebarWorktreeContext? = nil
     /// IPAD-1.31: each increment toggles the drawer from the iPad toolbar.
     var drawerToggleRequests = 0
+    /// IPAD-1.41: each increment toggles the agent sidebar from the iPad toolbar.
+    var sidebarToggleRequests = 0
     private var context: SidebarWorktreeContext { attentionContext ?? SidebarWorktreeContext(worktree: worktree) }
 
     @Environment(\.retainedMobilePanes) private var retainedPanes
@@ -35,21 +37,6 @@ struct MultiPaneDetailView: View {
     var body: some View {
         HStack(spacing: 0) {
             stage
-                .overlay(alignment: .topTrailing) {
-                    if !showsGallery && !currentWorkspace.groups.isEmpty && !worktree.showsCreationProgress {
-                        Button { mutate { $0.galleryVisible = true } } label: {
-                            Label(galleryAgents.isEmpty || galleryAgents.count == 1 ? "Agents" : "Agents · \(galleryAgents.count)",
-                                  systemImage: galleryAgents.count <= 1 ? "plus" : "rectangle.stack")
-                                .font(.footnote.weight(.medium))
-                                .padding(.horizontal, 12).frame(minHeight: 36)
-                                .background(.regularMaterial, in: Capsule())
-                        }
-                        .buttonStyle(.plain).foregroundStyle(theme.foreground)
-                        // Below a split stage's pane header row, whose trailing controls it would cover.
-                        .padding(.top, currentWorkspace.groups.count > 1 ? 50 : 8).padding(.trailing, 44)
-                        .accessibilityIdentifier("workspace.gallery.open")
-                    }
-                }
             if showsGallery && !worktree.showsCreationProgress {
                 MobileAgentGalleryColumn(host: host, worktree: worktree, context: context, agents: galleryAgents,
                     onStage: Set(currentWorkspace.gallerySessions.filter(currentWorkspace.isOnStage)), theme: theme,
@@ -60,7 +47,6 @@ struct MultiPaneDetailView: View {
                     },
                     onNewAgent: onSelectPane,
                     onMove: { source, target, after in mutate { _ = $0.moveTile(source, relativeTo: target, after: after) } },
-                    onCollapse: { mutate { $0.galleryVisible = false } },
                     chatSwitch: { session in
                         guard worktree.chatAgent(session: session) != nil else { return nil }
                         return AnyView(AgentChatSwitch(showsChat: Binding(get: { showsChat(session) },
@@ -121,6 +107,7 @@ struct MultiPaneDetailView: View {
         .onDisappear { retainedPanes?.retainWorkspace([], owner: retentionOwner) }
         .onChange(of: worktree) { _, _ in reconcileWorkspace(revealFocused: false) }
         .onChange(of: drawerToggleRequests) { _, _ in toggleDrawer() }
+        .onChange(of: sidebarToggleRequests) { _, _ in mutate { $0.toggleGallery(agentCount: galleryAgents.count) } }
         .onChange(of: focusedPaneId) { _, selected in
             if let selected { mutate { $0.select(selected) } }
         }

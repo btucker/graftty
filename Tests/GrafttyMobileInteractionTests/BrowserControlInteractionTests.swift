@@ -13,7 +13,7 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         }
     }
 
-    /// @spec IPAD-1.31: While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR and Git divergence as the subtitle, on its emoji wash, offer its agents from the title menu, keep the agent gallery directly under the navigation bar, gather Worktree context, previews, the focused pane's browser, the terminal drawer toggle, and split actions in one toolbar group, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
+    /// @spec IPAD-1.31: While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR and Git divergence as the subtitle, on its emoji wash, offer its agents from the title menu, keep the agent gallery directly under the navigation bar, gather the sidebar toggle, previews, the focused pane's browser, the terminal drawer toggle, and split actions in one toolbar group, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
     func testWorkspaceLeadsWithIdentityAndOneControlGroup() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires iPad navigation chrome")
         let app = XCUIApplication()
@@ -32,10 +32,11 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         XCTAssertTrue(app.staticTexts.containing(purpose).firstMatch.exists, "The sidebar does not show the worktree's purpose")
         XCTAssertLessThan(alpha.frame.minY - navigation.frame.maxY, 80,
             "Empty space pushes the gallery down: tile \(alpha.frame) under navigation \(navigation.frame)")
-        XCTAssertTrue(navigation.buttons["worktree.context.open"].exists, "Worktree context is not in the toolbar group")
+        XCTAssertTrue(navigation.buttons["workspace.sidebar.toggle"].exists, "The sidebar toggle is not in the toolbar group")
+        XCTAssertFalse(navigation.buttons["New agent"].exists, "New agent still has a toolbar button beside the sidebar's tile")
         XCTAssertTrue(navigation.buttons["workspace.more"].exists, "Split actions are not in the toolbar's More menu")
         XCTAssertFalse(navigation.buttons["Split Right"].exists, "Split actions still sit directly in the toolbar")
-        XCTAssertEqual(app.buttons.matching(identifier: "worktree.context.open").count, 1, "A second context control remains")
+        XCTAssertFalse(app.buttons["worktree.context.open"].exists, "A context control remains beside the sidebar toggle")
         XCTAssertFalse(app.buttons["terminal.back"].exists, "Back is shown while the sidebar is visible")
         let drawer = navigation.buttons["workspace.drawer.toggle"]
         XCTAssertTrue(drawer.exists, "The terminal drawer toggle is not in the toolbar group")
@@ -196,8 +197,8 @@ final class RecentPaneInteractionTests: XCTestCase {
         screenshot("Ordinary Back returns to worktrees")
     }
 
-    /// @spec IPAD-2.27: While a compact agent workspace is shown, the application shall open its shells from Terminal in the agent gallery's top row instead of reserving a button in the top-right controls or a bottom bar.
-    func testAgentWorkspaceTerminalLivesInAgentMenu() throws {
+    /// @spec IPAD-2.27: While a compact agent workspace is shown, the application shall open its shells from Terminal in the sidebar's top row instead of reserving a button in the top-right controls or a bottom bar, and shall open that sidebar only from the header's sidebar button, not from the agent's name.
+    func testAgentWorkspaceTerminalLivesInSidebar() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--recent-panes-fixture", "--agent-workspace"]
         app.launch()
@@ -205,14 +206,16 @@ final class RecentPaneInteractionTests: XCTestCase {
         let alpha = app.buttons["Open alpha"]
         XCTAssertTrue(alpha.waitForExistence(timeout: 10))
         alpha.tap()
-        let switcher = app.buttons["workspace.agent.switcher"]
-        XCTAssertTrue(switcher.waitForExistence(timeout: 10), "the agent name that opens the gallery is missing")
+        let sidebar = app.buttons["worktree.context.open"]
+        XCTAssertTrue(sidebar.waitForExistence(timeout: 10), "the sidebar button is missing from the header")
+        XCTAssertFalse(app.buttons["workspace.agent.switcher"].exists, "the agent's name is still a second agent switcher")
         XCTAssertFalse(app.buttons["Terminal"].exists, "Terminal must not reserve a header or bottom-bar button")
-        switcher.tap()
+        sidebar.tap()
         let terminal = app.buttons["Terminal"]
-        XCTAssertTrue(terminal.waitForExistence(timeout: 10), "Terminal is missing from the agent gallery")
+        XCTAssertTrue(terminal.waitForExistence(timeout: 10), "Terminal is missing from the sidebar")
+        XCTAssertTrue(app.buttons["workspace.gallery.newAgent"].exists, "The new-agent tile is missing from the sidebar")
         let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "Terminal in the agent gallery"
+        attachment.name = "Terminal in the sidebar"
         attachment.lifetime = .keepAlways
         add(attachment)
         terminal.tap()

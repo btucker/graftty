@@ -97,7 +97,7 @@ struct MobileAttentionPaneTests {
             layout: .leaf(sessionName: "agent", title: "Worktree emoji selection", attentionText: nil, isBusy: true, attentionSource: nil),
             agents: [.init(id: "a", name: "Claude", provider: "claude", status: "running", sessionName: "agent")])
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 120))
-        let host = UIHostingController(rootView: CompactAgentBar(worktree: row, session: "agent", onOpenGallery: {}).frame(width: 390))
+        let host = UIHostingController(rootView: CompactAgentBar(worktree: row, session: "agent").frame(width: 390))
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }

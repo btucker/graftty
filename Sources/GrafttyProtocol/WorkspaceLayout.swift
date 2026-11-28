@@ -112,6 +112,8 @@ public struct WorkspaceLayout<Session: Hashable & Codable & Sendable>: Codable, 
     }
 
     public func showsGallery(agentCount: Int) -> Bool { galleryVisible ?? (agentCount >= 2) }
+    /// The toolbar's sidebar button: shows a hidden gallery and hides a shown one (IPAD-1.41).
+    public mutating func toggleGallery(agentCount: Int) { galleryVisible = !showsGallery(agentCount: agentCount) }
 
     /// Puts an agent on stage in the focused pane, or focuses the pane that
     /// already shows it, so that no terminal is shown twice.

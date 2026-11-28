@@ -1357,14 +1357,13 @@ struct IPadDetailColumn: View {
     @State private var identityHeight: CGFloat = 0
     @State private var detailWidth: CGFloat = 0
     @State private var drawerToggleRequests = 0
+    @State private var sidebarToggleRequests = 0
     /// Browser and preview actions reported by each embedded pane.
     @State private var paneControls: [String: PaneResourceControls] = [:]
     private var focusedPaneControls: PaneResourceControls? { appState.focusedPaneId.flatMap { paneControls[$0] } }
 
     var body: some View {
         content
-            // Declared inside the context drawer so the toolbar's Context
-            // button can open it (IPAD-1.31).
             .toolbar {
                 if selectedWorktree != nil, appState.columnVisibility == .detailOnly {
                     ToolbarItem(placement: .topBarLeading) {
@@ -1407,12 +1406,14 @@ struct IPadDetailColumn: View {
                 // pane's browser and preview join it instead of a second capsule.
                 if let host, let worktree = selectedWorktree {
                     ToolbarItemGroup(placement: .topBarTrailing) {
+                        // IPAD-1.41: the sidebar holds the agents, the purpose and
+                        // the new-agent tile, so the toolbar only shows and hides it.
                         if !worktree.showsCreationProgress {
-                            MobileNewAgentMenu(host: host, worktree: worktree.path, onSelect: onSelectPane)
+                            Button { sidebarToggleRequests += 1 } label: {
+                                Label("Agents and context", systemImage: "sidebar.trailing")
+                            }
+                            .accessibilityIdentifier("workspace.sidebar.toggle")
                         }
-                        // Exactly one Context action: here while a terminal is
-                        // focused, otherwise the drawer's standalone control (CONTEXT-11).
-                        if hasFocusedTerminal { WorktreeContextToolbarButton() }
                         // One preview control: the worktree menu. Panes still
                         // auto-open new previews.
                         WorktreePreviewMenu(host: host, worktree: worktree.path)
@@ -1496,7 +1497,8 @@ struct IPadDetailColumn: View {
                 onBackToWorktrees: onBackToWorktrees,
                 workspaceStore: appState.workspaceStore,
                 onNewTerminal: onNewTerminal, attentionContext: appState.sidebarNavigation.worktreeContext(worktree),
-                drawerToggleRequests: drawerToggleRequests
+                drawerToggleRequests: drawerToggleRequests,
+                sidebarToggleRequests: sidebarToggleRequests
             )
             }
             // IPAD-1.31: the system title carries the worktree's name; its
@@ -1581,17 +1583,6 @@ struct IPadDetailColumn: View {
                 focusedPaneId: appState.focusedPaneId,
                 paneControlAvailable: paneEnvironment.paneControlClient != nil
             ).isEmpty
-    }
-}
-/// Opens the worktree context drawer from the iPad toolbar group.
-private struct WorktreeContextToolbarButton: View {
-    @Environment(\.openWorktreeContext) private var openWorktreeContext
-
-    var body: some View {
-        if let openWorktreeContext {
-            Button(action: openWorktreeContext) { Label("Worktree context", systemImage: "text.alignleft") }
-                .accessibilityIdentifier("worktree.context.open")
-        }
     }
 }
 

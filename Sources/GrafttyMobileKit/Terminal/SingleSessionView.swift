@@ -97,10 +97,8 @@ struct SingleSessionView: View {
     private let isTerminalSheet: Bool
     @State private var terminalSheet = CompactTerminalPresentation()
     @State private var terminalSheetWorktree: WorktreePanes?
-    @State private var showsAgentGallery = false
     /// UIKit drops a sheet presented while the gallery cover is still
     /// dismissing, so Terminal opens once the cover is gone.
-    @State private var opensTerminalAfterGallery = false
     @State private var agentLaunchSelection = CompactAgentLaunchSelection()
     /// IPAD-2.26: contained routes keep the home-indicator inset, so their
     /// keyboard padding subtracts the gap between the window bottom and the
@@ -434,6 +432,8 @@ struct SingleSessionView: View {
         .modifier(MobileWorktreeContextDrawer(context: worktreeContext, theme: terminalTheme, onShowAgent: { id in
             guard let session = compactWorkspace?.agents?.first(where: { $0.id == id })?.presentationSessionName else { return }
             selectWorkspaceSession(session)
+        }, sidebar: compactWorkspace.map { workspace in
+            { close in AnyView(compactSidebar(workspace, close: close)) }
         }))
         .task(id: isCompactShellRoute) {
             guard isCompactShellRoute, let workspace = compactWorkspace else { return }
@@ -947,15 +947,26 @@ struct SingleSessionView: View {
         return max(64, controlsHeight + 12)
     }
 
-    private func compactFloatingHeader(_ workspace: WorktreePanes) -> some View {
+    /// @spec IOS-13.35
+    /// While the phone shows an agent workspace, the application shall open one sidebar from the header's sidebar button, holding the worktree's purpose, a card for every agent, the new-agent tile and Terminal, and shall offer no second agent switcher on the agent's name.
+    private func compactSidebar(_ workspace: WorktreePanes, close: @escaping () -> Void) -> some View {
         let generation = agentLaunchSelection.generation
-        return VStack(spacing: 8) {
+        return MobileAgentSidebar(host: step.host, worktree: workspace,
+            context: worktreeContext ?? SidebarWorktreeContext(worktree: workspace),
+            stagedSession: step.sessionName, theme: terminalTheme,
+            onSelect: { session in close(); selectWorkspaceSession(session) },
+            onNewAgent: { session in close(); selectCreatedAgent(session, generation: generation) },
+            onOpenTerminal: { close(); openCompactTerminal(in: workspace) },
+            onClose: close)
+    }
+
+    private func compactFloatingHeader(_ workspace: WorktreePanes) -> some View {
+        VStack(spacing: 8) {
             HStack(spacing: 8) {
                 TerminalFloatingControlGroup(compactGlyphs: true) {
                     HStack(spacing: 0) {
                         backButton
-                        CompactAgentBar(worktree: workspace, session: step.sessionName,
-                            onOpenGallery: { showsAgentGallery = true }, host: step.host, theme: terminalTheme)
+                        CompactAgentBar(worktree: workspace, session: step.sessionName, host: step.host, theme: terminalTheme)
                     }
                 }
                 Spacer(minLength: 0)
@@ -989,28 +1000,6 @@ struct SingleSessionView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("workspace.agent.askingChip")
             }
-        }
-        .fullScreenCover(isPresented: $showsAgentGallery, onDismiss: {
-            guard opensTerminalAfterGallery else { return }
-            opensTerminalAfterGallery = false
-            openCompactTerminal(in: workspace)
-        }) {
-            MobileAgentGalleryScreen(host: step.host, worktree: workspace,
-                context: worktreeContext ?? SidebarWorktreeContext(worktree: workspace),
-                stagedSession: step.sessionName, theme: terminalTheme,
-                onSelect: { session in
-                    showsAgentGallery = false
-                    selectWorkspaceSession(session)
-                },
-                onNewAgent: { session in
-                    showsAgentGallery = false
-                    selectCreatedAgent(session, generation: generation)
-                },
-                onOpenTerminal: {
-                    opensTerminalAfterGallery = true
-                    showsAgentGallery = false
-                },
-                onClose: { showsAgentGallery = false })
         }
         .padding(.horizontal, 12).padding(.top, 12)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { compactHeaderHeight = $0 }
