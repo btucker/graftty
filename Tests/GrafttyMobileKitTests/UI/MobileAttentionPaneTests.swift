@@ -33,6 +33,23 @@ struct MobileAttentionPaneTests {
         #expect(text(WorktreeWireStats(ahead: 0, behind: 0, hasUncommittedChanges: false, baseRef: nil)) == nil)
     }
 
+    @Test("@spec IPAD-1.39: While an iPad workspace is visible on iPadOS 26, the application shall leave the worktree's purpose out of the navigation subtitle, because the sidebar's purpose block shows it.")
+    func theSubtitleLeavesThePurposeToTheSidebar() {
+        let brief = WorktreeBrief(recap: .init(update: .init(purpose: .init(title: "Design sprint", context: "Why it matters."),
+                                                              now: .init(summary: "Working."))), at: Date(timeIntervalSinceReferenceDate: 1))
+        let row = WorktreePanes(path: "/w", displayName: "w", repoDisplayName: "r", displayBranch: "w", state: .running, isMainCheckout: false,
+                                prBadge: nil, stats: WorktreeWireStats(ahead: 2, behind: 0, hasUncommittedChanges: false, baseRef: nil),
+                                attentionText: nil, layout: nil, sidebar: .init(id: "/w", projectID: "/r", brief: brief))
+        #expect(IPadWorktreeSubtitle.text(for: row, context: SidebarWorktreeContext(worktree: row)) == "↑2")
+    }
+
+    @Test("@spec IPAD-1.40: While an iPad stage pane has no header and its controls are in the toolbar, the application shall reserve no row above the pane, so the stage starts level with the sidebar column.")
+    func aLonePaneReservesNoHeaderRow() {
+        #expect(SingleSessionView.embeddedHeaderRowHeight(hasHeader: false, exportsControls: true) == 0)
+        #expect(SingleSessionView.embeddedHeaderRowHeight(hasHeader: true, exportsControls: true) == 44)
+        #expect(SingleSessionView.embeddedHeaderRowHeight(hasHeader: false, exportsControls: false) == 44)
+    }
+
     @Test func identityHeaderLeavesNoGapWithoutABadgeOrDivergence() {
         func worktree(_ stats: WorktreeWireStats?) -> WorktreePanes {
             WorktreePanes(path: "/w", displayName: "w", repoDisplayName: "r", displayBranch: "w", state: .running, isMainCheckout: false,

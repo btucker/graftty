@@ -13,7 +13,7 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         }
     }
 
-    /// @spec IPAD-1.31: While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR, Git divergence, and summary as the subtitle, on its emoji wash, offer its agents from the title menu, keep the summary and the agent gallery directly under the navigation bar, gather Worktree context, previews, the focused pane's browser, the terminal drawer toggle, and split actions in one toolbar group, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
+    /// @spec IPAD-1.31: While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR and Git divergence as the subtitle, on its emoji wash, offer its agents from the title menu, keep the agent gallery directly under the navigation bar, gather Worktree context, previews, the focused pane's browser, the terminal drawer toggle, and split actions in one toolbar group, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
     func testWorkspaceLeadsWithIdentityAndOneControlGroup() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires iPad navigation chrome")
         let app = XCUIApplication()
@@ -26,10 +26,10 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         let alpha = app.buttons["workspace.gallery.tile.alpha"]
         XCTAssertTrue(alpha.waitForExistence(timeout: 5))
         XCTAssertLessThan(navigation.frame.maxY, alpha.frame.minY + 1, "The gallery is not below the titled navigation bar")
-        if #available(iOS 26.0, *) {
-            let subtitle = navigation.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Rethink panes and tabs")).firstMatch
-            XCTAssertTrue(subtitle.exists, "The summary is not the navigation subtitle")
-        }
+        // IPAD-1.39: the purpose is in the sidebar's purpose block, not the navigation subtitle.
+        let purpose = NSPredicate(format: "label CONTAINS %@", "Rethink panes and tabs")
+        XCTAssertFalse(navigation.staticTexts.containing(purpose).firstMatch.exists, "The purpose is still in the navigation bar")
+        XCTAssertTrue(app.staticTexts.containing(purpose).firstMatch.exists, "The sidebar does not show the worktree's purpose")
         XCTAssertLessThan(alpha.frame.minY - navigation.frame.maxY, 80,
             "Empty space pushes the gallery down: tile \(alpha.frame) under navigation \(navigation.frame)")
         XCTAssertTrue(navigation.buttons["worktree.context.open"].exists, "Worktree context is not in the toolbar group")

@@ -178,6 +178,8 @@ struct MobileAgentGalleryGrid: View {
     @State private var visible: Set<String> = []
     @AppStorage(AgentGalleryFinished.expandedKey) private var showsFinished = false
 
+    /// In the iPad's column the tile is a row, as on the Mac; in the phone's grid it fills a cell.
+    private var newAgentHeight: CGFloat { columns == 1 ? 44 : tileSize.height }
     private var isReady: Bool { LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) }
     private var liveSessions: [String] {
         let live = agents.filter { !$0.status.isDimmed }.map(\.id)
@@ -195,8 +197,8 @@ struct MobileAgentGalleryGrid: View {
             }
             MobileNewAgentMenu(host: host, worktree: worktree.path, onSelect: onNewAgent,
                                label: AnyView(AgentGalleryEmptyTile(worktreePath: worktree.path, foreground: theme.foreground)
-                                   .frame(width: tileSize.width, height: tileSize.height)))
-                .frame(width: tileSize.width, height: tileSize.height)
+                                   .frame(width: tileSize.width, height: newAgentHeight)))
+                .frame(width: tileSize.width, height: newAgentHeight)
                 .accessibilityIdentifier("workspace.gallery.newAgent")
             if !split.finished.isEmpty {
                 Section {

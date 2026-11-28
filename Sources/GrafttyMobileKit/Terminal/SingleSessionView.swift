@@ -610,6 +610,12 @@ struct SingleSessionView: View {
         }
     }
 
+    /// @spec IPAD-1.40
+    /// While an iPad stage pane has no header and its controls are in the toolbar, the application shall reserve no row above the pane, so the stage starts level with the sidebar column.
+    static func embeddedHeaderRowHeight(hasHeader: Bool, exportsControls: Bool) -> CGFloat {
+        hasHeader || !exportsControls ? 44 : 0
+    }
+
     private var sessionView: some View {
         VStack(spacing: 0) {
             if isEmbeddedPane, embeddedPaneHeader != nil || (step.worktreePath != nil && coordinator != nil) {
@@ -618,7 +624,10 @@ struct SingleSessionView: View {
                     else { Spacer(minLength: 0) }
                     remoteOpenControls
                 }
-                .frame(minHeight: 44)
+                // A lone pane has no header: its controls are in the toolbar, and
+                // the row would only push the stage below the sidebar column.
+                .frame(minHeight: Self.embeddedHeaderRowHeight(hasHeader: embeddedPaneHeader != nil,
+                                                               exportsControls: paneControlsSink != nil))
                 // IPAD-1.31: top-row tab headers draw their slice of the wash.
                 .background { terminalTheme.background.worktreeHeaderWash() }
                 .accessibilityElement(children: .contain)
