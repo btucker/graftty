@@ -5160,6 +5160,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.52** While a linked worktree has no drawing, the application shall adopt the first valid drawing any agent in that worktree reports, while only the context owner may replace an existing drawing or change the rest of the retained context.
 
+**AGENT-3.53** When any agent in a worktree reports a role, the application shall retain it on that agent with the roles it replaced, whether or not the agent owns the worktree's context, and shall send each agent's role, the agent that started it and what started it to every client, using the first sentence of a launch prompt as the role until the agent reports one.
+
 ### AGENT-4.x
 
 **AGENT-4.1** When `graftty notify` is given `--session <zmx-session>`, the application shall target that pane's attention overlay.
@@ -6009,6 +6011,30 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-88.x
 
 **CONTEXT-88** When saved worktree history holds the startup prompt Graftty generates for an agent launched without a task, with or without the agent identity appended to it, the application shall leave it out of the timeline and the scrollback map.
+
+### CONTEXT-89.x
+
+**CONTEXT-89** When an agent reports a role in a context update, the application shall accept one line of at most 80 characters as a change by itself, and reject a role that is empty, longer, or holds a line break.
+
+### CONTEXT-90.x
+
+**CONTEXT-90** When a context update changes a worktree's purpose title, the application shall retain each title with the time it took effect, oldest first, keep at most 32, and add nothing when an update repeats the current title.
+
+### CONTEXT-91.x
+
+**CONTEXT-91** A landmark in a worktree's pull request: when it was opened, each push to it, and when it was merged or closed.
+
+### CONTEXT-92.x
+
+**CONTEXT-92** When a poll of a worktree's pull request shows that it was opened after the worktree had none, that its head commit changed, or that it was merged or closed, the application shall retain one event with the time, the commit and the latest check result for that commit, keep the newest 64, and record nothing when a poll shows no change or first finds a pull request that already existed.
+
+### CONTEXT-93.x
+
+**CONTEXT-93** While an agent card shows its conversation map, the application shall draw each located message as miniature lines of text at its place in the scrollback, with more lines for a longer message up to what fits before the next one, leave a message that starts within a line of the one above it to that block, and draw the same lines every time.
+
+### CONTEXT-94.x
+
+**CONTEXT-94** While an agent's conversation map is shown, the application shall draw each pull request landmark recorded after the agent's first timed message as one line across the map, placed between the messages before and after it in proportion to the time elapsed, mark a failed check result on it, and prefer it over the message it crosses under the pointer.
 
 ## MEM — MEM
 

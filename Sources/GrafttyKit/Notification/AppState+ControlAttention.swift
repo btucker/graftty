@@ -94,6 +94,11 @@ public extension AppState {
     /// Publishes retained context without marking the agent stopped.
     mutating func recordAgentRecap(_ recap: AttentionRecap, callerPath: String, reportedAt: Date, callerAgentID: String? = nil) {
         guard let index = indices(forWorktreePath: callerPath) else { return }
+        // A role describes the reporting agent, so any agent may set its own.
+        if let role = recap.contextUpdate?.role, let callerAgentID,
+           let agent = repos[index.repo].worktrees[index.worktree].agents.firstIndex(where: { $0.id == callerAgentID || $0.nativeAgentID == callerAgentID }) {
+            repos[index.repo].worktrees[index.worktree].agents[agent].recordRole(role, at: reportedAt)
+        }
         let owns = ownsContext(callerAgentID: callerAgentID, path: callerPath)
         if owns { SidebarHostNavigation.adoptReportedEmoji(recap, worktreePath: callerPath, in: &repos) }
         if mayAdoptDrawing(owns: owns, path: callerPath) { adoptDrawing(from: recap, callerPath: callerPath, reportedAt: reportedAt) }

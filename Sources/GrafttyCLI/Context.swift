@@ -40,7 +40,7 @@ struct ContextUpdate: ParsableCommand {
 
     static func decodeUpdate(_ data: Data) throws -> AttentionRecap {
         let allowed: Set<String> = ["purpose", "now", "decisions", "historyEntry", "attention", "unchanged",
-                                    "emoji", "emojiAlternatives", "icon", "iconDescription"]
+                                    "emoji", "emojiAlternatives", "icon", "iconDescription", "role"]
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw ValidationError("expected a context update JSON object")
         }

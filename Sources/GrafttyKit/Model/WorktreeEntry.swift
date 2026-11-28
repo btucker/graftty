@@ -336,6 +336,20 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         history?.record(input)
     }
 
+    /// Records what a pull request poll saw; true when the history changed (CONTEXT-91).
+    @discardableResult
+    public mutating func observeForge(_ info: PRInfo?, at date: Date) -> Bool {
+        var updated = history ?? WorktreeHistory()
+        let observation = info.map {
+            ForgeObservation(number: $0.number, title: $0.title,
+                             state: $0.state == .merged ? .merged : $0.state == .closed ? .closed : .open,
+                             headSHA: $0.headSHA, checks: $0.checks == .none ? nil : $0.checks.rawValue)
+        }
+        guard updated.observeForge(observation, at: date) else { return false }
+        history = updated
+        return true
+    }
+
     public mutating func recordAgentResponse(_ response: WorktreeHistory.AgentResponse) {
         if history == nil { history = WorktreeHistory() }
         history?.record(response)

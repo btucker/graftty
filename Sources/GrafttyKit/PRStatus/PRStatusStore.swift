@@ -110,6 +110,9 @@ public final class PRStatusStore {
     /// to `TeamEventDispatcher.dispatchRoutableEvent(...)`.
     @ObservationIgnored public var onTransition: (@MainActor (_ event: RoutableEvent, _ worktreePath: String, _ attrs: [String: String]) -> Void)?
 
+    /// Every poll's result for a worktree: its pull request, or nil when it has none.
+    @ObservationIgnored public var onObservation: (@MainActor (_ worktreePath: String, _ info: PRInfo?) -> Void)?
+
     /// Tests can retain each complete operation until they explicitly run it.
     @ObservationIgnored
     var dispatchWork: (@escaping @MainActor @Sendable () async -> Void) -> Void = { work in
@@ -426,8 +429,10 @@ public final class PRStatusStore {
                     infos.removeValue(forKey: wt.path)
                 }
                 markAbsent(wt.path)
+                onObservation?(wt.path, nil)
                 continue
             }
+            onObservation?(wt.path, pr)
             let prev = infos[wt.path]
             if let origin {
                 reconcileAndFireTransitions(

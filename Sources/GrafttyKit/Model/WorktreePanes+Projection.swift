@@ -79,7 +79,7 @@ extension WorktreePanes {
                 resultBudget -= preview.utf8.count
                 return preview
             }
-            return AgentSessionInfo(id: agent.id, name: AgentTextPreview.prefix(agent.name, bytes: 256), provider: agent.provider.rawValue,
+            var info = AgentSessionInfo(id: agent.id, name: AgentTextPreview.prefix(agent.name, bytes: 256), provider: agent.provider.rawValue,
                 status: agent.status.rawValue,
                 sessionName: agent.status == .closed ? nil : agent.paneSlotID.flatMap { entry.paneSessions[$0] }.map(ZmxLauncher.sessionName(for:)),
                 assignmentID: agent.assignmentID.uuidString, completionID: agent.completion?.id.uuidString,
@@ -92,6 +92,13 @@ extension WorktreePanes {
                 transcriptRevision: agent.transcriptArchive?.id,
                 launched: agent.launchOperationID != nil,
                 chatAvailable: inputs.offersChat && AgentChatHost.offers(agent) ? true : nil)
+            let parent = agent.parentManagedAgentID.flatMap { id in entry.agents.first { $0.id == id } }
+            info.parentAgentID = parent?.id
+            info.role = agent.role ?? agent.launchRole
+            info.previousRoles = agent.previousRoles
+            info.startedBy = parent.map { AgentTextPreview.prefix($0.name, bytes: 256) }
+                ?? agent.parent.flatMap { $0.worktree == entry.path ? nil : $0.member }
+            return info
         }
         self.init(
             path: entry.path,

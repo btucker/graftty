@@ -12,6 +12,14 @@ public struct WorktreeBrief: Codable, Sendable, Hashable {
         public var isExplicitEntry: Bool?
     }
 
+    /// A purpose title with the time it took effect (CONTEXT-90).
+    public struct PurposeChange: Codable, Sendable, Hashable, Identifiable {
+        public let title: String
+        public let timestamp: Double
+        /// Two briefs built from the same reports must compare equal, so there is no random id.
+        public var id: Double { timestamp }
+    }
+
     public private(set) var title: String
     public private(set) var context: String?
     public private(set) var completed: String
@@ -19,6 +27,8 @@ public struct WorktreeBrief: Codable, Sendable, Hashable {
     public private(set) var decisions: [String]
     public private(set) var updatedAt: Double
     public private(set) var history: [Checkpoint]
+    /// Absent in briefs saved before purpose changes were retained.
+    public private(set) var purposeChanges: [PurposeChange]?
     /// Optional for saved briefs from before sparse updates.
     private var groupUpdatedAt: [String: Double]?
     private var historyReceipts: [UUID]?
@@ -32,6 +42,7 @@ public struct WorktreeBrief: Codable, Sendable, Hashable {
         updatedAt = date.timeIntervalSinceReferenceDate
         history = []
         groupUpdatedAt = ["purpose": updatedAt, "now": updatedAt, "decisions": updatedAt, "history": updatedAt]
+        purposeChanges = [.init(title: title, timestamp: updatedAt)]
         recordHistory(recap, at: updatedAt, purposeChanged: recap.contextUpdate == nil && recap.purposeChanged == true,
                       boundary: nil, receiptID: recap.contextUpdate?.receiptID)
     }
@@ -47,6 +58,7 @@ public struct WorktreeBrief: Codable, Sendable, Hashable {
         let newContext = recap.context ?? (recap.purposeChanged == true ? nil : context)
         let newDecisions = recap.decisions ?? (recap.purposeChanged == true ? [] : decisions)
         let purposeChanged = recap.purposeChanged == true && (newTitle != title || newContext != context)
+        recordPurposeChange(to: newTitle, at: timestamp, previousAt: groupUpdatedAt?["purpose"] ?? updatedAt)
         title = newTitle
         context = newContext
         completed = recap.completed
@@ -63,6 +75,7 @@ public struct WorktreeBrief: Codable, Sendable, Hashable {
         var times = groupUpdatedAt ?? ["purpose": updatedAt, "now": updatedAt, "decisions": updatedAt, "history": updatedAt]
         var changed = false
         if let purpose = update.purpose, timestamp > (times["purpose"] ?? -.infinity) {
+            recordPurposeChange(to: purpose.title, at: timestamp, previousAt: times["purpose"] ?? updatedAt)
             title = purpose.title; context = purpose.context
             times["purpose"] = timestamp; changed = true
         }
@@ -82,6 +95,14 @@ public struct WorktreeBrief: Codable, Sendable, Hashable {
             changed = changed || history != previous
         }
         if changed { groupUpdatedAt = times; updatedAt = max(updatedAt, timestamp) }
+    }
+
+    /// Call before `title` changes. A brief saved earlier first records the title it had.
+    private mutating func recordPurposeChange(to newTitle: String, at timestamp: Double, previousAt: Double) {
+        guard newTitle != title else { return }
+        var changes = purposeChanges ?? [.init(title: title, timestamp: previousAt)]
+        changes.append(.init(title: newTitle, timestamp: timestamp))
+        purposeChanges = Array(changes.suffix(32))
     }
 
     /// Complete retained context plus this turn's attention, for every client.

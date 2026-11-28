@@ -1,5 +1,22 @@
 import Foundation
 
+/// A role an agent reported, with the time it took effect.
+public struct AgentRole: Codable, Sendable, Hashable {
+    public let text: String
+    public let timestamp: Double
+    public init(text: String, timestamp: Double) { self.text = text; self.timestamp = timestamp }
+
+    public static let maximumLength = 80
+
+    /// One trimmed line within the length limit, or nil.
+    public static func valid(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, trimmed.count <= maximumLength,
+              !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) }) else { return nil }
+        return trimmed
+    }
+}
+
 /// Additive session classification. The legacy pane inventory remains complete.
 public struct AgentSessionInfo: Codable, Sendable, Hashable, Identifiable {
     public let id: String
@@ -31,6 +48,14 @@ public struct AgentSessionInfo: Codable, Sendable, Hashable, Identifiable {
     /// The host can show this tab's conversation in Chat. Absent from hosts
     /// that do not serve Chat.
     public var chatAvailable: Bool?
+    /// The agent in this worktree that started this one. Absent from older hosts.
+    public var parentAgentID: String?
+    /// One line on what this agent is here to do: its own report, else the
+    /// first sentence of the prompt it was launched with.
+    public var role: String?
+    public var previousRoles: [AgentRole]?
+    /// The name of the agent, or of the other worktree, that started this agent.
+    public var startedBy: String?
 
     public init(id: String, name: String, provider: String, status: String, sessionName: String?,
                 assignmentID: String? = nil, completionID: String? = nil, result: String? = nil, previousResults: [String]? = nil,

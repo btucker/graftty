@@ -97,3 +97,57 @@ struct WorktreeStartupPromptTimelineTests {
         #expect(ScrollbackMap.messages(in: timeline).map(\.text) == ["Fix the timeline."])
     }
 }
+
+@Suite("@spec CONTEXT-92: When a poll of a worktree's pull request shows that it was opened after the worktree had none, that its head commit changed, or that it was merged or closed, the application shall retain one event with the time, the commit and the latest check result for that commit, keep the newest 64, and record nothing when a poll shows no change or first finds a pull request that already existed.")
+struct WorktreeForgeEventTests {
+    private let start = Date(timeIntervalSinceReferenceDate: 500)
+    private func pr(_ sha: String, _ state: ForgeObservation.State = .open, checks: String? = nil) -> ForgeObservation {
+        .init(number: 905, title: "Stage and gallery", state: state, headSHA: sha, checks: checks)
+    }
+
+    @Test func anExistingPullRequestStartsSilentlyThenRecordsPushes() throws {
+        var history = WorktreeHistory()
+        let changed1 = history.observeForge(pr("aaaaaaa1"), at: start)
+        #expect(changed1)
+        #expect(history.forgeEvents == nil)
+        let changed2 = history.observeForge(pr("aaaaaaa1"), at: start.addingTimeInterval(60))
+        #expect(!changed2)
+        let changed3 = history.observeForge(pr("bbbbbbb2", checks: "pending"), at: start.addingTimeInterval(120))
+        #expect(changed3)
+        let changed4 = history.observeForge(pr("bbbbbbb2", checks: "failure"), at: start.addingTimeInterval(180))
+        #expect(changed4)
+        let changed5 = history.observeForge(pr("bbbbbbb2", .merged, checks: "failure"), at: start.addingTimeInterval(240))
+        #expect(changed5)
+        history = try JSONDecoder().decode(WorktreeHistory.self, from: JSONEncoder().encode(history))
+        let events = try #require(history.forgeEvents)
+        #expect(events.map(\.kind) == [.pushed, .merged])
+        #expect(events.map(\.timestamp) == [620, 740])
+        #expect(events[0].shortCommit == "bbbbbbb" && events[0].checksFailed)
+        let changed6 = history.observeForge(pr("bbbbbbb2", .merged, checks: "failure"), at: start.addingTimeInterval(300))
+        #expect(!changed6)
+    }
+
+    @Test func aPullRequestOpenedLaterIsRecordedAsOpened() {
+        var history = WorktreeHistory()
+        let changed7 = history.observeForge(nil, at: start)
+        #expect(changed7)
+        let changed8 = history.observeForge(nil, at: start.addingTimeInterval(60))
+        #expect(!changed8)
+        let changed9 = history.observeForge(pr("ccccccc3"), at: start.addingTimeInterval(120))
+        #expect(changed9)
+        #expect(history.forgeEvents?.map(\.kind) == [.opened])
+    }
+
+    @Test func keepsTheNewestSixtyFour() {
+        var history = WorktreeHistory()
+        history.observeForge(pr("0"), at: start)
+        for index in 1...80 { history.observeForge(pr("\(index)"), at: start.addingTimeInterval(Double(index))) }
+        #expect(history.forgeEvents?.count == 64)
+        #expect(history.forgeEvents?.last?.commit == "80")
+    }
+
+    @Test func historySavedBeforeForgeEventsStillDecodes() throws {
+        let history = try JSONDecoder().decode(WorktreeHistory.self, from: Data(#"{"inputs":[]}"#.utf8))
+        #expect(history.forgeEvents == nil)
+    }
+}

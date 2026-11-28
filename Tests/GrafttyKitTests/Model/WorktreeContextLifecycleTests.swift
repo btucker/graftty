@@ -189,3 +189,69 @@ struct WorktreeContextLifecycleTests {
         #expect(state.repos[0].worktrees[0].drawing?.svg == second)
     }
 }
+
+@MainActor
+@Suite("@spec AGENT-3.53: When any agent in a worktree reports a role, the application shall retain it on that agent with the roles it replaced, whether or not the agent owns the worktree's context, and shall send each agent's role, the agent that started it and what started it to every client, using the first sentence of a launch prompt as the role until the agent reports one.")
+struct AgentRoleTests {
+    private let start = Date(timeIntervalSinceReferenceDate: 100)
+
+    private func state() -> (AppState, primary: ManagedAgent, helper: ManagedAgent) {
+        let primary = ManagedAgent(name: "Primary", provider: .codex, parent: nil, isPrimary: true)
+        var helper = ManagedAgent(name: "Helper", provider: .claude,
+            parent: .init(member: "wt", worktree: "/repo/wt", runtime: "codex", agentID: nil), isPrimary: false)
+        helper.launchOrigin = .cliAgentAdd
+        helper.parentManagedAgentID = primary.id
+        helper.initialPrompt = "Review the rail change. Report findings only.\nDo not edit files."
+        var entry = WorktreeEntry(path: "/repo/wt", branch: "fix")
+        entry.agents = [primary, helper]
+        return (AppState(repos: [.init(path: "/repo", displayName: "Repo",
+            worktrees: [WorktreeEntry(path: "/repo", branch: "main"), entry])]), primary, helper)
+    }
+
+    private func role(_ text: String) -> AttentionRecap {
+        var update = WorktreeContextUpdate()
+        update.role = text
+        return .init(update: update)
+    }
+
+    private func panes(_ state: AppState) -> WorktreePanes {
+        WorktreePanes(entry: state.repos[0].worktrees[1], repo: state.repos[0], inputs: WorktreeRowInputs(origin: nil, projectID: "/repo", displayName: "wt"))
+    }
+
+    @Test func aHelperRecordsItsRoleAndKeepsEarlierOnes() {
+        var (state, _, helper) = state()
+        state.recordAgentRecap(role("Reviews the rail"), callerPath: "/repo/wt", reportedAt: start, callerAgentID: helper.id)
+        state.recordAgentRecap(role("Reviews the rail"), callerPath: "/repo/wt", reportedAt: start.addingTimeInterval(1), callerAgentID: helper.id)
+        state.recordAgentRecap(role("Reviews every round"), callerPath: "/repo/wt", reportedAt: start.addingTimeInterval(2), callerAgentID: helper.id)
+        let agent = state.repos[0].worktrees[1].agents[1]
+        #expect(agent.role == "Reviews every round")
+        #expect(agent.previousRoles == [.init(text: "Reviews the rail", timestamp: 100)])
+        #expect(state.repos[0].worktrees[1].agents[0].role == nil)
+        #expect(state.repos[0].worktrees[1].brief == nil)
+    }
+
+    @Test func clientsReceiveRoleParentAndStarter() {
+        var (state, primary, helper) = state()
+        var info = panes(state).agents ?? []
+        #expect(info[0].role == nil && info[0].parentAgentID == nil && info[0].startedBy == nil)
+        #expect(info[1].role == "Review the rail change.")
+        #expect(info[1].parentAgentID == primary.id)
+        #expect(info[1].startedBy == "Primary")
+        state.recordAgentRecap(role("Reviews every round"), callerPath: "/repo/wt", reportedAt: start, callerAgentID: helper.id)
+        info = panes(state).agents ?? []
+        #expect(info[1].role == "Reviews every round")
+    }
+
+    @Test func theStartupPromptIsNeverARole() {
+        var (state, _, _) = state()
+        state.repos[0].worktrees[1].agents[1].initialPrompt = WorktreeAgentLaunchCommand.bootstrapPrompt
+        #expect(panes(state).agents?[1].role == nil)
+    }
+
+    @Test func anAgentStartedFromAnotherWorktreeNamesThatWorktree() {
+        var (state, _, _) = state()
+        state.repos[0].worktrees[1].agents[1].parentManagedAgentID = nil
+        state.repos[0].worktrees[1].agents[1].parent = .init(member: "main", worktree: "/repo", runtime: "claude", agentID: nil)
+        #expect(panes(state).agents?[1].startedBy == "main")
+    }
+}

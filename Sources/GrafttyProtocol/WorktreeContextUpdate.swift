@@ -39,6 +39,8 @@ public struct WorktreeContextUpdate: Codable, Sendable, Hashable {
     public var emojiAlternatives: [String]?
     public var icon: String?
     public var iconDescription: String?
+    /// One line on what the reporting agent is here to do (CONTEXT-89).
+    public var role: String?
     /// Assigned by the CLI, preserved by transport retries, never authored in command input.
     public var receiptID: UUID?
 
@@ -53,6 +55,7 @@ public struct WorktreeContextUpdate: Codable, Sendable, Hashable {
     public var hasChanges: Bool {
         purpose != nil || now != nil || decisions != nil || historyEntry != nil
             || attention != nil || emoji != nil || emojiAlternatives != nil || icon != nil || iconDescription != nil
+            || role != nil
     }
 
     public var isValid: Bool {
@@ -72,6 +75,7 @@ public struct WorktreeContextUpdate: Codable, Sendable, Hashable {
             }
         }
         if iconDescription != nil && icon == nil { return false }
+        if let role, AgentRole.valid(role) == nil { return false }
         // Reuse the established text, option, emoji, and drawing size limits.
         var validation = AttentionRecap(title: purpose?.title ?? "Context", context: purpose?.context,
             completed: now?.summary ?? "Context updated.", next: now?.next ?? "None.",

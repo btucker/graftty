@@ -62,6 +62,29 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
     public var nativeAgentID: String?
     public var nativeBindingDate: Date?
     public var parentManagedAgentID: String?
+    /// What this agent says it is here to do, and the roles that one replaced (AGENT-3.53).
+    public private(set) var role: String?
+    public private(set) var previousRoles: [AgentRole]?
+    private var roleReportedAt: Date?
+
+    public mutating func recordRole(_ text: String, at date: Date) {
+        guard let text = AgentRole.valid(text), text != role else { return }
+        if let role {
+            let replaced = AgentRole(text: role, timestamp: (roleReportedAt ?? date).timeIntervalSinceReferenceDate)
+            previousRoles = Array(((previousRoles ?? []) + [replaced]).suffix(8))
+        }
+        role = text
+        roleReportedAt = date
+    }
+
+    /// The first sentence of the prompt this agent was launched with, as a role until it reports one.
+    public var launchRole: String? {
+        guard let prompt = initialPrompt, !prompt.hasPrefix(WorktreeAgentLaunchCommand.bootstrapPrompt),
+              let line = prompt.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: { !$0.isEmpty })
+        else { return nil }
+        let sentence = line.range(of: ". ").map { String(line[..<$0.upperBound]).trimmingCharacters(in: .whitespaces) } ?? line
+        return AgentRole.valid(String(sentence.prefix(AgentRole.maximumLength)))
+    }
     public var launchOperationID: String?
     public var launchAssignmentID: UUID?
     public var launchTargetWorktree: String?
