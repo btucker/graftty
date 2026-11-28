@@ -97,6 +97,8 @@ struct WorktreeHistoryReviewTests {
     @Test("@spec CONTEXT-16: When a provider submits generated startup or Graftty context, the application shall exclude it from human involvement, retain peer messages with agent provenance and later genuine user messages, and keep suppressed event replays idempotent.")
     func generatedPromptsAreNotHumanInput() throws {
         for prompt in [WorktreeAgentLaunchCommand.bootstrapPrompt,
+                       // Launch appends the agent's identity to the startup prompt.
+                       WorktreeAgentLaunchCommand.bootstrapPrompt + "\n\nManaged agent claude-1, assignment A. You are the primary agent for this worktree.",
                        "<graftty-system-message>Ready</graftty-system-message>",
                        "<graftty-forge-message provider=\"github\">CI passed</graftty-forge-message>",
                        "<system-reminder>Hook context</system-reminder>", "", "  "] {

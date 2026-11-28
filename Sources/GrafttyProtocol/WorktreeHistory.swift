@@ -279,6 +279,9 @@ public struct WorktreeTimeline: Sendable {
                 parts = captured
             } else if let source = input.source, source != .user {
                 parts = [.init(source: source, text: input.text)]
+            } else if input.text.hasPrefix(WorktreePromptContent.bootstrapPrompt) {
+                // Saved before launch identity was recognised as part of the startup prompt.
+                parts = []
             } else {
                 // Older captures classified some provider envelopes as user
                 // input. Reclassify their envelopes when projecting saved history.

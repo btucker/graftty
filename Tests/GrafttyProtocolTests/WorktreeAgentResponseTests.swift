@@ -85,3 +85,15 @@ struct WorktreeAgentResponseTests {
         #expect(long.text.count <= 4000 && long.text.utf8.count <= 16_000)
     }
 }
+
+@Suite("@spec CONTEXT-88: When saved worktree history holds the startup prompt Graftty generates for an agent launched without a task, with or without the agent identity appended to it, the application shall leave it out of the timeline and the scrollback map.")
+struct WorktreeStartupPromptTimelineTests {
+    @Test func storedStartupPromptsAreNotEvents() {
+        var history = WorktreeHistory()
+        history.record(.init(text: WorktreePromptContent.bootstrapPrompt + "\n\nManaged agent claude-1, assignment A.", at: Date(timeIntervalSince1970: 100)))
+        history.record(.init(text: "Fix the timeline.", at: Date(timeIntervalSince1970: 200)))
+        let timeline = WorktreeTimeline(history: history, brief: nil)
+        #expect(timeline.events.filter { $0.kind == .user }.map(\.completed) == ["Fix the timeline."])
+        #expect(ScrollbackMap.messages(in: timeline).map(\.text) == ["Fix the timeline."])
+    }
+}
