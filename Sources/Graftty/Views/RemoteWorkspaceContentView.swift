@@ -123,6 +123,7 @@ struct RemoteWorkspaceContentView: View {
 
     private var gallery: some View {
         WorkspaceGallery(tiles: galleryAgents.map(tileModel), theme: terminalManager.theme,
+            purpose: context.brief.map { AnyView(WorktreePurposeBlock(brief: $0, foreground: terminalManager.theme.foreground)) },
             onStage: stage,
             onJump: { session, eventID in
                 stage(session)
@@ -130,6 +131,10 @@ struct RemoteWorkspaceContentView: View {
                 MacGalleryJump.reveal(eventID, timeline: slot.flatMap { agentScrollbackMaps[$0] }?.timeline) { [terminalManager] in
                     slot.flatMap(terminalManager.handle(for:))
                 }
+            },
+            onJumpToRow: { session, row in
+                stage(session)
+                slot(session).flatMap(terminalManager.handle(for:))?.scrollbackMapModel.scroll(toRow: row)
             },
             onMove: { source, target, after in _ = workspace?.moveTile(source, relativeTo: target, after: after) },
             newAgent: {
@@ -144,7 +149,8 @@ struct RemoteWorkspaceContentView: View {
         let asking = context.needsInput(session: session)
         let completed = info?.isCompleted == true
         let status = info.map { AgentAssignmentStatus(agent: $0, needsInput: asking).label } ?? "Terminal"
-        return WorkspaceGalleryTileModel(id: session,
+        let parent = info?.parentAgentID.flatMap { id in worktree.agents?.first { $0.id == id } }?.presentationSessionName
+        var model = WorkspaceGalleryTileModel(id: session,
             handle: { [terminalManager, slot = slot(session)] in completed ? nil : slot.flatMap(terminalManager.handle(for:)) },
             title: title(session), provider: info?.provider,
             status: AgentTileStatus(needsInput: asking,
@@ -152,6 +158,12 @@ struct RemoteWorkspaceContentView: View {
                 isCompleted: completed, isCached: false, question: context.question(session: session),
                 result: info?.result, statusLabel: status),
             isOnStage: layout.isOnStage(session), scrollback: slot(session).flatMap { agentScrollbackMaps[$0] })
+        model.role = info?.role
+        model.startedBy = info?.startedBy
+        model.parentID = parent.flatMap { galleryAgents.contains($0) ? $0 : nil }
+        model.chatSwitch = chatSwitch(session)
+        model.request = AgentCardRequest(context: attentionContext, session: session, foreground: terminalManager.theme.foreground).map { AnyView($0) }
+        return model
     }
 
     private func stage(_ session: String) {
@@ -325,11 +337,8 @@ struct RemoteWorkspaceContentView: View {
             paneBanner: headers ? { id in
                 guard let group = layout.groups.first(where: { slot($0.selected) == id }) else { return nil }
                 let asks = attentionContext?.question != nil && group.id == layout.focusedGroupID
-                let split = StagePaneChrome.showsHeader(paneCount: layout.groups.count)
-                let top = StagePaneTopControls(
-                    banner: asks ? AnyView(WorkspaceInputRequest(context: attentionContext, selectedSession: layout.focusedSession, onSelect: stage)) : nil,
-                    chatSwitch: split ? nil : chatSwitch(group.selected))
-                return top.isEmpty ? nil : AnyView(top)
+                return asks ? AnyView(StagePaneTopControls(
+                    banner: AnyView(WorkspaceInputRequest(context: attentionContext, selectedSession: layout.focusedSession, onSelect: stage)))) : nil
             } : nil,
             paneContent: { id in
                 if let session = layout.sessions.first(where: { slot($0) == id }), let chat = chatContent(session) {
@@ -397,7 +406,6 @@ struct RemoteWorkspaceContentView: View {
                 AgentStatusDot(dot: tileModel(group.selected).status.dot)
                 Text(title(group.selected)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
-                chatSwitch(group.selected)
                 Button { removePane(group.id) } label: { Image(systemName: "xmark") }
                     .buttonStyle(.plain).help("Remove from stage").accessibilityLabel("Remove from stage")
             }

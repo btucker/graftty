@@ -181,8 +181,7 @@ struct WorkspaceContentView: View {
                         paneHeader: { slot in AnyView(stagePaneHeader(for: slot)) },
                         paneBanner: { slot in
                             let asks = attentionContext?.question != nil && layout.group(containing: slot)?.id == stageBannerGroupID
-                            let top = StagePaneTopControls(banner: asks ? AnyView(inputRequestBanner) : nil, chatSwitch: nil)
-                            return top.isEmpty ? nil : AnyView(top)
+                            return asks ? AnyView(StagePaneTopControls(banner: AnyView(inputRequestBanner))) : nil
                         },
                         paneContent: { slot in
                             if let chat = chatContent(slot) { return chat }

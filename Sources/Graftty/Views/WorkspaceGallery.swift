@@ -310,24 +310,12 @@ private struct MacAgentCardMap: View {
     }
 }
 
-/// What floats over the top of a stage pane: a live input request, then, for
-/// a lone pane, its Chat / Terminal switch at the trailing corner, so the
-/// request never runs under it (LAYOUT-2.257).
+/// A live input request, floating over the top of a stage pane. The pane's
+/// Chat / Terminal switch is on its agent's card (LAYOUT-2.257).
 struct StagePaneTopControls: View {
-    let banner: AnyView?
-    let chatSwitch: AnyView?
-
-    var isEmpty: Bool { banner == nil && !hasControls }
-    private var hasControls: Bool { chatSwitch != nil }
+    let banner: AnyView
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            if let banner { banner } else { Spacer(minLength: 0) }
-            if hasControls {
-                chatSwitch.padding(.top, 6)
-            }
-        }
-        // Clear of the terminal's scroll rail.
-        .padding(.trailing, hasControls ? 22 : 0)
+        HStack(alignment: .top, spacing: 8) { banner }
     }
 }

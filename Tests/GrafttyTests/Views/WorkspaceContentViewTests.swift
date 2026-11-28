@@ -160,13 +160,10 @@ struct WorkspaceContentViewTests {
         #expect(WorkspaceGalleryColumn.width(showsGallery: true, showsContext: true) == WorkspaceGalleryColumn.contextWidth)
     }
 
-    @Test("@spec LAYOUT-2.257: While the stage shows one pane on Mac, the application shall show no pane header, and shall float that pane's Chat / Terminal switch at the pane's top trailing corner, after any input request, so the terminal keeps the row.")
+    @Test("@spec LAYOUT-2.257: While the stage shows one pane on Mac, the application shall show no pane header, so the terminal keeps the row, and shall offer that pane's Chat / Terminal switch on its agent's card.")
     func aLoneStagePaneHasNoHeader() {
         #expect(!StagePaneChrome.showsHeader(paneCount: 1))
         #expect(StagePaneChrome.showsHeader(paneCount: 2))
-        #expect(StagePaneTopControls(banner: nil, chatSwitch: nil).isEmpty)
-        #expect(!StagePaneTopControls(banner: nil, chatSwitch: AnyView(EmptyView())).isEmpty)
-        #expect(!StagePaneTopControls(banner: AnyView(EmptyView()), chatSwitch: nil).isEmpty)
     }
 
     @Test("@spec LAYOUT-2.267: While Context shares the right-hand column with the agents on Mac, the application shall give Context the column's width, and when the user minimizes Context, the application shall reduce it to a bar at the foot of the column that opens it again and give the agents the rest of the column.")
@@ -181,7 +178,7 @@ struct WorkspaceContentViewTests {
         #expect(WorktreeColumnWash.stretch(bandHeight: 0) == 0)
     }
 
-    @Test("@spec LAYOUT-2.263: While an agent is shown as a gallery tile or as a row under Finished, the application shall show its provider's logo, over the corner of a tile's miniature and before the name of a Finished row.")
+    @Test("@spec LAYOUT-2.263: While an agent is shown as a card in the sidebar or as a row under Finished, the application shall show its provider's logo before its name.")
     func aTileCarriesItsAgentsProvider() {
         var (entry, first, _) = twoAgentEntry()
         let binding = Binding(get: { entry }, set: { entry = $0 })
@@ -191,7 +188,7 @@ struct WorkspaceContentViewTests {
         #expect(tile.provider == "codex")
     }
 
-    @Test("@spec LAYOUT-2.258: When a gallery tile is shown before its agent's terminal surface exists, such as while the application restores terminals at launch, the application shall show the terminal's miniature and scroll rail once the surface exists.")
+    @Test("@spec LAYOUT-2.258: When a gallery tile is shown before its agent's terminal surface exists, such as while the application restores terminals at launch, the application shall show the agent's conversation map once the surface exists.")
     func aTileFindsASurfaceCreatedAfterItWasBuilt() throws {
         var (entry, first, _) = twoAgentEntry()
         let binding = Binding(get: { entry }, set: { entry = $0 })

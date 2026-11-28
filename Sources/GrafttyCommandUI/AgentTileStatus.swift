@@ -9,7 +9,7 @@ public enum AgentTileDot: Sendable, Equatable {
 }
 
 /// @spec LAYOUT-2.251
-/// While an agent is shown as a gallery tile, the application shall show an orange dot before its name only while it asks for user input, a pulsing blue dot while it works, dim it once it has finished or while its host sleeps, and caption it with its question, else its result, else its status.
+/// While an agent is shown as a card in the sidebar, the application shall show an orange dot before its name only while it asks for user input, a pulsing blue dot while it works, dim it once it has finished or while its host sleeps, and caption it with its question, else its result, else its status.
 public struct AgentTileStatus: Sendable, Equatable {
     public let dot: AgentTileDot?
     /// Finished agents and agents on a sleeping host are drawn faded.
