@@ -55,6 +55,8 @@ struct WorkspaceContentView: View {
     var attentionContext: SidebarWorktreeContext?
     /// Context, shown beneath the gallery in one right-hand column (LAYOUT-2.253).
     var contextPanel: AnyView? = nil
+    /// Answers and dismissals for requests shown on agent cards.
+    var contextActions: WorktreeContextActions? = nil
     /// The header's sidebar button shows or hides the whole column (LAYOUT-2.266).
     var showsSidebar = true
     @Environment(\.agentWorkspaceRequest) private var request
@@ -97,6 +99,8 @@ struct WorkspaceContentView: View {
 
     private var gallery: some View {
         WorkspaceGallery(tiles: galleryAgents.map(tileModel), theme: theme,
+            purpose: attentionContext?.brief.map { AnyView(WorktreePurposeBlock(brief: $0, foreground: theme.foreground)) },
+            forge: worktree.history?.forgeEvents ?? [],
             onStage: { id in slot(id).map(stageAgent) },
             onJump: { id, eventID in
                 guard let slot = slot(id) else { return }
@@ -104,6 +108,11 @@ struct WorkspaceContentView: View {
                 MacGalleryJump.reveal(eventID, timeline: agentScrollbackMaps[slot]?.timeline) { [terminalManager] in
                     terminalManager.handle(for: slot)
                 }
+            },
+            onJumpToRow: { id, row in
+                guard let slot = slot(id) else { return }
+                stageAgent(slot)
+                terminalManager.handle(for: slot)?.scrollbackMapModel.scroll(toRow: row)
             },
             onMove: { source, target, after in
                 guard let source = slot(source), let target = slot(target) else { return }
@@ -114,6 +123,7 @@ struct WorkspaceContentView: View {
                     .menuStyle(.borderlessButton).menuIndicator(.hidden)
             },
             tileMenu: { id in if let slot = slot(id) { tileMenu(slot) } })
+            .environment(\.worktreeContextActions, contextActions)
     }
 
     private func slot(_ id: String) -> PaneSlotID? {
@@ -125,13 +135,21 @@ struct WorkspaceContentView: View {
         let asking = needsInput(slot)
         let question = asking ? (worktree.paneSessions[slot].flatMap { attentionContext?.question(session: ZmxLauncher.sessionName(for: $0)) }
             ?? worktree.paneAttention[slot]?.text) : nil
-        return WorkspaceGalleryTileModel(id: slot.id.uuidString,
+        let parent = agent?.parentManagedAgentID.flatMap { id in worktree.agents.first { $0.id == id } }
+        let session = worktree.paneSessions[slot].map(ZmxLauncher.sessionName(for:))
+        var model = WorkspaceGalleryTileModel(id: slot.id.uuidString,
             handle: { [terminalManager, done = hasCompletedContentOrClosed(agent)] in done ? nil : terminalManager.handle(for: slot) },
             title: title(slot), provider: agent?.provider.rawValue,
             status: AgentTileStatus(needsInput: asking, isBusy: isBusy(slot) ?? (agent?.status == .running),
                 isCompleted: hasCompletedContentOrClosed(agent), isCached: false, question: question,
                 result: agent?.completion?.result, statusLabel: agent.map(Self.statusLabel) ?? "Terminal"),
             isOnStage: layout.isOnStage(slot), scrollback: agentScrollbackMaps[slot])
+        model.role = agent?.role ?? agent?.launchRole
+        model.startedBy = parent?.name ?? agent?.parent.flatMap { $0.worktree == worktree.path ? nil : $0.member }
+        model.parentID = parent?.presentationSlotID.flatMap { galleryAgents.contains($0) ? $0.id.uuidString : nil }
+        model.chatSwitch = chatSwitch(slot)
+        model.request = AgentCardRequest(context: attentionContext, session: session, foreground: theme.foreground).map { AnyView($0) }
+        return model
     }
 
     private func hasCompletedContentOrClosed(_ agent: ManagedAgent?) -> Bool {
@@ -164,8 +182,7 @@ struct WorkspaceContentView: View {
                         paneHeader: { slot in AnyView(stagePaneHeader(for: slot)) },
                         paneBanner: { slot in
                             let asks = attentionContext?.question != nil && layout.group(containing: slot)?.id == stageBannerGroupID
-                            let top = StagePaneTopControls(banner: asks ? AnyView(inputRequestBanner) : nil,
-                                chatSwitch: StagePaneChrome.showsHeader(paneCount: layout.groups.count) ? nil : chatSwitch(slot))
+                            let top = StagePaneTopControls(banner: asks ? AnyView(inputRequestBanner) : nil, chatSwitch: nil)
                             return top.isEmpty ? nil : AnyView(top)
                         },
                         paneContent: { slot in
@@ -226,7 +243,6 @@ struct WorkspaceContentView: View {
                     slot: slot, agentName: agent(slot)?.name, provider: agent(slot)?.provider.rawValue)
                     .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
-                chatSwitch(slot)
                 Button { removeStagePane(group.id) } label: { Image(systemName: "xmark") }
                     .buttonStyle(.plain).help("Remove from stage")
                     .accessibilityLabel("Remove from stage")

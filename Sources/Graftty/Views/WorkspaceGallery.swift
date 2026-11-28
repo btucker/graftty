@@ -159,29 +159,41 @@ enum MacGalleryJump {
 struct WorkspaceGalleryTileModel: Identifiable {
     /// The drag payload and the key the callbacks receive.
     let id: String
-    /// Looked up when drawn, not when the tile is built: a surface created
+    /// Looked up when drawn, not when the card is built: a surface created
     /// later, as at launch, changes nothing the gallery observes (LAYOUT-2.258).
     let handle: @MainActor () -> SurfaceHandle?
     let title: String
-    /// Whose logo the tile shows (LAYOUT-2.263).
     let provider: String?
     let status: AgentTileStatus
     let isOnStage: Bool
     let scrollback: AgentScrollbackMap?
+    var role: String? = nil
+    var startedBy: String? = nil
+    /// The id of the card this one sits under.
+    var parentID: String? = nil
+    /// The agent's Chat / Terminal toggle, when it offers Chat.
+    var chatSwitch: AnyView? = nil
+    /// What the agent is asking, with its background and options.
+    var request: AnyView? = nil
 }
 
-/// Every agent in the worktree as a live tile, in the user's tile order, with
-/// an empty tile at the end for starting another.
+/// The worktree's purpose above every agent in it as a card, each under the
+/// agent that started it, with an empty tile at the end for starting another.
 struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
     let tiles: [WorkspaceGalleryTileModel]
     let theme: GhosttyTheme
+    var purpose: AnyView? = nil
+    var forge: [ForgeEvent] = []
     let onStage: (String) -> Void
-    /// A tile's id and the event ID of the message its rail activated.
+    /// A card's id and the event ID of the message clicked on its map.
     let onJump: (String, String) -> Void
+    /// A card's id and the scrollback row of the landmark clicked on its map.
+    var onJumpToRow: (String, Int) -> Void = { _, _ in }
     let onMove: (String, String, Bool) -> Void
     @ViewBuilder let newAgent: () -> NewAgent
     @ViewBuilder let tileMenu: (String) -> TileMenu
-    @State private var activeRail: String?
+    @State private var hovered: (card: String, block: ConversationMapBlock)?
+    @State private var pointer: (card: String, point: CGPoint)?
     @AppStorage(AgentGalleryFinished.expandedKey) private var showsFinished = false
     @Environment(\.workspaceColumnMetrics) private var column
 
@@ -192,7 +204,7 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
                 Spacer()
             }
             .padding(.horizontal, 10).frame(height: 28)
-            // Tiles scroll unclipped so rail cards can spill out; they pass under the header.
+            // Cards scroll unclipped so previews can spill out; they pass under the header.
             // The opaque header repeats the column's wash, which starts at the same top edge.
             .background {
                 theme.background.overlay(theme.foreground.opacity(0.03))
@@ -201,75 +213,99 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
             .zIndex(1)
             ScrollView(.vertical) {
                 VStack(spacing: 10) {
+                    if let purpose { purpose }
                     let split = AgentGalleryFinished.split(tiles) { $0.status }
-                    ForEach(split.active) { tile($0, finished: false) }
+                    let byID = Dictionary(split.active.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                    ForEach(AgentCardTree.ordered(split.active.map(\.id)) { byID[$0]?.parentID }, id: \.id) { entry in
+                        if let tile = byID[entry.id] { card(tile, depth: entry.depth, finished: false) }
+                    }
                     newAgent()
                         .frame(height: 44)
                     if !split.finished.isEmpty {
                         AgentGalleryFinishedHeader(count: split.finished.count, isExpanded: $showsFinished,
                                                    foreground: theme.foreground)
-                        if showsFinished { ForEach(split.finished) { tile($0, finished: true) } }
+                        if showsFinished { ForEach(split.finished) { card($0, depth: 0, finished: true) } }
                     }
                 }
                 .padding(.horizontal, 10).padding(.bottom, 10)
             }
-            // Preview cards extend past the tiles, over the stage.
+            // Message previews extend past the cards, over the stage.
             .scrollClipDisabled()
         }
         .background(theme.foreground.opacity(0.03))
         .overlay(alignment: .leading) { theme.foreground.opacity(0.08).frame(width: 1) }
     }
 
-    private func tile(_ tile: WorkspaceGalleryTileModel, finished: Bool) -> some View {
-        AgentGalleryTile(title: tile.title, provider: tile.provider, status: tile.status, isOnStage: tile.isOnStage,
-                         foreground: theme.foreground, background: theme.background, compact: finished,
+    private func parent(_ id: String) -> String? { tiles.first { $0.id == id }?.parentID }
+
+    private func card(_ tile: WorkspaceGalleryTileModel, depth: Int, finished: Bool) -> some View {
+        let block = hovered?.card == tile.id ? hovered?.block : nil
+        return AgentCard(title: tile.title, provider: tile.provider, status: tile.status, role: tile.role,
+                         startedBy: tile.startedBy, isOnStage: tile.isOnStage, depth: depth,
+                         foreground: theme.foreground, background: theme.background, bodyHeight: column.tileHeight,
                          decorateBody: { body in
                              AnyView(body
-                                .workspaceTabDragSource(tile.id, onSelect: { onStage(tile.id) })
+                                .workspaceTabDragSource(tile.id, onSelect: { select(tile.id) })
+                                // Above the drag source, which would otherwise take the pointer from the map.
+                                .onContinuousHover { phase in
+                                    switch phase {
+                                    case .active(let point): pointer = (tile.id, point)
+                                    case .ended: if pointer?.card == tile.id { pointer = nil }
+                                    }
+                                }
                                 .contextMenu { tileMenu(tile.id) })
-                         }) {
-            MacTerminalThumbnail(handle: tile.handle, fallback: tile.status.caption, foreground: theme.foreground)
-        } rail: {
-            if let scrollback = tile.scrollback {
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    if let handle = tile.handle() {
-                        ScrollbackMapOverlayHost(model: handle.scrollbackMapModel, timeline: scrollback.timeline,
-                            recovery: scrollback.recovery, previewOverhang: 240,
-                            previewWidth: column.width + 240,
-                            onJump: { onJump(tile.id, $0) })
-                            .padding(.vertical, 4)
-                            .id(ObjectIdentifier(handle))
-                    }
-                }
+                         },
+                         map: tile.scrollback.map { scrollback in
+                             AnyView(MacAgentCardMap(handle: tile.handle, scrollback: scrollback, forge: forge, foreground: theme.foreground,
+                                 pointer: pointer?.card == tile.id ? pointer?.point : nil,
+                                 onHover: { block in
+                                     if let block { hovered = (tile.id, block) } else if hovered?.card == tile.id { hovered = nil }
+                                 }))
+                         },
+                         accessory: finished ? nil : tile.chatSwitch,
+                         footer: finished ? nil : tile.request)
+        // The card is a native click and drag source with no press of its own for VoiceOver.
+        .accessibilityAction { onStage(tile.id) }
+        .modifier(WorkspaceTabDropTarget(vertical: true) { source, after in
+            guard AgentCardTree.canMove(source, relativeTo: tile.id, parent: parent) else { return }
+            onMove(source, tile.id, after)
+        })
+        .overlay(alignment: .topLeading) {
+            if let block, let handle = tile.handle() {
+                ConversationMapPreview(block: block, model: handle.scrollbackMapModel, forge: forge,
+                                       foreground: theme.foreground, background: theme.background)
+                    .frame(width: 260)
+                    .offset(x: -268, y: max(0, block.frame.minY - 10))
             }
         }
-        .frame(height: finished ? AgentGalleryFinished.rowHeight : column.tileHeight)
-        // The tile body is a native click and drag source with no press of its own for VoiceOver.
-        .accessibilityAction { onStage(tile.id) }
-        .modifier(WorkspaceTabDropTarget(vertical: true) { source, after in onMove(source, tile.id, after) })
-        // A tile whose rail is in use draws above the next, which its cards overlap.
-        .onPreferenceChange(ScrollbackMapActive.self) { active in
-            if active { activeRail = tile.id } else if activeRail == tile.id { activeRail = nil }
-        }
-        .zIndex(activeRail == tile.id ? 1 : 0)
+        // A card showing a preview draws above the next, which the preview can overlap.
+        .zIndex(block == nil ? 0 : 1)
+    }
+
+    /// A click on a message or landmark stages the agent and goes there; anywhere else only stages it.
+    private func select(_ id: String) {
+        guard let block = hovered?.card == id ? hovered?.block : nil else { return onStage(id) }
+        if case .forge = block.kind { onJumpToRow(id, block.row) } else { onJump(id, block.id) }
     }
 }
 
-/// A miniature of an agent's terminal drawn from its text once a second. It
-/// reads the surface without mounting it, so the terminal's grid never changes.
-private struct MacTerminalThumbnail: View {
+/// An agent card's conversation map. It reads the surface without mounting
+/// it, so the terminal's grid never changes.
+private struct MacAgentCardMap: View {
     let handle: @MainActor () -> SurfaceHandle?
-    let fallback: String
+    let scrollback: AgentScrollbackMap
+    let forge: [ForgeEvent]
     let foreground: Color
+    let pointer: CGPoint?
+    let onHover: (ConversationMapBlock?) -> Void
 
     var body: some View {
+        // The surface can appear after the card does, as at launch.
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             if let handle = handle() {
-                TerminalTextThumbnail(rows: handle.screenRows(), columns: Int(handle.queryGridSize().columns),
-                                      foreground: foreground)
-            } else {
-                Text(fallback).font(.system(size: 9)).foregroundStyle(foreground.opacity(0.6))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(6)
+                ConversationMapCanvas(model: handle.scrollbackMapModel, timeline: scrollback.timeline, recovery: scrollback.recovery,
+                                      forge: forge, foreground: foreground, pointer: pointer, onHover: onHover)
+                    .id(ObjectIdentifier(handle))
             }
         }
     }

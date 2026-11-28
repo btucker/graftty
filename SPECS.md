@@ -494,6 +494,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.268** While the bottom rows of a terminal's screen are empty, as they are when a restarted agent has drawn only the top of a tall screen, the application shall draw its gallery miniature from the last rows that hold text, starting at the miniature's top.
 
+**LAYOUT-2.269** While an agent is shown as a card in the sidebar, the application shall show its name, its state in a word and its role, show a finished agent's result where a role is missing, name what started a top-level agent, and draw the conversation map only for an unfinished agent that has one.
+
+**LAYOUT-2.270** While the sidebar lists a worktree's agents, the application shall place each agent's card after the card of the agent that started it, indented one level and at most two, keep the order of agents with the same starter, put an agent whose starter has no card at the top level, and let a card be moved only among agents with the same starter.
+
+**LAYOUT-2.271** What an agent wants from the user, at the foot of its card: its question with background and options, or a result to review.
+
+**LAYOUT-2.272** While a worktree has a purpose, the sidebar shall show its title above the agent cards with the current status on one line, list each purpose title with its date oldest first once the purpose has changed, and fold all but the newest three behind a count.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Repository", the application shall present a standard macOS open panel for selecting a directory.

@@ -1,0 +1,60 @@
+import Testing
+@testable import GrafttyCommandUI
+
+@Suite("@spec LAYOUT-2.270: While the sidebar lists a worktree's agents, the application shall place each agent's card after the card of the agent that started it, indented one level and at most two, keep the order of agents with the same starter, put an agent whose starter has no card at the top level, and let a card be moved only among agents with the same starter.")
+struct AgentCardTreeTests {
+    private let parents = ["reviewer": "claude", "spike": "claude", "helper": "reviewer", "deep": "helper", "orphan": "gone"]
+
+    @Test func childrenFollowTheirStarter() {
+        let entries = AgentCardTree.ordered(["codex", "spike", "claude", "helper", "reviewer", "deep", "orphan"]) { parents[$0] }
+        #expect(entries.map(\.id) == ["codex", "claude", "spike", "reviewer", "helper", "deep", "orphan"])
+        #expect(entries.map(\.depth) == [0, 0, 1, 1, 2, 2, 0])
+        #expect(entries.last?.orphanedFrom == "gone")
+        #expect(entries.dropLast().allSatisfy { $0.orphanedFrom == nil })
+    }
+
+    @Test func aCycleStillGivesEveryAgentACard() {
+        let entries = AgentCardTree.ordered(["a", "b"]) { $0 == "a" ? "b" : "a" }
+        #expect(Set(entries.map(\.id)) == ["a", "b"])
+    }
+
+    @Test func cardsMoveOnlyAmongSiblings() {
+        #expect(AgentCardTree.canMove("spike", relativeTo: "reviewer") { parents[$0] })
+        #expect(AgentCardTree.canMove("codex", relativeTo: "claude") { parents[$0] })
+        #expect(!AgentCardTree.canMove("spike", relativeTo: "codex") { parents[$0] })
+        #expect(!AgentCardTree.canMove("spike", relativeTo: "spike") { parents[$0] })
+    }
+}
+
+@Suite("@spec LAYOUT-2.269: While an agent is shown as a card in the sidebar, the application shall show its name, its state in a word and its role, show a finished agent's result where a role is missing, name what started a top-level agent, and draw the conversation map only for an unfinished agent that has one.")
+struct AgentCardTextTests {
+    private func status(asking: Bool = false, busy: Bool = false, done: Bool = false, result: String? = nil) -> AgentTileStatus {
+        AgentTileStatus(needsInput: asking, isBusy: busy, isCompleted: done, isCached: false, question: "Which one?",
+                        result: result, statusLabel: "Running")
+    }
+
+    @Test func theStateIsOneWord() {
+        #expect(status(asking: true, busy: true).word == "asking you")
+        #expect(status(busy: true).word == "working")
+        #expect(status().word == "idle")
+        #expect(status(done: true).word == "finished")
+    }
+
+    @Test func theSecondLineIsTheRoleOrAFinishedResult() {
+        #expect(AgentCard.detail(role: "Reviews each round", status: status(busy: true)) == "Reviews each round")
+        #expect(AgentCard.detail(role: nil, status: status(busy: true)) == nil)
+        #expect(AgentCard.detail(role: nil, status: status(done: true, result: "Proved the rail works")) == "Proved the rail works")
+    }
+
+    @Test func onlyTopLevelCardsNameTheirStarter() {
+        #expect(AgentCard.starterLabel(startedBy: "main", depth: 0) == "Started by main")
+        #expect(AgentCard.starterLabel(startedBy: "Claude", depth: 1) == nil)
+        #expect(AgentCard.starterLabel(startedBy: nil, depth: 0) == nil)
+    }
+
+    @Test func theMapNeedsALiveAgentWithOne() {
+        #expect(AgentCard.showsMap(hasMap: true, status: status(busy: true)))
+        #expect(!AgentCard.showsMap(hasMap: false, status: status(busy: true)))
+        #expect(!AgentCard.showsMap(hasMap: true, status: status(done: true)))
+    }
+}

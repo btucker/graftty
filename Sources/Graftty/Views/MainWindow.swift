@@ -312,7 +312,8 @@ struct MainWindow: View {
                             if isActiveWorkspaceWindow { terminalManager.clearFocus() }
                         },
                         agentScrollbackMaps: agentScrollbackMaps, attentionContext: selectedContext,
-                        contextPanel: hasContextInspector ? AnyView(contextInspector(inColumn: true)) : nil, showsSidebar: showsWorktreeContext
+                        contextPanel: hasContextInspector ? AnyView(contextInspector(inColumn: true)) : nil,
+                        contextActions: contextActions, showsSidebar: showsWorktreeContext
                     )
                 } else {
                     ContentUnavailableView(
@@ -703,12 +704,17 @@ struct MainWindow: View {
             WorktreeContextPanel(context: context, theme: terminalManager.theme.core, hostLabel: selectedHostLabel,
                 minimizes: inColumn, readTranscript: transcriptReader, showAgent: agentTabOpener,
                 onClose: { if inColumn { contextMinimized = true } else { showsWorktreeContext = false } })
-                .environment(\.worktreeContextActions, WorktreeContextActions(openWorktree: { [identity = selectedRemoteIdentity] path, _ in
-                    openContextWorktree(path, remoteIdentity: identity)
-                }, revealInTerminal: { [identity = selectedRemoteIdentity] request in
-                    await revealInTerminal(request, remoteIdentity: identity)
-                }, answerQuestion: contextAnswer, dismissNotice: contextNoticeDismissal))
+                .environment(\.worktreeContextActions, contextActions)
         }
+    }
+
+    /// Shared by Context and by the requests on agent cards.
+    private var contextActions: WorktreeContextActions {
+        WorktreeContextActions(openWorktree: { [identity = selectedRemoteIdentity] path, _ in
+            openContextWorktree(path, remoteIdentity: identity)
+        }, revealInTerminal: { [identity = selectedRemoteIdentity] request in
+            await revealInTerminal(request, remoteIdentity: identity)
+        }, answerQuestion: contextAnswer, dismissNotice: contextNoticeDismissal)
     }
 
     /// Answers go to this Mac's own pane, or through the selected remote Mac.

@@ -108,14 +108,27 @@ public enum ConversationMapLayout {
 /// text, pull request landmarks as hairlines, and the rows the terminal shows.
 public struct ConversationMapCanvas: View {
     @ObservedObject var model: ScrollbackMapModel
+    let timeline: WorktreeTimeline
+    let recovery: ScrollbackMapRecovery?
     let forge: [ForgeEvent]
     let foreground: Color
-    /// The block under the pointer, so the card can decide what a click means.
-    @Binding var hovered: ConversationMapBlock?
+    /// Derived once per parent update, not on every viewport report that redraws this body.
+    private let messages: [ScrollbackMap.Message]
+    @State private var hostID = UUID()
+    /// Where the pointer is over the card, in the canvas's own space. The card
+    /// tracks it, because the card's drag source sits above this view.
+    let pointer: CGPoint?
+    let onHover: (ConversationMapBlock?) -> Void
+    @State private var hoveredID: String?
     @Environment(\.colorScheme) private var colorScheme
 
-    public init(model: ScrollbackMapModel, forge: [ForgeEvent], foreground: Color, hovered: Binding<ConversationMapBlock?>) {
-        self.model = model; self.forge = forge; self.foreground = foreground; _hovered = hovered
+    public init(model: ScrollbackMapModel, timeline: WorktreeTimeline, recovery: ScrollbackMapRecovery? = nil,
+                forge: [ForgeEvent], foreground: Color, pointer: CGPoint?,
+                onHover: @escaping (ConversationMapBlock?) -> Void) {
+        self.model = model; self.timeline = timeline; self.recovery = recovery
+        self.forge = forge; self.foreground = foreground
+        self.pointer = pointer; self.onHover = onHover
+        messages = ScrollbackMap.messages(in: timeline)
     }
 
     public var body: some View {
@@ -135,7 +148,7 @@ public struct ConversationMapCanvas: View {
                     for line in block.lines {
                         context.fill(Path(roundedRect: line, cornerRadius: line.height / 2), with: .color(color))
                     }
-                    if block.id == hovered?.id {
+                    if block.id == hoveredID {
                         context.stroke(Path(roundedRect: block.frame.insetBy(dx: 5, dy: -1), cornerRadius: 3),
                                        with: .color(foreground.opacity(0.9)), lineWidth: 1)
                     }
@@ -144,15 +157,76 @@ public struct ConversationMapCanvas: View {
                     context.stroke(Path(roundedRect: band, cornerRadius: 4), with: .color(foreground.opacity(0.5)), lineWidth: 1.5)
                 }
             }
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let point): hovered = ConversationMapLayout.block(at: point, in: blocks)
-                case .ended: hovered = nil
-                }
+            .onChange(of: pointer) { _, point in
+                let block = point.flatMap { ConversationMapLayout.block(at: $0, in: blocks) }
+                guard block?.id != hoveredID else { return }
+                hoveredID = block?.id
+                onHover(block)
             }
         }
-        .onAppear { model.setVisible(true, for: "card") }
-        .onDisappear { model.setVisible(false, for: "card") }
+        .onAppear {
+            model.update(timeline: timeline, recovery: recovery)
+            model.setVisible(true, for: hostID)
+        }
+        .onDisappear { model.setVisible(false, for: hostID) }
+        .onChange(of: messages) { _, _ in model.update(timeline: timeline, recovery: recovery) }
+        .onChange(of: recovery?.id) { _, _ in model.update(timeline: timeline, recovery: recovery) }
         .accessibilityHidden(true)
+    }
+}
+
+/// What a hovered block says: the message's sender, age and text, or a
+/// landmark's commit, pull request and check result.
+public struct ConversationMapPreview: View {
+    let block: ConversationMapBlock
+    let entry: ScrollbackMapEntry?
+    let event: ForgeEvent?
+    let foreground: Color
+    let background: Color
+    @Environment(\.colorScheme) private var colorScheme
+
+    public init(block: ConversationMapBlock, model: ScrollbackMapModel, forge: [ForgeEvent], foreground: Color, background: Color) {
+        self.block = block; self.foreground = foreground; self.background = background
+        entry = model.entries[block.id]
+        event = forge.first { $0.id.uuidString == block.id }
+    }
+
+    static func forgeHeading(_ event: ForgeEvent) -> String {
+        let action: String
+        switch event.kind {
+        case .opened: action = "Opened"
+        case .pushed: action = "Pushed"
+        case .merged: action = "Merged"
+        case .closed: action = "Closed"
+        }
+        let checks: String? = switch event.checks {
+        case "success": "checks passed"
+        case "failure": "checks failed"
+        case "pending": "checks running"
+        default: nil
+        }
+        return ([action + (event.shortCommit.map { " \($0)" } ?? ""), "#\(event.number)", checks].compactMap { $0 }).joined(separator: " · ")
+    }
+
+    public var body: some View {
+        let palette = ScrollbackMapPalette(scheme: colorScheme)
+        VStack(alignment: .leading, spacing: 2) {
+            if let event {
+                Text(Self.forgeHeading(event)).font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(event.checksFailed ? Color.red : foreground.opacity(0.8))
+                Text(event.title).font(.system(size: 12)).lineLimit(2)
+            } else if let entry {
+                Text(entry.heading()).font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(entry.kind == .input ? palette.input : entry.isIncomingPeer ? palette.incomingPeer : palette.peer)
+                Text(entry.text).font(.system(size: 12)).lineLimit(5)
+            }
+        }
+        .foregroundStyle(foreground)
+        .padding(.horizontal, 9).padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(background, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(foreground.opacity(0.25)) }
+        .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+        .allowsHitTesting(false)
     }
 }
