@@ -11,17 +11,25 @@ struct MobileGalleryAgent: Identifiable, Equatable {
     let title: String
     let provider: String?
     let status: AgentTileStatus
+    var role: String? = nil
+    /// The session of the agent in this worktree that started this one.
+    var parentID: String? = nil
+    var startedBy: String? = nil
+    var offersChat = false
 
     /// Agents with a terminal or a retained result, in the given order.
     static func agents(in worktree: WorktreePanes, context: SidebarWorktreeContext, order: [String]? = nil) -> [MobileGalleryAgent] {
         let all: [MobileGalleryAgent] = (worktree.agents ?? []).compactMap { agent in
             guard let session = agent.presentationSessionName else { return nil }
             let needsInput = context.needsInput(session: session)
+            let parent = agent.parentAgentID.flatMap { id in worktree.agents?.first { $0.id == id } }
             return MobileGalleryAgent(id: session, title: worktree.workspaceSessionTitle(session), provider: agent.provider,
                 status: AgentTileStatus(needsInput: needsInput,
                     isBusy: worktree.layout?.leaves.first { $0.sessionName == session }?.isBusy == true,
                     isCompleted: agent.isCompleted, isCached: false, question: context.question(session: session),
-                    result: agent.result, statusLabel: AgentAssignmentStatus(agent: agent, needsInput: needsInput).label))
+                    result: agent.result, statusLabel: AgentAssignmentStatus(agent: agent, needsInput: needsInput).label),
+                role: agent.role, parentID: parent?.presentationSessionName, startedBy: agent.startedBy,
+                offersChat: agent.chatAvailable == true)
         }
         guard let order else { return all }
         return order.compactMap { session in all.first { $0.id == session } }
@@ -93,8 +101,9 @@ enum MobileGalleryJump {
     }
 }
 
-/// One mobile gallery tile: a live preview when it has a client, otherwise
-/// its caption alone, with the agent's scroll rail on the right edge.
+/// One agent's card on iPad and iPhone (LAYOUT-2.269). Its conversation map
+/// is read from a watch-only terminal that stays mounted but unseen, since a
+/// map needs a terminal's rows.
 struct MobileGalleryTile: View {
     let agent: MobileGalleryAgent
     let isOnStage: Bool
@@ -103,40 +112,40 @@ struct MobileGalleryTile: View {
     let timeline: WorktreeTimeline?
     /// A paired Codex agent's marks come from its recovered conversation, as on the stage.
     var recovery: ScrollbackMapRecovery? = nil
+    var forge: [ForgeEvent] = []
     let theme: GhosttyThemeColors
-    /// A finished agent's tile is its caption alone (LAYOUT-2.262).
-    var compact = false
+    var depth = 0
+    var bodyHeight: CGFloat = 150
+    /// The agent's Chat / Terminal toggle, where the card is its home.
+    var chatSwitch: AnyView? = nil
+    var request: AnyView? = nil
     let onSelect: () -> Void
-    /// The message a rail mark or card points at; the preview's rows mean
-    /// nothing on the staged terminal.
-    let onJump: (String) -> Void
-    /// The preview's map, which holds its terminal weakly; the tile keeps no
+    /// The preview's map, which holds its terminal weakly; the card keeps no
     /// reference to the container itself.
     @State private var mapModel: ScrollbackMapModel?
 
     var body: some View {
-        // Only the body selects: the rail's marks and cards take their own taps.
-        AgentGalleryTile(title: agent.title, provider: agent.provider, status: agent.status, isOnStage: isOnStage,
-                         foreground: theme.foreground, background: theme.background, compact: compact,
-                         decorateBody: { body in AnyView(Button(action: onSelect) { body }.buttonStyle(.plain)) }) {
-            if let client {
-                MobileTerminalPreview(client: client, baseConfig: previews.baseConfig,
-                                      preferredInterfaceStyle: previews.preferredStyle,
-                                      onContainer: { captured in
-                                          // Called from makeUIView: state changes wait for the update to finish.
-                                          let model = captured.scrollbackMapModel
-                                          DispatchQueue.main.async { if mapModel !== model { mapModel = model } }
-                                      })
-            } else {
-                Text(agent.status.caption).font(.caption2).foregroundStyle(theme.foreground.opacity(0.6))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(8)
-            }
-        } rail: {
-            if client != nil, let mapModel, let timeline {
-                ScrollbackMapOverlayHost(model: mapModel, timeline: timeline, recovery: recovery,
-                                         previewOverhang: 200, previewWidth: 240, onJump: onJump)
-            }
-        }
+        AgentCard(title: agent.title, provider: agent.provider, status: agent.status, role: agent.role,
+                  startedBy: agent.startedBy, isOnStage: isOnStage, depth: depth,
+                  foreground: theme.foreground, background: theme.background, bodyHeight: bodyHeight,
+                  decorateBody: { body in AnyView(Button(action: onSelect) { body }.buttonStyle(.plain)) },
+                  map: client.map { client in
+                      AnyView(ZStack {
+                          MobileTerminalPreview(client: client, baseConfig: previews.baseConfig,
+                                                preferredInterfaceStyle: previews.preferredStyle,
+                                                onContainer: { captured in
+                                                    // Called from makeUIView: state changes wait for the update to finish.
+                                                    let model = captured.scrollbackMapModel
+                                                    DispatchQueue.main.async { if mapModel !== model { mapModel = model } }
+                                                })
+                              .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+                          if let mapModel, let timeline {
+                              ConversationMapCanvas(model: mapModel, timeline: timeline, recovery: recovery, forge: forge,
+                                                    foreground: theme.foreground, pointer: nil, onHover: { _ in })
+                          }
+                      })
+                  },
+                  accessory: chatSwitch, footer: request)
     }
 }
 
@@ -159,13 +168,14 @@ struct MobileAgentGalleryGrid: View {
     let onNewAgent: (String) -> Void
     /// Dragging a tile before or after another reorders the gallery, where supported.
     var onMove: ((String, String, Bool) -> Void)? = nil
+    /// An agent's Chat / Terminal toggle, where its card is the toggle's home.
+    var chatSwitch: (String) -> AnyView? = { _ in nil }
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.biometricGate) private var gate
     @Environment(\.remoteConnectionCoordinator) private var coordinator
     @State private var previews = MobileGalleryPreviews()
     @State private var visible: Set<String> = []
-    @State private var activeRail: String?
     @AppStorage(AgentGalleryFinished.expandedKey) private var showsFinished = false
 
     private var isReady: Bool { LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) }
@@ -177,8 +187,12 @@ struct MobileAgentGalleryGrid: View {
     var body: some View {
         let grid = Array(repeating: GridItem(.fixed(tileSize.width), spacing: 10), count: columns)
         let split = AgentGalleryFinished.split(agents) { $0.status }
+        let byID = Dictionary(split.active.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         LazyVGrid(columns: grid, spacing: 10) {
-            ForEach(split.active) { tile($0, finished: false) }
+            ForEach(AgentCardTree.ordered(split.active.map(\.id)) { byID[$0]?.parentID }, id: \.id) { entry in
+                // A grid of several columns cannot indent: order and the starter's name show the nesting.
+                if let agent = byID[entry.id] { tile(agent, depth: columns == 1 ? entry.depth : 0, finished: false) }
+            }
             MobileNewAgentMenu(host: host, worktree: worktree.path, onSelect: onNewAgent,
                                label: AnyView(AgentGalleryEmptyTile(worktreePath: worktree.path, foreground: theme.foreground)
                                    .frame(width: tileSize.width, height: tileSize.height)))
@@ -186,7 +200,7 @@ struct MobileAgentGalleryGrid: View {
                 .accessibilityIdentifier("workspace.gallery.newAgent")
             if !split.finished.isEmpty {
                 Section {
-                    if showsFinished { ForEach(split.finished) { tile($0, finished: true) } }
+                    if showsFinished { ForEach(split.finished) { tile($0, depth: 0, finished: true) } }
                 } header: {
                     AgentGalleryFinishedHeader(count: split.finished.count, isExpanded: $showsFinished,
                                                foreground: theme.foreground)
@@ -204,22 +218,26 @@ struct MobileAgentGalleryGrid: View {
         .onDisappear { previews.stop() }
     }
 
-    @ViewBuilder private func tile(_ agent: MobileGalleryAgent, finished: Bool) -> some View {
+    @ViewBuilder private func tile(_ agent: MobileGalleryAgent, depth: Int, finished: Bool) -> some View {
         let recovery = ScrollbackMapRecovery.pairedCodex(worktree.agents?.first { $0.presentationSessionName == agent.id })
         MobileGalleryTile(agent: agent, isOnStage: onStage.contains(agent.id),
             client: liveSessions.contains(agent.id) ? previews.client(for: agent.id) : nil,
             previews: previews,
             timeline: context.scrollbackPaneIDs.contains(agent.id) || recovery != nil ? WorktreeTimeline(context) : nil,
-            recovery: recovery, theme: theme, compact: finished, onSelect: { onSelect(agent.id) }, onJump: { onJump(agent.id, $0) })
-        .frame(width: tileSize.width, height: finished ? AgentGalleryFinished.rowHeight : tileSize.height)
+            recovery: recovery, forge: context.worktree.sidebar?.history?.forgeEvents ?? [], theme: theme,
+            depth: depth, bodyHeight: tileSize.height,
+            chatSwitch: finished || !agent.offersChat ? nil : chatSwitch(agent.id),
+            request: finished ? nil : AgentCardRequest(context: context, session: agent.id, foreground: theme.foreground).map { AnyView($0) },
+            onSelect: { onSelect(agent.id) })
+        .frame(width: tileSize.width)
         .accessibilityAction { onSelect(agent.id) }
-        // A tile whose rail is in use draws above the next, which its cards overlap.
-        .onPreferenceChange(ScrollbackMapActive.self) { active in
-            if active { activeRail = agent.id } else if activeRail == agent.id { activeRail = nil }
-        }
-        .zIndex(activeRail == agent.id ? 1 : 0)
         .accessibilityIdentifier("workspace.gallery.tile.\(agent.id)")
-        .modifier(MobileGalleryReorder(session: agent.id, onMove: onMove))
+        .modifier(MobileGalleryReorder(session: agent.id, onMove: onMove.map { move in
+            { source, target, after in
+                guard AgentCardTree.canMove(source, relativeTo: target, parent: { id in agents.first { $0.id == id }?.parentID }) else { return }
+                move(source, target, after)
+            }
+        }))
         .onAppear { visible.insert(agent.id) }
         .onDisappear { visible.remove(agent.id) }
     }
@@ -255,6 +273,7 @@ struct MobileAgentGalleryColumn: View {
     let onNewAgent: (String) -> Void
     let onMove: (String, String, Bool) -> Void
     let onCollapse: () -> Void
+    var chatSwitch: (String) -> AnyView? = { _ in nil }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -270,10 +289,13 @@ struct MobileAgentGalleryColumn: View {
             .background { theme.background.overlay(theme.foreground.opacity(0.03)) }
             .zIndex(1)
             ScrollView(.vertical) {
-                MobileAgentGalleryGrid(host: host, worktree: worktree, context: context, agents: agents, onStage: onStage,
-                    columns: 1, tileSize: CGSize(width: Self.width - 20, height: 150), theme: theme,
-                    onSelect: onSelect, onJump: onJump, onNewAgent: onNewAgent, onMove: onMove)
-                    .padding(.horizontal, 10).padding(.bottom, 10)
+                VStack(spacing: 10) {
+                    if let brief = context.brief { WorktreePurposeBlock(brief: brief, foreground: theme.foreground) }
+                    MobileAgentGalleryGrid(host: host, worktree: worktree, context: context, agents: agents, onStage: onStage,
+                        columns: 1, tileSize: CGSize(width: Self.width - 20, height: 150), theme: theme,
+                        onSelect: onSelect, onJump: onJump, onNewAgent: onNewAgent, onMove: onMove, chatSwitch: chatSwitch)
+                }
+                .padding(.horizontal, 10).padding(.bottom, 10)
             }
             .scrollClipDisabled()
         }
@@ -329,6 +351,10 @@ struct MobileAgentGalleryScreen: View {
                 let size = density.tileSize(in: CGSize(width: geometry.size.width - 24, height: geometry.size.height - 12),
                                             spacing: 10)
                 ScrollView(.vertical) {
+                    if let brief = context.brief {
+                        WorktreePurposeBlock(brief: brief, foreground: theme.foreground)
+                            .padding(.horizontal, 12).padding(.top, 6)
+                    }
                     MobileAgentGalleryGrid(host: host, worktree: worktree, context: context,
                         agents: MobileGalleryAgent.agents(in: worktree, context: context), onStage: [stagedSession],
                         columns: density.columns, tileSize: size, theme: theme,

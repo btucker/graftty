@@ -45,8 +45,8 @@ struct MultiPaneDetailView: View {
                                 .background(.regularMaterial, in: Capsule())
                         }
                         .buttonStyle(.plain).foregroundStyle(theme.foreground)
-                        // Below the 44-point pane header row, whose trailing controls it would cover.
-                        .padding(.top, 50).padding(.trailing, 44)
+                        // Below a split stage's pane header row, whose trailing controls it would cover.
+                        .padding(.top, currentWorkspace.groups.count > 1 ? 50 : 8).padding(.trailing, 44)
                         .accessibilityIdentifier("workspace.gallery.open")
                     }
                 }
@@ -60,7 +60,12 @@ struct MultiPaneDetailView: View {
                     },
                     onNewAgent: onSelectPane,
                     onMove: { source, target, after in mutate { _ = $0.moveTile(source, relativeTo: target, after: after) } },
-                    onCollapse: { mutate { $0.galleryVisible = false } })
+                    onCollapse: { mutate { $0.galleryVisible = false } },
+                    chatSwitch: { session in
+                        guard worktree.chatAgent(session: session) != nil else { return nil }
+                        return AnyView(AgentChatSwitch(showsChat: Binding(get: { showsChat(session) },
+                                                                          set: { setShowsChat($0, for: session) })))
+                    })
                     .zIndex(1)
             }
         }
@@ -180,8 +185,7 @@ struct MultiPaneDetailView: View {
                             onBackToWorktrees: onBackToWorktrees,
                             retainedPanes: retainedPanes,
                             paneHeader: currentWorkspace.group(containing: sessionName).flatMap { group in
-                                currentWorkspace.groups.count > 1 || worktree.chatAgent(session: group.selected) != nil
-                                    ? AnyView(stagePaneHeader(group)) : nil
+                                currentWorkspace.groups.count > 1 ? AnyView(stagePaneHeader(group)) : nil
                             },
                             paneBanner: currentWorkspace.group(containing: sessionName)?.id == inputRequestGroupID
                                 ? AnyView(inputRequestBanner) : nil,
@@ -268,27 +272,17 @@ struct MultiPaneDetailView: View {
     /// it leave the stage without closing its agent; an agent that offers Chat
     /// shows its Chat / Terminal switch here.
     @ViewBuilder private func stagePaneHeader(_ group: WorkspaceLayout<String>.Group) -> some View {
-        let split = currentWorkspace.groups.count > 1
-        let offersChat = worktree.chatAgent(session: group.selected) != nil
-        if split || offersChat {
+        if currentWorkspace.groups.count > 1 {
             HStack(spacing: 6) {
-                if split {
-                    AgentStatusDot(dot: galleryAgents.first { $0.id == group.selected }?.status.dot)
-                    Text(sessionTitle(group.selected)).lineLimit(1).truncationMode(.middle)
-                }
+                AgentStatusDot(dot: galleryAgents.first { $0.id == group.selected }?.status.dot)
+                Text(sessionTitle(group.selected)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
-                if offersChat {
-                    AgentChatSwitch(showsChat: Binding(get: { showsChat(group.selected) },
-                                                        set: { setShowsChat($0, for: group.selected) }))
-                }
-                if split {
-                    Button {
-                        mutate { _ = $0.removePane(group.id); returnHiddenShells(&$0) }
-                        if let next = currentWorkspace.focusedSession { onSelectPane(next) }
-                    } label: { Image(systemName: "xmark").frame(width: 44, height: 36) }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Remove from stage")
-                }
+                Button {
+                    mutate { _ = $0.removePane(group.id); returnHiddenShells(&$0) }
+                    if let next = currentWorkspace.focusedSession { onSelectPane(next) }
+                } label: { Image(systemName: "xmark").frame(width: 44, height: 36) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove from stage")
             }
             .font(.footnote)
             .foregroundStyle(theme.foreground.opacity(focusedPaneId == group.selected ? 0.9 : 0.6))
