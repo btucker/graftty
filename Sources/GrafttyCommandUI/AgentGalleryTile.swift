@@ -187,13 +187,20 @@ public struct TerminalTextThumbnail: View {
         self.rows = rows; self.columns = max(1, columns); self.foreground = foreground
     }
 
+    /// The last rows that hold text: a screen drawn only at its top has nothing
+    /// in its bottom rows (LAYOUT-2.268).
+    static func shownRows(_ rows: [String], fitting: Int) -> [String] {
+        let end = rows.lastIndex { $0.contains { !$0.isWhitespace } }.map { $0 + 1 } ?? 0
+        return Array(rows[..<end].suffix(fitting))
+    }
+
     public var body: some View {
         Canvas { context, size in
             let fontSize = max(2, size.width / CGFloat(columns) / 0.6)
             let lineHeight = fontSize * 1.2
             let fitting = max(1, Int(size.height / lineHeight))
-            let shown = rows.suffix(fitting)
-            var y = size.height - CGFloat(shown.count) * lineHeight
+            let shown = Self.shownRows(rows, fitting: fitting)
+            var y: CGFloat = 0
             for row in shown {
                 let text = Text(row).font(.system(size: fontSize, design: .monospaced)).foregroundColor(foreground.opacity(0.8))
                 context.draw(text, at: CGPoint(x: 3, y: y), anchor: .topLeading)

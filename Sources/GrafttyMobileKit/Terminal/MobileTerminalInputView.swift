@@ -29,6 +29,17 @@ final class MobileTerminalInputView: UITerminalView {
         let actions = super.touchSelectionMenuItems(for: context).compactMap { $0 as? UIAction }
         return identifiers.compactMap { identifier in actions.first { $0.identifier.rawValue == identifier } }
     }
+    /// Sends a clipboard image to the pane's host (IOS-11.28).
+    var onImagePaste: (() -> Void)?
+    var pasteboardHasImages: () -> Bool = { UIPasteboard.general.hasImages }
+
+    /// The keyboard's photo suggestion and other system pastes arrive here.
+    /// The terminal library would save an image on this device and type its
+    /// path, which means nothing to an agent on the host.
+    override func paste(_ sender: Any?) {
+        if let onImagePaste, pasteboardHasImages() { onImagePaste() } else { super.paste(sender) }
+    }
+
     var isAutocorrectionEnabled = false {
         didSet {
             guard oldValue != isAutocorrectionEnabled, isFirstResponder else { return }

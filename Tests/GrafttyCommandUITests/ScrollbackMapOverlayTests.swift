@@ -775,7 +775,7 @@ func scrollbackMapClearsMobileControls(controlsHeight: Double) {
 }
 
 @MainActor
-@Suite("@spec CONTEXT-49: While the mobile scrollback map is idle, the application shall show an eight-point strip flush with the pane's right edge. While the map is visible, the application shall keep a 44-point-wide touch target and limit the map height to 150 points. While the map is held, dragged, or hovered, the application shall expand it inward. When the interaction ends or is cancelled, the application shall collapse the card.")
+@Suite("@spec CONTEXT-49: While the mobile scrollback map is idle, the application shall show an eight-point strip flush with the pane's right edge. While the map is visible, the application shall keep a 44-point-wide touch target and run the map the full height of the terminal it belongs to, following that height as the keyboard shows and hides. While the map is held, dragged, or hovered, the application shall expand it inward. When the interaction ends or is cancelled, the application shall collapse the card.")
 struct ScrollbackMapMobileCollapseTests {
     @Test func idleAndExpandedCardsKeepTheSameTouchWidth() throws {
         let timeline = sampleTimeline()
@@ -790,6 +790,17 @@ struct ScrollbackMapMobileCollapseTests {
             #expect(host.fittingSize.height == 150)
             try render(overlay.mobileInputCard.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing),
                        size: CGSize(width: 390, height: 240), named: active ? "scrollback-map-mobile-expanded" : "scrollback-map-mobile-collapsed")
+        }
+    }
+
+    @Test func theMapRunsTheHeightItIsGiven() {
+        let timeline = sampleTimeline()
+        let map = ScrollbackMap.locate(ScrollbackMap.messages(in: timeline), rows: sampleRows())
+        let viewport = ScrollbackViewport(offset: 520, length: 60, total: 600)
+        for height: CGFloat in [420, 260] {
+            let overlay = ScrollbackMapOverlay(map: map, viewport: viewport, entries: ScrollbackMapEntry.entries(in: timeline),
+                                               availableHeight: height, scroll: { _ in })
+            #expect(NSHostingView(rootView: overlay.mobileInputCard).fittingSize.height == height)
         }
     }
 
@@ -875,6 +886,40 @@ struct ScrollbackMapTileRailTests {
         model.terminalHistoryDidChange()
         try? await Task.sleep(for: .milliseconds(50))
         #expect(terminal.reads == reads)
+    }
+
+    /// The phone's rail keeps a 44-point touch width in a tile's 16-point slot,
+    /// so it must spill inward over the tile, never past its right edge.
+    @Test func aRailWiderThanItsSlotStaysOnTheSlotsTrailingEdge() async throws {
+        _ = NSApplication.shared
+        var history = WorktreeHistory()
+        var rows = Array(repeating: "", count: 400)
+        rows[100] = "> A distinct message for the rail"
+        history.record(.init(text: "A distinct message for the rail", at: start))
+        let transcript = FakeScrollback(rows: rows)
+        let model = ScrollbackMapModel(terminal: transcript, debounce: .zero)
+        let rail = ScrollbackMapOverlayHost(model: model, timeline: .init(history: history, brief: nil))
+        let host = NSHostingView(rootView: MapTerminalRepresentable(view: MapTerminalFixture()).overlay(alignment: .topTrailing) {
+            rail.frame(width: 8, height: 120)
+        })
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 60, height: 200),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        await waitUntil { model.map?.marks.isEmpty == false }
+        func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
+        await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return descendants(host).contains { $0 is ScrollbackMapPointerView }
+        }
+        let pointer = try #require(descendants(host).compactMap { $0 as? ScrollbackMapPointerView }.first,
+                                   "marks \(model.map?.marks.count ?? -1), views \(descendants(host).map { "\(type(of: $0))" })")
+        let frame = pointer.convert(pointer.bounds, to: host)
+        #expect(frame.width == ScrollbackMapLayout.macGutterWidth)
+        #expect(frame.maxX == 60, "The rail ends at \(frame.maxX), past its slot's right edge at 60")
     }
 
     /// A tile rail is shorter than its cards, which extend past it; the pointer

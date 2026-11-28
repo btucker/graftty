@@ -448,9 +448,8 @@ public struct ScrollbackMapOverlay: View {
         return ScrollbackMapLayout(height: max(0, cardHeight - inset.top - inset.bottom), map: map, viewport: viewport, scale: scale)
     }
 
-    private var mobileLayout: ScrollbackMapLayout {
-        layout(cardHeight: min(availableHeight, ScrollbackMapLayout.cardSize.height))
-    }
+    /// The mobile map runs the height of its terminal (CONTEXT-49).
+    private var mobileLayout: ScrollbackMapLayout { layout(cardHeight: availableHeight) }
 
     public var body: some View {
         #if os(macOS)
@@ -1005,7 +1004,8 @@ public struct ScrollbackMapOverlayHost: View {
                     historyButton("Load earlier messages", icon: "clock.arrow.circlepath", action: load)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            // A fixed width: a rail wider than its slot, as the phone's is on a tile, spills inward.
+            .frame(width: geometry.size.width, alignment: .trailing)
         }
         .transformEnvironment(\.colorScheme) { scheme in
             if let terminalTheme { scheme = terminalTheme.isDark ? .dark : .light }

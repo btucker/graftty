@@ -55,7 +55,7 @@ struct CompactAgentBar: View {
                         .lineLimit(1).truncationMode(.middle)
                 }
             }
-            Image(systemName: "square.grid.2x2").font(.caption2)
+            Image(systemName: "chevron.down").font(.caption2)
         }
         .font(.callout)
         .padding(.leading, 4).padding(.trailing, 12)

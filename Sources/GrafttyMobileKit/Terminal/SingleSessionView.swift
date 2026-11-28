@@ -107,6 +107,8 @@ struct SingleSessionView: View {
     /// content bottom. A safe-area inset alone would include the keyboard.
     @State private var windowBottom: CGFloat = 0
     @State private var containedContentBottom: CGFloat = 0
+    /// The terminal's bottom edge, which rises with the keyboard and its control bar.
+    @State private var terminalContentBottom: CGFloat = 0
     @State private var topSafeAreaInset: CGFloat = 0
     @State private var compactHeaderHeight: CGFloat = 0
     @State private var inputRequestHeight: CGFloat = 0
@@ -661,6 +663,7 @@ struct SingleSessionView: View {
                                         .padding(.bottom, 8)
                                 }
                             }
+                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { terminalContentBottom = $0 }
                         // While the keyboard is up, the control bar is laid out
                         // in-flow directly below the terminal. Because this VStack
                         // already lives inside the keyboard-reduced area, the bar
@@ -780,6 +783,8 @@ struct SingleSessionView: View {
                         }
                         .padding(.top, max(ScrollbackMapLayout.topInset(belowControlsAt: 12, controlsHeight: controlsHeight),
                                           inputRequestHeight > 0 ? topOverlayInset : 0))
+                        // CONTEXT-49: the map ends where the terminal does, above the keyboard and its control bar.
+                        .padding(.bottom, terminalContentBottom > 0 ? max(0, containedContentBottom - terminalContentBottom) : 0)
                 }
             }
             .overlay(alignment: .bottom) {

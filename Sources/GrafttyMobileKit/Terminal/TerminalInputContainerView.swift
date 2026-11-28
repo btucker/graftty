@@ -515,6 +515,12 @@ public final class TerminalInputContainerView: UIView,
         terminalView.selectionMenuItems = { [weak self] context in
             self?.selectionMenuElements(for: context, hasPasteContent: Self.pasteboardHasContent) ?? []
         }
+        terminalView.onImagePaste = { [weak self] in
+            guard let self else { return }
+            cancelPendingApplicationScroll()
+            terminalView.commitAndResetTextContext()
+            onPasteRequested?()
+        }
         addGestureRecognizer(backSwipeRecognizer)
         snapshotScrollView.panGestureRecognizer.require(toFail: backSwipeRecognizer)
         addGestureRecognizer(applicationScrollRecognizer)
