@@ -183,7 +183,6 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
     let tiles: [WorkspaceGalleryTileModel]
     let theme: GhosttyTheme
     var purpose: AnyView? = nil
-    var forge: [ForgeEvent] = []
     let onStage: (String) -> Void
     /// A card's id and the event ID of the message clicked on its map.
     let onJump: (String, String) -> Void
@@ -256,7 +255,7 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
                                 .contextMenu { tileMenu(tile.id) })
                          },
                          map: tile.scrollback.map { scrollback in
-                             AnyView(MacAgentCardMap(handle: tile.handle, scrollback: scrollback, forge: forge, foreground: theme.foreground,
+                             AnyView(MacAgentCardMap(handle: tile.handle, scrollback: scrollback, forge: scrollback.forge, foreground: theme.foreground,
                                  pointer: pointer?.card == tile.id ? pointer?.point : nil,
                                  onHover: { block in
                                      if let block { hovered = (tile.id, block) } else if hovered?.card == tile.id { hovered = nil }
@@ -272,7 +271,7 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
         })
         .overlay(alignment: .topLeading) {
             if let block, let handle = tile.handle() {
-                ConversationMapPreview(block: block, model: handle.scrollbackMapModel, forge: forge,
+                ConversationMapPreview(block: block, model: handle.scrollbackMapModel, forge: tile.scrollback?.forge ?? [],
                                        foreground: theme.foreground, background: theme.background)
                     .frame(width: 260)
                     .offset(x: -268, y: max(0, block.frame.minY - 10))

@@ -6044,6 +6044,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-94** While an agent's conversation map is shown, the application shall draw each pull request landmark recorded after the agent's first timed message as one line across the map, placed between the messages before and after it in proportion to the time elapsed, mark a failed check result on it, and prefer it over the message it crosses under the pointer.
 
+### CONTEXT-95.x
+
+**CONTEXT-95** While the rail on an open terminal is shown, the application shall draw each pull request landmark recorded after the agent's first timed message as a line across the strip at its place in time, and mark a failed check result on it.
+
 ## MEM — MEM
 
 ### MEM-1.x

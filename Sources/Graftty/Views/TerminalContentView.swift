@@ -8,6 +8,8 @@ import GrafttyRemoteClient
 struct AgentScrollbackMap {
     let timeline: WorktreeTimeline
     var recovery: ScrollbackMapRecovery? = nil
+    /// The worktree's pull request landmarks, drawn on the rail and the card.
+    var forge: [ForgeEvent] = []
 }
 
 /// Recursively renders a SplitTree into terminal surface views.
@@ -179,7 +181,8 @@ struct TerminalContentView: View {
                         timeline: agentScrollbackMaps[terminalID]?.timeline,
                         model: handle.scrollbackMapModel, background: theme.background,
                         topInset: inputRequestHeights[terminalID] ?? 0,
-                        recovery: agentScrollbackMaps[terminalID]?.recovery
+                        recovery: agentScrollbackMaps[terminalID]?.recovery,
+                        forge: agentScrollbackMaps[terminalID]?.forge ?? []
                     )
                     // A retry replaces the native view while preserving the
                     // pane ID. Rebuild the wrapper for the new surface too.

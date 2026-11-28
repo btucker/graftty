@@ -973,12 +973,13 @@ struct MainWindow: View {
         guard !sessions.isEmpty else { return [:] }
         let worktree = context.worktree.path
         let timeline = WorktreeTimeline(context)
+        let forge = context.worktree.sidebar?.history?.forgeEvents ?? []
         var maps: [PaneSlotID: AgentScrollbackMap] = [:]
         for session in sessions {
             if let remote = selectedRemoteIdentity {
                 if let slot = remoteViewer.existingTerminalID(identity: remote, worktreePath: worktree, sessionName: session) {
                     let agent = context.worktree.agents?.first { $0.sessionName == session }
-                    maps[slot] = AgentScrollbackMap(timeline: timeline, recovery: .pairedCodex(agent))
+                    maps[slot] = AgentScrollbackMap(timeline: timeline, recovery: .pairedCodex(agent), forge: forge)
                 }
             } else if let slot = terminalManager.handle(forSessionName: session)?.terminalID {
                 let thread = selectedWorktree?.agents.first {
@@ -988,7 +989,7 @@ struct MainWindow: View {
                     let transcript = CodexScrollbackTranscript(sessionID: thread, worktree: worktree)
                     return ScrollbackMapRecovery(id: thread) { transcript.read() }
                 }
-                maps[slot] = AgentScrollbackMap(timeline: timeline, recovery: recovery)
+                maps[slot] = AgentScrollbackMap(timeline: timeline, recovery: recovery, forge: forge)
             }
         }
         return maps

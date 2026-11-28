@@ -363,6 +363,8 @@ public struct ScrollbackMapOverlay: View {
     /// A gallery tile's rail: activating a message reports it instead of
     /// scrolling, and a scrub only previews until it is released.
     let jump: ((String) -> Void)?
+    /// Pull request landmarks, drawn as lines across the strip (CONTEXT-95).
+    var forge: [ForgeEvent] = []
     private let scale: ScrollbackMapLayout.Scale
     private let availableHeight: CGFloat
     private let availableWidth: CGFloat
@@ -397,6 +399,12 @@ public struct ScrollbackMapOverlay: View {
                 jump: ((String) -> Void)? = nil, scroll: @escaping (Int) -> Void) {
         self.init(map: map, viewport: viewport, entries: entries, gists: gists, availableHeight: availableHeight,
                   availableWidth: availableWidth, previewOverhang: previewOverhang, scale: scale, focusY: nil, jump: jump, scroll: scroll)
+    }
+
+    func forge(_ events: [ForgeEvent]) -> ScrollbackMapOverlay {
+        var copy = self
+        copy.forge = events
+        return copy
     }
 
     struct PreviewFrame: Equatable { var top: CGFloat; var height: CGFloat }
@@ -614,6 +622,11 @@ public struct ScrollbackMapOverlay: View {
                 .strokeBorder(palette.viewport.opacity(muted ? 0.65 : 0.9), lineWidth: 1)
                 .frame(width: width, height: box.height)
                 .offset(y: box.y)
+            ForEach(Self.forgeLines(forge, map: map, entries: entries, layout: layout), id: \.id) { line in
+                Rectangle().fill(line.failed ? Color.red.opacity(0.8) : palette.viewport.opacity(muted ? 0.35 : 0.55))
+                    .frame(width: width + 4, height: 1)
+                    .offset(y: line.y)
+            }
             ForEach(marks) { mark in
                 let shape = RoundedRectangle(cornerRadius: mark.cornerRadius)
                 let incoming = if mark.isPreviewed, let previewedMark {
@@ -634,6 +647,16 @@ public struct ScrollbackMapOverlay: View {
         }
         .frame(width: width, height: layout.height, alignment: .top)
         .padding(.vertical, ScrollbackMapLayout.stripInset.top)
+    }
+
+    /// Where each landmark recorded after the agent's first timed message crosses the strip.
+    static func forgeLines(_ forge: [ForgeEvent], map: ScrollbackMap, entries: [String: ScrollbackMapEntry],
+                           layout: ScrollbackMapLayout) -> [(id: UUID, y: CGFloat, failed: Bool)] {
+        guard !forge.isEmpty else { return [] }
+        let timed = map.marks.compactMap { mark in entries[mark.eventID]?.timestamp.map { (row: mark.row, timestamp: $0) } }
+        return forge.compactMap { event in
+            ConversationMapLayout.forgeRow(for: event, marks: timed).map { (event.id, layout.y(forRow: $0), event.checksFailed) }
+        }
     }
 
     private func scrubGesture(layout: ScrollbackMapLayout) -> some Gesture {
@@ -946,6 +969,7 @@ public struct ScrollbackMapOverlayHost: View {
     /// A gallery tile's rail reports the activated message's event ID; the
     /// gallery stages the agent and reveals it there (CONTEXT-57.15).
     let onJump: ((String) -> Void)?
+    private let forge: [ForgeEvent]
     @State private var hostID = UUID()
     /// Derived once per parent update, not on every viewport report that redraws this body.
     private let messages: [ScrollbackMap.Message]
@@ -953,7 +977,9 @@ public struct ScrollbackMapOverlayHost: View {
     public init(model: ScrollbackMapModel, timeline: WorktreeTimeline, terminalTheme: GhosttyThemeColors? = nil, isVisible: Bool = true,
                 recovery: ScrollbackMapRecovery? = nil, loadEarlier: (() -> Void)? = nil,
                 showSavedMessages: (() -> Void)? = nil, gists: PeerMessageGistProvider = .shared,
-                previewOverhang: CGFloat = 0, previewWidth: CGFloat? = nil, onJump: ((String) -> Void)? = nil) {
+                previewOverhang: CGFloat = 0, previewWidth: CGFloat? = nil, forge: [ForgeEvent] = [],
+                onJump: ((String) -> Void)? = nil) {
+        self.forge = forge
         self.showSavedMessages = showSavedMessages
         self.previewOverhang = previewOverhang
         self.previewWidth = previewWidth
@@ -995,6 +1021,7 @@ public struct ScrollbackMapOverlayHost: View {
                                          // A tile's rail is short: spread out its recent history.
                                          scale: onJump == nil ? .linear : .recent,
                                          jump: onJump, scroll: { model.scroll(toRow: $0) })
+                        .forge(forge)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .onAppear {
                             let userCount = map.marks.count { $0.kind == .input }
@@ -1026,7 +1053,8 @@ public extension View {
     /// Keep the gutter outside the terminal grid even before the first scrollback scan finishes.
     @MainActor
     func macScrollbackMapGutter(timeline: WorktreeTimeline?, model: ScrollbackMapModel,
-                                background: Color, topInset: CGFloat, recovery: ScrollbackMapRecovery? = nil) -> some View {
+                                background: Color, topInset: CGFloat, recovery: ScrollbackMapRecovery? = nil,
+                                forge: [ForgeEvent] = []) -> some View {
         padding(.trailing, timeline == nil ? 0 : ScrollbackMapLayout.macGutterWidth)
             .background(alignment: .trailing) {
                 if timeline != nil {
@@ -1035,7 +1063,7 @@ public extension View {
             }
             .overlay(alignment: .topTrailing) {
                 if let timeline {
-                    ScrollbackMapOverlayHost(model: model, timeline: timeline, recovery: recovery)
+                    ScrollbackMapOverlayHost(model: model, timeline: timeline, recovery: recovery, forge: forge)
                         .padding(.vertical, ScrollbackMapLayout.stripInset.top)
                         .padding(.top, topInset)
                 }

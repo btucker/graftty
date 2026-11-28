@@ -100,7 +100,6 @@ struct WorkspaceContentView: View {
     private var gallery: some View {
         WorkspaceGallery(tiles: galleryAgents.map(tileModel), theme: theme,
             purpose: attentionContext?.brief.map { AnyView(WorktreePurposeBlock(brief: $0, foreground: theme.foreground)) },
-            forge: worktree.history?.forgeEvents ?? [],
             onStage: { id in slot(id).map(stageAgent) },
             onJump: { id, eventID in
                 guard let slot = slot(id) else { return }
