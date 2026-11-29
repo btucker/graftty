@@ -498,6 +498,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.272** While a worktree has a purpose, the sidebar shall show its title above the agent cards with the current status on one line, list each purpose title with its date oldest first once the purpose has changed, and fold all but the newest three behind a count.
 
+**LAYOUT-2.273** While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the agent's name and state, so neither is drawn under it.
+
+**LAYOUT-2.274** While the pointer is over an agent card's name and role, the application shall treat it as over no message, so a click there stages the agent without moving its terminal.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Repository", the application shall present a standard macOS open panel for selecting a directory.

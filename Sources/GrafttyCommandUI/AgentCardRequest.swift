@@ -48,5 +48,9 @@ public struct AgentCardRequest: View {
         .padding(.horizontal, 9).padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.orange.opacity(0.08))
+        #if os(iOS)
+        // The card's own text is small and fixed; its request stays in proportion.
+        .dynamicTypeSize(.xSmall)
+        #endif
     }
 }

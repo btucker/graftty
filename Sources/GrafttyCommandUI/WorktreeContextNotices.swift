@@ -26,6 +26,7 @@ struct WorktreeContextNotices: View {
                                 isSending = false
                             }
                         }
+                        .buttonStyle(.bordered)
                         .disabled(isSending)
                         .accessibilityIdentifier("worktree.context.notice.dismiss")
                     }

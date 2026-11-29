@@ -226,8 +226,8 @@ struct WorkspaceContentView: View {
 
     private func chatSwitch(_ slot: PaneSlotID) -> AnyView? {
         guard chatService != nil, agent(slot).map(AgentChatHost.offers) == true else { return nil }
-        return AnyView(AgentChatSwitch(showsChat: Binding(get: { showsChat(slot) }, set: { setView(slot, chat: $0) }))
-            .controlSize(.small))
+        return AnyView(AgentCardChatSwitch(showsChat: Binding(get: { showsChat(slot) }, set: { setView(slot, chat: $0) }),
+                                           foreground: theme.foreground))
     }
 
     /// A split stage's slim pane header: it names the pane, holds its Chat /

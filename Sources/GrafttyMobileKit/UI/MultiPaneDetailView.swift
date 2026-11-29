@@ -49,8 +49,9 @@ struct MultiPaneDetailView: View {
                     onMove: { source, target, after in mutate { _ = $0.moveTile(source, relativeTo: target, after: after) } },
                     chatSwitch: { session in
                         guard worktree.chatAgent(session: session) != nil else { return nil }
-                        return AnyView(AgentChatSwitch(showsChat: Binding(get: { showsChat(session) },
-                                                                          set: { setShowsChat($0, for: session) })))
+                        return AnyView(AgentCardChatSwitch(showsChat: Binding(get: { showsChat(session) },
+                                                                              set: { setShowsChat($0, for: session) }),
+                                                           foreground: theme.foreground))
                     })
                     .zIndex(1)
             }

@@ -415,20 +415,3 @@ private struct AgentChatRow: View {
         return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
     }
 }
-
-/// The segmented Chat / Terminal control in an agent tab's header.
-public struct AgentChatSwitch: View {
-    @Binding private var showsChat: Bool
-
-    public init(showsChat: Binding<Bool>) { _showsChat = showsChat }
-
-    public var body: some View {
-        Picker("View", selection: $showsChat) {
-            Text("Chat").tag(true)
-            Text("Terminal").tag(false)
-        }
-        .pickerStyle(.segmented).labelsHidden().fixedSize()
-        .padding(.horizontal, 8)
-        .accessibilityIdentifier("workspace.chat.switch")
-    }
-}

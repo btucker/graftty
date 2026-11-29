@@ -103,7 +103,7 @@ struct MobileGalleryTile: View {
                   startedBy: agent.startedBy, isOnStage: isOnStage, depth: depth,
                   foreground: theme.foreground, background: theme.background, bodyHeight: bodyHeight,
                   decorateBody: { body in AnyView(Button(action: onSelect) { body }.buttonStyle(.plain)) },
-                  map: map.map { AnyView(ConversationMapSketch(map: $0, entries: entries, forge: forge, foreground: theme.foreground)) },
+                  map: map.flatMap { AgentCard.hasLocatedMessages($0) ? $0 : nil }.map { AnyView(ConversationMapSketch(map: $0, entries: entries, forge: forge, foreground: theme.foreground)) },
                   accessory: chatSwitch, footer: request)
     }
 }
@@ -207,7 +207,8 @@ private struct MobileGalleryReorder: ViewModifier {
 
 /// The iPad's gallery: one column on the right of the worktree.
 struct MobileAgentGalleryColumn: View {
-    static let width: CGFloat = 240
+    /// Wide enough for a card's name beside its state and Chat / Terminal switch.
+    static let width: CGFloat = 280
     let host: Host
     let worktree: WorktreePanes
     let context: SidebarWorktreeContext
@@ -241,7 +242,7 @@ struct MobileAgentGalleryColumn: View {
             .scrollClipDisabled()
         }
         .frame(width: Self.width)
-        .background(theme.foreground.opacity(0.03))
+        .background { theme.background.overlay(theme.foreground.opacity(0.03)) }
         .overlay(alignment: .leading) { theme.foreground.opacity(0.08).frame(width: 1) }
     }
 }

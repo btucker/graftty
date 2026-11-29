@@ -1,4 +1,5 @@
 import SwiftUI
+import GrafttyProtocol
 
 /// @spec LAYOUT-2.269
 /// One agent in the worktree sidebar: its name, state and role over a map of its conversation.
@@ -49,6 +50,35 @@ public struct AgentCard: View {
     /// A finished agent, or one with nothing located yet, is as tall as its text.
     static func showsMap(hasMap: Bool, status: AgentTileStatus) -> Bool { hasMap && !status.isFinished }
 
+    /// A map with nothing located draws nothing, so its card stays as tall as its text.
+    public static func hasLocatedMessages(_ map: ScrollbackMap?) -> Bool { map?.marks.isEmpty == false }
+
+    /// The Chat / Terminal switch's size: larger where it is touched.
+    public static var accessoryWidth: CGFloat {
+        #if os(iOS)
+        68
+        #else
+        52
+        #endif
+    }
+    public static var accessoryHeight: CGFloat {
+        #if os(iOS)
+        28
+        #else
+        20
+        #endif
+    }
+    /// The room the name and state leave for the switch (LAYOUT-2.273).
+    static func headerTrailingInset(hasAccessory: Bool) -> CGFloat { hasAccessory ? accessoryWidth + 6 : 0 }
+
+    /// The name and role cover this much of the map.
+    public static var headerHeight: CGFloat { 62 }
+    /// The pointer as the map sees it: over the name and role it is over no message (LAYOUT-2.274).
+    public static func mapPoint(_ point: CGPoint?) -> CGPoint? {
+        guard let point, point.y >= headerHeight else { return nil }
+        return point
+    }
+
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous) }
     private var showsMap: Bool { Self.showsMap(hasMap: map != nil, status: status) }
 
@@ -81,7 +111,7 @@ public struct AgentCard: View {
                                        .init(color: background.opacity(0.88), location: 0.72),
                                        .init(color: background.opacity(0), location: 1)],
                                startPoint: .top, endPoint: .bottom)
-                    .frame(height: 62).allowsHitTesting(false)
+                    .frame(height: Self.headerHeight).allowsHitTesting(false)
             }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
@@ -91,9 +121,8 @@ public struct AgentCard: View {
                         .lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 4)
                     Text(status.word).font(.system(size: 10.5)).foregroundStyle(foreground.opacity(0.55)).fixedSize()
-                        // Clear of the Chat / Terminal toggle.
-                        .padding(.trailing, accessory == nil ? 0 : 58)
                 }
+                .padding(.trailing, Self.headerTrailingInset(hasAccessory: accessory != nil))
                 if let detail = Self.detail(role: role, status: status) {
                     Text(detail).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(0.85))
                         .lineLimit(2).fixedSize(horizontal: false, vertical: true)
@@ -128,6 +157,47 @@ public extension AgentTileStatus {
         case .working: return "working"
         case nil: return isDimmed ? "asleep" : "idle"
         }
+    }
+}
+
+/// An agent's Chat / Terminal switch on its card: two icons, as wide as the
+/// room the card's name leaves for it (LAYOUT-2.273).
+public struct AgentCardChatSwitch: View {
+    @Binding private var showsChat: Bool
+    private let foreground: Color
+
+    public init(showsChat: Binding<Bool>, foreground: Color) { _showsChat = showsChat; self.foreground = foreground }
+
+    private static var terminalSymbol: String {
+        #if os(iOS)
+        "apple.terminal"
+        #else
+        "terminal"
+        #endif
+    }
+
+    public var body: some View {
+        HStack(spacing: 0) {
+            segment("Chat", symbol: "bubble.left", chat: true)
+            segment("Terminal", symbol: Self.terminalSymbol, chat: false)
+        }
+        .frame(width: AgentCard.accessoryWidth, height: AgentCard.accessoryHeight)
+        .background(foreground.opacity(0.1), in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("workspace.chat.switch")
+    }
+
+    private func segment(_ label: String, symbol: String, chat: Bool) -> some View {
+        Button { showsChat = chat } label: {
+            Image(systemName: symbol).font(.system(size: 11, weight: .medium))
+                .foregroundStyle(foreground.opacity(showsChat == chat ? 1 : 0.6))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(foreground.opacity(showsChat == chat ? 0.2 : 0), in: Capsule())
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(showsChat == chat ? .isSelected : [])
     }
 }
 

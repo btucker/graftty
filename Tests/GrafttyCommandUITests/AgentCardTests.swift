@@ -1,3 +1,5 @@
+import Foundation
+import GrafttyProtocol
 import Testing
 @testable import GrafttyCommandUI
 
@@ -56,5 +58,27 @@ struct AgentCardTextTests {
         #expect(AgentCard.showsMap(hasMap: true, status: status(busy: true)))
         #expect(!AgentCard.showsMap(hasMap: false, status: status(busy: true)))
         #expect(!AgentCard.showsMap(hasMap: true, status: status(done: true)))
+    }
+
+    @Test func aMapWithNoLocatedMessageIsNotDrawn() {
+        #expect(!AgentCard.hasLocatedMessages(nil))
+        #expect(!AgentCard.hasLocatedMessages(ScrollbackMap(totalRows: 400, marks: [])))
+        #expect(AgentCard.hasLocatedMessages(ScrollbackMap(totalRows: 400, marks: [.init(row: 3, kind: .input, eventID: "a")])))
+    }
+}
+
+struct AgentCardHeaderTests {
+    @Test("@spec LAYOUT-2.273: While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the agent's name and state, so neither is drawn under it.")
+    func theNameAndStateStayClearOfTheSwitch() {
+        #expect(AgentCard.headerTrailingInset(hasAccessory: false) == 0)
+        #expect(AgentCard.headerTrailingInset(hasAccessory: true) >= AgentCard.accessoryWidth)
+    }
+
+    @Test("@spec LAYOUT-2.274: While the pointer is over an agent card's name and role, the application shall treat it as over no message, so a click there stages the agent without moving its terminal.")
+    func thePointerOverTheNameIsOverNoMessage() {
+        #expect(AgentCard.mapPoint(CGPoint(x: 40, y: 12)) == nil)
+        #expect(AgentCard.mapPoint(CGPoint(x: 40, y: AgentCard.headerHeight - 1)) == nil)
+        #expect(AgentCard.mapPoint(CGPoint(x: 40, y: AgentCard.headerHeight + 8)) == CGPoint(x: 40, y: AgentCard.headerHeight + 8))
+        #expect(AgentCard.mapPoint(nil) == nil)
     }
 }

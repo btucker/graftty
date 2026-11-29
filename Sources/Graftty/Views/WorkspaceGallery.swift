@@ -256,7 +256,7 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
                          },
                          map: tile.scrollback.map { scrollback in
                              AnyView(MacAgentCardMap(handle: tile.handle, scrollback: scrollback, forge: scrollback.forge, foreground: theme.foreground,
-                                 pointer: pointer?.card == tile.id ? pointer?.point : nil,
+                                 pointer: pointer?.card == tile.id ? AgentCard.mapPoint(pointer?.point) : nil,
                                  onHover: { block in
                                      if let block { hovered = (tile.id, block) } else if hovered?.card == tile.id { hovered = nil }
                                  }))

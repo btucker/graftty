@@ -114,8 +114,8 @@ struct RemoteWorkspaceContentView: View {
     private func isAgentSession(_ session: String) -> Bool { agent(session) != nil }
     private func chatSwitch(_ session: String) -> AnyView? {
         guard chatAgent(session) != nil else { return nil }
-        return AnyView(AgentChatSwitch(showsChat: Binding(get: { showsChat(session) }, set: { setView(session, chat: $0) }))
-            .controlSize(.small))
+        return AnyView(AgentCardChatSwitch(showsChat: Binding(get: { showsChat(session) }, set: { setView(session, chat: $0) }),
+                                           foreground: terminalManager.theme.foreground))
     }
     private func agent(_ session: String) -> AgentSessionInfo? {
         worktree.agents?.first { $0.presentationSessionName == session }
