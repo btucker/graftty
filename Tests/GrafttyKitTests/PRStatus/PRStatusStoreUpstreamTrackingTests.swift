@@ -154,3 +154,29 @@ private actor RecordingFetcher: PRFetcher {
         return RepoPRSnapshot(prsByBranch: prsByBranch)
     }
 }
+
+extension PRStatusStoreUpstreamTrackingTests {
+    @MainActor
+    @Test("@spec CONTEXT-98: While a worktree's branch has no remote branch and matches no pull request, the application shall record that the worktree has no pull request, so one opened along with the first push is recorded as opened.")
+    func anUnpushedBranchIsObservedWithoutAPullRequest() async throws {
+        let remoteBranchStore = RemoteBranchStore(list: { _ in RemoteBranchSnapshot(remoteBranchNames: ["main"], upstreams: [:]) })
+        remoteBranchStore.refresh(repoPath: "/repo")
+        try await waitUntil(timeout: 1.0) { remoteBranchStore.hasRemote(repoPath: "/repo", branch: "main") }
+        let store = PRStatusStore(executor: FakeCLIExecutor(), detectHost: { _ in nil }, remoteBranchStore: remoteBranchStore)
+        let repo = RepoEntry(path: "/repo", displayName: "repo",
+                             worktrees: [WorktreeEntry(path: "/wt", branch: "feature", state: .running)])
+        store.start(ticker: ManualTicker(), getRepos: { [repo] })
+        defer { store.stop() }
+        var observed: [String] = []
+        store.onObservation = { path, info in if info == nil { observed.append(path) } }
+
+        store.refresh(worktreePath: "/wt", repoPath: "/repo", branch: "feature")
+
+        #expect(observed == ["/wt"])
+        var history = WorktreeHistory()
+        history.observeForge(nil, at: Date(timeIntervalSinceReferenceDate: 10))
+        history.observeForge(.init(number: 7, title: "Add it", state: .open, headSHA: "abc", checks: nil),
+                             at: Date(timeIntervalSinceReferenceDate: 20))
+        #expect(history.forgeEvents?.map(\.kind) == [.opened])
+    }
+}

@@ -6118,6 +6118,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-97** While a worktree has no retained context yet, the context command shall still accept an update that sets only the reporting agent's role, because a role describes that agent and not the worktree.
 
+### CONTEXT-98.x
+
+**CONTEXT-98** While a worktree's branch has no remote branch and matches no pull request, the application shall record that the worktree has no pull request, so one opened along with the first push is recorded as opened.
+
 ## MEM — MEM
 
 ### MEM-1.x

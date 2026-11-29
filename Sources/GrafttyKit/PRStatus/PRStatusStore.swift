@@ -181,6 +181,8 @@ public final class PRStatusStore {
             if matched == nil || infos[worktreePath]?.headSHA != matched?.headSHA {
                 markLocallyUnpushed(worktreePath)
             }
+            // An unpushed branch has no pull request: one opened with its first push is then new (CONTEXT-98).
+            if matched == nil { onObservation?(worktreePath, nil) }
             if matched != nil {
                 dispatchRepoFetch(repoPath: repoPath, force: true)
             }
@@ -423,6 +425,7 @@ public final class PRStatusStore {
                 .flatMap({ snapshot.prsByBranch[$0] }) else {
                 if !wt.hasRemote {
                     markLocallyUnpushed(wt.path)
+                    onObservation?(wt.path, nil)
                     continue
                 }
                 if infos[wt.path] != nil {
