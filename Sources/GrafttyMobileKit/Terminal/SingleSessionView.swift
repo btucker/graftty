@@ -661,9 +661,7 @@ struct SingleSessionView: View {
                     VStack(spacing: 0) {
                         terminalContent
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                            // Reserve chrome in the viewport, so every row stays
-                            // readable without resizing when output arrives.
-                            .padding(.top, isEmbeddedPane || isTerminalSheet ? 0 : topSafeAreaInset + floatingChromeClearance)
+                            .padding(.top, terminalTopInset)
                             .overlay(alignment: .bottom) {
                                 if agentCompletion.isActive, isPaneFocused {
                                     AgentCompletionPicker(model: agentCompletion)
@@ -940,6 +938,14 @@ struct SingleSessionView: View {
     }
 
     private var floatingChromeClearance: CGFloat { compactWorkspace == nil ? 68 : max(68, compactHeaderHeight + 12) }
+    /// An agent terminal's rows run up behind the floating controls and dissolve into
+    /// the header wash (IOS-4.56). A plain terminal, or one under an input request,
+    /// reserves the chrome so every row stays readable.
+    private var terminalTopInset: CGFloat {
+        if isEmbeddedPane || isTerminalSheet { return 0 }
+        if compactWorkspace != nil, inputRequestHeight == 0 { return topSafeAreaInset }
+        return topSafeAreaInset + floatingChromeClearance
+    }
     private var compactContentTopInset: CGFloat { compactWorkspace == nil ? 0 : topSafeAreaInset + floatingChromeClearance }
     private var topOverlayInset: CGFloat {
         guard inputRequestHeight > 0 else { return 64 }

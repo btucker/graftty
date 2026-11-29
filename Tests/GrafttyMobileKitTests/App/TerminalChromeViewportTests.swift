@@ -144,7 +144,8 @@ struct RenderedTerminalViewportTests {
         }
         #expect(back.accessibilityFrame.maxX <= switcher.accessibilityFrame.minX + 1)
         #expect(switcher.accessibilityFrame.maxX <= preview.accessibilityFrame.minX + 1)
-        #expect(container.convert(container.bounds, to: fixture.window).minY >= fixture.host.view.safeAreaInsets.top + 68)
+        // IOS-4.56: rows run up behind the floating controls.
+        #expect(abs(container.convert(container.bounds, to: fixture.window).minY - fixture.host.view.safeAreaInsets.top) < 1)
         #expect(container.acceptsTerminalInput(at: CGPoint(x: 100, y: 1)))
 
     }
@@ -178,7 +179,7 @@ struct RenderedTerminalViewportTests {
                 "The wash must leave terminal content below the header unchanged")
     }
 
-    @Test("@spec IOS-4.56: While an iPhone agent terminal is visible, the application shall extend its background to the screen edges, keep its terminal viewport below the floating row containing Back, the agent switcher and resource controls, and reserve the keyboard and its control bar when visible.", arguments: [CGFloat(0), CGFloat(300)])
+    @Test("@spec IOS-4.56: While an iPhone agent terminal is visible, the application shall extend its background to the screen edges, run its terminal rows from the status bar's lower edge behind the floating row containing Back, the agent's name and resource controls, so output dissolves into the header, and reserve the keyboard and its control bar when visible.", arguments: [CGFloat(0), CGFloat(300)])
     func compactAgentTerminalClearsChrome(keyboardInset: CGFloat) async throws {
         let client = SessionClient(sessionName: "viewport", webSocketFactory: { ViewportLegacySocket() })
         client.start()
@@ -189,18 +190,18 @@ struct RenderedTerminalViewportTests {
         let container = try await renderedContainer(in: fixture.host.view)
         let frame = container.convert(container.bounds, to: fixture.window)
         let expectedBottom = fixture.window.bounds.maxY - keyboardInset - (keyboardInset > 0 ? 58 : 0)
-        #expect(frame.minY >= fixture.host.view.safeAreaInsets.top + 68, "Agent terminal overlaps top chrome: \(frame)")
+        #expect(abs(frame.minY - fixture.host.view.safeAreaInsets.top) < 1, "Agent terminal does not start under the floating controls: \(frame)")
         #expect(abs(frame.maxY - expectedBottom) < 1, "Agent terminal ends at \(frame.maxY), expected \(expectedBottom)")
 
         client.session.receive(Data("prompt".utf8))
-        try await waitForLayout("agent prompt clears floating controls") {
+        try await waitForLayout("agent prompt starts below the status bar") {
             let text = container.terminalView.convert(container.terminalView.bounds, to: fixture.window)
-            return text.minY >= fixture.host.view.safeAreaInsets.top + 68
+            return text.minY >= fixture.host.view.safeAreaInsets.top - 1
         }
         client.session.receive(Data("\r\nsecond line".utf8))
-        try await waitForLayout("agent output remains below floating controls") {
+        try await waitForLayout("agent output remains below the status bar") {
             let text = container.terminalView.convert(container.terminalView.bounds, to: fixture.window)
-            return text.minY >= fixture.host.view.safeAreaInsets.top + 68
+            return text.minY >= fixture.host.view.safeAreaInsets.top - 1
         }
     }
 
@@ -284,8 +285,8 @@ struct RenderedTerminalViewportTests {
             fixture.host.view.layoutIfNeeded()
             container.layoutIfNeeded()
             let text = container.terminalView.convert(container.terminalView.bounds, to: fixture.window)
-            #expect(text.minY >= fixture.host.view.safeAreaInsets.top + 68,
-                    "Rows must stay below Back and the Dynamic Island after \(count) lines")
+            #expect(text.minY >= fixture.host.view.safeAreaInsets.top - 1,
+                    "Rows must stay below the Dynamic Island after \(count) lines")
             #expect(container.terminalGridMetrics?.rows == original.rows,
                     "Receiving output must not resize or reflow the terminal")
             #expect(container.terminalGridMetrics?.columns == original.columns)
