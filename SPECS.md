@@ -2916,8 +2916,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.31** When a mobile pinned tile is tapped while its relayed worktree is available, the application shall indicate that the open is pending and navigate to the worktree through the paired intermediary.
 
-**IOS-13.33** While the phone gallery shows more agents than it can keep live, the application shall show live terminals only for visible tiles up to its limit, in tile order, and show the rest by caption and status alone.
-
 **IOS-13.34** While the phone shows one agent on stage and another agent in the worktree asks for user input that the stage's question bar does not already show, the application shall show a chip naming the asking agent, and tapping it shall put that agent on stage.
 
 **IOS-13.35** While the phone shows an agent workspace, the application shall open one sidebar from the header's sidebar button, holding the worktree's purpose, a card for every agent, the new-agent tile and Terminal, and shall offer no second agent switcher on the agent's name.
@@ -6105,6 +6103,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-95.x
 
 **CONTEXT-95** While the rail on an open terminal is shown, the application shall draw each pull request landmark recorded after the agent's first timed message as a line across the strip at its place in time, and mark a failed check result on it.
+
+### CONTEXT-96.x
+
+**CONTEXT-96** When an iPad or iPhone shows an agent's card, the application shall ask the host where that agent's messages sit in its scrollback, sending only the part of each message the search uses, and the host shall answer with the located rows and the scrollback's length, because a paired device holds only the rows it has loaded.
 
 ## MEM — MEM
 

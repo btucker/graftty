@@ -4,20 +4,28 @@ import Foundation
 /// Where timeline messages appear in an agent terminal's scrollback: one mark per located
 /// human input or peer message, by absolute screen row (0 is the oldest row, as `scroll_to_row`
 /// counts), plus the scrollback's total row count.
-public struct ScrollbackMap: Sendable, Equatable {
-    public enum Kind: Sendable, Equatable { case input, peer }
+public struct ScrollbackMap: Sendable, Equatable, Codable {
+    public enum Kind: String, Sendable, Equatable, Codable { case input, peer }
 
     /// A timeline message to look for, in chronological order.
-    public struct Message: Sendable, Equatable {
+    public struct Message: Sendable, Equatable, Codable {
         public let eventID: String
         public let kind: Kind
         public let text: String
         public init(eventID: String, kind: Kind, text: String) {
             self.eventID = eventID; self.kind = kind; self.text = text
         }
+
+        /// The longest text a message keeps when it is sent to another device to be located.
+        public static let locatingLength = 96
+        /// The message cut to what `locate` reads: the start of its first line with text (CONTEXT-96).
+        public var forLocating: Message {
+            let line = text.split(whereSeparator: \.isNewline).first { !$0.allSatisfy(\.isWhitespace) } ?? ""
+            return Message(eventID: eventID, kind: kind, text: String(line.prefix(Self.locatingLength)))
+        }
     }
 
-    public struct Mark: Sendable, Equatable, Identifiable {
+    public struct Mark: Sendable, Equatable, Identifiable, Codable {
         public var id: String { eventID }
         public let row: Int
         public let kind: Kind

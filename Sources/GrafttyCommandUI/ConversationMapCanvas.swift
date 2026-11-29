@@ -93,6 +93,26 @@ public enum ConversationMapLayout {
         return CGRect(x: 3, y: box.y, width: size.width - 6, height: box.height)
     }
 
+    static func draw(_ blocks: [ConversationMapBlock], in context: inout GraphicsContext, palette: ScrollbackMapPalette,
+                     foreground: Color, hoveredID: String? = nil) {
+        for block in blocks {
+            let color: Color
+            switch block.kind {
+            case .input: color = palette.input.opacity(0.9)
+            case .incoming: color = palette.incomingPeer.opacity(0.9)
+            case .reply: color = palette.peer.opacity(0.42)
+            case .forge(let failed): color = failed ? Color.red.opacity(0.75) : foreground.opacity(0.35)
+            }
+            for line in block.lines {
+                context.fill(Path(roundedRect: line, cornerRadius: line.height / 2), with: .color(color))
+            }
+            if block.id == hoveredID {
+                context.stroke(Path(roundedRect: block.frame.insetBy(dx: 5, dy: -1), cornerRadius: 3),
+                               with: .color(foreground.opacity(0.9)), lineWidth: 1)
+            }
+        }
+    }
+
     /// Line widths that stay the same from one draw to the next.
     private struct Seed {
         private var state: UInt64
@@ -137,22 +157,7 @@ public struct ConversationMapCanvas: View {
                                                       viewport: model.viewport, size: geometry.size)
             let palette = ScrollbackMapPalette(scheme: colorScheme)
             Canvas { context, size in
-                for block in blocks {
-                    let color: Color
-                    switch block.kind {
-                    case .input: color = palette.input.opacity(0.9)
-                    case .incoming: color = palette.incomingPeer.opacity(0.9)
-                    case .reply: color = palette.peer.opacity(0.42)
-                    case .forge(let failed): color = failed ? Color.red.opacity(0.75) : foreground.opacity(0.35)
-                    }
-                    for line in block.lines {
-                        context.fill(Path(roundedRect: line, cornerRadius: line.height / 2), with: .color(color))
-                    }
-                    if block.id == hoveredID {
-                        context.stroke(Path(roundedRect: block.frame.insetBy(dx: 5, dy: -1), cornerRadius: 3),
-                                       with: .color(foreground.opacity(0.9)), lineWidth: 1)
-                    }
-                }
+                ConversationMapLayout.draw(blocks, in: &context, palette: palette, foreground: foreground, hoveredID: hoveredID)
                 if let band = ConversationMapLayout.viewportBand(map: model.map, viewport: model.viewport, size: size) {
                     context.stroke(Path(roundedRect: band, cornerRadius: 4), with: .color(foreground.opacity(0.5)), lineWidth: 1.5)
                 }
@@ -171,6 +176,28 @@ public struct ConversationMapCanvas: View {
         .onDisappear { model.setVisible(false, for: hostID) }
         .onChange(of: messages) { _, _ in model.update(timeline: timeline, recovery: recovery) }
         .onChange(of: recovery?.id) { _, _ in model.update(timeline: timeline, recovery: recovery) }
+        .accessibilityHidden(true)
+    }
+}
+
+/// A conversation map drawn from a map the host located (CONTEXT-96): the card
+/// holds no terminal, so it shows no viewport.
+public struct ConversationMapSketch: View {
+    let map: ScrollbackMap
+    let entries: [String: ScrollbackMapEntry]
+    let forge: [ForgeEvent]
+    let foreground: Color
+    @Environment(\.colorScheme) private var colorScheme
+
+    public init(map: ScrollbackMap, entries: [String: ScrollbackMapEntry], forge: [ForgeEvent], foreground: Color) {
+        self.map = map; self.entries = entries; self.forge = forge; self.foreground = foreground
+    }
+
+    public var body: some View {
+        Canvas { context, size in
+            let blocks = ConversationMapLayout.blocks(map: map, entries: entries, forge: forge, size: size)
+            ConversationMapLayout.draw(blocks, in: &context, palette: ScrollbackMapPalette(scheme: colorScheme), foreground: foreground)
+        }
         .accessibilityHidden(true)
     }
 }

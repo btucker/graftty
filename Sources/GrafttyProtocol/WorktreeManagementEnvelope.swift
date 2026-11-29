@@ -194,18 +194,25 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
     case answerRequest(worktreeID: String, paneID: String, occurrence: SidebarAttentionOccurrence, text: String)
     /// Read the current rendered terminal and recent history without attaching or resizing it.
     case terminalText(worktreeID: String, paneID: String, lines: Int)
+    /// Locate `messages` in a pane's scrollback without attaching or resizing it (CONTEXT-96).
+    case conversationMap(worktreeID: String, paneID: String, messages: [ScrollbackMap.Message])
 }
 
 extension WorktreeManagementRequest: Codable {
     private enum CodingKeys: String, CodingKey {
         case openResource, placement, agentSkills, agentID, action, conversation, provider, operationID, launchDefaultAgent, agent
         case type, repositoryID, worktreeID, worktreeName, branchName,
-             existingSource, force, paneID, deviceID, fingerprint, id, relativeTo, after, revision, occurrence, mode, rank, changedAt, text, lines
+             existingSource, force, paneID, deviceID, fingerprint, id, relativeTo, after, revision, occurrence, mode, rank, changedAt, text, lines, messages
     }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
+        case let .conversationMap(worktreeID, paneID, messages):
+            try c.encode("conversation_map", forKey: .type)
+            try c.encode(worktreeID, forKey: .worktreeID)
+            try c.encode(paneID, forKey: .paneID)
+            try c.encode(messages, forKey: .messages)
         case let .terminalText(worktreeID, paneID, lines):
             try c.encode("terminal_text", forKey: .type)
             try c.encode(worktreeID, forKey: .worktreeID)
@@ -361,6 +368,10 @@ extension WorktreeManagementRequest: Codable {
         case "explain_request":
             self = .explainRequest(worktreeID: try c.decode(String.self, forKey: .worktreeID),
                                    paneID: try c.decode(String.self, forKey: .paneID))
+        case "conversation_map":
+            self = .conversationMap(worktreeID: try c.decode(String.self, forKey: .worktreeID),
+                                    paneID: try c.decode(String.self, forKey: .paneID),
+                                    messages: try c.decode([ScrollbackMap.Message].self, forKey: .messages))
         case "terminal_text":
             self = .terminalText(worktreeID: try c.decode(String.self, forKey: .worktreeID),
                                  paneID: try c.decode(String.self, forKey: .paneID),
@@ -428,6 +439,7 @@ extension WorktreeManagementRequest: Codable {
 
 public enum WorktreeManagementResponse: Sendable, Equatable {
     case terminalText(String)
+    case conversationMap(ScrollbackMap)
     case agentSkills(RemoteSkillTransferStatus)
     case placement(HostPlacementRecord)
     case agentCompletions([AgentCompletionCandidate])
@@ -450,7 +462,7 @@ extension WorktreeManagementResponse: Codable {
         case openResource, placement, agentSkills, agentID, action, conversation
         case type, endpoint, presentation, repositories, remoteMacConnections,
              worktreeID, paneID, dismissed, code, message, forceAllowed,
-             shortStatus, imageData, text
+             shortStatus, imageData, text, map
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -459,6 +471,9 @@ extension WorktreeManagementResponse: Codable {
         case .terminalText(let text):
             try c.encode("terminal_text", forKey: .type)
             try c.encode(text, forKey: .text)
+        case .conversationMap(let map):
+            try c.encode("conversation_map", forKey: .type)
+            try c.encode(map, forKey: .map)
         case .agentConversation(let detail):
             try c.encode("agent_conversation", forKey: .type)
             try c.encode(detail, forKey: .conversation)
@@ -511,6 +526,7 @@ extension WorktreeManagementResponse: Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(String.self, forKey: .type) {
         case "terminal_text": self = .terminalText(try c.decode(String.self, forKey: .text))
+        case "conversation_map": self = .conversationMap(try c.decode(ScrollbackMap.self, forKey: .map))
         case "agent_skills": self = .agentSkills(try c.decode(RemoteSkillTransferStatus.self, forKey: .agentSkills))
         case "placement": self = .placement(try c.decode(HostPlacementRecord.self, forKey: .placement))
         case "agent_conversation":
