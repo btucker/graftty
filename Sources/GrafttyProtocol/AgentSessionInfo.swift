@@ -56,6 +56,8 @@ public struct AgentSessionInfo: Codable, Sendable, Hashable, Identifiable {
     public var previousRoles: [AgentRole]?
     /// The name of the agent, or of the other worktree, that started this agent.
     public var startedBy: String?
+    /// When this agent finished its assignment. Absent from older hosts and for an unfinished agent.
+    public var finishedAt: Date?
 
     public init(id: String, name: String, provider: String, status: String, sessionName: String?,
                 assignmentID: String? = nil, completionID: String? = nil, result: String? = nil, previousResults: [String]? = nil,

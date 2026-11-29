@@ -27,7 +27,8 @@ struct MobileGalleryAgent: Identifiable, Equatable {
                 status: AgentTileStatus(needsInput: needsInput,
                     isBusy: worktree.layout?.leaves.first { $0.sessionName == session }?.isBusy == true,
                     isCompleted: agent.isCompleted, isCached: false, question: context.question(session: session),
-                    result: agent.result, statusLabel: AgentAssignmentStatus(agent: agent, needsInput: needsInput).label),
+                    result: agent.result, statusLabel: AgentAssignmentStatus(agent: agent, needsInput: needsInput).label,
+                    finishedAt: agent.finishedAt),
                 role: agent.role, parentID: parent?.presentationSessionName, startedBy: agent.startedBy,
                 offersChat: agent.chatAvailable == true)
         }

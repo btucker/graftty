@@ -17,9 +17,12 @@ public struct AgentTileStatus: Sendable, Equatable {
     /// Finished agents leave the live tiles for the gallery's Finished section (LAYOUT-2.262).
     public let isFinished: Bool
     public let caption: String
+    /// When a finished agent finished, where its host says (LAYOUT-2.276).
+    public let finishedAt: Date?
 
     public init(needsInput: Bool, isBusy: Bool, isCompleted: Bool, isCached: Bool,
-                question: String?, result: String?, statusLabel: String) {
+                question: String?, result: String?, statusLabel: String, finishedAt: Date? = nil) {
+        self.finishedAt = isCompleted ? finishedAt : nil
         if isCached || isCompleted { dot = nil }
         else if needsInput { dot = .asking }
         else if isBusy { dot = .working }

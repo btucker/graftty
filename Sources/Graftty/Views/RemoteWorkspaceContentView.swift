@@ -159,7 +159,7 @@ struct RemoteWorkspaceContentView: View {
             status: AgentTileStatus(needsInput: asking,
                 isBusy: worktree.layout?.leaves.first { $0.sessionName == session }?.isBusy == true,
                 isCompleted: completed, isCached: false, question: context.question(session: session),
-                result: info?.result, statusLabel: status),
+                result: info?.result, statusLabel: status, finishedAt: info?.finishedAt),
             isOnStage: layout.isOnStage(session), scrollback: slot(session).flatMap { agentScrollbackMaps[$0] })
         model.role = info?.role
         model.startedBy = info?.startedBy

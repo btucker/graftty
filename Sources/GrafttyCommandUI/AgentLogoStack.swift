@@ -29,7 +29,8 @@ public struct AgentLogo: Identifiable, Equatable, Sendable {
                 title: SidebarAgentTitle.display(terminalTitle: leaf?.title ?? "", agentName: agent.name, tabProvider: agent.provider),
                 status: AgentTileStatus(needsInput: needsInput, isBusy: leaf?.isBusy == true && !stoppedHere,
                     isCompleted: agent.isCompleted, isCached: isCached, question: context.question(session: session),
-                    result: agent.result, statusLabel: AgentAssignmentStatus(agent: agent, needsInput: needsInput).label))
+                    result: agent.result, statusLabel: AgentAssignmentStatus(agent: agent, needsInput: needsInput).label,
+                    finishedAt: agent.finishedAt))
         }
     }
 

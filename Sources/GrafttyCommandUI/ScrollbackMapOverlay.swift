@@ -69,7 +69,11 @@ public struct ScrollbackMapEntry: Sendable, Equatable {
     var speaker: String { kind == .input ? "You" : (sender ?? "Peer agent") }
 
     func relativeAge(at now: Date) -> String? {
-        guard let timestamp else { return nil }
+        timestamp.flatMap { Self.relativeAge(since: $0, at: now) }
+    }
+
+    /// How long before `now` a reference-date `timestamp` was, as now, minutes, hours or days.
+    static func relativeAge(since timestamp: TimeInterval, at now: Date) -> String? {
         let elapsed = now.timeIntervalSinceReferenceDate - timestamp
         guard elapsed.isFinite, elapsed < Double(Int.max) else { return nil }
         switch elapsed {

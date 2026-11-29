@@ -141,7 +141,8 @@ struct WorkspaceContentView: View {
             title: title(slot), provider: agent?.provider.rawValue,
             status: AgentTileStatus(needsInput: asking, isBusy: isBusy(slot) ?? (agent?.status == .running),
                 isCompleted: hasCompletedContentOrClosed(agent), isCached: false, question: question,
-                result: agent?.completion?.result, statusLabel: agent.map(Self.statusLabel) ?? "Terminal"),
+                result: agent?.completion?.result, statusLabel: agent.map(Self.statusLabel) ?? "Terminal",
+                finishedAt: agent?.completion?.date),
             isOnStage: layout.isOnStage(slot), scrollback: agentScrollbackMaps[slot])
         model.role = agent?.role ?? agent?.launchRole
         model.startedBy = parent?.name ?? agent?.parent.flatMap { $0.worktree == worktree.path ? nil : $0.member }

@@ -504,6 +504,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.275** When a new agent starts in a worktree that still shows a finished agent, the application shall keep the finished agent among the agents and move none of them to the terminal drawer.
 
+**LAYOUT-2.276** While a finished agent is shown as a card in the sidebar, the application shall follow its state word with how long ago it finished, as just now or in whole minutes, hours or days, and shall show the word alone where the host sent no finish time.
+
+**LAYOUT-2.277** When a host publishes a worktree whose agent has finished, the application shall send the time that agent finished.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Repository", the application shall present a standard macOS open panel for selecting a directory.

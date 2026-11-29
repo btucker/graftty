@@ -120,7 +120,7 @@ public struct AgentCard: View {
                     Text(title).font(.system(size: 12, weight: isOnStage ? .semibold : .medium))
                         .lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 4)
-                    Text(status.word).font(.system(size: 10.5)).foregroundStyle(foreground.opacity(0.55)).fixedSize()
+                    stateWord.font(.system(size: 10.5)).foregroundStyle(foreground.opacity(0.55)).fixedSize()
                 }
                 .padding(.trailing, Self.headerTrailingInset(hasAccessory: accessory != nil))
                 if let detail = Self.detail(role: role, status: status) {
@@ -140,8 +140,17 @@ public struct AgentCard: View {
         .contentShape(Rectangle())
     }
 
+    /// A finished card's age moves on by the minute; other cards have no clock.
+    @ViewBuilder private var stateWord: some View {
+        if status.finishedAt != nil {
+            TimelineView(.periodic(from: .now, by: 60)) { Text(status.word(at: $0.date)) }
+        } else {
+            Text(status.word)
+        }
+    }
+
     private var accessibilityText: String {
-        var parts = [title, status.word]
+        var parts = [title, status.word(at: status.finishedAt == nil ? nil : .now)]
         if let detail = Self.detail(role: role, status: status) { parts.append(detail) }
         if isOnStage { parts.append("on stage") }
         return parts.joined(separator: ", ")
@@ -150,8 +159,15 @@ public struct AgentCard: View {
 
 public extension AgentTileStatus {
     /// The agent's state in a word, beside its name on a card.
-    var word: String {
-        if isFinished { return "finished" }
+    var word: String { word(at: nil) }
+
+    /// The state word as read at `now`: a finished agent adds how long ago it finished (LAYOUT-2.276).
+    func word(at now: Date?) -> String {
+        if isFinished {
+            guard let now, let finishedAt,
+                  let age = ScrollbackMapEntry.relativeAge(since: finishedAt.timeIntervalSinceReferenceDate, at: now) else { return "finished" }
+            return age == "now" ? "finished just now" : "finished \(age) ago"
+        }
         switch dot {
         case .asking: return "asking you"
         case .working: return "working"

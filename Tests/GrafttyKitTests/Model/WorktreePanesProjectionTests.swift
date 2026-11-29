@@ -50,6 +50,17 @@ struct WorktreePanesProjectionTests {
         #expect(headless.agents?.map(\.chatAvailable) == [nil, nil, nil])
     }
 
+    @Test("@spec LAYOUT-2.277: When a host publishes a worktree whose agent has finished, the application shall send the time that agent finished.")
+    func aFinishedAgentCarriesItsFinishTime() throws {
+        var (worktree, _) = entry(.running)
+        var finished = ManagedAgent(name: "reviewer", provider: .claude, parent: nil, launchOrigin: .cliAgentAdd, isPrimary: false)
+        let completion = try finished.finish(assignment: finished.assignmentID, result: "Done")
+        worktree.agents = [finished, ManagedAgent(name: "lead", provider: .claude, parent: nil)]
+        let repo = RepoEntry(path: "/repo", displayName: "repo", worktrees: [worktree])
+        let row = WorktreePanes(entry: worktree, repo: repo, inputs: .init(origin: nil, projectID: "p", displayName: ""))
+        #expect(row.agents?.map(\.finishedAt) == [completion.date, nil])
+    }
+
     @Test func stoppedRowDropsLayoutUnlessRequested() {
         let (worktree, repo) = entry(.closed)
         let published = WorktreePanes(entry: worktree, repo: repo, inputs: .init(origin: nil, projectID: "p", displayName: ""))
