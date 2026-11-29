@@ -494,7 +494,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.270** While the sidebar lists a worktree's agents, the application shall place each agent's card after the card of the agent that started it, indented one level and at most two, keep the order of agents with the same starter, put an agent whose starter has no card at the top level, and let a card be moved only among agents with the same starter.
 
-**LAYOUT-2.271** What an agent wants from the user, at the foot of its card: its question with background and options, or a result to review.
+**LAYOUT-2.271** While an agent has an unread result to review, the application shall show that result at the foot of that agent's card and on no other agent's card, finding the agent by the pane the result was reported from.
 
 **LAYOUT-2.272** While a worktree has a purpose, the sidebar shall show its title above the agent cards with the current status on one line, list each purpose title with its date oldest first once the purpose has changed, and fold all but the newest three behind a count.
 

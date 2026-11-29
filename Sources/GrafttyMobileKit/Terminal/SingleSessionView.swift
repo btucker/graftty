@@ -636,7 +636,7 @@ struct SingleSessionView: View {
             Group {
             if isCompactShellRoute {
                 ContentUnavailableView("Select an agent", systemImage: "terminal",
-                    description: Text("Choose an agent or open Terminal from the agent menu above."))
+                    description: Text("Choose an agent or open Terminal from the sidebar."))
                     .foregroundStyle(terminalTheme.foreground)
                     .padding(.top, compactContentTopInset)
             } else if let agent = completedAgent, let path = step.worktreePath {
@@ -779,7 +779,8 @@ struct SingleSessionView: View {
                                              recovery: .pairedCodex(sessionAgent),
                                              loadEarlier: loadEarlierCodexPage,
                                              showSavedMessages: sessionAgent?.provider == "codex" && coordinator != nil
-                                                 ? { showsSavedMessages = true } : nil)
+                                                 ? { showsSavedMessages = true } : nil,
+                                             forge: paneWorktreeContext?.worktree.sidebar?.history?.forgeEvents ?? [])
                         .onChange(of: client?.paging?.historyRevision) { model.terminalHistoryDidChange() }
                         .sheet(isPresented: $showsSavedMessages) {
                             if let agent = sessionAgent, let path = paneWorktree?.path {

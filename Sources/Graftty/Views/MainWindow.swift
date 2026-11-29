@@ -140,7 +140,7 @@ struct MainWindow: View {
                 }, onPaneCommandTargetChange: { pane in
                     workspaceWindow.remotePaneID = pane
                 }, agentScrollbackMaps: agentScrollbackMaps, attentionContext: selectedContext,
-                contextPanel: hasContextInspector ? AnyView(contextInspector(inColumn: true)) : nil, showsSidebar: showsWorktreeContext, requestedAgent: requestedRemoteAgent, consumeAgentRequest: { requestedRemoteAgent = nil }, launchAgent: { provider, operationID in
+                contextPanel: hasContextInspector ? AnyView(contextInspector(inColumn: true)) : nil, contextActions: contextActions, showsSidebar: showsWorktreeContext, requestedAgent: requestedRemoteAgent, consumeAgentRequest: { requestedRemoteAgent = nil }, launchAgent: { provider, operationID in
                     let response = try await remoteMacsModel.sendWorktreeManagement(identity: RemoteMacIdentity(remote),
                         request: .addAgent(worktreeID: snapshot.path, provider: provider, operationID: operationID))
                     switch response {

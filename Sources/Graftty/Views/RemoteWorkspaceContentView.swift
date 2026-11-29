@@ -16,6 +16,8 @@ struct RemoteWorkspaceContentView: View {
     var attentionContext: SidebarWorktreeContext?
     /// Context, shown beneath the gallery in one right-hand column (LAYOUT-2.253).
     var contextPanel: AnyView? = nil
+    /// A card's request answers and dismisses through these, as the Context panel does.
+    var contextActions: WorktreeContextActions? = nil
     /// The header's sidebar button shows or hides the whole column (LAYOUT-2.266).
     var showsSidebar = true
     var requestedAgent: String? = nil
@@ -142,6 +144,7 @@ struct RemoteWorkspaceContentView: View {
                     .menuStyle(.borderlessButton).menuIndicator(.hidden)
             },
             tileMenu: { session in tileMenu(session) })
+            .environment(\.worktreeContextActions, contextActions)
     }
 
     private func tileModel(_ session: String) -> WorkspaceGalleryTileModel {

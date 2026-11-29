@@ -1,9 +1,8 @@
 import SwiftUI
 import GrafttyProtocol
 
-/// @spec LAYOUT-2.271
 /// What an agent wants from the user, at the foot of its card: its question
-/// with background and options, or a result to review.
+/// with background and options, or a result to review (LAYOUT-2.271).
 public struct AgentCardRequest: View {
     public enum Content: Equatable {
         /// The worktree's question belongs to this agent: background, options and reply.
@@ -30,7 +29,7 @@ public struct AgentCardRequest: View {
     }
 
     public static func hasNotice(context: SidebarWorktreeContext, session: String) -> Bool {
-        context.pending.contains { $0.agentStop?.notice != nil && $0.paneID == session }
+        !context.notices(session: session).isEmpty
     }
 
     public var body: some View {

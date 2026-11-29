@@ -38,6 +38,12 @@ public struct SidebarWorktreeContext: Equatable {
         return active.count == 1 ? active.first : nil
     }
 
+    /// The unread results reported from the pane in `session`. A notice carries its
+    /// pane as a slot, which is resolved the way a question's pane is (LAYOUT-2.271).
+    public func notices(session: String) -> [SidebarActivityItem] {
+        pending.filter { $0.agentStop?.notice != nil && SidebarProjection.attentionPaneRoute(for: $0, in: worktree) == session }
+    }
+
     /// Rails belong to the displayed terminals, even when another tab last reported.
     /// The Mac gutter narrows its terminal, so a pane keeps its rail from launch until
     /// cleanup rather than resizing a live provider when it reports in or finishes.

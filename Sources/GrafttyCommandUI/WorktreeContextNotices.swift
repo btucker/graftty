@@ -13,7 +13,7 @@ struct WorktreeContextNotices: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            ForEach(context.pending.filter { $0.agentStop?.notice != nil && (paneID == nil || $0.paneID == paneID) }) { item in
+            ForEach(paneID.map(context.notices(session:)) ?? context.pending.filter { $0.agentStop?.notice != nil }) { item in
                 VStack(alignment: .leading, spacing: 8) {
                     Text("For review").font(.caption).foregroundStyle(secondary)
                     Text(item.agentStop?.notice ?? item.title).fixedSize(horizontal: false, vertical: true)
