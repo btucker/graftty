@@ -305,15 +305,17 @@ public struct WorkspaceLayout<Session: Hashable & Codable & Sendable>: Codable, 
                                    launched: Set<Session> = [], preservingSelection: Bool = false) {
         let previous = self
         let liveSet = Set(live).union(retained)
+        // A retained finished agent is still an agent, never a shell to return to the drawer.
+        let isAgent = agents.union(launched).union(retained).contains
         for session in sessions where !liveSet.contains(session) { remove(session) }
         for session in live where !sessions.contains(session) && !completed.contains(session) {
-            if agents.contains(session) { addAgent(session, isAgent: agents.union(launched).contains) }
+            if agents.contains(session) { addAgent(session, isAgent: isAgent) }
             else { addTerminal(session) }
         }
         let misfiled = terminals.filter(launched.contains)
         for session in misfiled {
             remove(session)
-            addAgent(session, isAgent: agents.union(launched).contains)
+            addAgent(session, isAgent: isAgent)
         }
         if preservingSelection {
             for group in previous.groups { select(group.selected) }

@@ -245,6 +245,17 @@ struct WorkspaceLayoutTests {
         #expect(layout.sessions.isEmpty)
     }
 
+    @Test("@spec LAYOUT-2.275: When a new agent starts in a worktree that still shows a finished agent, the application shall keep the finished agent among the agents and move none of them to the terminal drawer.")
+    func aFinishedAgentIsNotAShellWhenAnotherAgentStarts() {
+        var layout = WorkspaceLayout<String>()
+        layout.addAgent("done"); layout.addAgent("lead")
+        layout.reconcile(live: ["lead"], agents: ["lead"], retained: ["done"], completed: ["done"], preservingSelection: true)
+        #expect(layout.terminals.isEmpty)
+        layout.reconcile(live: ["lead", "new"], agents: ["lead", "new"], retained: ["done"], completed: ["done"], preservingSelection: true)
+        #expect(layout.terminals.isEmpty)
+        #expect(layout.groups.flatMap(\.sessions).contains("done"))
+    }
+
     @Test("@spec LAYOUT-2.179: When the user opens an empty terminal drawer, the application shall request its first terminal automatically; reopening a populated drawer shall reuse its selected terminal.")
     func openingDrawerRequestsFirstShell() {
         var layout = WorkspaceLayout<String>()
