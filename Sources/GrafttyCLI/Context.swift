@@ -28,7 +28,8 @@ struct ContextUpdate: ParsableCommand {
 
     static func publish(_ recap: AttentionRecap, worktree: String, agentID: String, handoff: AttentionFileHandoff) throws {
         let snapshot = try ContextShow.read(worktree: worktree, handoff: handoff)
-        if snapshot.brief == nil && !(recap.contextUpdate?.purpose != nil && recap.contextUpdate?.now != nil) {
+        if snapshot.brief == nil && !(recap.contextUpdate?.purpose != nil && recap.contextUpdate?.now != nil)
+            && !Self.setsOnlyRole(recap.contextUpdate) {
             // The host may consume initialization between the first read and the queue scan.
             let queued = try handoff.hasQueuedContextInitialization(worktree: worktree, agentID: agentID)
             guard try queued || ContextShow.read(worktree: worktree, handoff: handoff).brief != nil else {
@@ -36,6 +37,14 @@ struct ContextUpdate: ParsableCommand {
             }
         }
         try handoff.publish(recap, worktree: worktree, agentID: agentID)
+    }
+
+    /// A role describes the reporting agent, so it needs no worktree context first (CONTEXT-97).
+    static func setsOnlyRole(_ update: WorktreeContextUpdate?) -> Bool {
+        guard var update, update.role != nil else { return false }
+        var empty = WorktreeContextUpdate()
+        update.role = nil; update.receiptID = nil; empty.receiptID = nil
+        return update == empty
     }
 
     static func decodeUpdate(_ data: Data) throws -> AttentionRecap {

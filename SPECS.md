@@ -6114,6 +6114,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-96** When an iPad or iPhone shows an agent's card, the application shall ask the host where that agent's messages sit in its scrollback, sending only the part of each message the search uses, and the host shall answer with the located rows and the scrollback's length, because a paired device holds only the rows it has loaded.
 
+### CONTEXT-97.x
+
+**CONTEXT-97** While a worktree has no retained context yet, the context command shall still accept an update that sets only the reporting agent's role, because a role describes that agent and not the worktree.
+
 ## MEM — MEM
 
 ### MEM-1.x
