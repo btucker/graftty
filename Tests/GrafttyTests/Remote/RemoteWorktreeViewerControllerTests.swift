@@ -112,7 +112,8 @@ struct RemoteWorktreeViewerControllerTests {
         var harness: ViewerHarness? = try await ViewerHarness.opened(layout: .leaf("a"))
         let model = try #require(harness?.model)
         let surfaces = try #require(harness?.surfaces)
-        weak var released = harness?.controller
+        weak var released: RemoteWorktreeViewerController?
+        released = harness?.controller
         model.holdNextTerminalOpen = true
         harness?.controller.destroyAllRemoteSurfaces()
         harness?.publish(.leaf("a"))
