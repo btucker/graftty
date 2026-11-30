@@ -78,7 +78,7 @@ struct AgentAdd: ParsableCommand {
 }
 
 struct AgentList: ParsableCommand {
-    static let configuration = CommandConfiguration(commandName: "list", abstract: "List lightweight agent summaries; use agent show for full retained details")
+    static let configuration = CommandConfiguration(commandName: "list", abstract: "List lightweight summaries of managed agents")
     @Option(name: .long, help: "Filter by the parent's exact agent ID") var parent: String?
     @Option(name: .long, help: "starting, running, waiting, awaiting-cleanup, interrupted, closing, closed, or failed") var status: String?
     @Option(name: .long, help: "Page offset from the prior response") var offset = 0
@@ -98,10 +98,19 @@ struct AgentList: ParsableCommand {
 }
 
 struct AgentShow: ParsableCommand {
-    static let configuration = CommandConfiguration(commandName: "show", abstract: "Read one agent's full retained results and transcript by exact managed ID")
-    @Argument var id: String
-    @Flag(name: .long) var json = false
+    static let configuration = CommandConfiguration(commandName: "show",
+        abstract: "Summarize an agent and print commands to inspect its work",
+        discussion: "Get the exact managed ID from graftty agent list --json.")
+    @Argument(help: "Exact managed agent ID") var id: String
+    @Flag(name: .long, help: "Print the full retained results and transcript as text") var retained = false
+    @Flag(name: .long, help: "Print the full retained record as JSON") var json = false
+
     func run() throws {
+        if !retained && !json {
+            let record = try AgentCLI.findRecord(id: id, request: AgentCLI.request(.list)) { try AgentCLI.exchange($0) }
+            print(Self.summary(record))
+            return
+        }
         var request = try AgentCLI.request(.show)
         request.agentID = id
         let data = try AgentCLI.readDetails(request) { try AgentCLI.exchange($0) }
@@ -112,6 +121,25 @@ struct AgentShow: ParsableCommand {
             for result in agent.results { print("\(result.id): \(result.result)") }
             if let transcript = agent.transcript { print(transcript) }
         }
+    }
+
+    static func summary(_ record: AgentControlRecord) -> String {
+        let agent = record.agent
+        var lines = ["\(agent.id)  \(agent.status.rawValue)  \(agent.name)", "Worktree  \(record.worktree)"]
+        if let result = agent.completion?.result ?? agent.failure {
+            lines += ["", result]
+        }
+        lines.append("")
+        if let paneNumber = record.paneNumber {
+            let address = FileDropFormatter.format(paths: ["\(record.worktree):\(paneNumber)"])
+            lines.append("Terminal output   graftty pane show \(address)")
+        }
+        if [.codex, .claude].contains(agent.provider),
+           let session = agent.providerSessionID, UUID(uuidString: session) != nil {
+            lines.append("Session log path  graftty agent log \(agent.id)")
+        }
+        lines.append("Retained details  graftty agent show \(agent.id) --json")
+        return lines.joined(separator: "\n")
     }
 }
 
@@ -184,6 +212,17 @@ struct AgentResume: ParsableCommand {
 }
 
 enum AgentCLI {
+    static func findRecord(id: String, request: AgentControlRequest,
+                           exchange: (AgentControlRequest) throws -> [AgentControlRecord]) throws -> AgentControlRecord {
+        var request = request
+        request.agentID = id
+        let records = try exchange(request)
+        guard records.count == 1, let record = records.first, record.agent.id == id else {
+            throw AgentControlError.unknownAgent
+        }
+        return record
+    }
+
     static func request(_ action: AgentControlRequest.Action, targetFallback: String? = nil) throws -> AgentControlRequest {
         let caller = try callerWorktree(targetFallback: targetFallback)
         return .init(action: action, callerWorktree: caller,
@@ -240,7 +279,7 @@ enum AgentCLI {
                   let chunk = row.detail, chunk.count <= 64 * 1024,
                   let token = row.detailToken else { throw ValidationError("Invalid agent detail chunk") }
             if let expected = request.detailToken, token != expected {
-                throw ValidationError("Agent detail snapshot changed. Run agent show again.")
+                throw ValidationError("Agent detail snapshot changed. Rerun the same command.")
             }
             if let worktree, row.worktree != worktree { throw ValidationError("Agent detail worktree changed") }
             worktree = row.worktree

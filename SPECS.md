@@ -5538,7 +5538,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.96** When an agent command runs after changing directory, the CLI shall resolve its owning terminal session before its current directory and retain explicit cross-project pane launch compatibility.
 
-**AGENT-6.97** When invoking agent show, the CLI shall require an exact managed ID and expose paged summary listing separately from full retained details.
+**AGENT-6.97** When invoking agent show with an exact managed ID, the CLI shall display a bounded summary by default and retain full detail output through --retained or --json.
 
 **AGENT-6.98** When a managed provider is missing or exits, the launch observer shall report its actual exit code and exact reserved identities from the provider's launch environment.
 
@@ -5729,6 +5729,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.191** When an exact managed Codex or Claude agent has a local JSONL transcript, the CLI shall print its absolute path, including for ended sessions with saved logs.
 
 **AGENT-6.192** If the requested managed agent or its provider transcript is unavailable, then agent log shall exit with an error.
+
+**AGENT-6.193** When agent show prints an agent summary, the CLI shall include commands for its bound terminal and supported provider log when available, and a command for its full retained details.
+
+**AGENT-6.194** If a managed agent has an exact current terminal binding, then its summary shall expose the pane number used by pane show and omit it after that terminal is replaced.
 
 ## CLI — CLI
 

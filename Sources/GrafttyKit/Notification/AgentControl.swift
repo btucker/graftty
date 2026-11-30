@@ -6,7 +6,7 @@ public enum AgentControlError: String, Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unavailable: "Agent management is unavailable on this host."
-        case .unknownAgent: "No matching managed agent in this project."
+        case .unknownAgent: "No matching managed agent in this project. Run graftty agent list --json."
         case .owningSessionRequired: "Finish must be called from the agent's own terminal session."
         case .parentRequired: "Only the creating parent or the user can clean up this agent."
         case .activeChildren: "This agent has children that still require completion or cleanup."
@@ -190,12 +190,13 @@ public enum AgentControl {
                         (request.parent == nil || agent.parent?.agentID == request.parent || agent.parentManagedAgentID == request.parent)
                             && (request.status == nil || agent.status == request.status)
                             && (request.agentID == nil || agent.id == request.agentID)
-                    }.map { (worktree.path, $0) }
+                    }.map { (worktree, $0) }
                 }
                 let offset = max(0, request.offset ?? 0)
                 let limit = min(200, max(1, request.limit ?? 100))
-                var rows = all.dropFirst(offset).prefix(limit).map { path, agent in
-                    AgentControlRecord(worktree: path, agent: agent.summary(), operationID: agent.launchOperationID)
+                var rows = all.dropFirst(offset).prefix(limit).map { worktree, agent in
+                    AgentControlRecord(worktree: worktree.path, agent: agent.summary(), operationID: agent.launchOperationID,
+                        paneNumber: boundPaneNumber(for: agent, in: worktree))
                 }
                 if offset + rows.count < all.count, !rows.isEmpty { rows[rows.count - 1].nextOffset = offset + rows.count }
                 return .agents(rows)
@@ -221,7 +222,7 @@ public enum AgentControl {
                 let snapshot: DetailSnapshot
                 if let retained = request.detailToken {
                     guard let saved = detailSnapshots[retained], saved.repo == repo.path,
-                          saved.agentID == agent.id else { return .error("Detail snapshot expired. Run agent show again.") }
+                          saved.agentID == agent.id else { return .error("Detail snapshot expired. Rerun the same command.") }
                     token = retained
                     snapshot = saved
                     detailSnapshots[retained]?.accessed = Date()
@@ -311,6 +312,13 @@ public enum AgentControl {
             }
             return .agents([AgentControlRecord(worktree: path, agent: current.summary())])
         } catch { return .error(error.localizedDescription) }
+    }
+
+    private static func boundPaneNumber(for agent: ManagedAgent, in worktree: WorktreeEntry) -> Int? {
+        guard worktree.state == .running, agent.status != .closed,
+              let slot = agent.paneSlotID, let session = agent.paneSessionID,
+              worktree.paneSessions[slot] == session else { return nil }
+        return worktree.splitTree.allLeaves.firstIndex(of: slot).map { $0 + 1 }
     }
 
     private static func add(_ request: AgentControlRequest, repoIndex: Int, promptImages: [Data],

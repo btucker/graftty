@@ -69,7 +69,7 @@ struct AgentCLITests {
         #expect(throws: AgentLog.LookupError.unavailable(.claude)) {
             _ = try command.logPath(request: request, environment: [:], homeDirectory: home) { _ in [record] }
         }
-        #expect(throws: AgentLog.LookupError.unknownAgent) {
+        #expect(throws: AgentControlError.unknownAgent) {
             _ = try command.logPath(request: request, environment: [:], homeDirectory: home) { _ in [] }
         }
         let unsupported = ManagedAgent(name: "Antigravity", provider: .antigravity, parent: nil)
@@ -146,13 +146,36 @@ struct AgentCLITests {
             paneSessionName: nil, cwdWorktree: { throw CLIError.notInsideWorktree }) == owner.path)
     }
 
-    @Test("@spec AGENT-6.97: When invoking agent show, the CLI shall require an exact managed ID and expose paged summary listing separately from full retained details.")
+    @Test("@spec AGENT-6.97: When invoking agent show with an exact managed ID, the CLI shall display a bounded summary by default and retain full detail output through --retained or --json.")
     func detailAndPageArguments() throws {
+        let id = "codex-123456789abc"
+        let show = try AgentShow.parse([id])
+        #expect(!show.retained && !show.json)
+        #expect(try AgentShow.parse([id, "--retained"]).retained)
         #expect(try AgentShow.parse(["codex-123456789abc", "--json"]).json)
         #expect(throws: (any Error).self) { _ = try AgentShow.parse([]) }
         let list = try AgentList.parse(["--offset", "100", "--limit", "25", "--json"])
         #expect(list.offset == 100 && list.limit == 25)
         #expect(throws: (any Error).self) { _ = try AgentList.parse(["--limit", "201"]) }
+    }
+
+    @Test("@spec AGENT-6.193: When agent show prints an agent summary, the CLI shall include commands for its bound terminal and supported provider log when available, and a command for its full retained details.")
+    func showPrintsAvailableCommands() throws {
+        var agent = ManagedAgent(name: "Review", provider: .codex, parent: nil)
+        agent.providerSessionID = UUID().uuidString
+        agent.transcript = "Full retained transcript"
+        let worktree = "/repo/agent's work"
+        let summary = AgentShow.summary(.init(worktree: worktree, agent: agent.summary(), paneNumber: 2))
+        #expect(summary.contains("graftty pane show '/repo/agent'\\''s work:2'"))
+        #expect(summary.contains("graftty agent log \(agent.id)"))
+        #expect(summary.contains("graftty agent show \(agent.id) --json"))
+        #expect(!summary.contains("Full retained transcript"))
+
+        let unsupported = ManagedAgent(name: "Review", provider: .antigravity, parent: nil, status: .closed)
+        let closed = AgentShow.summary(.init(worktree: worktree, agent: unsupported.summary()))
+        #expect(!closed.contains("graftty pane show"))
+        #expect(!closed.contains("graftty agent log"))
+        #expect(closed.contains("graftty agent show \(unsupported.id) --json"))
     }
     @Test("@spec AGENT-6.72: When invoking agent add, the CLI shall accept an optional existing worktree and provider, preserve the prompt, and reject conflicting prompt sources or an unsupported provider.")
     func creationArguments() throws {

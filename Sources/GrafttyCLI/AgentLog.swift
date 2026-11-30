@@ -16,12 +16,7 @@ struct AgentLog: ParsableCommand {
     func logPath(request: AgentControlRequest, environment: [String: String] = ProcessInfo.processInfo.environment,
                  homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
                  exchange: (AgentControlRequest) throws -> [AgentControlRecord]) throws -> String {
-        var request = request
-        request.agentID = id
-        let records = try exchange(request)
-        guard records.count == 1, let record = records.first, record.agent.id == id else {
-            throw LookupError.unknownAgent
-        }
+        let record = try AgentCLI.findRecord(id: id, request: request, exchange: exchange)
         let provider = record.agent.provider
         let session = record.agent.providerSessionID.flatMap(UUID.init(uuidString:))
 
@@ -67,13 +62,11 @@ struct AgentLog: ParsableCommand {
     }
 
     enum LookupError: LocalizedError, Equatable {
-        case unknownAgent
         case unsupported(TeamHookRuntime)
         case unavailable(TeamHookRuntime)
 
         var errorDescription: String? {
             switch self {
-            case .unknownAgent: "No matching managed agent in this project. Run graftty agent list --json."
             case .unsupported(let provider): "Agent log does not support \(provider.displayName) transcripts."
             case .unavailable(let provider): "No readable \(provider.displayName) JSONL transcript for this agent on this host."
             }

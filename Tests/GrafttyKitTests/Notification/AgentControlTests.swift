@@ -4,6 +4,34 @@ import Testing
 
 @MainActor
 struct AgentControlTests {
+    @Test("@spec AGENT-6.194: If a managed agent has an exact current terminal binding, then its summary shall expose the pane number used by pane show and omit it after that terminal is replaced.")
+    func summaryUsesExactPaneBinding() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let first = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        let slot = PaneSlotID()
+        let session = PaneSessionID()
+        platform.state.repos[0].worktrees[0].splitTree = platform.state.repos[0].worktrees[0].splitTree
+            .inserting(slot, at: first, direction: .horizontal)
+        platform.state.repos[0].worktrees[0].paneSessions[slot] = session
+        var agent = ManagedAgent(name: "Review", provider: .codex, parent: nil)
+        agent.paneSlotID = slot
+        agent.paneSessionID = session
+        platform.state.repos[0].worktrees[0].agents = [agent]
+        let request = AgentControlRequest(action: .list, callerWorktree: "/repo", agentID: agent.id)
+
+        guard case .agents(let live) = await AgentControl.handle(request, platform: platform) else {
+            Issue.record("Expected agent summaries")
+            return
+        }
+        #expect(live.first?.paneNumber == 2)
+        platform.state.repos[0].worktrees[0].paneSessions[slot] = PaneSessionID()
+        guard case .agents(let stale) = await AgentControl.handle(request, platform: platform) else {
+            Issue.record("Expected agent summaries")
+            return
+        }
+        #expect(stale.first?.paneNumber == nil)
+    }
+
     @Test("@spec AGENT-6.128: When adding an agent to an existing worktree, the application shall preserve the current pane selection unless the request explicitly selects the new tab.", arguments: [false, true])
     func agentLaunchSelectionIsExplicit(select: Bool) async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()

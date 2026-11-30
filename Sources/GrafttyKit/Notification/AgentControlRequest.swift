@@ -50,12 +50,16 @@ public struct AgentControlRecord: Codable, Sendable, Equatable {
     public let worktree: String
     public let agent: ManagedAgent
     public let operationID: String?
+    /// The current one-based pane number for this agent's bound terminal.
+    public let paneNumber: Int?
     public var detail: Data?
     public var nextOffset: Int?
     public var detailToken: UUID?
     public init(worktree: String, agent: ManagedAgent, operationID: String? = nil,
+                paneNumber: Int? = nil,
                 detail: Data? = nil, nextOffset: Int? = nil, detailToken: UUID? = nil) {
         self.worktree = worktree; self.agent = agent; self.operationID = operationID
+        self.paneNumber = paneNumber
         self.detail = detail; self.nextOffset = nextOffset
         self.detailToken = detailToken
     }
