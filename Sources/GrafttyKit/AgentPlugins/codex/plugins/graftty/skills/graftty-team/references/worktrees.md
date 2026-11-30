@@ -37,7 +37,7 @@ GRAFTTY_AGENT_7F3A91C2
 
 The host opens a closed worktree as needed. The agent starts even if its views are not selected. Its initial task belongs to its managed record and is not delivered to another agent sharing the same provider. Use the exact native messaging ID after startup.
 
-Inspect with `graftty pane list '<worktree-name>'` and `graftty pane show '<worktree-name>:<id>' --lines 100`, using the 1-based pane ID. `graftty pane send` writes directly to the PTY with no inbox or consent layer and presses Return by default. Run `graftty pane send --help` before using it; use team messages for coordination.
+Use `graftty agent show <managed-id>` to [inspect the agent's work](../SKILL.md#inspect-another-agents-work). To browse the worktree's panes directly, run `graftty pane list '<worktree-name>'` and use the 1-based pane ID with `graftty pane show '<worktree-name>:<id>'`. `graftty pane send` writes directly to the PTY with no inbox or consent layer and presses Return by default. Run `graftty pane send --help` before using it. Use team messages for coordination.
 
 ## Remove a worktree
 

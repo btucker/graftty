@@ -119,8 +119,8 @@ If `graftty` is absent from PATH, use
 
 Load these skills when relevant:
 
-- [graftty-team](../graftty-team/SKILL.md) before messaging, delegation, durable
-  roles, or app-control commands.
+- [graftty-team](../graftty-team/SKILL.md) to inspect another agent's work and
+  before messaging, delegation, durable roles, or app-control commands.
 - [graftty-preview](../graftty-preview/SKILL.md) for useful visual explanations,
   requested file previews, and finished review artifacts. Run `graftty preview`.
 - [graftty-open](../graftty-open/SKILL.md) for requested URLs or explicit

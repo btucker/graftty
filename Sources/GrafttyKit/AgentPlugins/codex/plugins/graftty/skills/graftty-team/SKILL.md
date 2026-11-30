@@ -1,6 +1,6 @@
 ---
 name: graftty-team
-description: Delegate Graftty work when asked, route necessary peer messages, and manage established agent roles and GRAFTTY.md instructions.
+description: Inspect another Graftty agent's work, delegate when asked, route necessary peer messages, and manage established roles and GRAFTTY.md instructions.
 ---
 
 # Graftty team
@@ -36,6 +36,12 @@ Run `graftty team list --json`. In `members[]`, identify `name` and `worktree_pa
 Never route by provider display labels, which may be truncated. Native subagents have no independent Graftty address. Reachability tells you where a message can go; it does not authorize reuse for a new task.
 
 For another repository, Mac, legacy message envelope, or native reply socket, read [routing details](references/routing.md).
+
+## Inspect another agent's work
+
+From a worktree in the same project, run `graftty agent list --json` and copy `agent.id` for the agent you want to inspect. Run `graftty agent show <id>` for its status and the commands available to inspect its work. Rerun `agent show` if panes change before you use the printed command. If you already know the pane ID, run `graftty pane show <worktree>:<pane-id>` for recent terminal output. Use `--lines 500` if you need more scrollback.
+
+To search a Codex or Claude transcript, run `graftty agent log <id>` on the host that ran the session. Quote the returned path when you pass it to `rg`. Use `graftty agent show <id> --retained` for the full retained text.
 
 ## Write clear messages
 
@@ -143,7 +149,7 @@ This ends the child's terminal, removes its live view, and retains the result an
 
 After a parent restart, recover obligations with `graftty agent list --parent <native-parent-id> --json`. Successful, interrupted, and failed assignments can all require acknowledgment; inspect the status and completion outcome. A provider exit does not claim that its task succeeded. Only eligible CLI-added additional agents require parent acknowledgment. For those agents, handle the diagnostic, then acknowledge it with the exact `agent close --completion` command. A parent with unacknowledged children cannot close. Session-start context also lists pending cleanup. Repeated finish and close requests are idempotent for the same assignment. For a continuation, `graftty agent resume <managed-child-id> --json` restarts the exact saved Claude or Codex conversation with a new assignment. It closes the completed provider first if needed, and retains the same tab and prior results. The restarted conversation is ongoing and receives no synthetic user prompt or bounded cleanup eligibility. A saved provider conversation ID is required; a transcript alone cannot resume a session. Wait for readiness, then send further instructions through its current exact native address. An old completion cannot close the resumed assignment.
 
-`agent list` returns bounded summaries, including result previews and the number of retained results. It omits transcripts, full history, and the launch prompt. Use `graftty agent show <managed-id> --json` to fetch a stable snapshot of the full retained record, including all results and its transcript. The CLI reconstructs the complete record from chunks of at most 64 KiB. Interrupted transfers expire after 60 seconds without a request. The CLI rejects inconsistent snapshot identities or chunk offsets; rerun `agent show` after an expired or inconsistent snapshot. Transcripts remain in host-owned archive files; list output may include a `transcriptArchive` reference, which is not a client-side file path. Stored history is never truncated. Mac transcript views load a bounded preview; use the CLI for the complete text. List pages default to 100 agents; follow the final record's `nextOffset` with `agent list --offset <offset> --json`, preserving your filters. `--limit` accepts 1 through 200. Remote Context displays result previews; use the connected host's CLI for full archives.
+`agent list` returns bounded summaries, including result previews and the number of retained results. It omits transcripts, full history, and the launch prompt. Use `graftty agent show <managed-id> --json` to fetch a stable snapshot of the full retained record, including all results and its transcript. The CLI reconstructs the complete record from chunks of at most 64 KiB. Interrupted transfers expire after 60 seconds without a request. The CLI rejects inconsistent snapshot identities or chunk offsets; rerun the same command after an expired or inconsistent snapshot. Transcripts remain in host-owned archive files; list output may include a `transcriptArchive` reference, which is not a client-side file path. Stored history is never truncated. Mac transcript views load a bounded preview; use the CLI for the complete text. List pages default to 100 agents; follow the final record's `nextOffset` with `agent list --offset <offset> --json`, preserving your filters. `--limit` accepts 1 through 200. Remote Context displays result previews; use the connected host's CLI for full archives.
 
 Agent commands resolve the terminal's assigned worktree before the current directory. Changing directory does not transfer an assignment or its cleanup ownership.
 
