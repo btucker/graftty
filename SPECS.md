@@ -490,13 +490,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.267** While Context shares the right-hand column with the agents on Mac, the application shall give Context the column's width, and when the user minimizes Context, the application shall reduce it to a bar at the foot of the column that opens it again and give the agents the rest of the column.
 
-**LAYOUT-2.269** While an agent is shown as a card in the sidebar, the application shall show its clean handle, its state in a word and its role, show a finished agent's result where a role is missing, name what started a top-level agent, and show the milestone stepper or conversation map only for an unfinished agent.
+**LAYOUT-2.269** While an agent is shown as a card in the sidebar, the application shall show its name, its state in a word and its role, show a finished agent's result where a role is missing, name what started a top-level agent, and draw the conversation map only for an unfinished agent that has one.
 
 **LAYOUT-2.270** While the sidebar lists a worktree's agents, the application shall place each agent's card after the card of the agent that started it, indented one level and at most two, keep the order of agents with the same starter, put an agent whose starter has no card at the top level, and let a card be moved only among cards at the same level under the same starter.
 
 **LAYOUT-2.271** While an agent has an unread result to review, the application shall show that result at the foot of that agent's card and on no other agent's card, finding the agent by the pane the result was reported from.
 
-**LAYOUT-2.272** While a worktree has a purpose, the sidebar shall show its title above the agent cards with why it matters and the next step in full, branch diff and pull request status when present, a collapsible list of settled decisions, the current status in full when no active agent card carries it, and each purpose title with its date oldest first once the purpose has changed, folding all but the newest three behind a count.
+**LAYOUT-2.272** While a worktree has a purpose, the sidebar shall show its title above the agent cards with why it matters and the current status under it, list each purpose title with its date oldest first once the purpose has changed, and fold all but the newest three behind a count.
 
 **LAYOUT-2.273** While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the agent's name and state, so neither is drawn under it.
 
@@ -510,9 +510,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.278** When a user picks Chat or Terminal on the card of an agent that is off stage, the application shall put that agent on stage in the focused pane and show the chosen view, keeping the stage's other panes.
 
-**LAYOUT-2.279** While an active agent is shown as a card in the sidebar, the application shall build a chronological milestone stepper of up to three visible steps with an inline count for earlier milestones, encode code-change magnitude logarithmically on milestones with line diffs, weave pull request landmarks without duplicating nearby checkpoints, fall back to prompt and response gists when no explicit milestones exist, and append the agent's live working, asking, or idle state.
+**LAYOUT-2.279** While a remote workspace drawer is being dragged, the application shall preview the height and save it to the workspace when the drag ends.
 
-**LAYOUT-2.280** While an agent card renders its header and milestones, the application shall replace raw bootstrap terminal titles with a clean agent handle and provider label, and clicking a milestone shall resolve to its direct or nearest timestamped scrollback anchor.
+**LAYOUT-2.280** If a remote resize update describes different pane leaves or positions, then the viewer shall retain the device-local geometry.
+
+**LAYOUT-2.281** When a remote Mac restores focus to a tab showing Chat, the viewer shall keep terminal input away from that tab and shall focus a different terminal when it becomes visible and selected.
 
 ### LAYOUT-3.x — Adding Repositories
 
@@ -2588,6 +2590,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.68** When a fullscreen mobile terminal first connects, the application shall wait for its confirmed physical viewport and pass that grid to the transport before shell startup, while cancellation before confirmation shall prevent the dial.
 
+**IOS-4.69** When a worktree finishes creation with multiple panes, the iPhone detail shall continue accepting snapshots after the host clears the creation operation.
+
+**IOS-4.70** If the biometric gate locks or the worktree has no pane layout, then the iPhone detail shall suspend preview terminal transport.
+
 ### IOS-5.x — Multi-pane layout
 
 **IOS-5.4** When multiple panes exist, only one pane shall be focused at a time. The keyboard accessory bar and hardware keyboard routing shall deliver input only to the focused pane.
@@ -3079,6 +3085,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IPAD-2.29** While the compact Terminal sheet has a mounted shell, the application shall show its display name beside the switcher icon, expose the full name to accessibility, and mark only that session as selected in the picker, including after switching shells or reconciling a removed shell. Long names shall leave the new-shell and close controls usable.
 
 **IPAD-2.30** When a user picks an agent that is off stage from the iPad title menu, the Context drawer, or the Chat / Terminal switch on its card, the application shall put the agent in the focused stage pane, keep the other panes, and return a shell the change hides to the terminal drawer.
+
+**IPAD-2.31** When the user picks a completed agent from the title menu, the application shall focus its retained conversation without requesting terminal input.
+
+**IPAD-2.32** When the user cycles focus between iPad panes, the application shall follow the visible device-local pane order, including completed agents on stage.
+
+**IPAD-2.33** When iPad switches hosts, the application shall discard the previous host's pending pane commands and optimistic close projections.
 
 ### IPAD-3.x — Focused-Pane Toolbar
 
@@ -4008,8 +4020,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.3** When a paired Mac or GrafttyMobile client manages a remote worktree or downstream Mac connection, the application shall round-trip host presentation, repository, connection status, reconnect, create, pull, open, delete, and acknowledgement requests over the authenticated worktree-management channel using opaque resource identifiers.
 
-**REMOTE-13.4** When a user selects a Remote Mac worktree, the application shall project the entire remote split tree with the original axes and ratios, rather than opening only the selected pane.
-
 **REMOTE-13.5** While a Remote Mac is connected, when a remote worktree receives a new user-notify or agent-stop attention transition, the application shall deliver a macOS notification targeting that exact worktree or pane, but shall not replay attention already present in the first snapshot after connection.
 
 **REMOTE-13.6** When an existing paired-device capability record predates worktree-management permission, the application shall inherit management permission from terminal control so upgrades neither silently revoke trusted Macs nor grant management to disabled peers.
@@ -4040,7 +4050,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.19** While GrafttyMobile views a relayed terminal, opening or resizing the follower shall not steal downstream display ownership; input shall claim ownership when needed, ownership loss shall permit a later reclaim, and the downstream owner's authoritative grid shall be reported back through the outer session.
 
-**REMOTE-13.20** When multiple Mobile split commands complete, the newest created pane shall receive focus unless the user explicitly changed host, worktree, or pane selection while those commands were in flight.
+**REMOTE-13.20** When multiple mobile split commands complete, the application shall focus the newest split-created pane confirmed by the snapshot unless a newer explicit selection superseded it.
 
 **REMOTE-13.21** Remote worktree snapshots shall preserve the source of worktree-scoped attention so direct and relayed rows and macOS notifications retain agent-stop versus user-notify semantics.
 
@@ -4416,37 +4426,51 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### REMOTE-24.x — Mac remote worktree viewer
 
-**REMOTE-24.1** While a split request for a remote worktree is in flight, the viewer shall hold every later split, close, equalize, and resize for that worktree in one ordered queue and send the next request only after the host answers the previous one.
+**REMOTE-24.1** While a split request for a remote worktree is in flight, the application shall send later split and close requests for that worktree in order after the first split resolves.
 
-**REMOTE-24.2** When a queued remote split completes with its created session, the viewer shall retarget later queued commands that followed the split source in the same focus generation onto the created pane.
+**REMOTE-24.2** When a queued remote split completes with its created session, the application shall retarget later mutations queued against the split source under the same focus intent to the created pane.
 
-**REMOTE-24.3** If the user explicitly focuses, zooms, or selects a pane while a remote split is in flight, then the viewer shall neither move focus to the pane that split creates nor retarget commands queued after that intent.
+**REMOTE-24.3** If the user explicitly focuses or selects a pane while a remote split is in flight, then the viewer shall neither move focus to the pane that split creates nor retarget commands queued after that intent.
 
 **REMOTE-24.4** If a remote split fails with a cancelled or downstream-unavailable code, then the viewer shall drop every queued mutation for that worktree, alerting only for downstream-unavailable; for any other error the viewer shall continue with the next queued mutation and show the error unless its code is no-matching-split.
 
-**REMOTE-24.5** When a host answers a remote split with a bare ok, the viewer shall keep that split in flight until a snapshot shows a new pane and shall then send the next queued mutation; if ten seconds elapse first, the viewer shall cancel that worktree's queued mutations, report the timeout, and restore the prior zoom if its pane is present and no newer user intent superseded it.
+**REMOTE-24.5** When a host answers a remote split with a bare ok, the viewer shall keep that split in flight until a snapshot shows a new pane and shall then send the next queued mutation; if ten seconds elapse first, the viewer shall cancel that worktree's queued mutations and report the timeout.
 
-**REMOTE-24.6** When a remote close succeeds, the viewer shall remove the closed pane from its layout and focus the projected replacement before the next snapshot arrives, and shall ignore commands from the final closed pane until a snapshot catches up.
-
-**REMOTE-24.7** When a remote equalize fails, the viewer shall restore the snapshot layout and the zoom it cleared; when it succeeds, the viewer shall keep the zoom cleared unless the user zoomed again after sending it.
+**REMOTE-24.6** When a remote close succeeds, the Mac viewer shall remove the closed terminal surface and focus an available replacement before the next snapshot arrives, and shall ignore commands from the final closed pane until a snapshot catches up.
 
 **REMOTE-24.8** When a remote surface closes unexpectedly or fails to open, the viewer shall wait 750 ms before retrying, double successive retry delays up to thirty seconds, reset the delay after a surface survives thirty seconds, and retry only while its worktree is selected and the host still lists the pane.
 
-**REMOTE-24.9** When the window disappears, the viewer shall destroy every remote surface and empty its layout while keeping the selection, so that the next snapshot recreates the surfaces; the panes' registered command handlers shall not keep the viewer alive.
-
-**REMOTE-24.10** When the viewer sends a remote resize, it shall carry the key window's content extent along the resize axis.
+**REMOTE-24.9** When the window disappears, the viewer shall destroy every remote surface while keeping the worktree selection, so that the next snapshot recreates the surfaces; the panes' registered command handlers shall not keep the viewer alive.
 
 **REMOTE-24.11** When the user selects a closed remote worktree, the viewer shall ask the host to open it and show it as opening until a snapshot shows it no longer closed; if the open fails, the viewer shall show the error and stop showing it as opening.
 
 **REMOTE-24.12** When a snapshot shows the pane a remote split created before the split response arrives, and no explicit intent intervened, the viewer shall focus the created pane once the response arrives.
 
-**REMOTE-24.13** While remote pane mutations are queued or in flight, the viewer shall publish a change only when its selection, layout, or opening state changes, so queue bookkeeping alone does not re-evaluate the window.
+**REMOTE-24.13** While remote pane mutations are queued or in flight, the viewer shall publish a change only when its selection, workspace, terminal slots, or opening state changes, so queue bookkeeping alone does not re-evaluate the window.
 
-**REMOTE-24.14** If a dispatched remote pane mutation has no reply after thirty seconds, then the viewer shall report the timeout, abandon that worktree's queued mutations, release the queue for other Macs, and ignore the expired dispatch's late result.
+**REMOTE-24.14** If a dispatched remote split or close has no reply after thirty seconds, then the Mac viewer shall report the timeout, cancel that worktree's queued mutations, and ignore the expired dispatch's late result.
 
 **REMOTE-24.15** When a snapshot reveals a split-created pane after the split response, the viewer shall focus the created pane unless a newer user intent superseded the split.
 
 **REMOTE-24.16** When the viewer returns to a remote worktree without naming a pane, it shall focus the session last selected in that worktree's workspace rather than the worktree's first pane.
+
+**REMOTE-24.17** If a remote terminal surface cannot be created, then the viewer shall close the newly opened socket before scheduling a retry.
+
+**REMOTE-24.18** While a legacy split waits for a pane snapshot, the viewer shall continue sending pane mutations for other worktrees.
+
+**REMOTE-24.19** When a remote workspace disappears after another worktree registers its pane commands, the viewer shall retain the newer worktree's command handler.
+
+**REMOTE-24.20** When the Mac viewer tears down its surfaces, the application shall cancel outstanding pane RPCs and their deadlines.
+
+**REMOTE-24.21** While a pane RPC occupies a host's control channel, the application shall queue other requests for that host and start their reply deadlines when dispatched.
+
+**REMOTE-24.22** If a remote close succeeds before the split-created target first appears in the feed, then the application shall exclude that target from an intermediate snapshot that still contains it.
+
+**REMOTE-24.23** If a close removes the focused pane before a split-created replacement appears in the feed, then the application shall offer that replacement when the snapshot confirms it.
+
+**REMOTE-24.24** If a terminal open finishes after its viewer is released, then the application shall close the socket without retaining the viewer or creating a surface.
+
+**REMOTE-24.25** If a cancelled route recovery reports that its worktree is unavailable, then the viewer shall preserve the newer selection.
 
 ### REMOTE-25.x — Dev Container environments
 
@@ -6149,10 +6173,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-101.x
 
 **CONTEXT-101** If a repository's remote branches have not been listed yet, or its hosting provider could not be determined, then the application shall not record that its worktrees have no pull request, so a pull request that already existed is not recorded as opened by the next poll.
-
-### CONTEXT-102.x
-
-**CONTEXT-102** When a context update records a history entry or current summary, the application shall attribute the milestone to the reporting agent, stamp the incremental line diff since the previous recorded snapshot when code stats are available, keep each agent's own current summary and milestones independently of worktree context ownership, and decode older snapshots without those fields.
 
 ## MEM — MEM
 

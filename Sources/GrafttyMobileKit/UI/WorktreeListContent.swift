@@ -1207,6 +1207,7 @@ public struct WorktreeListContent: View {
             theme: theme,
             isActive: isSelected(wt),
             isOpening: isOpening(wt),
+            isSidebar: isSidebar,
             projectColumn: true,
             context: navigation.worktreeContext(wt),
             onSelect: { beginSelectingWorktree(wt) },
