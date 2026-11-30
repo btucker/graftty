@@ -16,6 +16,16 @@ struct AgentSessionInfoTests {
         #expect(AgentAssignmentStatus(agent: restored, needsInput: true) == .exited)
         #expect(AgentAssignmentStatus(status: "interrupted") == .interrupted)
     }
+    @Test func anAgentFromAHostWithoutRolesOrStartersStillDecodes() throws {
+        let legacy = Data(#"{"id":"agent","name":"Review","provider":"codex","status":"running","sessionName":"s"}"#.utf8)
+        let old = try JSONDecoder().decode(AgentSessionInfo.self, from: legacy)
+        #expect(old.parentAgentID == nil && old.role == nil && old.previousRoles == nil && old.startedBy == nil && old.finishedAt == nil)
+        var agent = old
+        agent.parentAgentID = "lead"; agent.role = "Reviews the pull request"; agent.startedBy = "Lead"
+        agent.finishedAt = Date(timeIntervalSinceReferenceDate: 500)
+        #expect(try JSONDecoder().decode(AgentSessionInfo.self, from: JSONEncoder().encode(agent)) == agent)
+    }
+
     @Test func recordedStatusIsTypedAndIgnoresProcessObservation() {
         func agent(_ status: String, completion: String? = nil) -> AgentSessionInfo {
             .init(id: "agent", name: "Review", provider: "codex", status: status, sessionName: nil,

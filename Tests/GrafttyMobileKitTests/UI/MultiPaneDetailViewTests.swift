@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import Foundation
+import GrafttyCommandUI
 import GrafttyProtocol
 import SwiftUI
 import Testing
@@ -156,6 +157,33 @@ struct MultiPaneDetailViewTests {
         store.stage("a", hostID: host, worktree: row)
         let after = store.layout(hostID: host, worktree: row)
         #expect(after.isOnStage("a") && after.terminals == ["shell"])
+    }
+
+    @Test func galleryAgentsFollowTheSavedOrderAndCarryTheirStarter() {
+        func agent(_ id: String, parent: String? = nil, done: Bool = false) -> AgentSessionInfo {
+            var info = AgentSessionInfo(id: id, name: id.capitalized, provider: "codex", status: done ? "closed" : "running",
+                sessionName: done ? nil : "s-\(id)", completionID: done ? "c-\(id)" : nil, result: done ? "Done." : nil,
+                retainedSessionName: "s-\(id)", chatAvailable: id == "lead" ? true : nil)
+            info.parentAgentID = parent
+            info.role = id == "lead" ? "Leads the work" : nil
+            info.startedBy = parent?.capitalized
+            return info
+        }
+        let row = WorktreePanes(path: "/repo", displayName: "main", repoDisplayName: "repo", displayBranch: "main",
+            state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil,
+            layout: .leaf(sessionName: "s-lead", title: "Lead", attentionText: nil, isBusy: true, attentionSource: nil),
+            agents: [agent("lead"), agent("helper", parent: "lead"), agent("old", done: true),
+                     AgentSessionInfo(id: "gone", name: "Gone", provider: "codex", status: "closed", sessionName: nil)])
+        let context = SidebarWorktreeContext(worktree: row)
+
+        let unordered = MobileGalleryAgent.agents(in: row, context: context)
+        #expect(unordered.map(\.id) == ["s-lead", "s-helper", "s-old"])
+        let ordered = MobileGalleryAgent.agents(in: row, context: context, order: ["s-helper", "s-lead"])
+        #expect(ordered.map(\.id) == ["s-helper", "s-lead", "s-old"])
+        let lead = ordered[1], helper = ordered[0], old = ordered[2]
+        #expect(lead.status.dot == .working && lead.role == "Leads the work" && lead.offersChat && lead.parentID == nil)
+        #expect(helper.parentID == "s-lead" && helper.startedBy == "Lead" && !helper.offersChat)
+        #expect(old.status.isFinished && old.status.caption == "Done.")
     }
 
     private func makeView(
