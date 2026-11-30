@@ -53,8 +53,6 @@ struct WorkspaceContentView: View {
     static let leadingContentInset: CGFloat = 6
     var agentScrollbackMaps: [PaneSlotID: AgentScrollbackMap] = [:]
     var attentionContext: SidebarWorktreeContext?
-    /// Context, shown beneath the gallery in one right-hand column (LAYOUT-2.253).
-    var contextPanel: AnyView? = nil
     /// Answers and dismissals for requests shown on agent cards.
     var contextActions: WorktreeContextActions? = nil
     /// The header's sidebar button shows or hides the whole column (LAYOUT-2.266).
@@ -72,8 +70,7 @@ struct WorkspaceContentView: View {
     var body: some View {
         HStack(spacing: 0) {
             stage
-            WorkspaceRightColumn(showsGallery: showsGallery, contextPanel: contextPanel,
-                                 separator: theme.foreground.opacity(0.08)) { gallery }
+            WorkspaceRightColumn(showsGallery: showsGallery) { gallery }
         }
         .background(theme.background)
         .onAppear { synchronize(initial: true) }
@@ -92,13 +89,22 @@ struct WorkspaceContentView: View {
     var showsGallery: Bool { showsSidebar }
 
     private var gallery: some View {
-        WorkspaceGallery(tiles: galleryAgents.map(tileModel), theme: theme,
-            purpose: attentionContext?.brief.map { AnyView(WorktreePurposeBlock(brief: $0, foreground: theme.foreground)) },
+        let tiles = galleryAgents.map(tileModel)
+        let leadIsShown = tiles.contains { $0.isPrimary && !$0.status.isFinished }
+        return WorkspaceGallery(tiles: tiles, theme: theme,
+            purpose: attentionContext?.brief.map {
+                AnyView(WorktreePurposeBlock(brief: $0, foreground: theme.foreground,
+                                             stats: attentionContext?.worktree.stats,
+                                             prBadge: attentionContext?.worktree.prBadge,
+                                             showsNowSummary: WorktreePurposeBlock.showsStatus(leadIsShown: leadIsShown)))
+            },
+            notices: WorktreeUnroutedNotices(context: attentionContext, cardSessions: Set(tiles.compactMap(\.session)),
+                                             foreground: theme.foreground).map { AnyView($0) },
             onStage: { id in slot(id).map(stageAgent) },
-            onJump: { id, eventID, offset in
+            onJumpMilestone: { id, milestone in
                 guard let slot = slot(id) else { return }
                 stageAgent(slot)
-                MacGalleryJump.reveal(eventID, offset: offset, timeline: agentScrollbackMaps[slot]?.timeline) { [terminalManager] in
+                MacGalleryJump.revealMilestone(milestone, timeline: agentScrollbackMaps[slot]?.timeline) { [terminalManager] in
                     terminalManager.handle(for: slot)
                 }
             },
@@ -107,8 +113,7 @@ struct WorkspaceContentView: View {
                 mutate { _ = $0.moveTile(source, relativeTo: target, after: after) }
             },
             newAgent: {
-                newAgentMenu(label: AnyView(AgentGalleryEmptyTile(worktreePath: worktree.path, foreground: theme.foreground)))
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                WorkspaceGalleryNewAgent.tile(newAgentMenu(label: AnyView(AgentGalleryEmptyTile(worktreePath: worktree.path, foreground: theme.foreground)), fitsLabel: false))
             },
             tileMenu: { id in if let slot = slot(id) { tileMenu(slot) } })
             .environment(\.worktreeContextActions, contextActions)
@@ -125,19 +130,42 @@ struct WorkspaceContentView: View {
             ?? worktree.paneAttention[slot]?.text) : nil
         let parent = agent?.parentManagedAgentID.flatMap { id in worktree.agents.first { $0.id == id } }
         let session = worktree.paneSessions[slot].map(ZmxLauncher.sessionName(for:))
+        let tileStatus = AgentTileStatus(needsInput: asking, isBusy: isBusy(slot) ?? (agent?.status == .running),
+            isCompleted: hasCompletedContentOrClosed(agent), isCached: false, question: question,
+            result: agent?.completion?.result, statusLabel: agent.map(Self.statusLabel) ?? "Terminal",
+            finishedAt: agent?.completion?.date)
+        let isPrimary = agent.map(worktree.isLeadAgent) ?? false
+        let scrollback = agentScrollbackMaps[slot]
         var model = WorkspaceGalleryTileModel(id: slot.id.uuidString,
             handle: { [terminalManager, done = hasCompletedContentOrClosed(agent)] in done ? nil : terminalManager.handle(for: slot) },
-            title: title(slot), provider: agent?.provider.rawValue,
-            status: AgentTileStatus(needsInput: asking, isBusy: isBusy(slot) ?? (agent?.status == .running),
-                isCompleted: hasCompletedContentOrClosed(agent), isCached: false, question: question,
-                result: agent?.completion?.result, statusLabel: agent.map(Self.statusLabel) ?? "Terminal",
-                finishedAt: agent?.completion?.date),
-            isOnStage: layout.isOnStage(slot), scrollback: agentScrollbackMaps[slot])
+            title: title(slot), agentName: agent?.name, provider: agent?.provider.rawValue,
+            isPrimary: isPrimary, status: tileStatus,
+            isOnStage: layout.isOnStage(slot), scrollback: scrollback)
+        model.milestones = AgentMilestoneBuilder.build(
+            agentID: agent?.id, isPrimary: isPrimary, status: tileStatus,
+            nowSummary: agent?.nowSummary, nowUpdatedAt: agent?.nowUpdatedAt?.timeIntervalSinceReferenceDate,
+            briefCompleted: attentionContext?.brief?.completed,
+            agentMilestones: agent?.milestones ?? [],
+            briefHistory: attentionContext?.brief?.history ?? [],
+            forge: scrollback?.forge ?? attentionContext?.worktree.sidebar?.history?.forgeEvents ?? [],
+            timeline: scrollback?.timeline ?? attentionContext.map(WorktreeTimeline.init),
+            uncommittedChurn: attentionContext?.worktree.stats?.uncommittedCodeChurn
+        )
         model.role = agent?.role ?? agent?.launchRole
         model.startedBy = parent?.name ?? agent?.parent.flatMap { $0.worktree == worktree.path ? nil : $0.member }
         model.parentID = parent?.presentationSlotID.flatMap { galleryAgents.contains($0) ? $0.id.uuidString : nil }
         model.chatSwitch = chatSwitch(slot)
         model.request = AgentCardRequest(context: attentionContext, session: session, foreground: theme.foreground).map { AnyView($0) }
+        model.session = session
+        model.nameKey = agent?.id
+        model.hostName = agent?.suggestedName
+        // This Mac is the host: the name it makes is the one every device shows.
+        model.onSuggestName = agent.map { agent in
+            { name in
+                guard let index = worktree.agents.firstIndex(where: { $0.id == agent.id }) else { return }
+                worktree.agents[index].recordSuggestedName(name)
+            }
+        }
         return model
     }
 
@@ -337,7 +365,12 @@ struct WorkspaceContentView: View {
         }
     }
 
-    private func newAgentMenu(label: AnyView? = nil) -> some View {
+    /// `fitsLabel` sizes the menu to its label, as a toolbar button needs; the gallery's tile fills its column instead.
+    @ViewBuilder private func newAgentMenu(label: AnyView? = nil, fitsLabel: Bool = true) -> some View {
+        let menu = newAgentMenuContent(label: label).disabled(launching).foregroundStyle(theme.foreground.opacity(0.7))
+        if fitsLabel { menu.fixedSize().padding(.horizontal, 8) } else { menu }
+    }
+    private func newAgentMenuContent(label: AnyView?) -> some View {
         NewAgentMenu(label: label) { provider, operationID in
             guard let request else { throw AgentLaunchError("Agent controls are not ready.") }
             let response = await request(.init(action: .add, callerWorktree: worktree.path,
@@ -346,9 +379,6 @@ struct WorkspaceContentView: View {
                 operationID: operationID.uuidString, selectTab: true, launchOrigin: .userInterface))
             if case .error(let message) = response { throw AgentLaunchError(message) }
         }
-            .fixedSize().disabled(launching)
-            .foregroundStyle(theme.foreground.opacity(0.7))
-            .padding(.horizontal, 8)
     }
     private func perform(_ operation: AgentControlRequest) {
         guard let request else { failure = "Agent controls are not ready."; return }

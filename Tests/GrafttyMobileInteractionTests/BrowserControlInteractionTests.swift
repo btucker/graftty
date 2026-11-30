@@ -30,8 +30,11 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         let purpose = NSPredicate(format: "label CONTAINS %@", "Rethink panes and tabs")
         XCTAssertFalse(navigation.staticTexts.containing(purpose).firstMatch.exists, "The purpose is still in the navigation bar")
         XCTAssertTrue(app.staticTexts.containing(purpose).firstMatch.exists, "The sidebar does not show the worktree's purpose")
-        XCTAssertLessThan(alpha.frame.minY - navigation.frame.maxY, 80,
-            "Empty space pushes the gallery down: tile \(alpha.frame) under navigation \(navigation.frame)")
+        // The worktree's panel leads the sidebar, with the agent cards under it.
+        let panel = app.staticTexts.containing(purpose).firstMatch
+        XCTAssertLessThan(panel.frame.minY - navigation.frame.maxY, 80,
+            "Empty space pushes the sidebar down: purpose \(panel.frame) under navigation \(navigation.frame)")
+        XCTAssertLessThan(panel.frame.maxY, alpha.frame.minY + 1, "The worktree's panel is not above the agent cards")
         XCTAssertTrue(navigation.buttons["workspace.sidebar.toggle"].exists, "The sidebar toggle is not in the toolbar group")
         XCTAssertFalse(navigation.buttons["New agent"].exists, "New agent still has a toolbar button beside the sidebar's tile")
         XCTAssertTrue(navigation.buttons["workspace.more"].exists, "Split actions are not in the toolbar's More menu")
@@ -254,49 +257,6 @@ final class RecentPaneInteractionTests: XCTestCase {
             XCTAssertLessThanOrEqual(keyboardTop - submit.frame.maxY, 17,
                 "\(arguments): accessory bar \(submit.frame) leaves a gap above keyboard top \(keyboardTop)")
         }
-    }
-}
-
-final class WorktreeContextInteractionTests: XCTestCase {
-    /// @spec CONTEXT-6: When mobile worktree context is opened, the application shall show the current brief and chronological history without collapsing the section, and close back to the mounted terminal without acknowledging pending attention.
-    func testBriefExpandsIntoHistoryAndEdgeGestureReopensIt() throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["--context-fixture"]
-        app.launch()
-        defer { app.terminate() }
-        let open = app.buttons["worktree.context.open"]
-        XCTAssertTrue(open.waitForExistence(timeout: 10))
-        open.tap()
-        let close = app.buttons["worktree.context.close"]
-        XCTAssertTrue(close.waitForExistence(timeout: 5))
-        let showAll = app.buttons["worktree.context.history.all"]
-        for _ in 0..<5 where !showAll.isHittable { app.swipeUp() }
-        XCTAssertTrue(showAll.waitForExistence(timeout: 5), app.debugDescription)
-        let creation = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Created by you")).firstMatch
-        let checkpoint = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Chose the brief with expandable history")).firstMatch
-        XCTAssertTrue(creation.exists)
-        XCTAssertFalse(checkpoint.exists)
-        showAll.tap()
-        XCTAssertTrue(checkpoint.waitForExistence(timeout: 5))
-        XCTAssertEqual(showAll.label, "Show highlights")
-        showAll.tap()
-        XCTAssertFalse(checkpoint.exists)
-        let group = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "worktree.context.history.group.")).firstMatch
-        for _ in 0..<4 where !group.isHittable { app.swipeUp() }
-        XCTAssertTrue(group.waitForExistence(timeout: 5))
-        XCTAssertTrue((group.value as? String)?.contains(" to ") == true)
-        group.tap()
-        XCTAssertTrue(checkpoint.waitForExistence(timeout: 5))
-        try app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "/private/tmp/graftty-context-mobile.png"))
-        close.tap()
-        XCTAssertTrue(open.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Terminal mounts: 1"].exists)
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.55))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.55))
-        start.press(forDuration: 0.05, thenDragTo: end)
-        XCTAssertTrue(close.waitForExistence(timeout: 5))
-        close.tap()
-        XCTAssertTrue(app.staticTexts["Terminal mounts: 1"].exists)
     }
 }
 

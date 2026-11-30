@@ -297,14 +297,16 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     }
 
     /// Report content persists independently of unread completion attention.
-    public mutating func recordAgentRecap(_ recap: AttentionRecap, at reportedAt: Date) {
+    public mutating func recordAgentRecap(_ recap: AttentionRecap, at reportedAt: Date,
+                                          agentID: String? = nil, codeChurn: WorktreeBrief.CodeChurn? = nil) {
         guard recap.contextUpdate != nil || isNewerThanBrief(reportedAt) else { return }
         if let update = recap.contextUpdate, brief == nil, update.purpose == nil || update.now == nil { return }
-        if brief == nil { brief = WorktreeBrief(recap: recap, at: reportedAt) }
+        if brief == nil { brief = WorktreeBrief(recap: recap, at: reportedAt, agentID: agentID, codeChurn: codeChurn) }
         else {
             let boundary = history?.inputs.last(where: { $0.timestamp <= reportedAt.timeIntervalSinceReferenceDate })
                 .map { Date(timeIntervalSinceReferenceDate: $0.timestamp) }
-            brief?.update(recap, at: reportedAt, preservingCheckpointBefore: boundary)
+            brief?.update(recap, at: reportedAt, preservingCheckpointBefore: boundary,
+                          agentID: agentID, codeChurn: codeChurn)
         }
     }
 
@@ -424,6 +426,12 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         unseenAgentStop = nil
         unreadAgentNotices.removeAll { $0.paneSlotID == pane.id.uuidString }
         paneAttention[pane] = nil
+    }
+
+    /// A prompt to an agent is the user's answer to what it left for review (CONTEXT-103).
+    public mutating func dismissNotices(promptedSessionKey: String?, at promptedAt: Date = Date()) {
+        guard let promptedSessionKey else { return }
+        unreadAgentNotices.removeAll { $0.providerSessionKey == promptedSessionKey && $0.stoppedAt <= promptedAt }
     }
 
     /// @spec AGENT-3.4: When a provider reports SessionStart, UserPromptSubmit, PostToolUse, or PostToolUseFailure, the application shall clear that session's stopped-turn and explicit needs-input attention and older unowned legacy attention while preserving other identified sessions, user notifications, and command-finished markers.

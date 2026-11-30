@@ -26,6 +26,9 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
     var instructionsDirectory: URL { runtime.configuration.stateDirectory }
 
     func stateDidChange() throws { try runtime.save() }
+    func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn? {
+        runtime.worktreeStats[path]?.measuredCodeChurn
+    }
     func providerActivity(path: String, paneSessionName: String?, sessionID: String?,
                           activity: ProviderSleepActivity, runtime: TeamHookRuntime) {}
     func recordHookLiveness(runtime provider: TeamHookRuntime, event: TeamHookEvent, sessionID: String?,

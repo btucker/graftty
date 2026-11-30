@@ -44,9 +44,12 @@ public protocol ControlPlatform: ControlTeamPlatform {
     func agentSessionIsAlive(worktree: String, slot: PaneSlotID) async throws -> Bool
     func agentSessionNames() async throws -> Set<String>
     func appendAgentCompletion(repo: RepoEntry, parent: TeamInboxEndpoint, completionID: UUID, body: String) async throws
+    /// Latest cached worktree code churn for stamping incremental checkpoint diffs (CONTEXT-102).
+    func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn?
 }
 
 public extension ControlPlatform {
+    func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn? { nil }
     func publishContextSnapshot(worktree: String) {
         try? state.publishContextSnapshot(worktree: worktree)
     }

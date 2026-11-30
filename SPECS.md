@@ -454,8 +454,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.252** While a worktree on iPad has one agent, the application shall keep the gallery collapsed so the terminal keeps its full width, and when a second agent starts, the application shall open the gallery without changing what is on stage.
 
-**LAYOUT-2.253** While the gallery and Context are both open on desktop, the application shall show them in one right-hand column, the gallery above Context, so the terminal gives up one column's width.
-
 **LAYOUT-2.254** While a worktree has two or more agents that have not finished, the application shall show one provider logo per such agent beneath its sidebar icon, at most five followed by a count, leave finished agents out, ring a logo in orange while its agent asks for user input and in pulsing blue while it works, and draw a ringed logo above its neighbours with the asking one on top.
 
 **LAYOUT-2.255** When a stage change would hide a shell, such as removing its pane from a split stage or putting an agent on stage in its place, the application shall return the shell to the terminal drawer, because a shell has no gallery tile.
@@ -464,9 +462,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.257** While the stage shows one pane on Mac, the application shall show no pane header, so the terminal keeps the row, and shall offer that pane's Chat / Terminal switch on its agent's card.
 
-**LAYOUT-2.258** When a gallery tile is shown before its agent's terminal surface exists, such as while the application restores terminals at launch, the application shall show the agent's conversation map once the surface exists.
+**LAYOUT-2.258** When a gallery tile is shown before its agent's terminal surface exists, such as while the application restores terminals at launch, the application shall reach that terminal from the agent's card once the surface exists.
 
-**LAYOUT-2.260** When the user drags the leading edge of the right-hand column on Mac, the application shall resize the column between 180 and 600 points, size gallery tiles in proportion to its width, and keep the width for later sessions, separately for the gallery alone or above minimized Context and for the column with Context open.
+**LAYOUT-2.260** When the user drags the leading edge of the agents column on Mac, the application shall resize the column between 180 and 600 points and keep the width for later sessions.
 
 **LAYOUT-2.261** While the user drags an agent tile over a stage pane on Mac or iPad, the application shall highlight the half of the pane the agent would take, left or right over the pane's side thirds and upper or lower over the top or bottom of its middle, and the whole pane over its center, where the drop replaces what the pane shows.
 
@@ -478,21 +476,17 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.265** While the selected worktree has a header wash and its right-hand column is open on Mac, the application shall continue the header's wash down the top of that column from the colours at the header's bottom edge, fading into the column's background, with no watermark.
 
-**LAYOUT-2.266** When the user clicks the sidebar button in the Mac worktree header, the application shall show or hide one right-hand column that holds the worktree's agents above its Context, however many agents the worktree has, and shall offer no separate control that opens or hides either part.
+**LAYOUT-2.266** When the user clicks the sidebar button in the Mac worktree header, the application shall show or hide one right-hand column that holds the worktree's panel above its agents, however many agents the worktree has, and shall offer no separate control that opens or hides either part.
 
-**LAYOUT-2.267** While Context shares the right-hand column with the agents on Mac, the application shall give Context the column's width, and when the user minimizes Context, the application shall reduce it to a bar at the foot of the column that opens it again and give the agents the rest of the column.
-
-**LAYOUT-2.269** While an agent is shown as a card in the sidebar, the application shall show its name, its state in a word and its role, show a finished agent's result where a role is missing, name what started a top-level agent, and draw the conversation map only for an unfinished agent that has one.
+**LAYOUT-2.269** While an agent is shown as a card in the sidebar, the application shall show its clean handle, its state in a word and its role, show a finished agent's result where a role is missing, name what started a top-level agent, and show the milestone stepper only for an unfinished agent.
 
 **LAYOUT-2.270** While the sidebar lists a worktree's agents, the application shall place each agent's card after the card of the agent that started it, indented one level and at most two, keep the order of agents with the same starter, put an agent whose starter has no card at the top level, and let a card be moved only among cards at the same level under the same starter.
 
 **LAYOUT-2.271** While an agent has an unread result to review, the application shall show that result at the foot of that agent's card and on no other agent's card, finding the agent by the pane the result was reported from.
 
-**LAYOUT-2.272** While a worktree has a purpose, the sidebar shall show its title above the agent cards with why it matters and the current status under it, list each purpose title with its date oldest first once the purpose has changed, and fold all but the newest three behind a count.
+**LAYOUT-2.272** While a worktree has a purpose, the sidebar shall show its title and next step in full in a panel of their own above the agent cards, with the branch diff and pull request status when present and the current status in full when no active agent card carries it, and shall keep why it matters, the settled decisions and each purpose title with its date oldest first, folding all but the newest three behind a count, behind one row that names what it holds.
 
-**LAYOUT-2.273** While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the agent's name and state, so neither is drawn under it.
-
-**LAYOUT-2.274** While the pointer is over an agent card's name and role, the application shall treat it as over no message, so a click there stages the agent without moving its terminal.
+**LAYOUT-2.273** While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the card's first line, which names the agent's runner with its logo above the agent's name and says the agent's state in words only while it asks, sleeps or has finished, so nothing is drawn under the switch.
 
 **LAYOUT-2.275** When a new agent starts in a worktree that still shows a finished agent, the application shall keep the finished agent among the agents and move none of them to the terminal drawer.
 
@@ -523,6 +517,30 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **LAYOUT-2.288** When the user hides the terminal drawer, the application shall give the returning live agent terminal keyboard focus or clear terminal focus if the agent shows Chat or Completed content.
 
 **LAYOUT-2.289** When the sidebar width observer disappears, the application shall cancel any pending width write and retain the saved positive width.
+
+**LAYOUT-2.300** While an active agent is shown as a card in the sidebar, the application shall build a chronological milestone stepper of up to three visible steps with an inline count for earlier milestones, encode code-change magnitude logarithmically on milestones with line diffs, weave pull request landmarks without duplicating nearby checkpoints, fall back to prompt and response gists when no explicit milestones exist, and append the agent's live working, asking, or idle state.
+
+**LAYOUT-2.301** While an agent card renders its header and milestones, the application shall replace raw bootstrap terminal titles with a clean agent handle and provider label, and clicking a milestone shall resolve to its direct or nearest timestamped scrollback anchor.
+
+**LAYOUT-2.302** While an agent is shown as a card, the application shall say in one line under its name what it is doing now, falling back to its role and, for a finished agent, its outcome, and shall list its earlier steps newest first only on the card that is on stage.
+
+**LAYOUT-2.303** While an agent card has a result to review and no question, the application shall show the result as one row at the card's foot that opens in place, and shall keep a question with its options open.
+
+**LAYOUT-2.304** While the sidebar shows agent cards, the application shall head them with the number of unfinished agents and, when any of them asks or has a result to review, how many wait on the user.
+
+**LAYOUT-2.305** While an agent has no name of its own, the application shall name its card by its terminal title once that title says what the agent is doing, without the title's leading status glyph, and by its starting name until then.
+
+**LAYOUT-2.306** While an agent has no name of its own, the application shall ask Apple Intelligence on the viewing device for a name of at most four words from the agent's role and terminal title, and shall show the terminal title or starting name until one arrives or when none can be made.
+
+**LAYOUT-2.307** While the terminal theme is light, the sidebar shall draw its secondary text, card borders and attention labels darker than it does on a dark theme, so they stay readable on a pale background.
+
+**LAYOUT-2.308** While the sidebar shows an agent's steps, the application shall colour them as the terminal's scrollback rail colours its marks: the rail's orange for the user's own prompts, the rail's teal for the agent's steps, red for failed checks, and green only for code changes.
+
+**LAYOUT-2.309** While an agent is working or asking, the application shall draw a steady halo round its card in the sidebar in the colour of the one round its logo in the worktree's logo stack, blue while it works and orange while it asks, and shall keep the staged card's own bright outline and lifted fill with the halo just inside it.
+
+**LAYOUT-2.310** While the pointer rests on an agent's logo in a worktree's logo stack on Mac, the application shall show that agent's card, with its earlier steps and any request, in a popover beside the logo.
+
+**LAYOUT-2.311** While a worktree's name is longer than the agents column is wide, the application shall keep the new-agent tile within the column and shorten the name in it, so the column's content never spills over the stage or past the window.
 
 ### LAYOUT-3.x — Adding Repositories
 
@@ -1730,7 +1748,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIVERGE-3.1** The application shall compute the ahead and behind counts against the upstream refs from `DIVERGE-3.0`. When there is a single ref, the application shall run one `git rev-list --left-right --count HEAD...<ref>` and read the left count as ahead and the right count as behind. When there are two refs, the application shall run `git rev-list --count <refs> ^HEAD` for behind and `git rev-list --count HEAD ^<refs>` for ahead; `rev-list` natively dedupes, so a commit reachable from both upstream refs is counted once.
 
-**DIVERGE-3.2** When computing insertion and deletion line counts, the application shall run `git diff --shortstat <ref>...HEAD` where `<ref>` is `origin/<worktree-branch>` when that tracking ref exists, otherwise the local default branch for pinned agents with auto-tracking enabled or `origin/<defaultBranch>` for other worktrees. The diff shall use a single ref rather than the full union.
+**DIVERGE-3.2** When computing insertion and deletion line counts, the application shall run `git diff --shortstat <ref>...HEAD` where `<ref>` is `origin/<worktree-branch>` when that tracking ref exists, otherwise the local default branch for pinned agents with auto-tracking enabled or `origin/<defaultBranch>` for other worktrees. The diff shall use a single ref rather than the full union, and when the tracking ref exists the application shall separately diff the default ref the same way for the whole branch's line counts.
 
 **DIVERGE-3.3** The application shall detect uncommitted changes in each worktree by running `git status --porcelain` and treating any non-empty output (including modified, staged, deleted, or untracked entries) as "has uncommitted changes".
 
@@ -5882,11 +5900,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-5.x
 
-**CONTEXT-5** When the user drags inward from the right edge on mobile, the application shall open the worktree context drawer only for a deliberate horizontal drag and shall preserve ordinary vertical scrolling.
-
-### CONTEXT-6.x
-
-**CONTEXT-6** When mobile worktree context is opened, the application shall show the current brief and chronological history without collapsing the section, and close back to the mounted terminal without acknowledging pending attention.
+**CONTEXT-5** When the user drags inward from the right edge on mobile, the application shall open the sidebar of the worktree and its agents only for a deliberate horizontal drag and shall preserve ordinary vertical scrolling.
 
 ### CONTEXT-8.x
 
@@ -5895,14 +5909,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-9.x
 
 **CONTEXT-9** When a worktree has a pending request without a saved brief, the application shall display its message in the context report until that request is dismissed.
-
-### CONTEXT-10.x
-
-**CONTEXT-10** While mobile terminal controls are visible, the application shall display an icon-only Context action alongside Browser in the same floating control group, retain separate accessible actions, and preserve the mounted terminal and pending request when opening or closing context.
-
-### CONTEXT-11.x
-
-**CONTEXT-11** When the selected iPad worktree has no focused terminal pane, the application shall retain an accessible icon-only Context action that opens its worktree context without starting or focusing a pane.
 
 ### CONTEXT-12.x
 
@@ -5963,14 +5969,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-26.x
 
 **CONTEXT-26** When Context history shows a peer message or completed agent turn, the application shall show single-line text of at most 80 characters verbatim without running a model, otherwise show an on-device Apple Intelligence summary marked as generated when available, and otherwise show the first sentence or line of the last message unmarked, limiting summaries and fallbacks to 240 characters within a four-line expandable preview, generating each summary input at most once per process.
-
-### CONTEXT-27.x
-
-**CONTEXT-27** When Context is opened on Mac or mobile, the application shall show the worktree's title in a pinned header in place of a static Context label, and every other section in one scroll that opens at its latest content.
-
-### CONTEXT-28.x
-
-**CONTEXT-28** When a new event arrives in the Context timeline, the application shall scroll to it only while the reader is at the bottom of the timeline, and otherwise shall show a Jump to latest control that scrolls to the latest event and disappears when used or when the reader returns to the bottom.
 
 ### CONTEXT-30.x
 
@@ -6066,14 +6064,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-53** While Context is visible on Mac or mobile, the application shall use an opaque inspector background blended from the Ghostty background toward its foreground, with greater separation for dark themes than light themes, and a fine foreground-derived edge.
 
-### CONTEXT-55.x
-
-**CONTEXT-55** While Context is open on desktop, the application shall reserve its width alongside the terminal below the breadcrumb, and below the tab row beside a workspace, shrink the terminal when it opens, and restore that width when it closes without overlaying terminal content.
-
-### CONTEXT-56.x
-
-**CONTEXT-56** When the mobile Context drawer uses a different color scheme from its enclosing screen, the application shall apply the Ghostty-derived scheme only inside the drawer and preserve the enclosing screen's appearance when opening or closing it.
-
 ### CONTEXT-57.x
 
 **CONTEXT-57** While the user hovers over, touches, or scrubs the scrollback map, the application shall magnify nearby marks inward and along the strip without overlapping other marks or changing their vertical centers, the map height, or the navigation scale. If Reduce Motion is on, then the application shall expand and collapse the mobile map without animation.
@@ -6106,21 +6096,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-57.14** When the previewed scrollback message changes, the application shall slide preview cards to their new positions and fade cards that no longer fit out where they stand, keeping unmeasured cards hidden, instead of moving or replacing them instantly. While Reduce Motion is on, the application shall change them without motion.
 
-**CONTEXT-57.15** When a user activates a message on an agent's card, the application shall put that agent on stage and scroll its terminal to that message, trying again until the staged terminal has mounted and loaded it.
-
-**CONTEXT-57.16** While an agent card shows its conversation map, the application shall place its messages on a logarithmic scale from the newest row, so recent messages spread apart and older history packs together, and shall keep a terminal's own map linear.
+**CONTEXT-57.15** When a user activates a step on an agent's card, the application shall put that agent on stage and scroll its terminal to the message nearest that step in time, trying again until the staged terminal has mounted and loaded it.
 
 **CONTEXT-57.17** While a preview card lists several messages on Mac, when the pointer moves over one of them, the application shall focus that message as the rail does, enlarging it and marking it on the rail, without changing which messages the card lists, and activating the card shall go to that message.
 
 **CONTEXT-57.18** While the pointer is over a scrollback rail or its preview cards on Mac, when the user turns the scroll wheel, the application shall move the focused message to the next or previous message, one per wheel notch or per 16 points of trackpad travel, stopping at the first and last message, and shall leave the terminal where it is.
-
-### CONTEXT-58.x
-
-**CONTEXT-58** While Context shows a brief on Mac or mobile, the application shall end the scroll with the present state, its current-state sentence above a dimmer Next line when a next step exists, after the timeline, followed by any waiting question and a status line.
-
-### CONTEXT-59.x
-
-**CONTEXT-59** When the user activates the Context title on Mac or mobile, the application shall show or hide the worktree path, purpose, decisions and completed agents above the timeline, hidden by default.
 
 ### CONTEXT-60.x
 
@@ -6133,10 +6113,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-62.x
 
 **CONTEXT-62** When the user picks an option or sends a reply in Context, the application shall send it to the asking agent, disable the question while sending, show Sent until the question changes, and show the host's message and re-enable on failure.
-
-### CONTEXT-63.x
-
-**CONTEXT-63** While Context starts below a workspace's tab row on desktop, the application shall paint the space above it with the tab row's background and header wash, so the tab strip continues across the window instead of leaving a blank band.
 
 ### CONTEXT-64.x
 
@@ -6160,7 +6136,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-69.x
 
-**CONTEXT-69** When a provider resumes or later completes routine work, the application shall retain unread notices independently of stopped-turn activity until exact acknowledgement.
+**CONTEXT-69** When a provider continues or later completes routine work without a new prompt from the user, the application shall retain unread notices independently of stopped-turn activity until exact acknowledgement.
 
 ### CONTEXT-70.x
 
@@ -6176,7 +6152,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-73.x
 
-**CONTEXT-73** While an unread agent notice exists on Mac or mobile, the application shall display it with dismissal controls and no answer field, including after the agent resumes or a newer routine turn ends.
+**CONTEXT-73** While an unread agent notice exists on Mac or mobile, the application shall display it with dismissal controls and no answer field, including after the agent continues on its own or a newer routine turn ends.
 
 ### CONTEXT-74.x
 
@@ -6254,21 +6230,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-92** When a poll of a worktree's pull request shows that it was opened after the worktree had none, that its head commit changed, or that it was merged or closed, the application shall retain one event with the time, the commit and the latest check result for that commit, keep the newest 64, and record nothing when a poll shows no change or first finds a pull request that already existed.
 
-### CONTEXT-93.x
-
-**CONTEXT-93** While an agent card shows its conversation map, the application shall draw each located message as miniature lines of text at its place in the scrollback, with more lines for a longer message up to what fits before the next one, leave a message that starts within a line of the one above it to that block, and draw the same lines every time.
-
-### CONTEXT-94.x
-
-**CONTEXT-94** While an agent's conversation map is shown, the application shall draw each pull request landmark recorded after the agent's first timed message as one line across the map, placed between the messages before and after it in proportion to the time elapsed, mark a failed check result on it, and prefer it over the message it crosses under the pointer.
-
 ### CONTEXT-95.x
 
 **CONTEXT-95** While the rail on an open terminal is shown, the application shall draw each pull request landmark recorded after the agent's first timed message as a line across the strip at its place in time, and mark a failed check result on it.
-
-### CONTEXT-96.x
-
-**CONTEXT-96** When an iPad or iPhone shows an agent's card, the application shall ask the host where that agent's messages sit in its scrollback, sending only the part of each message the search uses, and the host shall answer with the located rows and the scrollback's length, because a paired device holds only the rows it has loaded.
 
 ### CONTEXT-97.x
 
@@ -6282,13 +6246,21 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-99** If a worktree's saved history holds a pull request landmark or state of a kind this version does not know, then the application shall still decode the history, keeping the landmarks it knows and writing them back unchanged.
 
-### CONTEXT-100.x
-
-**CONTEXT-100** When a user clicks a pull request landmark on the card of an agent, the application shall find the message before the landmark in the staged terminal and scroll the same number of rows past it, so the jump still lands after staging mounts or resizes the terminal.
-
 ### CONTEXT-101.x
 
 **CONTEXT-101** If a repository's remote branches have not been listed yet, or its hosting provider could not be determined, then the application shall not record that its worktrees have no pull request, so a pull request that already existed is not recorded as opened by the next poll.
+
+### CONTEXT-102.x
+
+**CONTEXT-102** When a context update records a history entry or current summary, the application shall attribute the milestone to the reporting agent, stamp the incremental line diff since the previous recorded snapshot when code stats are available, keep each agent's own current summary and milestones independently of worktree context ownership, and decode older snapshots without those fields.
+
+### CONTEXT-103.x
+
+**CONTEXT-103** When the user submits a prompt to an agent, the application shall dismiss that agent's unread notices from before the prompt and keep other agents' notices.
+
+### CONTEXT-104.x
+
+**CONTEXT-104** While a worktree has an unread result whose agent has no card, the sidebar shall show that result with its dismissal control between the worktree's panel and the agent cards.
 
 ## MEM — MEM
 

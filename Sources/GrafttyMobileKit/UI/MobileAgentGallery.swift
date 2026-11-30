@@ -8,29 +8,42 @@ import UIKit
 struct MobileGalleryAgent: Identifiable, Equatable {
     /// The agent's terminal session.
     let id: String
+    let agentID: String
+    let agentName: String
     let title: String
     let provider: String?
+    let isPrimary: Bool
     let status: AgentTileStatus
     var role: String? = nil
     /// The session of the agent in this worktree that started this one.
     var parentID: String? = nil
     var startedBy: String? = nil
     var offersChat = false
+    var nowSummary: String? = nil
+    var nowUpdatedAt: Double? = nil
+    var milestones: [WorktreeBrief.Checkpoint] = []
+    /// The name the host keeps for an agent that was never given one.
+    var hostName: String? = nil
 
     /// Agents with a terminal or a retained result, in the given order.
     static func agents(in worktree: WorktreePanes, context: SidebarWorktreeContext, order: [String]? = nil) -> [MobileGalleryAgent] {
+        let primaryID = worktree.primaryAgentID
         let all: [MobileGalleryAgent] = (worktree.agents ?? []).compactMap { agent in
             guard let session = agent.presentationSessionName else { return nil }
             let needsInput = context.needsInput(session: session)
             let parent = agent.parentAgentID.flatMap { id in worktree.agents?.first { $0.id == id } }
-            return MobileGalleryAgent(id: session, title: worktree.workspaceSessionTitle(session), provider: agent.provider,
+            return MobileGalleryAgent(id: session, agentID: agent.id, agentName: agent.name,
+                title: worktree.workspaceSessionTitle(session), provider: agent.provider,
+                isPrimary: agent.id == primaryID,
                 status: AgentTileStatus(needsInput: needsInput,
                     isBusy: worktree.layout?.leaves.first { $0.sessionName == session }?.isBusy == true,
                     isCompleted: agent.isCompleted, isCached: false, question: context.question(session: session),
                     result: agent.result, statusLabel: AgentAssignmentStatus(agent: agent, needsInput: needsInput).label,
                     finishedAt: agent.finishedAt),
                 role: agent.role, parentID: parent?.presentationSessionName, startedBy: agent.startedBy,
-                offersChat: agent.chatAvailable == true)
+                offersChat: agent.chatAvailable == true,
+                nowSummary: agent.nowSummary, nowUpdatedAt: agent.nowUpdatedAt,
+                milestones: agent.milestones ?? [], hostName: agent.suggestedName)
         }
         guard let order else { return all }
         return order.compactMap { session in all.first { $0.id == session } }
@@ -38,51 +51,28 @@ struct MobileGalleryAgent: Identifiable, Equatable {
     }
 }
 
-/// Each agent's conversation map, located by the host in that agent's
-/// scrollback (CONTEXT-96). A paired device holds only the rows it has loaded.
-@MainActor @Observable
-final class MobileConversationMaps {
-    private(set) var maps: [String: ScrollbackMap] = [:]
-
-    func load(sessions: [String], messages: [ScrollbackMap.Message], host: Host, worktree: String,
-              coordinator: RemoteConnectionCoordinator?) async {
-        maps = maps.filter { sessions.contains($0.key) }
-        guard let coordinator, !messages.isEmpty else { maps = [:]; return }
-        let sent = messages.map(\.forLocating)
-        for session in sessions {
-            guard !Task.isCancelled else { return }
-            // An older host answers with an error; the card then shows no map.
-            let response = try? await coordinator.sendWorktreeManagement(
-                .conversationMap(worktreeID: worktree, paneID: session, messages: sent), to: host, wake: .never)
-            guard !Task.isCancelled else { return }
-            if case .conversationMap(let map)? = response { maps[session] = map } else { maps[session] = nil }
-        }
-    }
-}
-
-/// One agent's card on iPad and iPhone (LAYOUT-2.269). Its conversation map
-/// comes from the host, which holds the agent's whole scrollback (CONTEXT-96).
+/// One agent's card on iPad and iPhone (LAYOUT-2.269, LAYOUT-2.300).
 struct MobileGalleryTile: View {
     let agent: MobileGalleryAgent
     let isOnStage: Bool
-    let map: ScrollbackMap?
-    let entries: [String: ScrollbackMapEntry]
-    var forge: [ForgeEvent] = []
+    let milestones: [AgentMilestone]
     let theme: GhosttyThemeColors
     var depth = 0
-    var bodyHeight: CGFloat = 150
     /// The agent's Chat / Terminal toggle, where the card is its home.
     var chatSwitch: AnyView? = nil
     var request: AnyView? = nil
     let onSelect: () -> Void
 
     var body: some View {
-        AgentCard(title: agent.title, provider: agent.provider, status: agent.status, role: agent.role,
+        AgentCard(title: agent.title, agentName: agent.agentName, provider: agent.provider,
+                  isPrimary: agent.isPrimary, status: agent.status, role: agent.role,
                   startedBy: agent.startedBy, isOnStage: isOnStage, depth: depth,
-                  foreground: theme.foreground, background: theme.background, bodyHeight: bodyHeight,
+                  foreground: theme.foreground, background: theme.background,
                   decorateBody: { body in AnyView(Button(action: onSelect) { body }.buttonStyle(.plain)) },
-                  map: map.flatMap { AgentCard.hasLocatedMessages($0) ? $0 : nil }.map { AnyView(ConversationMapSketch(map: $0, entries: entries, forge: forge, foreground: theme.foreground)) },
-                  accessory: chatSwitch, footer: request)
+                  milestones: milestones,
+                  onSelectMilestone: { _ in onSelect() },
+                  accessory: chatSwitch, footer: request,
+                  nameKey: agent.agentID, hostName: agent.hostName)
     }
 }
 
@@ -104,54 +94,64 @@ struct MobileAgentGalleryGrid: View {
     /// An agent's Chat / Terminal toggle, where its card is the toggle's home.
     var chatSwitch: (String) -> AnyView? = { _ in nil }
 
-    @Environment(\.remoteConnectionCoordinator) private var coordinator
-    @State private var maps = MobileConversationMaps()
     @AppStorage(AgentGalleryFinished.expandedKey) private var showsFinished = false
 
     /// In the iPad's column the tile is a row, as on the Mac; in the phone's grid it fills a cell.
     private var newAgentHeight: CGFloat { columns == 1 ? 44 : tileSize.height }
-    /// The agents whose cards draw the worktree's conversation, in card order.
-    private var mappedSessions: [String] { agents.map(\.id).filter(context.scrollbackPaneIDs.contains) }
-    private var messages: [ScrollbackMap.Message] { ScrollbackMap.messages(in: WorktreeTimeline(context)) }
 
     var body: some View {
         let grid = Array(repeating: GridItem(.fixed(tileSize.width), spacing: 10), count: columns)
         let split = AgentGalleryFinished.split(agents) { $0.status }
-        let entries = ScrollbackMapEntry.entries(in: WorktreeTimeline(context))
+        let timeline = WorktreeTimeline(context)
         let byID = Dictionary(split.active.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let hasRequest: (MobileGalleryAgent) -> Bool = { AgentCardRequest(context: context, session: $0.id, foreground: theme.foreground) != nil }
+        let finished = AgentGalleryFinished.awaitingReview(split.finished, hasRequest: hasRequest)
+        let unrouted = WorktreeUnroutedNotices(context: context, cardSessions: Set(agents.map(\.id)), foreground: theme.foreground)
+        let fullWidth = tileSize.width * CGFloat(columns) + 10 * CGFloat(columns - 1)
+        if let unrouted { unrouted.frame(width: fullWidth).dynamicTypeSize(.xSmall) }
+        AgentsSectionHeader(agents: split.active.count,
+                            waiting: split.active.count(where: hasRequest) + finished.awaiting.count + (unrouted == nil ? 0 : 1),
+                            foreground: theme.foreground)
+            .frame(width: fullWidth)
         LazyVGrid(columns: grid, spacing: 10) {
             ForEach(AgentCardTree.ordered(split.active.map(\.id)) { byID[$0]?.parentID }, id: \.id) { entry in
                 // A grid of several columns cannot indent: order and the starter's name show the nesting.
-                if let agent = byID[entry.id] { tile(agent, depth: columns == 1 ? entry.depth : 0, finished: false, entries: entries) }
+                if let agent = byID[entry.id] { tile(agent, depth: columns == 1 ? entry.depth : 0, finished: false, timeline: timeline) }
             }
+            ForEach(finished.awaiting) { tile($0, depth: 0, finished: true, timeline: timeline) }
             MobileNewAgentMenu(host: host, worktree: worktree.path, onSelect: onNewAgent,
                                label: AnyView(AgentGalleryEmptyTile(worktreePath: worktree.path, foreground: theme.foreground)
                                    .frame(width: tileSize.width, height: newAgentHeight)))
                 .frame(width: tileSize.width, height: newAgentHeight)
                 .accessibilityIdentifier("workspace.gallery.newAgent")
-            if !split.finished.isEmpty {
+            if !finished.folded.isEmpty {
                 Section {
-                    if showsFinished { ForEach(split.finished) { tile($0, depth: 0, finished: true, entries: entries) } }
+                    if showsFinished { ForEach(finished.folded) { tile($0, depth: 0, finished: true, timeline: timeline) } }
                 } header: {
-                    AgentGalleryFinishedHeader(count: split.finished.count, isExpanded: $showsFinished,
+                    AgentGalleryFinishedHeader(count: finished.folded.count, isExpanded: $showsFinished,
                                                foreground: theme.foreground)
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("workspace.gallery.finished")
                 }
             }
         }
-        .task(id: MapKey(host: host.id, worktree: worktree.path, sessions: mappedSessions, messages: messages)) {
-            await maps.load(sessions: mappedSessions, messages: messages, host: host, worktree: worktree.path, coordinator: coordinator)
-        }
     }
 
-    @ViewBuilder private func tile(_ agent: MobileGalleryAgent, depth: Int, finished: Bool, entries: [String: ScrollbackMapEntry]) -> some View {
+    @ViewBuilder private func tile(_ agent: MobileGalleryAgent, depth: Int, finished: Bool, timeline: WorktreeTimeline) -> some View {
+        let milestones = finished ? [] : AgentMilestoneBuilder.build(
+            agentID: agent.agentID, isPrimary: agent.isPrimary, status: agent.status,
+            nowSummary: agent.nowSummary, nowUpdatedAt: agent.nowUpdatedAt,
+            briefCompleted: context.brief?.completed,
+            agentMilestones: agent.milestones,
+            briefHistory: context.brief?.history ?? [],
+            forge: context.worktree.sidebar?.history?.forgeEvents ?? [],
+            timeline: timeline,
+            uncommittedChurn: worktree.stats?.uncommittedCodeChurn
+        )
         MobileGalleryTile(agent: agent, isOnStage: onStage.contains(agent.id),
-            map: maps.maps[agent.id], entries: entries,
-            forge: context.worktree.sidebar?.history?.forgeEvents ?? [], theme: theme,
-            depth: depth, bodyHeight: tileSize.height,
+            milestones: milestones, theme: theme, depth: depth,
             chatSwitch: finished || !agent.offersChat ? nil : chatSwitch(agent.id),
-            request: finished ? nil : AgentCardRequest(context: context, session: agent.id, foreground: theme.foreground).map { AnyView($0) },
+            request: AgentCardRequest(context: context, session: agent.id, foreground: theme.foreground).map { AnyView($0) },
             onSelect: { onSelect(agent.id) })
         .frame(width: tileSize.width)
         .accessibilityAction { onSelect(agent.id) }
@@ -165,8 +165,6 @@ struct MobileAgentGalleryGrid: View {
             }
         }))
     }
-
-    private struct MapKey: Equatable { let host: UUID; let worktree: String; let sessions: [String]; let messages: [ScrollbackMap.Message] }
 }
 
 private struct MobileGalleryReorder: ViewModifier {
@@ -201,7 +199,7 @@ struct MobileAgentGalleryColumn: View {
     var body: some View {
         VStack(spacing: 0) {
             // The toolbar's sidebar button hides the column (IPAD-1.41).
-            Text("Agents").font(.footnote.weight(.semibold)).foregroundStyle(theme.foreground.opacity(0.55))
+            Text("Worktree").font(.footnote.weight(.semibold)).foregroundStyle(theme.foreground.opacity(0.55))
                 .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
                 .padding(.leading, 12)
             // Tiles scroll unclipped so rail cards can spill out; they pass under the header.
@@ -209,7 +207,12 @@ struct MobileAgentGalleryColumn: View {
             .zIndex(1)
             ScrollView(.vertical) {
                 VStack(spacing: 10) {
-                    if let brief = context.brief { WorktreePurposeBlock(brief: brief, foreground: theme.foreground) }
+                    if let brief = context.brief {
+                        WorktreePurposeBlock(brief: brief, foreground: theme.foreground,
+                                             stats: worktree.stats, prBadge: worktree.prBadge,
+                                             showsNowSummary: WorktreePurposeBlock.showsStatus(
+                                                 leadIsShown: agents.contains { $0.isPrimary && !$0.status.isFinished }))
+                    }
                     MobileAgentGalleryGrid(host: host, worktree: worktree, context: context, agents: agents, onStage: onStage,
                         columns: 1, tileSize: CGSize(width: Self.width - 20, height: 150), theme: theme,
                         onSelect: onSelect, onNewAgent: onNewAgent, onMove: onMove, chatSwitch: chatSwitch)
@@ -221,6 +224,8 @@ struct MobileAgentGalleryColumn: View {
         .frame(width: Self.width)
         .background { theme.background.overlay(theme.foreground.opacity(0.03)) }
         .overlay(alignment: .leading) { theme.foreground.opacity(0.08).frame(width: 1) }
+        // The cards follow the terminal theme's lightness, not the system's (LAYOUT-2.307).
+        .environment(\.colorScheme, theme.isDark ? .dark : .light)
     }
 }
 
@@ -260,10 +265,16 @@ struct MobileAgentSidebar: View {
             .zIndex(1)
             GeometryReader { geometry in
                 ScrollView(.vertical) {
+                    let agents = MobileGalleryAgent.agents(in: worktree, context: context)
                     VStack(spacing: 10) {
-                        if let brief = context.brief { WorktreePurposeBlock(brief: brief, foreground: theme.foreground) }
+                        if let brief = context.brief {
+                            WorktreePurposeBlock(brief: brief, foreground: theme.foreground,
+                                                 stats: worktree.stats, prBadge: worktree.prBadge,
+                                                 showsNowSummary: WorktreePurposeBlock.showsStatus(
+                                                 leadIsShown: agents.contains { $0.isPrimary && !$0.status.isFinished }))
+                        }
                         MobileAgentGalleryGrid(host: host, worktree: worktree, context: context,
-                            agents: MobileGalleryAgent.agents(in: worktree, context: context), onStage: [stagedSession],
+                            agents: agents, onStage: [stagedSession],
                             columns: 1, tileSize: CGSize(width: max(0, geometry.size.width - 24), height: 150), theme: theme,
                             onSelect: onSelect, onNewAgent: onNewAgent)
                     }

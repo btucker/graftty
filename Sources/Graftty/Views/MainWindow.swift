@@ -36,9 +36,8 @@ struct MainWindow: View {
     @Environment(\.agentWorkspaceRequest) private var agentWorkspaceRequest
     @Environment(\.localAttentionAnswer) private var localAttentionAnswer
 
-    /// One right-hand column, agents above Context, for every worktree (LAYOUT-2.266).
+    /// One right-hand column, the worktree's panel above its agents, for every worktree (LAYOUT-2.266).
     @AppStorage("workspaceSidebar.visible") private var showsWorktreeContext = true
-    @AppStorage(WorkspaceGalleryColumn.contextMinimizedKey) private var contextMinimized = false
     @State private var requestedRemoteAgent: String?
     @State private var sidebarNavigation: SidebarNavigationState
 
@@ -142,7 +141,7 @@ struct MainWindow: View {
                 }, onPaneCommandTargetChange: { pane in
                     workspaceWindow.remotePaneID = pane
                 }, agentScrollbackMaps: agentScrollbackMaps, attentionContext: selectedContext,
-                contextPanel: hasContextInspector ? AnyView(contextInspector(inColumn: true)) : nil, contextActions: contextActions, showsSidebar: showsWorktreeContext, requestedAgent: requestedRemoteAgent, consumeAgentRequest: { requestedRemoteAgent = nil }, launchAgent: { provider, operationID in
+                contextActions: contextActions, showsSidebar: showsWorktreeContext, requestedAgent: requestedRemoteAgent, consumeAgentRequest: { requestedRemoteAgent = nil }, launchAgent: { provider, operationID in
                     let response = try await remoteMacsModel.sendWorktreeManagement(identity: RemoteMacIdentity(remote),
                         request: .addAgent(worktreeID: snapshot.path, provider: provider, operationID: operationID))
                     switch response {
@@ -230,8 +229,7 @@ struct MainWindow: View {
             MainWindowDetailLayout(headerWash: WorktreeHeaderWash(
                 identity: selectedIdentity,
                 project: selectedIdentityProject, iconData: selectedIdentityImageData,
-                background: terminalManager.theme.background, isDark: terminalManager.theme.isDark),
-                chromeBackground: terminalManager.theme.background) {
+                background: terminalManager.theme.background, isDark: terminalManager.theme.isDark)) {
                 breadcrumbBar
             } content: {
                 if let wakeFlow = routeSelector.wakeFlow {
@@ -322,7 +320,6 @@ struct MainWindow: View {
                             if isActiveWorkspaceWindow { terminalManager.clearFocus() }
                         },
                         agentScrollbackMaps: agentScrollbackMaps, attentionContext: selectedContext,
-                        contextPanel: hasContextInspector ? AnyView(contextInspector(inColumn: true)) : nil,
                         contextActions: contextActions, showsSidebar: showsWorktreeContext
                     ).id(worktreeID)
                 } else {
@@ -332,9 +329,6 @@ struct MainWindow: View {
                         description: Text("Select a worktree from the sidebar or add a repository.")
                     )
                 }
-            } inspector: {
-                // A local workspace shows Context beneath its gallery instead (LAYOUT-2.253).
-                if !showsWorkspaceColumn { contextInspector(inColumn: false).frame(width: 360) }
             }
             .ignoresSafeArea(.container, edges: .top)
         }
@@ -687,41 +681,7 @@ struct MainWindow: View {
         return selectedLocalWorktreePath.map { .local($0) }
     }
 
-    private var agentTabOpener: ((String) -> Void)? {
-        if selectedRemoteIdentity != nil { return { requestedRemoteAgent = $0 } }
-        guard let worktree = selectedWorktreeBinding else { return nil }
-        return { id in
-            guard let slot = worktree.wrappedValue.showAgentTab(id), isActiveWorkspaceWindow else { return }
-            if worktree.wrappedValue.showsNonTerminalContent(in: slot) { terminalManager.clearFocus() }
-            else { terminalManager.setFocus(slot) }
-        }
-    }
-
-    private var hasContextInspector: Bool { showsWorktreeContext && selectedContext != nil }
-
-    /// Whether the detail shows a workspace, which hosts Context in its gallery column.
-    private var showsWorkspaceColumn: Bool {
-        guard routeSelector.wakeFlow == nil else { return false }
-        if selectedRemoteMac != nil {
-            guard let row = selectedRemoteWorktreeSnapshot, selectedRemoteWorktreePath != nil else { return false }
-            return !(row.showsCreationProgress && row.creationProgress != nil)
-        }
-        guard selectedWorktreeBinding != nil else { return false }
-        return !(selectedWorktree.map { $0.showsCreationProgress && $0.creationProgress != nil } ?? false)
-    }
-
-    /// In the workspace column Context takes the column's width and its close
-    /// button minimizes it; alone it is a fixed inspector that closes (LAYOUT-2.267).
-    @ViewBuilder private func contextInspector(inColumn: Bool) -> some View {
-        if showsWorktreeContext, let context = selectedContext {
-            WorktreeContextPanel(context: context, theme: terminalManager.theme.core, hostLabel: selectedHostLabel,
-                minimizes: inColumn, readTranscript: transcriptReader, showAgent: agentTabOpener,
-                onClose: { if inColumn { contextMinimized = true } else { showsWorktreeContext = false } })
-                .environment(\.worktreeContextActions, contextActions)
-        }
-    }
-
-    /// Shared by Context and by the requests on agent cards.
+    /// The actions behind the requests on agent cards.
     private var contextActions: WorktreeContextActions {
         WorktreeContextActions(openWorktree: { [identity = selectedRemoteIdentity] path, _ in
             openContextWorktree(path, remoteIdentity: identity)
@@ -759,17 +719,6 @@ struct MainWindow: View {
             SidebarHostNavigation.acknowledge(in: &appState, worktreeID: worktree.path, paneID: nil, occurrence: occurrence)
                 ? nil : "This notice has already cleared."
         }
-    }
-
-    private var transcriptReader: (@MainActor (String) async -> String?)? {
-        guard selectedRemoteIdentity == nil else { return nil }
-        return { id in await readAgentTranscript(id) }
-    }
-
-    private func readAgentTranscript(_ id: String) async -> String? {
-        guard let agent = selectedWorktree?.agents.first(where: { $0.id == id }) else { return nil }
-        do { return try await OffMainIO.run { try AgentArchiveStore().preview(agent) } }
-        catch { return "Could not read transcript: " + error.localizedDescription }
     }
 
     private func historyItem(_ target: WorktreeNavigationTarget) -> BreadcrumbHistoryItem? {

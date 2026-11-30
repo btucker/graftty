@@ -40,6 +40,15 @@ public struct SidebarWorktreeContext: Equatable {
 
     /// The unread results reported from the pane in `session`. A notice carries its
     /// pane as a slot, which is resolved the way a question's pane is (LAYOUT-2.271).
+    /// Unread results no card can show: their pane is gone or was never an agent's (CONTEXT-104).
+    public func notices(outside cardSessions: Set<String>) -> [SidebarActivityItem] {
+        pending.filter { item in
+            guard item.agentStop?.notice != nil else { return false }
+            guard let route = SidebarProjection.attentionPaneRoute(for: item, in: worktree) else { return true }
+            return !cardSessions.contains(route)
+        }
+    }
+
     public func notices(session: String) -> [SidebarActivityItem] {
         pending.filter { $0.agentStop?.notice != nil && SidebarProjection.attentionPaneRoute(for: $0, in: worktree) == session }
     }

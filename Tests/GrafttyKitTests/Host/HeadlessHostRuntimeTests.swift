@@ -1361,6 +1361,32 @@ struct HeadlessHostRuntimeTests {
         #expect(runtime.agentLiveness.livenessBySession[pane] == nil)
     }
 
+    /// A sandboxed agent's prompt reaches the host only as a staged progress event (CONTEXT-103).
+    @Test func onlyAPromptTheUserWroteDismissesAnAgentsUnreadNotice() async throws {
+        let (root, config, initial) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var state = initial
+        let key = try #require(AgentHookAttentionIdentity.key(runtime: .claude, sessionID: "session", callerAgentID: "agent"))
+        state.repos[0].worktrees[0].recordAgentStop(.init(
+            agentName: "Claude", stoppedAt: Date().addingTimeInterval(-60),
+            recap: .init(update: .init(attention: .init(kind: .notice, message: "Ready for review."))), providerSessionKey: key))
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        func notices() -> Int? { runtime.state.worktree(forPath: root.path)?.unreadAgentNotices.count }
+        #expect(notices() == 1)
+
+        try handoff.progress(worktree: root.path, agentID: "agent", runtime: .claude, sessionID: "session",
+            userPrompt: "<graftty-peer-message agent=\"reviewer\">\nLooks good to me.\n</graftty-peer-message>",
+            hookEvent: .userPromptSubmit)
+        try runtime.consumeAttentionActivities(handoff: handoff)
+        #expect(notices() == 1, "A teammate's delivered message is not the user's answer")
+
+        try handoff.progress(worktree: root.path, agentID: "agent", runtime: .claude, sessionID: "session",
+            userPrompt: "Ship it.", hookEvent: .userPromptSubmit)
+        try runtime.consumeAttentionActivities(handoff: handoff)
+        #expect(notices() == 0)
+    }
+
     @Test("@spec AGENT-2.12: When a Claude Stop hook reports a background subagent still in flight, the application shall keep the pane in Running until a later Stop reports no running subagents or a different Claude session starts in that pane.")
     func stopWithRunningSubagentKeepsRunningActivity() async throws {
         let (root, config, state) = try fixture()

@@ -139,43 +139,22 @@ public struct ScrollbackMapLayout: Equatable {
         var cornerRadius: CGFloat { kind == .input ? frame.height / 2 : 0 }
     }
 
-    /// How rows map onto the strip.
-    public enum Scale: Sendable, Equatable {
-        /// Every row takes the same room: the strip is a scrollbar.
-        case linear
-        /// Logarithmic from the newest row: recent history spreads out and old
-        /// history packs together, for a short strip such as a gallery tile's (CONTEXT-57.16).
-        case recent
-
-        static let recentSpread: Double = 30
-
-        func fraction(_ rows: Double) -> Double {
-            switch self {
-            case .linear: rows
-            case .recent: 1 - log(1 + Self.recentSpread * (1 - rows)) / log(1 + Self.recentSpread)
-            }
-        }
-    }
-
     public let height: CGFloat
     public let totalRows: Int
-    public let scale: Scale
     var cardHeight: CGFloat { height + Self.stripInset.top + Self.stripInset.bottom }
 
-    public init(height: CGFloat = ScrollbackMapLayout.stripHeight, totalRows: Int, scale: Scale = .linear) {
+    public init(height: CGFloat = ScrollbackMapLayout.stripHeight, totalRows: Int) {
         self.height = height
         self.totalRows = max(1, totalRows)
-        self.scale = scale
     }
 
     /// Rows can grow past the last scan, so the live viewport total wins when larger.
-    public init(height: CGFloat = ScrollbackMapLayout.stripHeight, map: ScrollbackMap, viewport: ScrollbackViewport,
-                scale: Scale = .linear) {
-        self.init(height: height, totalRows: max(map.totalRows, viewport.total), scale: scale)
+    public init(height: CGFloat = ScrollbackMapLayout.stripHeight, map: ScrollbackMap, viewport: ScrollbackViewport) {
+        self.init(height: height, totalRows: max(map.totalRows, viewport.total))
     }
 
     public func y(forRow row: Int) -> CGFloat {
-        CGFloat(scale.fraction(Double(min(max(row, 0), totalRows)) / Double(totalRows))) * height
+        CGFloat(min(max(row, 0), totalRows)) / CGFloat(totalRows) * height
     }
 
     public func row(forY y: CGFloat) -> Int {
@@ -366,7 +345,6 @@ public struct ScrollbackMapOverlay: View {
     let scroll: (Int) -> Void
     /// Pull request landmarks, drawn as lines across the strip (CONTEXT-95).
     var forge: [ForgeEvent] = []
-    private let scale: ScrollbackMapLayout.Scale
     private let availableHeight: CGFloat
     private let availableWidth: CGFloat
     @State private var hover: CGFloat?
@@ -393,9 +371,9 @@ public struct ScrollbackMapOverlay: View {
     public init(map: ScrollbackMap, viewport: ScrollbackViewport, entries: [String: ScrollbackMapEntry],
                 gists: PeerMessageGistProvider = .shared, availableHeight: CGFloat = ScrollbackMapLayout.cardSize.height,
                 availableWidth: CGFloat = 360,
-                scale: ScrollbackMapLayout.Scale = .linear, scroll: @escaping (Int) -> Void) {
+                scroll: @escaping (Int) -> Void) {
         self.init(map: map, viewport: viewport, entries: entries, gists: gists, availableHeight: availableHeight,
-                  availableWidth: availableWidth, scale: scale, focusY: nil, scroll: scroll)
+                  availableWidth: availableWidth, focusY: nil, scroll: scroll)
     }
 
     func forge(_ events: [ForgeEvent]) -> ScrollbackMapOverlay {
@@ -407,10 +385,9 @@ public struct ScrollbackMapOverlay: View {
     /// `focusY` starts the overlay mid-scrub, for rendering tests.
     init(map: ScrollbackMap, viewport: ScrollbackViewport, entries: [String: ScrollbackMapEntry],
          gists: PeerMessageGistProvider, availableHeight: CGFloat = ScrollbackMapLayout.cardSize.height,
-         availableWidth: CGFloat = 360, scale: ScrollbackMapLayout.Scale = .linear,
+         availableWidth: CGFloat = 360,
          focusY: CGFloat?, scroll: @escaping (Int) -> Void) {
         self.map = map; self.viewport = viewport; self.entries = entries; self.gists = gists; self.scroll = scroll
-        self.scale = scale
         self.availableHeight = availableHeight
         self.availableWidth = availableWidth
         _scrub = State(initialValue: focusY.map { $0 + ScrollbackMapLayout.stripInset.top })
@@ -441,7 +418,7 @@ public struct ScrollbackMapOverlay: View {
 
     private func layout(cardHeight: CGFloat) -> ScrollbackMapLayout {
         let inset = ScrollbackMapLayout.stripInset
-        return ScrollbackMapLayout(height: max(0, cardHeight - inset.top - inset.bottom), map: map, viewport: viewport, scale: scale)
+        return ScrollbackMapLayout(height: max(0, cardHeight - inset.top - inset.bottom), map: map, viewport: viewport)
     }
 
     /// The mobile map runs the height of its terminal (CONTEXT-49).

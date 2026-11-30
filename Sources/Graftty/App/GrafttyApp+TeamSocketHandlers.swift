@@ -50,12 +50,13 @@ extension GrafttyApp {
         callerAgentID: String?,
         runtime: TeamHookRuntime,
         sessionID: String?,
+        userPrompted: Bool = false,
         progressedAt: Date = Date(),
         appState: Binding<AppState>
     ) {
         appState.wrappedValue.clearAgentAttention(
             callerPath: callerPath, callerAgentID: callerAgentID, runtime: runtime,
-            sessionID: sessionID, progressedAt: progressedAt
+            sessionID: sessionID, userPrompted: userPrompted, progressedAt: progressedAt
         )
     }
 

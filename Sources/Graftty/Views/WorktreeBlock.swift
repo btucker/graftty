@@ -61,6 +61,8 @@ struct WorktreeBlock<Identity: View, Heading: View, Status: View>: View {
     var scrollID: String? = nil
     /// The worktree's agents, drawn as a logo stack under the identity (LAYOUT-2.254).
     var logos: [AgentLogo] = []
+    /// An agent's card for the logo stack's hover popover (LAYOUT-2.310).
+    var agentPreview: ((AgentLogo) -> AnyView)? = nil
     var onSelectAgent: (String) -> Void = { _ in }
     @ViewBuilder var identity: () -> Identity
     @ViewBuilder let heading: () -> Heading
@@ -76,7 +78,7 @@ struct WorktreeBlock<Identity: View, Heading: View, Status: View>: View {
         } belowIdentity: {
             // Each logo owns its click; the block's selection target would only select the worktree (LAYOUT-2.256).
             AgentLogoStack(logos: logos, background: theme.background, tint: WorktreeAgentLogoTint.color(hue: WorktreeAgentLogoTint.hue(for: worktree)),
-                           onSelect: onSelectAgent)
+                           preview: agentPreview, onSelect: onSelectAgent)
                 .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) { [.agentLogos: $0] }
         } content: {
             Button(action: onSelect) { heading() }

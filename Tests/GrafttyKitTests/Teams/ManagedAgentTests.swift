@@ -1,8 +1,23 @@
 import Foundation
 import Testing
+import GrafttyProtocol
 @testable import GrafttyKit
 
 struct ManagedAgentTests {
+    @Test func aSuggestedNameIsKeptAndSentToEveryDevice() throws {
+        var agent = ManagedAgent(name: "Agent 4", provider: .codex, parent: nil, launchOrigin: .userInterface, isPrimary: false)
+        agent.recordSuggestedName("  Round reviewer ")
+        agent.recordSuggestedName("")
+        #expect(agent.suggestedName == "Round reviewer")
+        let decoded = try JSONDecoder().decode(ManagedAgent.self, from: JSONEncoder().encode(agent))
+        #expect(decoded.suggestedName == "Round reviewer")
+        var entry = WorktreeEntry(path: "/repo/wt", branch: "fix")
+        entry.agents = [agent]
+        let repo = RepoEntry(path: "/repo", displayName: "Repo", worktrees: [entry])
+        let panes = WorktreePanes(entry: entry, repo: repo, inputs: WorktreeRowInputs(origin: nil, projectID: "/repo", displayName: "wt"))
+        #expect(panes.agents?.first?.suggestedName == "Round reviewer")
+    }
+
     @Test func anAgentSavedBeforeRolesStillDecodes() throws {
         var agent = ManagedAgent(name: "Review", provider: .codex, parent: nil, launchOrigin: .cliAgentAdd, isPrimary: false)
         agent.recordRole("Reviews the pull request", at: Date(timeIntervalSinceReferenceDate: 100))

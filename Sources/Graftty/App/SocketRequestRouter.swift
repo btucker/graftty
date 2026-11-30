@@ -23,6 +23,7 @@ final class SocketRequestRouter {
     let teamInbox: TeamInbox
     let teamEventDispatcher: TeamEventDispatcher
     let worktreeMonitor: WorktreeMonitor
+    let statsStore: WorktreeStatsStore
     let worktreeManagement: WorktreeManagement
     let remoteBranchStore: RemoteBranchStore
     let agentRegistry: ClaudeSessionRegistry
@@ -49,6 +50,7 @@ final class SocketRequestRouter {
         self.teamInbox = teamInbox
         self.teamEventDispatcher = teamEventDispatcher
         self.worktreeMonitor = worktreeMonitor
+        self.statsStore = statsStore
         self.worktreeManagement = WorktreeManagement(
             appState: appState, terminalManager: terminalManager, teamInbox: teamInbox,
             teamEventDispatcher: teamEventDispatcher, worktreeMonitor: worktreeMonitor,

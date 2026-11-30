@@ -35,6 +35,12 @@ public struct WorktreeStats: Equatable, Sendable {
     /// user can distinguish "clean branch, 2 commits ahead" from
     /// "2 commits ahead plus work in progress" at a glance.
     public let hasUncommittedChanges: Bool
+    /// Uncommitted diff against HEAD, populated when `hasUncommittedChanges` is true.
+    public let uncommittedInsertions: Int
+    public let uncommittedDeletions: Int
+    /// Full branch diff against `defaultRef`, surviving pushes to `branchRef`.
+    public let branchInsertions: Int?
+    public let branchDeletions: Int?
     /// The upstream refs these counts were measured against. Nil only
     /// for test fixtures that pre-build stats without going through
     /// compute; production always populates it.
@@ -46,6 +52,10 @@ public struct WorktreeStats: Equatable, Sendable {
         insertions: Int,
         deletions: Int,
         hasUncommittedChanges: Bool = false,
+        uncommittedInsertions: Int = 0,
+        uncommittedDeletions: Int = 0,
+        branchInsertions: Int? = nil,
+        branchDeletions: Int? = nil,
         upstreamRefs: UpstreamRefs? = nil
     ) {
         self.ahead = ahead
@@ -53,6 +63,10 @@ public struct WorktreeStats: Equatable, Sendable {
         self.insertions = insertions
         self.deletions = deletions
         self.hasUncommittedChanges = hasUncommittedChanges
+        self.uncommittedInsertions = uncommittedInsertions
+        self.uncommittedDeletions = uncommittedDeletions
+        self.branchInsertions = branchInsertions
+        self.branchDeletions = branchDeletions
         self.upstreamRefs = upstreamRefs
     }
 
@@ -234,9 +248,21 @@ public enum GitWorktreeStats {
         // the merge-base forward — i.e. "your commits on this branch".
         let diffBase = upstreamRefs.branchRef ?? upstreamRefs.defaultRef
         let diff = parseShortStat(try await git(["diff", "--shortstat", "\(diffBase)...HEAD"]))
+        let branchDiff: (insertions: Int, deletions: Int)
+        if upstreamRefs.branchRef != nil {
+            branchDiff = (try? parseShortStat(await git(["diff", "--shortstat", "\(upstreamRefs.defaultRef)...HEAD"]))) ?? diff
+        } else {
+            branchDiff = diff
+        }
 
         let statusOutput = try await git(["status", "--porcelain"])
         let dirty = !statusOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let uncommitted: (insertions: Int, deletions: Int)
+        if dirty {
+            uncommitted = (try? parseShortStat(await git(["diff", "--shortstat", "HEAD"]))) ?? (0, 0)
+        } else {
+            uncommitted = (0, 0)
+        }
 
         return WorktreeStats(
             ahead: ahead,
@@ -244,6 +270,10 @@ public enum GitWorktreeStats {
             insertions: diff.insertions,
             deletions: diff.deletions,
             hasUncommittedChanges: dirty,
+            uncommittedInsertions: uncommitted.insertions,
+            uncommittedDeletions: uncommitted.deletions,
+            branchInsertions: branchDiff.insertions,
+            branchDeletions: branchDiff.deletions,
             upstreamRefs: upstreamRefs
         )
     }

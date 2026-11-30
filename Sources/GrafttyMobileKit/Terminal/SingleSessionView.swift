@@ -427,10 +427,7 @@ struct SingleSessionView: View {
             if let session = agentLaunchSelection.takeReady(in: workspace) { selectWorkspaceSession(session) }
         }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY + $0.safeAreaInsets.bottom } action: { windowBottom = $0 }
-        .modifier(MobileWorktreeContextDrawer(context: worktreeContext, theme: terminalTheme, onShowAgent: { id in
-            guard let session = compactWorkspace?.agents?.first(where: { $0.id == id })?.presentationSessionName else { return }
-            selectWorkspaceSession(session)
-        }, sidebar: compactWorkspace.map { workspace in
+        .modifier(MobileWorktreeContextDrawer(theme: terminalTheme, sidebar: compactWorkspace.map { workspace in
             { close in AnyView(compactSidebar(workspace, close: close)) }
         }))
         .task(id: isCompactShellRoute) {

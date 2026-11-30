@@ -78,8 +78,6 @@ public extension HeadlessHostRuntime {
                 try save()
             case let .explainRequest(path, pane):
                 return await AttentionExplainDelivery.deliver(worktreeID: path, paneID: pane, platform: controlPlatform)
-            case .conversationMap:
-                return .error(code: "terminal-unavailable", message: "This host cannot read a terminal's scrollback.", forceAllowed: false, shortStatus: nil)
             case let .terminalText(path, pane, lines):
                 return await TerminalTextDelivery.read(worktreeID: path, paneID: pane, lines: lines, platform: controlPlatform)
             case let .answerRequest(path, pane, occurrence, text):

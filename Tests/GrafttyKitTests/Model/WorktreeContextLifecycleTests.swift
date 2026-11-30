@@ -7,7 +7,7 @@ import GrafttyProtocol
 struct WorktreeContextLifecycleTests {
     private let start = Date(timeIntervalSinceReferenceDate: 100)
 
-    @Test("@spec CONTEXT-69: When a provider resumes or later completes routine work, the application shall retain unread notices independently of stopped-turn activity until exact acknowledgement.")
+    @Test("@spec CONTEXT-69: When a provider continues or later completes routine work without a new prompt from the user, the application shall retain unread notices independently of stopped-turn activity until exact acknowledgement.")
     func noticesSurviveResumeAndLaterActivity() throws {
         var entry = WorktreeEntry(path: "/wt", branch: "fix")
         let notice = SidebarAgentStop(agentName: "Codex", stoppedAt: start,
@@ -23,6 +23,22 @@ struct WorktreeContextLifecycleTests {
         entry.acknowledgeAttention()
         #expect(entry.unreadAgentNotices.isEmpty)
         #expect(!entry.hasAttention)
+    }
+
+    @Test("@spec CONTEXT-103: When the user submits a prompt to an agent, the application shall dismiss that agent's unread notices from before the prompt and keep other agents' notices.")
+    func aPromptToAnAgentDismissesItsNotices() {
+        var entry = WorktreeEntry(path: "/wt", branch: "fix")
+        func notice(_ text: String, key: String, at offset: TimeInterval) -> SidebarAgentStop {
+            .init(agentName: "Codex", stoppedAt: start.addingTimeInterval(offset),
+                  recap: .init(update: .init(attention: .init(kind: .notice, message: text))), providerSessionKey: key)
+        }
+        entry.recordAgentStop(notice("Ready for review.", key: "codex:one", at: 0))
+        entry.recordAgentStop(notice("Other agent's result.", key: "claude:two", at: 0.5))
+        // Work the agent does on its own leaves its notice unread.
+        entry.clearAgentStopAttention(providerSessionKey: "codex:one", progressedAt: start.addingTimeInterval(1))
+        #expect(entry.unreadAgentNotices.count == 2)
+        entry.dismissNotices(promptedSessionKey: "codex:one", at: start.addingTimeInterval(2))
+        #expect(entry.unreadAgentNotices.map(\.notice) == ["Other agent's result."])
     }
 
     @Test("@spec CONTEXT-70: When an agent completes a turn without an ask or notice, the application shall retain its activity and context without marking the worktree as needing attention.")
@@ -133,6 +149,10 @@ struct WorktreeContextLifecycleTests {
         #expect(state.repos[0].worktrees[0].brief?.title == "Header wash")
         #expect(state.repos[0].worktrees[0].isPrimaryAgent(replacement))
         #expect(!state.repos[0].worktrees[0].isPrimaryAgent(additional))
+        // Cards mark one lead: the replacement, not the failed primary it took over from.
+        let projected = WorktreePanes(entry: state.repos[0].worktrees[0], repo: state.repos[0],
+                                      inputs: WorktreeRowInputs(origin: nil, projectID: "/repo", displayName: "wt")).agents ?? []
+        #expect(projected.filter { $0.isPrimary == true }.map(\.name) == ["Replacement"])
 
         // A live primary keeps ownership.
         state.repos[0].worktrees[0].agents[0] = ManagedAgent(name: "Primary", provider: .codex, parent: nil, isPrimary: true)
@@ -253,5 +273,42 @@ struct AgentRoleTests {
         state.repos[0].worktrees[1].agents[1].parentManagedAgentID = nil
         state.repos[0].worktrees[1].agents[1].parent = .init(member: "main", worktree: "/repo", runtime: "claude", agentID: nil)
         #expect(panes(state).agents?[1].startedBy == "main")
+    }
+
+    @Test func everyAgentRecordsItsOwnNowSummaryAndMilestonesWithoutMutatingWorktreeBrief() {
+        var (state, primary, helper) = state()
+        let leadUpdate = AttentionRecap(update: .init(
+            purpose: .init(title: "Sidebar sprint", context: "Make cards glanceable."),
+            now: .init(summary: "Pushed fix for phone-header tests.", next: "Merge once green."),
+            historyEntry: .init(headline: "Fixed phone-header tests", detail: "Updated two assertions.")
+        ))
+        state.recordAgentRecap(leadUpdate, callerPath: "/repo/wt", reportedAt: start, callerAgentID: primary.id,
+                               codeChurn: .init(insertions: 42, deletions: 12))
+
+        let helperUpdate = AttentionRecap(update: .init(
+            now: .init(summary: "Auditing MobileAgentGallery diff."),
+            historyEntry: .init(headline: "Verified 14 @spec annotations", detail: "All passing.")
+        ))
+        state.recordAgentRecap(helperUpdate, callerPath: "/repo/wt", reportedAt: start.addingTimeInterval(5),
+                               callerAgentID: helper.id, codeChurn: .init(insertions: 42, deletions: 12))
+
+        // Worktree brief stays owned by primary (AGENT-3.52).
+        #expect(state.repos[0].worktrees[1].brief?.completed == "Pushed fix for phone-header tests.")
+        #expect(state.repos[0].worktrees[1].brief?.history.count == 1)
+        #expect(state.repos[0].worktrees[1].brief?.history.first?.agentID == primary.id)
+        #expect(state.repos[0].worktrees[1].brief?.history.first?.insertions == 42)
+        #expect(state.repos[0].worktrees[1].brief?.history.first?.deletions == 12)
+
+        // Both agents project their own live nowSummary and milestones to clients.
+        let projected = panes(state).agents ?? []
+        #expect(projected[0].nowSummary == "Pushed fix for phone-header tests.")
+        #expect(projected[0].milestones?.map(\.title) == ["Fixed phone-header tests"])
+        #expect(projected[1].nowSummary == "Auditing MobileAgentGallery diff.")
+        #expect(projected[1].milestones?.map(\.title) == ["Verified 14 @spec annotations"])
+        // Only the agent that edits the checkout is credited with its lines.
+        #expect(projected[0].milestones?.first?.insertions == 42)
+        #expect(projected[1].milestones?.first?.insertions == nil)
+        #expect(projected[0].isPrimary == true)
+        #expect(projected[1].isPrimary == false)
     }
 }

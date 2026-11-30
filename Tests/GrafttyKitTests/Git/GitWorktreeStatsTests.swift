@@ -187,6 +187,42 @@ struct GitWorktreeStatsComputeTests {
         #expect(stats.hasUncommittedChanges == true)
     }
 
+    @Test func uncommittedEditsAreCountedApartFromCommittedOnes() async throws {
+        let (root, clone, _) = try makeClonedRepo()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try shellInRepo("""
+            printf 'alpha\\nbeta\\ngamma\\ndelta\\n' > file.txt && git add file.txt && git commit -m 'add delta' && \
+            printf 'alpha\\ngamma\\ndelta\\nepsilon\\nzeta\\n' > file.txt
+            """, at: clone)
+
+        let stats = try await GitWorktreeStats.compute(
+            worktreePath: clone.path, upstreamRefs: UpstreamRefs(defaultRef: "origin/main"))
+        #expect(stats.insertions == 1 && stats.deletions == 0)
+        #expect(stats.uncommittedInsertions == 2 && stats.uncommittedDeletions == 1)
+        let wire = stats.toWire()
+        #expect(wire.uncommittedCodeChurn == .init(insertions: 2, deletions: 1))
+        #expect(wire.totalCodeChurn == .init(insertions: 3, deletions: 1))
+    }
+
+    @Test func theBranchDiffSurvivesAPushToItsUpstream() async throws {
+        let (root, clone, _) = try makeClonedRepo()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try shellInRepo("""
+            git checkout -b feature && \
+            printf 'alpha\\nbeta\\ngamma\\ndelta\\n' > file.txt && git add file.txt && git commit -m 'feature work' && \
+            git push -u origin feature
+            """, at: clone)
+
+        let stats = try await GitWorktreeStats.compute(
+            worktreePath: clone.path, upstreamRefs: UpstreamRefs(defaultRef: "origin/main", branchRef: "origin/feature"))
+        // Everything is pushed, so nothing is ahead of the branch's upstream.
+        #expect(stats.insertions == 0)
+        #expect(stats.branchInsertions == 1 && stats.branchDeletions == 0)
+        #expect(stats.uncommittedInsertions == 0)
+        #expect(stats.toWire().totalCodeChurn == .init(insertions: 1, deletions: 0))
+        #expect(stats.toWire().uncommittedCodeChurn == nil)
+    }
+
     @Test func untrackedFileMarksDirty() async throws {
         let (root, clone, _) = try makeClonedRepo()
         defer { try? FileManager.default.removeItem(at: root) }

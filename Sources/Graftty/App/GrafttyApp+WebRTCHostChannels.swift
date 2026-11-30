@@ -35,8 +35,7 @@ import GrafttyRemoteClient
         case .addAgent(let worktreeID, _, _), .agentConversation(let worktreeID, _, _), .worktreeAgentCompletions(let worktreeID), .openResource(let worktreeID, _), .open(let worktreeID),
              .delete(let worktreeID, _),
              .acknowledge(let worktreeID, _), .acknowledgeOccurrence(let worktreeID, _, _), .worktreeIcon(let worktreeID, _),
-             .explainRequest(let worktreeID, _), .answerRequest(let worktreeID, _, _, _), .terminalText(let worktreeID, _, _),
-             .conversationMap(let worktreeID, _, _):
+             .explainRequest(let worktreeID, _), .answerRequest(let worktreeID, _, _, _), .terminalText(let worktreeID, _, _):
             return worktreeID.hasPrefix("relay-worktree-")
         }
     }
@@ -395,17 +394,6 @@ extension GrafttyApp {
                 let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
                 return await AttentionAnswerDelivery.deliver(worktreeID: worktreeID, paneID: paneID, occurrence: occurrence,
                                                              text: text, platform: router)
-            case let .conversationMap(worktreeID, paneID, messages):
-                // The surface is read where it is, as the Mac's own cards read it.
-                let snapshot = await MainActor.run { () -> ScrollbackRows? in
-                    guard let worktree = appStateBinding.wrappedValue.worktree(forPath: worktreeID),
-                          worktree.paneSlot(forSessionName: paneID) != nil else { return nil }
-                    return terminalManager.handle(forSessionName: paneID)?.scrollbackRows(limit: ScrollbackMap.readLimit)
-                }
-                guard let snapshot else {
-                    return .error(code: "terminal-unavailable", message: "This terminal is no longer running.", forceAllowed: false, shortStatus: nil)
-                }
-                return .conversationMap(await Task.detached(priority: .userInitiated) { ScrollbackMap.locate(messages, in: snapshot) }.value)
             case let .terminalText(worktreeID, paneID, lines):
                 let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
                 return await TerminalTextDelivery.read(worktreeID: worktreeID, paneID: paneID, lines: lines, platform: router)

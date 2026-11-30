@@ -131,6 +131,21 @@ struct ControlRequestCoreTests {
         }
     }
 
+    /// The hook carries no prompt text, so it cannot tell the user's prompt from a teammate's
+    /// delivered message; the staged progress event that carries the prompt decides (CONTEXT-103).
+    @Test func aPromptHookWithoutItsTextLeavesAnAgentsUnreadNotice() async throws {
+        let platform = try RecordingPlatform()
+        let index = try #require(platform.state.indices(forWorktreePath: "/repo"))
+        let key = try #require(AgentHookAttentionIdentity.key(runtime: .codex, sessionID: "session", callerAgentID: "one"))
+        platform.state.repos[index.repo].worktrees[index.worktree].recordAgentStop(.init(
+            agentName: "Codex", stoppedAt: Date().addingTimeInterval(-60),
+            recap: .init(update: .init(attention: .init(kind: .notice, message: "Ready for review."))), providerSessionKey: key))
+        #expect(platform.state.repos[index.repo].worktrees[index.worktree].unreadAgentNotices.count == 1)
+        _ = await ControlRequestCore.handleRequest(.teamHook(callerWorktree: "/repo", callerAgentID: "one", runtime: .codex,
+            event: .userPromptSubmit, sessionID: "session", paneSessionName: nil), platform: platform)
+        #expect(platform.state.repos[index.repo].worktrees[index.worktree].unreadAgentNotices.count == 1)
+    }
+
     @Test("@spec CONTEXT-83: When a socket report persists retained context, the application shall refresh its read-back snapshot without requiring another hook, while unchanged tool hooks shall not republish the snapshot.")
     func socketReportsRefreshSnapshotsWithoutPerToolPublication() async throws {
         let platform = try RecordingPlatform()

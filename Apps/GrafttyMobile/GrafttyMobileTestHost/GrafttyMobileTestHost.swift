@@ -38,8 +38,6 @@ struct GrafttyMobileTestHost: App {
                 DelayedAgentMenuFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--worktree-overview-fixture") {
                 WorktreeOverviewFixture()
-            } else if ProcessInfo.processInfo.arguments.contains("--context-fixture") {
-                WorktreeContextFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--scrollback-fixture") {
                 ScrollbackFixture().ignoresSafeArea(.keyboard)
             } else if ProcessInfo.processInfo.arguments.contains("--transcript-map-fixture") {
@@ -60,7 +58,7 @@ struct GrafttyMobileTestHost: App {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "--agent-integration-url"),
               arguments.indices.contains(index + 1) else {
-            if arguments.contains(where: ["--readability-fixture", "--ipad-workspace-fixture", "--recent-panes-fixture", "--context-fixture", "--worktree-overview-fixture", "--scrollback-fixture", "--transcript-map-fixture",
+            if arguments.contains(where: ["--readability-fixture", "--ipad-workspace-fixture", "--recent-panes-fixture", "--worktree-overview-fixture", "--scrollback-fixture", "--transcript-map-fixture",
                 "--image-controls-fixture", "--browser-control-fixture", "--agent-menu-delay-fixture", "--form-trial"].contains) { return nil }
             // A notification launches the executable through Springboard,
             // which does not retain XCUIApplication's launch arguments.
@@ -179,48 +177,6 @@ private struct WorktreeOverviewFixture: View {
                 .overlay(alignment: .bottom) { Text("Selected \(selected)").font(.caption2).accessibilityIdentifier("Overview selection") }
         }
         .environment(\.scenePhase, .inactive)
-    }
-}
-
-private struct WorktreeContextFixture: View {
-    @State private var mounts = 0
-    @State private var coordinator = RemoteConnectionCoordinator()
-    private let row: WorktreePanes = {
-        let start = Date().addingTimeInterval(-3600)
-        let recap = AttentionRecap(title: "Worktree context", context: "Help me reload my context when returning to a worktree.",
-            completed: "Built a current brief with expandable history.", next: "Try it on a phone.",
-            checkpoint: "Chose the brief with expandable history", decisions: ["Keep the purpose title stable."])
-        var brief = WorktreeBrief(recap: recap, at: start.addingTimeInterval(60))
-        for index in 1...9 {
-            brief.update(.init(title: "Worktree context", completed: "Agent progress \(index)", next: "Review the timeline.",
-                checkpoint: "Timeline checkpoint \(index)"), at: start.addingTimeInterval(Double(index + 1) * 60))
-        }
-        var history = WorktreeHistory(origin: .init(date: start, source: .user))
-        history.record(.init(text: "Keep my decisions visible.", at: start.addingTimeInterval(270)))
-        let stop = SidebarAgentStop(agentName: "Codex", stoppedAt: .now, recap: recap)
-        return .init(path: "/task", displayName: "rethink-notifications", repoDisplayName: "graftty", displayBranch: "task",
-            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
-            sidebar: .init(id: "task", projectID: "p", unseenAgentStop: stop, lastAgentStop: stop,
-                brief: brief, history: history))
-    }()
-    var body: some View {
-        ScrollbackFixture()
-            .onAppear { mounts += 1 }
-            .overlay(alignment: .topTrailing) {
-                RemoteOpenButton(host: Host(label: "Fixture", baseURL: URL(string: "https://fixture.invalid")!),
-                    worktree: row.path, coordinator: coordinator, sessionName: "fixture",
-                    ownerDeviceID: .init(value: "fixture-phone"), isActive: true,
-                    managementTransport: { _, _ in .openResource(.offers([])) },
-                    browserConnectionReady: true, isPaneFocused: true, hasOwnershipSnapshot: true,
-                    isPaneOwner: { true }, canPresentAuthentication: { true }, terminalRequest: .constant(nil))
-                    .padding(12)
-            }
-            .overlay(alignment: .bottom) {
-                Text("Terminal mounts: \(mounts)")
-                    .accessibilityIdentifier("Context terminal mounts")
-            }
-            .modifier(MobileWorktreeContextDrawer(context: SidebarWorktreeContext(worktree: row)))
-            .environment(\.colorScheme, .dark)
     }
 }
 

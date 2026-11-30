@@ -76,12 +76,32 @@ public struct AgentLogoStack: View {
     /// The worktree icon's primary colour, which then fills each logo (LAYOUT-2.264).
     let tint: Color?
     let onSelect: (String) -> Void
+    /// The agent's card, shown beside its logo while the pointer rests there (LAYOUT-2.310).
+    let preview: ((AgentLogo) -> AnyView)?
+    @State private var previewed: String?
+    @State private var previewTask: Task<Void, Never>?
     @State private var expanded = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(logos: [AgentLogo], background: Color, tint: Color? = nil, onSelect: @escaping (String) -> Void) {
-        self.logos = logos; self.background = background; self.tint = tint; self.onSelect = onSelect
+    public init(logos: [AgentLogo], background: Color, tint: Color? = nil,
+                preview: ((AgentLogo) -> AnyView)? = nil, onSelect: @escaping (String) -> Void) {
+        self.logos = logos; self.background = background; self.tint = tint; self.preview = preview; self.onSelect = onSelect
+    }
+
+    /// How long the pointer rests on a logo before its card shows, so sweeping across the stack shows none.
+    static let previewDelay: Duration = .milliseconds(350)
+
+    private func setPreview(_ id: String, hovering: Bool) {
+        previewTask?.cancel()
+        guard hovering else {
+            if previewed == id { previewed = nil }
+            return
+        }
+        previewTask = Task { @MainActor in
+            try? await Task.sleep(for: Self.previewDelay)
+            if !Task.isCancelled { previewed = id }
+        }
     }
 
     public var body: some View {
@@ -114,11 +134,7 @@ public struct AgentLogoStack: View {
 
     private func logoView(_ logo: AgentLogo) -> some View {
         let isDark = colorScheme == .dark
-        let haloColor: Color? = switch logo.status.dot {
-        case .asking?: AgentStatusDot.asking
-        case .working?: AgentStatusDot.working(isDark: isDark)
-        case nil: nil
-        }
+        let haloColor = AgentStatusHalo.color(logo.status.dot, isDark: isDark)
         return AgentProviderIcon(provider: logo.provider, size: 12)
             .foregroundStyle(tint == nil ? Color.primary.opacity(0.9) : Color.white)
             .frame(width: Self.size, height: Self.size)
@@ -137,8 +153,16 @@ public struct AgentLogoStack: View {
             .opacity(logo.status.isDimmed ? 0.45 : 1)
             .scaleEffect(expanded ? 1.1 : 1)
             .contentShape(Circle())
-            .help(logo.title)
+            #if os(macOS)
+            .onHover { hovering in if preview != nil { setPreview(logo.id, hovering: hovering) } }
+            .popover(isPresented: Binding(get: { previewed == logo.id }, set: { if !$0, previewed == logo.id { previewed = nil } }),
+                     arrowEdge: .trailing) {
+                if let preview { preview(logo).frame(width: 280).allowsHitTesting(false) }
+            }
+            #endif
+            .help(preview == nil ? logo.title : "")
             .onTapGesture {
+                previewTask?.cancel(); previewed = nil
                 #if os(macOS)
                 onSelect(logo.id)
                 #else
@@ -150,5 +174,58 @@ public struct AgentLogoStack: View {
             .accessibilityValue(Text(logo.status.caption))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { onSelect(logo.id) }
+    }
+}
+
+/// @spec LAYOUT-2.309
+/// While an agent is working or asking, the application shall draw a steady halo round its card in the sidebar in the colour of the one round its logo in the worktree's logo stack, blue while it works and orange while it asks, and shall keep the staged card's own bright outline and lifted fill with the halo just inside it.
+public enum AgentStatusHalo {
+    public static func color(_ dot: AgentTileDot?, isDark: Bool) -> Color? {
+        switch dot {
+        case .asking?: AgentStatusDot.asking
+        case .working?: AgentStatusDot.working(isDark: isDark)
+        case nil: nil
+        }
+    }
+}
+
+/// @spec LAYOUT-2.310
+/// While the pointer rests on an agent's logo in a worktree's logo stack on Mac, the application shall show that agent's card, with its earlier steps and any request, in a popover beside the logo.
+public struct AgentCardPreview: View {
+    let context: SidebarWorktreeContext
+    let logo: AgentLogo
+    let foreground: Color
+    let background: Color
+
+    public init(context: SidebarWorktreeContext, logo: AgentLogo, foreground: Color, background: Color) {
+        self.context = context; self.logo = logo; self.foreground = foreground; self.background = background
+    }
+
+    /// The steps the agent's own card shows, built from what the worktree's row already knows.
+    public static func milestones(context: SidebarWorktreeContext, logo: AgentLogo) -> [AgentMilestone] {
+        let worktree = context.worktree
+        let agent = worktree.agents?.first { $0.id == logo.id }
+        return AgentMilestoneBuilder.build(
+            agentID: logo.id, isPrimary: logo.id == worktree.primaryAgentID, status: logo.status,
+            nowSummary: agent?.nowSummary, nowUpdatedAt: agent?.nowUpdatedAt,
+            briefCompleted: context.brief?.completed,
+            agentMilestones: agent?.milestones ?? [],
+            briefHistory: context.brief?.history ?? [],
+            forge: worktree.sidebar?.history?.forgeEvents ?? [],
+            timeline: WorktreeTimeline(context),
+            uncommittedChurn: worktree.stats?.uncommittedCodeChurn)
+    }
+
+    public var body: some View {
+        let agent = context.worktree.agents?.first { $0.id == logo.id }
+        // On stage, so the card is the expanded one with its earlier steps.
+        AgentCard(title: logo.title, agentName: agent?.name, provider: logo.provider,
+                  isPrimary: logo.id == context.worktree.primaryAgentID, status: logo.status,
+                  role: agent?.role, startedBy: agent?.startedBy, isOnStage: true,
+                  foreground: foreground, background: background,
+                  milestones: Self.milestones(context: context, logo: logo),
+                  footer: AgentCardRequest(context: context, session: logo.session, foreground: foreground).map { AnyView($0) },
+                  nameKey: logo.id, hostName: agent?.suggestedName, showsOutline: false)
+            .background(background)
     }
 }

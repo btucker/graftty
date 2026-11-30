@@ -872,15 +872,6 @@ struct IPadDetailColumn: View {
                     }
                 }
             }
-            .modifier(MobileWorktreeContextDrawer(context: selectedWorktree.map {
-                appState.sidebarNavigation.worktreeContext($0)
-            }, theme: appState.theme, showsStandaloneControl: !hasFocusedTerminal, onShowAgent: { id in
-                guard let host, let worktree = selectedWorktree,
-                      let session = worktree.agents?.first(where: { $0.id == id })?.presentationSessionName,
-                      canSelectPane(session) else { return }
-                appState.workspaceStore.stage(session, hostID: host.id, worktree: worktree)
-                onSelectPane(session)
-            }))
             .modifier(IPadTerminalDetailChrome())
     }
 
@@ -990,11 +981,6 @@ struct IPadDetailColumn: View {
         )
     }
 
-    private var hasFocusedTerminal: Bool {
-        host != nil && selectedWorktree?.layout?.leaves.contains {
-            $0.sessionName == appState.focusedPaneId
-        } == true
-    }
 
     private var shouldShowAttentionDot: Bool {
         appState.columnVisibility != .all && appState.anyWorktreeHasAttention

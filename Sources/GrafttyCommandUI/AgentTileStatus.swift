@@ -17,6 +17,8 @@ public struct AgentTileStatus: Sendable, Equatable {
     /// Finished agents leave the live tiles for the gallery's Finished section (LAYOUT-2.262).
     public let isFinished: Bool
     public let caption: String
+    /// What the agent left, when it left anything: the caption falls back to the status label.
+    public let result: String?
     /// When a finished agent finished, where its host says (LAYOUT-2.276).
     public let finishedAt: Date?
 
@@ -30,7 +32,8 @@ public struct AgentTileStatus: Sendable, Equatable {
         isDimmed = isCached || isCompleted
         isFinished = isCompleted
         let question = needsInput ? question?.nonBlank : nil
-        caption = question ?? result?.nonBlank ?? statusLabel
+        self.result = result?.nonBlank
+        caption = question ?? self.result ?? statusLabel
     }
 }
 

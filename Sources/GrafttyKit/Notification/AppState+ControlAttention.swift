@@ -92,18 +92,44 @@ public extension AppState {
     }
 
     /// Publishes retained context without marking the agent stopped.
-    mutating func recordAgentRecap(_ recap: AttentionRecap, callerPath: String, reportedAt: Date, callerAgentID: String? = nil) {
+    mutating func recordAgentRecap(_ recap: AttentionRecap, callerPath: String, reportedAt: Date,
+                                   callerAgentID: String? = nil, codeChurn: WorktreeBrief.CodeChurn? = nil) {
         guard let index = indices(forWorktreePath: callerPath) else { return }
-        // A role describes the reporting agent, so any agent may set its own.
-        if let role = recap.contextUpdate?.role, let callerAgentID,
-           let agent = repos[index.repo].worktrees[index.worktree].agents.firstIndex(where: { $0.id == callerAgentID || $0.nativeAgentID == callerAgentID }) {
-            repos[index.repo].worktrees[index.worktree].agents[agent].recordRole(role, at: reportedAt)
+        // Role, per-agent now, and per-agent milestones describe the reporting agent, so any agent may record its own.
+        var attributedAgentID = callerAgentID
+        if let callerAgentID,
+           let agentIndex = repos[index.repo].worktrees[index.worktree].agents.firstIndex(where: { $0.id == callerAgentID || $0.nativeAgentID == callerAgentID }) {
+            attributedAgentID = repos[index.repo].worktrees[index.worktree].agents[agentIndex].id
+            if let role = recap.contextUpdate?.role {
+                repos[index.repo].worktrees[index.worktree].agents[agentIndex].recordRole(role, at: reportedAt)
+            }
+            if let summary = recap.contextUpdate?.now?.summary ?? (recap.contextUpdate == nil ? recap.completed : nil) {
+                repos[index.repo].worktrees[index.worktree].agents[agentIndex].recordNow(summary, at: reportedAt)
+            }
         }
         let owns = ownsContext(callerAgentID: callerAgentID, path: callerPath)
+        defer { recordMilestone(from: recap, at: reportedAt, index: index, agentID: attributedAgentID, creditsDiff: owns) }
         if owns { SidebarHostNavigation.adoptReportedEmoji(recap, worktreePath: callerPath, in: &repos) }
         if mayAdoptDrawing(owns: owns, path: callerPath) { adoptDrawing(from: recap, callerPath: callerPath, reportedAt: reportedAt) }
         guard owns else { return }
-        repos[index.repo].worktrees[index.worktree].recordAgentRecap(recap.withoutDrawing, at: reportedAt)
+        repos[index.repo].worktrees[index.worktree].recordAgentRecap(
+            recap.withoutDrawing, at: reportedAt, agentID: attributedAgentID, codeChurn: codeChurn)
+    }
+
+    /// Only the agent that owns the context edits the checkout, so only its milestone
+    /// carries the line counts the worktree's history recorded for the same entry.
+    private mutating func recordMilestone(from recap: AttentionRecap, at reportedAt: Date, index: (repo: Int, worktree: Int),
+                                          agentID: String?, creditsDiff: Bool) {
+        guard let entry = recap.contextUpdate?.historyEntry ?? recap.historyEntry,
+              let agent = repos[index.repo].worktrees[index.worktree].agents.firstIndex(where: { $0.id == agentID }) else { return }
+        let receiptID = recap.contextUpdate?.receiptID
+        let recorded = creditsDiff ? repos[index.repo].worktrees[index.worktree].brief?.history.last { checkpoint in
+            receiptID.map { checkpoint.id == $0 } ?? (checkpoint.title == entry.headline)
+        } : nil
+        repos[index.repo].worktrees[index.worktree].agents[agent].recordMilestone(
+            entry, receiptID: receiptID, at: reportedAt,
+            diff: recorded.flatMap { checkpoint in checkpoint.insertions.map {
+                .init(insertions: $0, deletions: checkpoint.deletions ?? 0, filesChanged: checkpoint.filesChanged) } })
     }
 
     /// @spec AGENT-3.52
@@ -226,15 +252,14 @@ public extension AppState {
     }
 
     /// Provider progress clears `.agentStop` attention owned by the same session (AGENT-3.4).
+    /// A prompt from the user also dismisses that agent's unread notices (CONTEXT-103).
     mutating func clearAgentAttention(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
-                                      sessionID: String?, progressedAt: Date = Date()) {
-        clearAgentStopAttention(
-            worktreePath: callerPath,
-            providerSessionKey: AgentHookAttentionIdentity.key(
-                runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID
-            ),
-            progressedAt: progressedAt
-        )
+                                      sessionID: String?, userPrompted: Bool = false, progressedAt: Date = Date()) {
+        let key = AgentHookAttentionIdentity.key(runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID)
+        clearAgentStopAttention(worktreePath: callerPath, providerSessionKey: key, progressedAt: progressedAt)
+        if userPrompted, let index = indices(forWorktreePath: callerPath) {
+            repos[index.repo].worktrees[index.worktree].dismissNotices(promptedSessionKey: key, at: progressedAt)
+        }
     }
 
     private func indices(forPaneSlot slot: PaneSlotID) -> (repo: Int, worktree: Int)? {

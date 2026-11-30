@@ -2,6 +2,33 @@ import Foundation
 
 /// A current explanation of the work, independent of unread attention.
 public struct WorktreeBrief: Codable, Sendable, Hashable {
+    /// Cumulative line counts observed on a worktree, used to stamp incremental
+    /// code-change deltas onto checkpoints (CONTEXT-102).
+    public struct CodeChurn: Codable, Sendable, Hashable {
+        public let insertions: Int
+        public let deletions: Int
+        public let filesChanged: Int?
+
+        public init(insertions: Int, deletions: Int, filesChanged: Int? = nil) {
+            self.insertions = max(0, insertions)
+            self.deletions = max(0, deletions)
+            self.filesChanged = filesChanged.map { max(0, $0) }
+        }
+
+        /// Incremental change from `previous` to `self`. Shrinking cumulative additions
+        /// (e.g. removing lines added earlier on the branch) counts as deletions rather than
+        /// re-reporting the entire branch total; resetting to zero reports zero.
+        public func delta(from previous: CodeChurn?) -> CodeChurn {
+            guard let previous else { return self }
+            guard insertions > 0 || deletions > 0 else {
+                return CodeChurn(insertions: 0, deletions: 0, filesChanged: filesChanged)
+            }
+            let ins = max(0, insertions - previous.insertions)
+            let del = max(0, deletions - previous.deletions) + max(0, previous.insertions - insertions)
+            return CodeChurn(insertions: ins, deletions: del, filesChanged: filesChanged)
+        }
+    }
+
     public struct Checkpoint: Codable, Sendable, Hashable, Identifiable {
         public let id: UUID
         public var timestamp: Double
@@ -10,6 +37,20 @@ public struct WorktreeBrief: Codable, Sendable, Hashable {
         public var decisions: [String]
         /// Absent in saved legacy snapshots. Explicit entries remain visible and are never rewritten by status updates.
         public var isExplicitEntry: Bool?
+        /// The managed or native agent ID that reported this milestone (CONTEXT-102).
+        public var agentID: String?
+        /// Incremental lines added / removed since the previous recorded snapshot.
+        public var insertions: Int?
+        public var deletions: Int?
+        public var filesChanged: Int?
+
+        public init(id: UUID, timestamp: Double, title: String, completed: String, decisions: [String],
+                    isExplicitEntry: Bool? = nil, agentID: String? = nil,
+                    insertions: Int? = nil, deletions: Int? = nil, filesChanged: Int? = nil) {
+            self.id = id; self.timestamp = timestamp; self.title = title; self.completed = completed
+            self.decisions = decisions; self.isExplicitEntry = isExplicitEntry; self.agentID = agentID
+            self.insertions = insertions; self.deletions = deletions; self.filesChanged = filesChanged
+        }
     }
 
     /// A purpose title with the time it took effect (CONTEXT-90).
@@ -32,8 +73,10 @@ public struct WorktreeBrief: Codable, Sendable, Hashable {
     /// Optional for saved briefs from before sparse updates.
     private var groupUpdatedAt: [String: Double]?
     private var historyReceipts: [UUID]?
+    /// Last observed worktree code churn used to compute per-checkpoint deltas.
+    private var lastCodeChurn: CodeChurn?
 
-    public init(recap: AttentionRecap, at date: Date) {
+    public init(recap: AttentionRecap, at date: Date, agentID: String? = nil, codeChurn: CodeChurn? = nil) {
         title = recap.title
         context = recap.context
         completed = recap.completed
@@ -44,12 +87,13 @@ public struct WorktreeBrief: Codable, Sendable, Hashable {
         groupUpdatedAt = ["purpose": updatedAt, "now": updatedAt, "decisions": updatedAt, "history": updatedAt]
         purposeChanges = [.init(title: title, timestamp: updatedAt)]
         recordHistory(recap, at: updatedAt, purposeChanged: recap.contextUpdate == nil && recap.purposeChanged == true,
-                      boundary: nil, receiptID: recap.contextUpdate?.receiptID)
+                      boundary: nil, receiptID: recap.contextUpdate?.receiptID, agentID: agentID, codeChurn: codeChurn)
     }
 
-    public mutating func update(_ recap: AttentionRecap, at date: Date, preservingCheckpointBefore boundary: Date? = nil) {
+    public mutating func update(_ recap: AttentionRecap, at date: Date, preservingCheckpointBefore boundary: Date? = nil,
+                                agentID: String? = nil, codeChurn: CodeChurn? = nil) {
         if let update = recap.contextUpdate {
-            apply(update, at: date, boundary: boundary)
+            apply(update, at: date, boundary: boundary, agentID: agentID, codeChurn: codeChurn)
             return
         }
         let timestamp = date.timeIntervalSinceReferenceDate
@@ -66,10 +110,12 @@ public struct WorktreeBrief: Codable, Sendable, Hashable {
         decisions = newDecisions
         updatedAt = timestamp
         groupUpdatedAt = ["purpose": timestamp, "now": timestamp, "decisions": timestamp, "history": timestamp]
-        recordHistory(recap, at: timestamp, purposeChanged: purposeChanged, boundary: boundary)
+        recordHistory(recap, at: timestamp, purposeChanged: purposeChanged, boundary: boundary,
+                      agentID: agentID, codeChurn: codeChurn)
     }
 
-    private mutating func apply(_ update: WorktreeContextUpdate, at date: Date, boundary: Date?) {
+    private mutating func apply(_ update: WorktreeContextUpdate, at date: Date, boundary: Date?,
+                                agentID: String?, codeChurn: CodeChurn?) {
         guard update.isValid, update.unchanged != true else { return }
         let timestamp = date.timeIntervalSinceReferenceDate
         var times = groupUpdatedAt ?? ["purpose": updatedAt, "now": updatedAt, "decisions": updatedAt, "history": updatedAt]
@@ -91,7 +137,8 @@ public struct WorktreeBrief: Codable, Sendable, Hashable {
             var event = AttentionRecap(title: title, completed: completed, next: next)
             event.historyEntry = entry
             let previous = history
-            recordHistory(event, at: timestamp, purposeChanged: false, boundary: boundary, receiptID: update.receiptID)
+            recordHistory(event, at: timestamp, purposeChanged: false, boundary: boundary,
+                          receiptID: update.receiptID, agentID: agentID, codeChurn: codeChurn)
             changed = changed || history != previous
         }
         if changed { groupUpdatedAt = times; updatedAt = max(updatedAt, timestamp) }
@@ -115,7 +162,8 @@ public struct WorktreeBrief: Codable, Sendable, Hashable {
     }
 
     private mutating func recordHistory(_ recap: AttentionRecap, at timestamp: Double,
-                                        purposeChanged: Bool, boundary: Date?, receiptID: UUID? = nil) {
+                                        purposeChanged: Bool, boundary: Date?, receiptID: UUID? = nil,
+                                        agentID: String? = nil, codeChurn: CodeChurn? = nil) {
         let heading: String
         let detail: String
         let isExplicit: Bool
@@ -151,8 +199,14 @@ public struct WorktreeBrief: Codable, Sendable, Hashable {
                 return
             }
         }
+        // A brief saved before diffs were recorded has no baseline: its next milestone
+        // sets one instead of being credited with the whole branch.
+        let delta = lastCodeChurn == nil && !history.isEmpty ? nil : codeChurn.map { $0.delta(from: lastCodeChurn) }
+        if let codeChurn { lastCodeChurn = codeChurn }
         history.append(Checkpoint(id: receiptID ?? UUID(), timestamp: timestamp, title: heading,
-                                  completed: detail, decisions: [], isExplicitEntry: isExplicit ? true : nil))
+                                  completed: detail, decisions: [], isExplicitEntry: isExplicit ? true : nil,
+                                  agentID: agentID, insertions: delta?.insertions, deletions: delta?.deletions,
+                                  filesChanged: delta?.filesChanged))
         history.sort { $0.timestamp < $1.timestamp }
         if history.count > 32 { history.removeFirst(history.count - 32) }
     }

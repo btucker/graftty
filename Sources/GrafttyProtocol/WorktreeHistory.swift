@@ -105,6 +105,12 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
             wasTruncated = prefix.endIndex != text.endIndex
                 || (parts != nil && (bounded.count != parsed.count || bounded.contains { $0.wasTruncated == true }))
         }
+
+        /// Whether the user wrote any of this prompt, rather than a teammate's or Graftty's delivery alone.
+        public var isFromUser: Bool {
+            if let source { return source == .user }
+            return (parts ?? WorktreePromptContent.parts(in: text, runtime: runtime)).contains { $0.source == .user }
+        }
     }
 
     public var origin: Origin?
