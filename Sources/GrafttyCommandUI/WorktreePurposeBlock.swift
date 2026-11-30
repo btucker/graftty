@@ -67,6 +67,7 @@ public struct WorktreePurposeBlock: View {
     }()
 
     private var isDark: Bool { colorScheme == .dark }
+    private func ink(_ opacity: Double) -> Double { AgentSidebarInk.opacity(opacity, isDark: isDark) }
     private var accentNextColor: Color { AgentMilestonePalette.teal(isDark: isDark) }
     private var insertionColor: Color { AgentMilestonePalette.green(isDark: isDark) }
     private var deletionColor: Color { AgentMilestonePalette.red(isDark: isDark) }
@@ -88,7 +89,7 @@ public struct WorktreePurposeBlock: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(brief.title).font(.system(size: 15, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
                 if let now = Self.now(in: brief, showsNowSummary: showsNowSummary) {
-                    Text(now).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(0.75))
+                    Text(now).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(ink(0.75)))
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let next = Self.next(in: brief) {
@@ -131,7 +132,7 @@ public struct WorktreePurposeBlock: View {
                             .rotationEffect(.degrees(showsMore ? 90 : 0))
                         Spacer(minLength: 0)
                     }
-                    .font(.system(size: 11)).foregroundStyle(foreground.opacity(0.5))
+                    .font(.system(size: 11)).foregroundStyle(foreground.opacity(ink(0.5)))
                     #if os(iOS)
                     .frame(minHeight: 34)
                     #endif
@@ -155,16 +156,16 @@ public struct WorktreePurposeBlock: View {
         let settled = Self.decisions(in: brief)
         VStack(alignment: .leading, spacing: 9) {
             if let why = Self.why(in: brief) {
-                Text(why).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(0.7))
+                Text(why).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(ink(0.7)))
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !settled.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Settled decisions").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(foreground.opacity(0.5))
+                    Text("Settled decisions").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(foreground.opacity(ink(0.5)))
                     ForEach(Array(settled.enumerated()), id: \.offset) { _, decision in
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text("•").foregroundStyle(foreground.opacity(0.4))
-                            Text(decision).foregroundStyle(foreground.opacity(0.7))
+                            Text("•").foregroundStyle(foreground.opacity(ink(0.4)))
+                            Text(decision).foregroundStyle(foreground.opacity(ink(0.7)))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .font(.system(size: 11))
@@ -173,19 +174,19 @@ public struct WorktreePurposeBlock: View {
             }
             if !shown.changes.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Purpose").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(foreground.opacity(0.5))
+                    Text("Purpose").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(foreground.opacity(ink(0.5)))
                     if shown.hidden > 0 {
                         // Its own element, so VoiceOver can press it.
                         Button("\(shown.hidden) earlier") { showsAll = true }
                             .accessibilityLabel("Show \(shown.hidden) earlier purposes")
-                            .buttonStyle(.plain).font(.system(size: 10.5)).foregroundStyle(foreground.opacity(0.5))
+                            .buttonStyle(.plain).font(.system(size: 10.5)).foregroundStyle(foreground.opacity(ink(0.5)))
                     }
                     ForEach(Self.rows(shown.changes), id: \.id) { row in
                         let change = row.change
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             Text(Self.day.string(from: Date(timeIntervalSinceReferenceDate: change.timestamp)))
-                                .font(.system(size: 10.5)).foregroundStyle(foreground.opacity(0.45)).fixedSize()
-                            Text(change.title).font(.system(size: 11)).foregroundStyle(foreground.opacity(0.7))
+                                .font(.system(size: 10.5)).foregroundStyle(foreground.opacity(ink(0.45))).fixedSize()
+                            Text(change.title).font(.system(size: 11)).foregroundStyle(foreground.opacity(ink(0.7)))
                                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                         }
                         .accessibilityElement(children: .combine)

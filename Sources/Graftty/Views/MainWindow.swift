@@ -222,8 +222,7 @@ struct MainWindow: View {
             MainWindowDetailLayout(headerWash: WorktreeHeaderWash(
                 identity: selectedIdentity,
                 project: selectedIdentityProject, iconData: selectedIdentityImageData,
-                background: terminalManager.theme.background, isDark: terminalManager.theme.isDark),
-                chromeBackground: terminalManager.theme.background) {
+                background: terminalManager.theme.background, isDark: terminalManager.theme.isDark)) {
                 breadcrumbBar
             } content: {
                 if let wakeFlow = routeSelector.wakeFlow {
@@ -320,9 +319,6 @@ struct MainWindow: View {
                         description: Text("Select a worktree from the sidebar or add a repository.")
                     )
                 }
-            } inspector: {
-                // A workspace has its own sidebar of agent cards; Context shows only where there is none.
-                if !showsWorkspaceColumn { contextInspector.frame(width: 360) }
             }
             .ignoresSafeArea(.container, edges: .top)
         }
@@ -672,37 +668,7 @@ struct MainWindow: View {
         return selectedLocalWorktreePath.map { .local($0) }
     }
 
-    private var agentTabOpener: ((String) -> Void)? {
-        if selectedRemoteIdentity != nil { return { requestedRemoteAgent = $0 } }
-        guard let worktree = selectedWorktreeBinding else { return nil }
-        return { id in
-            guard let slot = worktree.wrappedValue.showAgentTab(id), isActiveWorkspaceWindow else { return }
-            if worktree.wrappedValue.showsNonTerminalContent(in: slot) { terminalManager.clearFocus() }
-            else { terminalManager.setFocus(slot) }
-        }
-    }
-
-    /// Whether the detail shows a workspace, whose sidebar of agent cards stands in for Context.
-    private var showsWorkspaceColumn: Bool {
-        guard routeSelector.wakeFlow == nil else { return false }
-        if selectedRemoteMac != nil {
-            guard let row = selectedRemoteWorktreeSnapshot, selectedRemoteWorktreePath != nil else { return false }
-            return !(row.showsCreationProgress && row.creationProgress != nil)
-        }
-        guard selectedWorktreeBinding != nil else { return false }
-        return !(selectedWorktree.map { $0.showsCreationProgress && $0.creationProgress != nil } ?? false)
-    }
-
-    @ViewBuilder private var contextInspector: some View {
-        if showsWorktreeContext, let context = selectedContext {
-            WorktreeContextPanel(context: context, theme: terminalManager.theme.core, hostLabel: selectedHostLabel,
-                readTranscript: transcriptReader, showAgent: agentTabOpener,
-                onClose: { showsWorktreeContext = false })
-                .environment(\.worktreeContextActions, contextActions)
-        }
-    }
-
-    /// Shared by Context and by the requests on agent cards.
+    /// The actions behind the requests on agent cards.
     private var contextActions: WorktreeContextActions {
         WorktreeContextActions(openWorktree: { [identity = selectedRemoteIdentity] path, _ in
             openContextWorktree(path, remoteIdentity: identity)
@@ -740,17 +706,6 @@ struct MainWindow: View {
             SidebarHostNavigation.acknowledge(in: &appState, worktreeID: worktree.path, paneID: nil, occurrence: occurrence)
                 ? nil : "This notice has already cleared."
         }
-    }
-
-    private var transcriptReader: (@MainActor (String) async -> String?)? {
-        guard selectedRemoteIdentity == nil else { return nil }
-        return { id in await readAgentTranscript(id) }
-    }
-
-    private func readAgentTranscript(_ id: String) async -> String? {
-        guard let agent = selectedWorktree?.agents.first(where: { $0.id == id }) else { return nil }
-        do { return try await OffMainIO.run { try AgentArchiveStore().preview(agent) } }
-        catch { return "Could not read transcript: " + error.localizedDescription }
     }
 
     private func historyItem(_ target: WorktreeNavigationTarget) -> BreadcrumbHistoryItem? {

@@ -61,8 +61,7 @@ struct WorktreeContextIntentTests {
         let context = SidebarWorktreeContext(worktree: row, isViewed: { _ in true })
         #expect(context.pending.count == 1)
         #expect(context.question == nil)
-        #expect(WorktreeContextPanel.sections(for: context, showsDetails: false).contains(.notices))
-        #expect(!WorktreeContextPanel.sections(for: context, showsDetails: false).contains(.ask))
+        #expect(context.pending.contains { $0.agentStop?.notice == "Ready to review." })
         #expect(SidebarRowStatus.resolve(context: context, worktree: row, isCached: false) == .notification("Ready to review.", paneID: nil))
         #expect(SidebarAttentionDismissal.requests(for: context, supportsExactAcknowledgement: true)
             == [.acknowledgeOccurrence(worktreeID: "/wt", paneID: nil, occurrence: notice.occurrence)])
@@ -74,7 +73,8 @@ struct WorktreeContextIntentTests {
         metadata.lastAgentStop = ask
         let asking = WorktreePanes(path: "/wt", displayName: "wt", repoDisplayName: "Project", displayBranch: "wt",
             state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil, sidebar: metadata)
-        let sections = WorktreeContextPanel.sections(for: SidebarWorktreeContext(worktree: asking), showsDetails: false)
-        #expect(try #require(sections.firstIndex(of: .notices)) < #require(sections.firstIndex(of: .ask)))
+        let both = SidebarWorktreeContext(worktree: asking)
+        #expect(both.question != nil)
+        #expect(both.pending.contains { $0.agentStop?.notice == "Ready to review." }, "A question does not replace an unread notice")
     }
 }

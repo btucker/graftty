@@ -1,6 +1,24 @@
 import SwiftUI
 import GrafttyProtocol
 
+/// @spec LAYOUT-2.290
+/// While the terminal theme is light, the sidebar shall draw its secondary text, card borders and attention labels darker than it does on a dark theme, so they stay readable on a pale background.
+public enum AgentSidebarInk {
+    /// Secondary text is the theme's foreground at a reduced opacity. A light theme's foreground is
+    /// already a mid tone, so there the reduction is roughly halved.
+    public static func opacity(_ opacity: Double, isDark: Bool) -> Double {
+        isDark ? opacity : min(1, 0.5 + opacity * 0.5)
+    }
+    /// A card's outline against a column of nearly its own colour.
+    public static func border(isOnStage: Bool, isDark: Bool) -> Double {
+        isOnStage ? (isDark ? 0.65 : 0.8) : (isDark ? 0.12 : 0.28)
+    }
+    /// Orange as text: the status dot's orange on dark, a deeper one on light.
+    public static func attention(isDark: Bool) -> Color {
+        isDark ? AgentStatusDot.asking : AgentMilestonePalette.orange(isDark: false)
+    }
+}
+
 /// Shared light/dark color tokens for milestone steppers, popouts, and worktree diff pills.
 enum AgentMilestonePalette {
     static func green(isDark: Bool) -> Color {
@@ -42,6 +60,7 @@ public struct AgentMilestoneRow: View {
     private var purple: Color { AgentMilestonePalette.purple(isDark: isDark) }
     private var orange: Color { AgentMilestonePalette.orange(isDark: isDark) }
     private var blue: Color { AgentStatusDot.working(isDark: isDark) }
+    private func ink(_ opacity: Double) -> Double { AgentSidebarInk.opacity(opacity, isDark: colorScheme == .dark) }
 
     public var body: some View {
         let loneAge = Self.loneAge(step)
@@ -57,7 +76,7 @@ public struct AgentMilestoneRow: View {
                     if let loneAge {
                         Spacer(minLength: 0)
                         Text(loneAge).font(.system(size: 9.5)).monospacedDigit()
-                            .foregroundStyle(foreground.opacity(0.42)).fixedSize()
+                            .foregroundStyle(foreground.opacity(ink(0.42))).fixedSize()
                     }
                 }
                 if loneAge == nil { metaLine }
@@ -68,7 +87,7 @@ public struct AgentMilestoneRow: View {
 
     private var titleColor: Color {
         if case .forge(true, _) = step.kind { return red }
-        return isCurrent ? foreground : foreground.opacity(0.58)
+        return isCurrent ? foreground : foreground.opacity(ink(0.58))
     }
 
     /// A step whose only detail is its age shows that age beside its title.
@@ -109,7 +128,7 @@ public struct AgentMilestoneRow: View {
                     HStack(spacing: 3) {
                         Text("+\(AgentMilestoneDiffBar.compact(step.insertions ?? 0))").foregroundStyle(green)
                         Text("-\(AgentMilestoneDiffBar.compact(step.deletions ?? 0))").foregroundStyle(red)
-                        if step.isLiveDiff { Text("live").foregroundStyle(foreground.opacity(0.45)) }
+                        if step.isLiveDiff { Text("live").foregroundStyle(foreground.opacity(ink(0.45))) }
                     }
                     .font(.system(size: 9.5, design: .monospaced))
                     .accessibilityLabel(diffText)
@@ -120,7 +139,7 @@ public struct AgentMilestoneRow: View {
                 }
             }
             .font(.system(size: 9.5))
-            .foregroundStyle(foreground.opacity(0.42))
+            .foregroundStyle(foreground.opacity(ink(0.42)))
             .lineLimit(1)
         }
     }
@@ -186,6 +205,8 @@ public struct AgentMilestoneStepper: View {
     @State private var expanded = false
     @State private var hoveredID: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    private func ink(_ opacity: Double) -> Double { AgentSidebarInk.opacity(opacity, isDark: colorScheme == .dark) }
 
     /// `milestones` is the card's whole arc, oldest first; its last step is shown by the card itself.
     public init(milestones: [AgentMilestone], foreground: Color, background: Color,
@@ -213,7 +234,7 @@ public struct AgentMilestoneStepper: View {
         } label: {
             Text(expanded ? "Show fewer" : "+ \(hidden) earlier")
                 .font(.system(size: 10.5))
-                .foregroundStyle(foreground.opacity(0.42))
+                .foregroundStyle(foreground.opacity(ink(0.42)))
                 .padding(.leading, 15)
                 #if os(iOS)
                 .frame(minHeight: 28)
@@ -273,6 +294,7 @@ public struct AgentMilestonePopout: View {
     private var green: Color { AgentMilestonePalette.green(isDark: isDark) }
     private var red: Color { AgentMilestonePalette.red(isDark: isDark) }
     private var teal: Color { AgentMilestonePalette.teal(isDark: isDark) }
+    private func ink(_ opacity: Double) -> Double { AgentSidebarInk.opacity(opacity, isDark: colorScheme == .dark) }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -281,13 +303,13 @@ public struct AgentMilestonePopout: View {
                 Spacer(minLength: 4)
                 if let ts = milestone.timestamp, let age = ScrollbackMapEntry.relativeAge(since: ts, at: .now) {
                     Text(age == "now" ? "just now" : "\(age) ago")
-                        .font(.system(size: 10)).foregroundStyle(foreground.opacity(0.45))
+                        .font(.system(size: 10)).foregroundStyle(foreground.opacity(ink(0.45)))
                 }
             }
             Text(milestone.title).font(.system(size: 12.5, weight: .semibold))
                 .fixedSize(horizontal: false, vertical: true)
             if let detail = milestone.detail, !detail.isEmpty {
-                Text(detail).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(0.82))
+                Text(detail).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(ink(0.82)))
                     .lineLimit(6).fixedSize(horizontal: false, vertical: true)
             }
             if milestone.hasDiff {
@@ -295,10 +317,10 @@ public struct AgentMilestonePopout: View {
                     Text("+\(milestone.insertions ?? 0)").foregroundStyle(green)
                     Text("-\(milestone.deletions ?? 0)").foregroundStyle(red)
                     if let files = milestone.filesChanged, files > 0 {
-                        Text("· \(files) \(files == 1 ? "file" : "files")").foregroundStyle(foreground.opacity(0.55))
+                        Text("· \(files) \(files == 1 ? "file" : "files")").foregroundStyle(foreground.opacity(ink(0.55)))
                     }
                     if milestone.isLiveDiff {
-                        Text("· uncommitted").foregroundStyle(foreground.opacity(0.55))
+                        Text("· uncommitted").foregroundStyle(foreground.opacity(ink(0.55)))
                     }
                 }
                 .font(.system(size: 10.5, design: .monospaced))
@@ -315,8 +337,8 @@ public struct AgentMilestonePopout: View {
         .padding(.horizontal, 10).padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(foreground.opacity(0.24)) }
-        .shadow(color: .black.opacity(0.38), radius: 10, y: 3)
+        .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(foreground.opacity(isDark ? 0.24 : 0.35)) }
+        .shadow(color: .black.opacity(isDark ? 0.38 : 0.16), radius: 10, y: 3)
         .allowsHitTesting(false)
     }
 
@@ -328,10 +350,10 @@ public struct AgentMilestonePopout: View {
             if pending { return ("\(prefix)CI running", AgentStatusDot.working(isDark: isDark)) }
             return ("\(prefix)Pull request", green)
         case .code: return (milestone.forgeLabel ?? "Code milestone", green)
-        case .research: return ("Milestone · no diff", foreground.opacity(0.65))
-        case .prompt: return ("Your prompt", Color(red: 1.0, green: 0.67, blue: 0.31))
+        case .research: return ("Milestone · no diff", foreground.opacity(ink(0.65)))
+        case .prompt: return ("Your prompt", AgentSidebarInk.attention(isDark: isDark))
         case .liveWorking: return ("Working now", AgentStatusDot.working(isDark: isDark))
-        case .liveAsking: return ("Asking you", Color(red: 1.0, green: 0.67, blue: 0.31))
+        case .liveAsking: return ("Asking you", AgentSidebarInk.attention(isDark: isDark))
         case .idleComplete: return ("Latest status", green)
         }
     }

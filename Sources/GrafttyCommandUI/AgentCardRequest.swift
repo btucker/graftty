@@ -33,6 +33,8 @@ public struct AgentCardRequest: View {
     }
 
     @State private var showsReview = false
+    @Environment(\.colorScheme) private var colorScheme
+    private func ink(_ opacity: Double) -> Double { AgentSidebarInk.opacity(opacity, isDark: colorScheme == .dark) }
 
     /// A result to review waits as one row until opened, so it never outweighs its card;
     /// a question needs an answer and stays open (LAYOUT-2.285).
@@ -49,13 +51,13 @@ public struct AgentCardRequest: View {
         return Button { showsReview = true } label: {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(notices.count > 1 ? "For review · \(notices.count)" : "For review")
-                    .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(AgentStatusDot.asking)
+                    .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(AgentSidebarInk.attention(isDark: colorScheme == .dark))
                     .padding(.horizontal, 7).padding(.vertical, 1.5)
                     .background(AgentStatusDot.asking.opacity(0.18), in: Capsule()).fixedSize()
                 Text(notices.first.map { $0.agentStop?.notice ?? $0.title } ?? "")
-                    .font(.system(size: 11.5)).foregroundStyle(foreground.opacity(0.62)).lineLimit(1)
+                    .font(.system(size: 11.5)).foregroundStyle(foreground.opacity(ink(0.62))).lineLimit(1)
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(foreground.opacity(0.4))
+                Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(foreground.opacity(ink(0.4)))
             }
             .padding(.horizontal, 10).padding(.vertical, 7)
             #if os(iOS)
@@ -70,7 +72,7 @@ public struct AgentCardRequest: View {
     }
 
     private var full: some View {
-        let secondary = foreground.opacity(0.6)
+        let secondary = foreground.opacity(ink(0.6))
         return VStack(alignment: .leading, spacing: 10) {
             switch Self.content(context: context, session: session) {
             case .ask: WorktreeContextAsk(context: context, secondary: secondary)

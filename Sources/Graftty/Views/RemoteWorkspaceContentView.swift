@@ -14,7 +14,7 @@ struct RemoteWorkspaceContentView: View {
     let onPaneCommandTargetChange: (PaneSlotID?) -> Void
     var agentScrollbackMaps: [PaneSlotID: AgentScrollbackMap] = [:]
     var attentionContext: SidebarWorktreeContext?
-    /// A card's request answers and dismisses through these, as the Context panel does.
+    /// A card's request answers and dismisses through these.
     var contextActions: WorktreeContextActions? = nil
     /// The header's sidebar button shows or hides the whole column (LAYOUT-2.266).
     var showsSidebar = true

@@ -27,6 +27,8 @@ public struct AgentCard: View {
     let footer: AnyView?
     /// A name Apple Intelligence made for an agent that has none of its own (LAYOUT-2.288).
     @State private var suggestedName: String?
+    @Environment(\.colorScheme) private var colorScheme
+    private func ink(_ opacity: Double) -> Double { AgentSidebarInk.opacity(opacity, isDark: colorScheme == .dark) }
 
     /// `decorateBody` wraps the header and body, not the accessory or footer, so
     /// their controls never compete with the card's click and drag.
@@ -129,7 +131,8 @@ public struct AgentCard: View {
         .background(background, in: shape)
         .clipShape(shape)
         .overlay {
-            shape.strokeBorder(foreground.opacity(isOnStage ? 0.65 : 0.12), lineWidth: isOnStage ? 1.5 : 1)
+            shape.strokeBorder(foreground.opacity(AgentSidebarInk.border(isOnStage: isOnStage, isDark: colorScheme == .dark)),
+                               lineWidth: isOnStage ? 1.5 : 1)
                 .allowsHitTesting(false)
         }
         .padding(.leading, CGFloat(min(depth, 2)) * Self.indent)
@@ -144,7 +147,7 @@ public struct AgentCard: View {
         let namePrompt = AgentNameSuggestion.prompt(title: title, agentName: agentName, provider: provider, role: role)
         let state = stateWord
             .font(.system(size: 10.5, weight: status.dot == .asking ? .semibold : .regular))
-            .foregroundStyle(status.dot == .asking ? AgentStatusDot.asking : foreground.opacity(0.6))
+            .foregroundStyle(status.dot == .asking ? AgentSidebarInk.attention(isDark: colorScheme == .dark) : foreground.opacity(ink(0.6)))
             .padding(.horizontal, 6).padding(.vertical, 1.5)
             .background((status.dot == .asking ? AgentStatusDot.asking : foreground).opacity(status.dot == .asking ? 0.18 : 0.08), in: Capsule())
             .fixedSize()
@@ -157,7 +160,7 @@ public struct AgentCard: View {
                 HStack(alignment: .center, spacing: 5) {
                     if let runner {
                         AgentProviderIcon(provider: provider, size: 11).accessibilityHidden(true)
-                        Text(runner).font(.system(size: 10.5, weight: .medium)).foregroundStyle(foreground.opacity(0.5)).lineLimit(1)
+                        Text(runner).font(.system(size: 10.5, weight: .medium)).foregroundStyle(foreground.opacity(ink(0.5))).lineLimit(1)
                     } else {
                         name
                     }
@@ -177,13 +180,13 @@ public struct AgentCard: View {
                 AgentMilestoneRow(step: step, maxChurn: milestones.map(\.totalChurn).max() ?? 0, isCurrent: true,
                                   foreground: foreground, background: background)
             case .text(let text):
-                Text(text).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(0.62))
+                Text(text).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(ink(0.62)))
                     .lineLimit(3).fixedSize(horizontal: false, vertical: true)
             case .nothing:
-                Text("Nothing reported yet").font(.system(size: 11)).foregroundStyle(foreground.opacity(0.4))
+                Text("Nothing reported yet").font(.system(size: 11)).foregroundStyle(foreground.opacity(ink(0.4)))
             }
             if let starter = Self.starterLabel(startedBy: startedBy, depth: depth) {
-                Text(starter).font(.system(size: 10.5)).foregroundStyle(foreground.opacity(0.45)).lineLimit(1)
+                Text(starter).font(.system(size: 10.5)).foregroundStyle(foreground.opacity(ink(0.45))).lineLimit(1)
             }
         }
         .foregroundStyle(foreground.opacity(status.isDimmed ? 0.55 : 1))
@@ -319,6 +322,8 @@ public struct AgentsSectionHeader: View {
     let agents: Int
     let waiting: Int
     let foreground: Color
+    @Environment(\.colorScheme) private var colorScheme
+    private func ink(_ opacity: Double) -> Double { AgentSidebarInk.opacity(opacity, isDark: colorScheme == .dark) }
 
     public init(agents: Int, waiting: Int, foreground: Color) {
         self.agents = agents; self.waiting = waiting; self.foreground = foreground
@@ -329,10 +334,10 @@ public struct AgentsSectionHeader: View {
 
     public var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(Self.title(agents: agents).uppercased()).foregroundStyle(foreground.opacity(0.45))
+            Text(Self.title(agents: agents).uppercased()).foregroundStyle(foreground.opacity(ink(0.45)))
             Spacer(minLength: 6)
             if let waiting = Self.waitingLabel(waiting) {
-                Text(waiting.uppercased()).foregroundStyle(AgentStatusDot.asking)
+                Text(waiting.uppercased()).foregroundStyle(AgentSidebarInk.attention(isDark: colorScheme == .dark))
             }
         }
         .font(.system(size: 10, weight: .semibold)).kerning(0.6)

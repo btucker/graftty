@@ -139,6 +139,24 @@ struct AgentNameSuggestionTests {
     }
 }
 
+@Suite("@spec LAYOUT-2.290: While the terminal theme is light, the sidebar shall draw its secondary text, card borders and attention labels darker than it does on a dark theme, so they stay readable on a pale background.")
+struct AgentSidebarInkTests {
+    @Test func secondaryTextIsDarkerOnALightTheme() {
+        for level in [0.4, 0.42, 0.5, 0.6, 0.7] {
+            #expect(AgentSidebarInk.opacity(level, isDark: true) == level)
+            #expect(AgentSidebarInk.opacity(level, isDark: false) > level)
+            #expect(AgentSidebarInk.opacity(level, isDark: false) <= 1)
+        }
+        // The order of emphasis survives.
+        #expect(AgentSidebarInk.opacity(0.4, isDark: false) < AgentSidebarInk.opacity(0.7, isDark: false))
+    }
+
+    @Test func aCardsOutlineIsStrongerOnALightTheme() {
+        #expect(AgentSidebarInk.border(isOnStage: false, isDark: false) > AgentSidebarInk.border(isOnStage: false, isDark: true))
+        #expect(AgentSidebarInk.border(isOnStage: true, isDark: false) > AgentSidebarInk.border(isOnStage: false, isDark: false))
+    }
+}
+
 struct AgentCardHeaderTests {
     @Test("@spec LAYOUT-2.273: While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the card's first line, which names the agent's runner with its logo above the agent's name and carries the agent's state, so nothing is drawn under the switch.")
     func theNameAndStateStayClearOfTheSwitch() {

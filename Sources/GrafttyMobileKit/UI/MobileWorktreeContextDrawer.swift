@@ -16,11 +16,8 @@ extension EnvironmentValues {
 
 /// An edge gesture and an explicit button share a drawer without remounting the terminal.
 struct MobileWorktreeContextDrawer: ViewModifier {
-    let context: SidebarWorktreeContext?
     var theme: GhosttyThemeColors = .fallback
-    var showsStandaloneControl = false
-    var onShowAgent: ((String) -> Void)? = nil
-    /// The phone's sidebar of agent cards, shown in place of the context panel. It receives the drawer's close action.
+    /// The phone's sidebar of the worktree's panel and agent cards. It receives the drawer's close action.
     var sidebar: ((@escaping () -> Void) -> AnyView)? = nil
     @Environment(\.biometricGate) private var gate
     @Environment(\.scenePhase) private var scenePhase
@@ -32,8 +29,7 @@ struct MobileWorktreeContextDrawer: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            // iPad owns one drawer around its panes. A pane's empty local
-            // modifier must preserve that enclosing drawer's action.
+            // A modifier with no sidebar keeps an enclosing drawer's action.
             .environment(\.openWorktreeContext, isAvailable ? open : inheritedOpen)
             .accessibilityHidden(isPresented)
             .background {
@@ -48,14 +44,6 @@ struct MobileWorktreeContextDrawer: ViewModifier {
                 if MobileContextDrawerGesture.shouldOpen(startX: value.startLocation.x, width: width,
                     x: value.translation.width, y: value.translation.height) { open() }
             })
-            .overlay(alignment: .topTrailing) {
-                if showsStandaloneControl, context != nil, !isPresented {
-                    TerminalFloatingGlyphButton(systemName: "text.alignleft", accessibilityLabel: "Worktree context",
-                        action: open)
-                        .accessibilityIdentifier("worktree.context.open")
-                        .padding(12)
-                }
-            }
             .overlay {
                 if isPresented, isAvailable {
                     GeometryReader { geometry in
@@ -65,15 +53,7 @@ struct MobileWorktreeContextDrawer: ViewModifier {
                                 .onTapGesture { close() }
                                 .accessibilityLabel("Close sidebar")
                                 .accessibilityAddTraits(.isButton)
-                            Group {
-                                if let sidebar {
-                                    sidebar(close)
-                                } else if let context {
-                                    WorktreeContextPanel(context: context, theme: theme, hostLabel: context.worktree.origin?.deviceLabel, showAgent: onShowAgent.map { action in
-                                        { id in action(id); close() }
-                                    }, onClose: close)
-                                }
-                            }
+                            Group { if let sidebar { sidebar(close) } }
                             .environment(\.worktreeContextActions, navigationActions)
                             .accessibilityAddTraits(.isModal)
                             .frame(width: min(420, max(0, geometry.size.width - 20)))
@@ -91,7 +71,7 @@ struct MobileWorktreeContextDrawer: ViewModifier {
             .onChange(of: isAvailable) { _, available in if !available { close() } }
     }
 
-    private var isAvailable: Bool { context != nil || sidebar != nil }
+    private var isAvailable: Bool { sidebar != nil }
 
     private var navigationActions: WorktreeContextActions? {
         contextActions.map { actions in
