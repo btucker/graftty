@@ -9,6 +9,10 @@ import GrafttyProtocol
 public enum TailcatInviteClientError: Error, LocalizedError, Sendable, Equatable {
     case invalidPublicKey
     case identityConflict
+    case expired
+    case refused
+    case hostKeyMismatch
+    case unreachable
 
     public var errorDescription: String? {
         switch self {
@@ -16,6 +20,14 @@ public enum TailcatInviteClientError: Error, LocalizedError, Sendable, Equatable
             return "The invite has an invalid public key."
         case .identityConflict:
             return "This host has a different saved Graftty identity. Remove its old pairing explicitly before adding it again."
+        case .expired:
+            return "This invite has expired. Copy a new invite from the host and paste the whole line."
+        case .refused:
+            return "The host refused this invite. It may have been used already, expired, or the host restarted. Copy a new invite from the host."
+        case .hostKeyMismatch:
+            return "The host's identity does not match this invite. Nothing was saved."
+        case .unreachable:
+            return "Could not reach the host over Tailcat. Check that it is running and has outbound internet access, then retry."
         }
     }
 }
@@ -94,6 +106,7 @@ public struct TailcatInviteClient: Sendable {
         clientDisplayName: String,
         clientDeviceKind: RemoteDeviceKind
     ) async throws -> PinnedHost {
+        guard invite.expiresAt > Date() else { throw TailcatInviteClientError.expired }
         try invite.identity.validate()
         guard let bytes = Data(base64Encoded: invite.identity.publicKey) else {
             throw TailcatInviteClientError.invalidPublicKey
@@ -113,8 +126,20 @@ public struct TailcatInviteClient: Sendable {
             displayName: clientDisplayName,
             deviceKind: clientDeviceKind
         )
-        try await enroll(hostKey, token.username, clientKey, invite.endpoint)
+        // Callers show this error to the user, so map transport failures to readable ones.
+        do {
+            try await enroll(hostKey, token.username, clientKey, invite.endpoint)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch PinnedHostKeyError.hostKeyMismatch {
+            throw TailcatInviteClientError.hostKeyMismatch
+        } catch DirectSSHHostConnection.ConnectionError.authenticationRejected {
+            throw TailcatInviteClientError.refused
+        } catch {
+            throw TailcatInviteClientError.unreachable
+        }
 
+        // A host already paired another way keeps the routes and wake details it learned.
         let existing = existingPins.first { $0.id == hostID }
         let pinned = PinnedHost(
             id: hostID,
@@ -123,7 +148,10 @@ public struct TailcatInviteClient: Sendable {
             displayName: invite.identity.displayName,
             pinnedAt: existing?.pinnedAt ?? Date(),
             lastConnectedAt: existing?.lastConnectedAt,
-            pairingURL: existing?.pairingURL ?? URL(string: "tailcat:")!
+            pairingURL: existing?.pairingURL ?? URL(string: "tailcat:")!,
+            routes: existing?.routes ?? [],
+            lastSuccessfulRoute: existing?.lastSuccessfulRoute,
+            wakeOnLAN: existing?.wakeOnLAN
         )
         try pinnedHostStore.upsertAfterPairing(pinned)
         try saveTailcatEndpoint(invite.endpoint, fingerprint)

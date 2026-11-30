@@ -168,10 +168,10 @@ public actor RemoteHostConnection: WebRTCIceCandidateReceiver {
 
     /// A route failure before SSH can fall back to signaling. Once SSH starts,
     /// propagate every error so another transport cannot bypass rejection.
-    func connectTailcat(_ endpoint: TailcatEndpoint) async throws -> Bool {
+    func connectTailcat(_ endpoint: TailcatEndpoint, timeout: Duration? = nil) async throws -> Bool {
         let peer = try TailcatPeer.client(address: endpoint.address)
         let pipe: TailcatPipe
-        do { pipe = try await peer.dial(port: endpoint.port) }
+        do { pipe = try await peer.dial(port: endpoint.port, timeout: timeout) }
         catch {
             await peer.close()
             try Task.checkCancellation()

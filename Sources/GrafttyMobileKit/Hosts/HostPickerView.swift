@@ -48,7 +48,7 @@ public struct HostPickerView: View {
             } header: {
                 Text("Paired connections")
             } footer: {
-                Text("Enable Tailcat on the Mac too. Connect once to share the route for future connections.")
+                Text("Connect to paired hosts over Tailcat first. Hosts always accept Tailcat connections.")
             }
             Section("Paired Macs") {
                 if store.hasLoaded && store.hosts.isEmpty {

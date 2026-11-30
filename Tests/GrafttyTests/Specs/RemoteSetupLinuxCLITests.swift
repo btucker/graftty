@@ -26,6 +26,20 @@ struct RemoteSetupLinuxCLITests {
         #expect(throws: (any Error).self) { _ = try GrafttyCLI.parseAsRoot(["remote", "add-runner", "graftty-invite-1:broken"]) }
     }
 
+    /// A Mac's invite comes from its Settings, so redeem errors for one must not
+    /// send the user to graftty-runner.
+    @Test("@spec REMOTE-33.39: When graftty remote add-runner fails to redeem an invite, the application shall name the host as a Mac or a runner according to the invite.")
+    func inviteErrorsNameTheKindOfHost() {
+        let mac = RemoteSetupLinux.InviteWording(.mac)
+        for message in [mac.expired, mac.mismatch, mac.refused, mac.unreachable] {
+            #expect(!message.contains("runner"))
+        }
+        #expect(mac.expired.contains("Settings"))
+        let runner = RemoteSetupLinux.InviteWording(.linux)
+        #expect(runner.expired.contains("graftty-runner invite"))
+        #expect(runner.refused.contains("graftty-runner invite"))
+    }
+
     @Test("@spec REMOTE-21.32: When graftty remote setup-linux prints its JSON result, the CLI shall omit the runner's Tailcat endpoint.")
     func jsonOutputOmitsTheTailcatEndpoint() throws {
         let json = #"{"destination":"alias","identity":{"deviceID":"dev","displayName":"Linux","port":8801,"publicKey":"key","tailcatEndpoint":{"address":"fixture-secret-address","port":8801}},"openSSH":{"hostname":"h","port":22,"user":"u"},"projectPaths":["/home/u/app"],"toolOutcomes":[]}"#

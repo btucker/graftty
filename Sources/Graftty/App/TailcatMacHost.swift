@@ -39,6 +39,8 @@ final class TailcatMacHost {
     private let observeSystemEvents: Bool
 
     private var task: Task<Void, Never>?
+    /// True only while the loop sleeps between failed attempts.
+    private var isWaitingToRetry = false
     private var wakeObserver: NSObjectProtocol?
     private var pathMonitor: NWPathMonitor?
     private var lastPathSatisfied: Bool?
@@ -103,20 +105,22 @@ final class TailcatMacHost {
         pathMonitor = nil
         lastPathSatisfied = nil
         configuration = nil
-        generation = UUID()
-        endpoint = nil
-        task?.cancel()
-        task = nil
+        retireLoop()
     }
 
     /// Cancels any active listener or backoff wait and starts a fresh listener immediately.
     func restart() {
         guard configuration != nil else { return }
+        retireLoop()
+        launchLoop()
+    }
+
+    private func retireLoop() {
         generation = UUID()
         endpoint = nil
+        isWaitingToRetry = false
         task?.cancel()
         task = nil
-        launchLoop()
     }
 
     /// Triggered after macOS wakes from sleep so the Tailcat/DERP socket re-registers immediately.
@@ -125,12 +129,13 @@ final class TailcatMacHost {
     }
 
     /// Triggered when network reachability changes; recovers immediately when connectivity returns
-    /// or when the listener is currently offline and the network is satisfied.
+    /// or when the listener is waiting to retry after a failure. The monitor reports the current
+    /// path as soon as it starts, so a satisfied report never cancels a listener still coming up.
     func handleNetworkPathSatisfied(_ satisfied: Bool) {
         let previous = lastPathSatisfied
         lastPathSatisfied = satisfied
         guard configuration != nil, satisfied else { return }
-        if previous == false || endpoint == nil {
+        if previous == false || isWaitingToRetry {
             restart()
         }
     }
@@ -225,15 +230,18 @@ final class TailcatMacHost {
                 return wasReady
             }
         }
-        let isStillActive: @Sendable () async -> Bool = { [weak self] in
+        let setWaitingToRetry: @Sendable (Bool) async -> Bool = { [weak self] waiting in
             await MainActor.run { [weak self] in
-                self?.generation == generation
+                guard let self, self.generation == generation else { return false }
+                self.isWaitingToRetry = waiting
+                return true
             }
         }
         let finalizeLoop: @Sendable () async -> Void = { [weak self] in
             await MainActor.run { [weak self] in
                 guard let self, self.generation == generation else { return }
                 self.endpoint = nil
+                self.isWaitingToRetry = false
                 self.task = nil
             }
         }
@@ -261,12 +269,13 @@ final class TailcatMacHost {
                 let cameUp = await markStoppedAndCheckReady()
                 if cameUp { delay = initialDelay }
                 guard !Task.isCancelled else { break }
-                guard await isStillActive() else { break }
+                guard await setWaitingToRetry(true) else { break }
                 do {
                     try await sleep(delay)
                 } catch {
                     break
                 }
+                guard await setWaitingToRetry(false) else { break }
                 delay = min(delay * 2, maxDelay)
             }
             await finalizeLoop()

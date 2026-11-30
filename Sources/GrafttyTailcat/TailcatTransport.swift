@@ -22,7 +22,9 @@ private enum Runtime {
 
     // The token exists before cancellation can run. Its close is nonblocking.
     // Buffers and handle owners stay alive until the original C call returns.
-    static func perform<T: Sendable>(timeout: Int64 = 30_000_000_000, _ body: @escaping @Sendable (tc_token) throws -> T) async throws -> T {
+    static let defaultTimeout: Int64 = 30_000_000_000
+
+    static func perform<T: Sendable>(timeout: Int64 = defaultTimeout, _ body: @escaping @Sendable (tc_token) throws -> T) async throws -> T {
         var allocated: tc_token = 0
         try check(tc_token_new(timeout, &allocated, nil))
         let token = allocated
@@ -148,8 +150,13 @@ public final class TailcatPeer: @unchecked Sendable {
         }
     }
 
-    public func dial(port: UInt16) async throws -> TailcatPipe {
-        try await Runtime.perform { [self] token in
+    /// `timeout` replaces the default 30-second limit when given.
+    public func dial(port: UInt16, timeout: Duration? = nil) async throws -> TailcatPipe {
+        let nanoseconds = timeout.map { duration -> Int64 in
+            let (seconds, attoseconds) = duration.components
+            return seconds * 1_000_000_000 + attoseconds / 1_000_000_000
+        } ?? Runtime.defaultTimeout
+        return try await Runtime.perform(timeout: nanoseconds) { [self] token in
             var handle: tc_handle = 0
             try Runtime.check(tc_client_dial(resource.handle, token, port, Int32(TC_TCP), &handle, nil))
             return try TailcatPipe(handle)

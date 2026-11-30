@@ -57,6 +57,8 @@ public struct RunnerInvite: Codable, Sendable, Equatable, CustomStringConvertibl
               let invite = RunnerInviteCoding.decode(Self.self, from: trimmed.dropFirst(Self.prefix.count)),
               invite.secret.count == RunnerInviteBook.secretLength,
               !invite.endpoint.address.isEmpty,
+              // Only a Mac or a Linux runner issues invites.
+              invite.effectiveHostKind == .mac || invite.effectiveHostKind == .linux,
               (try? invite.identity.validate()) != nil else { throw RunnerInviteError.malformed }
         self = invite
     }

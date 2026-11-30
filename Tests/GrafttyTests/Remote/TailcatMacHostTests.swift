@@ -140,6 +140,77 @@ struct TailcatMacHostTests {
         #expect(probe.attempts > beforeNet)
     }
 
+    /// NWPathMonitor reports the current path as soon as it starts. That first
+    /// report must not cancel a listener that is still coming up.
+    @Test("@spec REMOTE-33.40: When the Mac's network is already available as its Tailcat listener starts, the application shall not restart that listener.", .timeLimit(.minutes(1)))
+    @MainActor
+    func initialSatisfiedPathDoesNotRestartAListenerStillComingUp() async throws {
+        let probe = Probe()
+        let started = AsyncStream<Void>.makeStream()
+        probe.setRunHandler { _, _ in
+            started.continuation.yield(())
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+        }
+        let host = TailcatMacHost(
+            runListener: { _, _, _, onReady in try await probe.run(onReady: onReady) },
+            sleep: { try await probe.recordSleep($0) },
+            observeSystemEvents: false
+        )
+        defer { host.stop() }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tailcat-mac-path-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = TrustedPeerStore(directory: dir)
+        host.start(
+            makeServer: { await Self.makeDummyServer(trustedPeerStore: store, inviteBook: host.inviteBook) },
+            store: MemoryListenerStore()
+        )
+        var iterator = started.stream.makeAsyncIterator()
+        _ = await iterator.next()
+
+        host.handleNetworkPathSatisfied(true)
+        host.handleNetworkPathSatisfied(true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(probe.attempts == 1)
+    }
+
+    /// A path report while the listener waits out its backoff still retries at once.
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor
+    func satisfiedPathCutsBackoffShort() async throws {
+        let probe = Probe()
+        probe.setRunHandler { attempt, _ in
+            if attempt == 1 { throw ListenerError() }
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+        }
+        let sleeping = AsyncStream<Void>.makeStream()
+        let host = TailcatMacHost(
+            runListener: { _, _, _, onReady in try await probe.run(onReady: onReady) },
+            sleep: { duration in
+                try await probe.recordSleep(duration)
+                sleeping.continuation.yield(())
+                try await Task.sleep(for: .seconds(600))
+            },
+            observeSystemEvents: false
+        )
+        defer { host.stop() }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tailcat-mac-backoff-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = TrustedPeerStore(directory: dir)
+        host.start(
+            makeServer: { await Self.makeDummyServer(trustedPeerStore: store, inviteBook: host.inviteBook) },
+            store: MemoryListenerStore()
+        )
+        var iterator = sleeping.stream.makeAsyncIterator()
+        _ = await iterator.next()
+
+        host.handleNetworkPathSatisfied(true)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while probe.attempts < 2 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(probe.attempts == 2)
+    }
+
     @Test("@spec REMOTE-33.27: When a Mac host issues a one-time Tailcat invite and a peer redeems it, the Mac shall trust the peer with its declared device kind and refuse secret reuse or conflicting key takeover for an existing device ID.")
     @MainActor
     func issuesMacInviteAndEnrollsPeerOnceWithoutReplacingExistingKey() throws {

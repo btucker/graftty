@@ -181,6 +181,10 @@ struct AddRemoteMacSheet: View {
 
     @StateObject private var flow: AddRemoteMacPairingFlow
     @FocusState private var manualURLFieldFocused: Bool
+    @State private var inviteText = ""
+    @State private var isRedeemingInvite = false
+    @State private var inviteError: String?
+    private let onPaired: () -> Void
 
     init(
         model: RemoteMacsModel,
@@ -190,6 +194,7 @@ struct AddRemoteMacSheet: View {
     ) {
         self.model = model
         self.onCancel = onCancel
+        self.onPaired = onPaired
         _flow = StateObject(wrappedValue: AddRemoteMacPairingFlow(
             makeDriver: makePairingDriver,
             record: { try model.recordPairingResult(.paired($0), transport: $1, directEndpoint: $2) },
@@ -213,6 +218,35 @@ struct AddRemoteMacSheet: View {
                 Text("Add Remote Mac")
                     .font(.headline)
             }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Invite")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                HStack {
+                    TextField("graftty-invite-1:…", text: $inviteText)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(isRedeemingInvite)
+                    Button {
+                        redeemInvite()
+                    } label: {
+                        if isRedeemingInvite { ProgressView().controlSize(.small) } else { Text("Add") }
+                    }
+                    .disabled(isRedeemingInvite || !HostInvite.looksLikeInvite(inviteText))
+                }
+                Text("Paste an invite copied from another Mac or a Linux runner to connect over Tailcat.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if let inviteError {
+                    Text(inviteError)
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Divider()
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("Discovered")
@@ -324,6 +358,32 @@ struct AddRemoteMacSheet: View {
         .onDisappear {
             flow.cancel()
             lifecycle.disappear()
+        }
+    }
+
+    private func redeemInvite() {
+        let text = inviteText
+        inviteError = nil
+        isRedeemingInvite = true
+        Task { @MainActor in
+            defer { isRedeemingInvite = false }
+            do {
+                await model.loadSavedRemotes()
+                let pins = PinnedHostStore(directory: PinnedHostStore.defaultDirectory)
+                let saved = try await RunnerInviteRedemption(pinnedHostStore: pins).redeem(
+                    inviteText: text,
+                    client: TailcatInviteClient(pinnedHostStore: pins),
+                    clientKey: try ClientIdentityStore(directory: ClientIdentityStore.defaultDirectory)
+                        .loadOrGenerateAndPersist(),
+                    clientDeviceID: try AppServices.localRemoteDeviceID(),
+                    clientDisplayName: AppServices.localHostDisplayName(),
+                    model: model
+                )
+                Task { _ = try? await model.connect(to: saved) }
+                onPaired()
+            } catch {
+                inviteError = LinuxHostSetupError.message(for: error)
+            }
         }
     }
 

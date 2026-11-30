@@ -4826,6 +4826,26 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-33.31** When the user adds a Mac with an invite, the application shall pin and save it as a Mac rather than as a Linux runner.
 
+**REMOTE-33.32** When a host answers a Tailcat endpoint query with no endpoint, the client shall keep its saved Tailcat endpoint rather than delete it.
+
+**REMOTE-33.33** While a WebRTC fallback exists, the client shall give up a Tailcat dial within ten seconds and fall back.
+
+**REMOTE-33.34** If an invite names an iPhone or iPad as its host, then the application shall reject the invite as malformed.
+
+**REMOTE-33.35** When an invite names a Mac or Linux host, the application shall accept it and keep that host kind.
+
+**REMOTE-33.36** When a client redeems an invite for a host it already paired, the application shall keep the saved routes and wake-on-LAN details.
+
+**REMOTE-33.37** If a client redeems an expired invite, then the application shall report that the invite expired without dialing the host.
+
+**REMOTE-33.38** If a host refuses an invite, then the application shall report a readable error and pin nothing.
+
+**REMOTE-33.39** When graftty remote add-runner fails to redeem an invite, the application shall name the host as a Mac or a runner according to the invite.
+
+**REMOTE-33.40** When the Mac's network is already available as its Tailcat listener starts, the application shall not restart that listener.
+
+**REMOTE-33.41** When the user pastes a Mac's invite into Add Remote Mac, the application shall enroll this Mac with the host over Tailcat, then save the host as a Mac reached over Tailcat.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership

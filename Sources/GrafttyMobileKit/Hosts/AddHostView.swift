@@ -190,9 +190,11 @@ public struct AddHostView: View {
                     clientDisplayName: deviceName,
                     clientDeviceKind: deviceKind
                 )
+                // Saving replaces a paired host's routes, so carry the pin's.
                 let host = Host(
                     label: pinned.displayName,
-                    baseURL: pinned.pairingURL,
+                    baseURL: pinned.routes.first?.baseURL ?? pinned.pairingURL,
+                    routes: pinned.routes,
                     remoteDeviceID: pinned.id
                 )
                 try onSave(host)

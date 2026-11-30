@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GrafttyKit
 import GrafttyProtocol
@@ -34,7 +35,9 @@ struct RunnerInviteRedemption {
         let existing = pins.first { $0.id == id }
         let host = PinnedHost(id: id, kind: hostKind, publicKey: key, displayName: identity.displayName,
                               pinnedAt: existing?.pinnedAt ?? Date(), lastConnectedAt: existing?.lastConnectedAt,
-                              pairingURL: existing?.pairingURL ?? URL(string: "tailcat:")!)
+                              pairingURL: existing?.pairingURL ?? URL(string: "tailcat:")!,
+                              routes: existing?.routes ?? [], lastSuccessfulRoute: existing?.lastSuccessfulRoute,
+                              wakeOnLAN: existing?.wakeOnLAN)
         try pinnedHostStore.upsertAfterPairing(host)
         try saveTailcatEndpoint(endpoint, fingerprint)
         // A runner first installed over SSH keeps what Update Runner needs.
@@ -44,5 +47,15 @@ struct RunnerInviteRedemption {
             throw LinuxHostSetupError.invalidPlan("Could not save the host. Add it again.")
         }
         return remote
+    }
+
+    /// Redeems an invite pasted into Add Remote Mac: enrolls this Mac's key
+    /// with the host over Tailcat, then saves the host with its invite kind.
+    func redeem(inviteText: String, client: TailcatInviteClient, clientKey: Curve25519.Signing.PrivateKey,
+                clientDeviceID: RemoteDeviceID, clientDisplayName: String, model: RemoteMacsModel) async throws -> RemoteMac {
+        let invite = try HostInvite(parsing: inviteText)
+        try await client.redeem(invite: invite, clientKey: clientKey, clientDeviceID: clientDeviceID,
+                                clientDisplayName: clientDisplayName, clientDeviceKind: .mac)
+        return try save(identity: invite.identity, endpoint: invite.endpoint, hostKind: invite.effectiveHostKind, model: model)
     }
 }

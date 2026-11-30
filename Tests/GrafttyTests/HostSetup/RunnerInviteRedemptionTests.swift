@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 import GrafttyProtocol
@@ -70,5 +71,27 @@ struct RunnerInviteRedemptionTests {
                                                    hostKind: .mac, model: model)
         #expect(try fixture.pins.get(id: remote.id)?.kind == .mac)
         #expect(remote.transport == .tailcat)
+    }
+
+    @Test("@spec REMOTE-33.41: When the user pastes a Mac's invite into Add Remote Mac, the application shall enroll this Mac with the host over Tailcat, then save the host as a Mac reached over Tailcat.")
+    func pastedMacInviteEnrollsThenSaves() async throws {
+        let fixture = Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let model = await fixture.model()
+        let endpoint = TailcatEndpoint(address: "fixture", port: 8801)
+        let invite = HostInvite(identity: Self.identity(name: "Studio Mac"), endpoint: endpoint,
+                                secret: Data(repeating: 9, count: RunnerInviteBook.secretLength),
+                                expiresAt: Date().addingTimeInterval(600), hostKind: .mac)
+        let enrolled = Saved()
+        let client = TailcatInviteClient(pinnedHostStore: fixture.pins,
+                                         enroll: { _, _, _, endpoint in enrolled.endpoints.append(endpoint) },
+                                         saveTailcatEndpoint: { _, _ in })
+        let remote = try await fixture.redemption().redeem(
+            inviteText: invite.encoded(), client: client, clientKey: .init(),
+            clientDeviceID: RemoteDeviceID(value: "this-mac"), clientDisplayName: "This Mac", model: model)
+        #expect(enrolled.endpoints == [endpoint])
+        #expect(try fixture.pins.get(id: remote.id)?.kind == .mac)
+        #expect(remote.transport == .tailcat)
+        #expect(fixture.saved.endpoints == [endpoint])
     }
 }

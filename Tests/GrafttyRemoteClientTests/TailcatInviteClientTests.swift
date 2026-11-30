@@ -102,6 +102,112 @@ struct TailcatInviteClientTests {
         #expect(recorder.enrolled.count == 1)
     }
 
+    private static func invite(
+        hostKey: Curve25519.Signing.PrivateKey,
+        deviceID: String = "studio-mac",
+        expiresAt: Date = Date().addingTimeInterval(3600)
+    ) -> HostInvite {
+        HostInvite(
+            identity: LinuxHostIdentity(
+                deviceID: deviceID,
+                displayName: "Studio Mac",
+                publicKey: hostKey.publicKey.rawRepresentation.base64EncodedString(),
+                port: 8801,
+                supportsTailcat: true
+            ),
+            endpoint: TailcatEndpoint(address: "tailcat-secret", port: 8801),
+            secret: Data(repeating: 3, count: 32),
+            expiresAt: expiresAt,
+            hostKind: .mac
+        )
+    }
+
+    /// Adding a host by invite after pairing it on the LAN keeps the routes the
+    /// LAN pairing learned, so the WebRTC fallback still knows where the host is.
+    @Test("@spec REMOTE-33.36: When a client redeems an invite for a host it already paired, the application shall keep the saved routes and wake-on-LAN details.")
+    func redeemingAnInviteForAPairedHostKeepsItsRoutes() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tailcat-invite-routes-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = PinnedHostStore(directory: dir)
+        let hostKey = Curve25519.Signing.PrivateKey()
+        let hostPub = try RemoteIdentityPublicKey(rawRepresentation: hostKey.publicKey.rawRepresentation)
+        let lan = RemoteConnectionRoute(kind: .lan, baseURL: URL(string: "http://studio.local:8799")!)
+        let tailnet = RemoteConnectionRoute(kind: .tailscaleDNS, baseURL: URL(string: "http://studio.tail-net.ts.net:8799")!)
+        try store.upsertAfterPairing(PinnedHost(
+            id: RemoteDeviceID(value: "studio-mac"), kind: .mac, publicKey: hostPub, displayName: "Studio Mac",
+            pinnedAt: Date(timeIntervalSince1970: 1_000), lastConnectedAt: nil,
+            pairingURL: URL(string: "http://studio.local:8799/pair")!,
+            routes: [lan, tailnet], lastSuccessfulRoute: tailnet
+        ))
+        let client = TailcatInviteClient(
+            pinnedHostStore: store,
+            enroll: { _, _, _, _ in },
+            saveTailcatEndpoint: { _, _ in }
+        )
+
+        let pinned = try await client.redeem(
+            invite: Self.invite(hostKey: hostKey),
+            clientKey: Curve25519.Signing.PrivateKey(),
+            clientDeviceID: RemoteDeviceID(value: "iphone-device"),
+            clientDisplayName: "My iPhone",
+            clientDeviceKind: .iphone
+        )
+
+        #expect(pinned.routes == [lan, tailnet])
+        #expect(pinned.lastSuccessfulRoute == tailnet)
+        let stored = try #require(try store.get(id: RemoteDeviceID(value: "studio-mac")))
+        #expect(stored.routes == [lan, tailnet])
+        #expect(stored.lastSuccessfulRoute == tailnet)
+    }
+
+    /// An expired invite fails with a clear message before anything is dialed.
+    @Test("@spec REMOTE-33.37: If a client redeems an expired invite, then the application shall report that the invite expired without dialing the host.")
+    func expiredInviteFailsBeforeDialing() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tailcat-invite-expired-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let recorder = Recorder()
+        let client = TailcatInviteClient(
+            pinnedHostStore: PinnedHostStore(directory: dir),
+            enroll: { _, username, _, endpoint in recorder.recordEnroll(username: username, endpoint: endpoint) },
+            saveTailcatEndpoint: { _, _ in }
+        )
+        await #expect(throws: TailcatInviteClientError.expired) {
+            try await client.redeem(
+                invite: Self.invite(hostKey: Curve25519.Signing.PrivateKey(), expiresAt: Date().addingTimeInterval(-60)),
+                clientKey: Curve25519.Signing.PrivateKey(),
+                clientDeviceID: RemoteDeviceID(value: "iphone-device"),
+                clientDisplayName: "My iPhone",
+                clientDeviceKind: .iphone
+            )
+        }
+        #expect(recorder.enrolled.isEmpty)
+    }
+
+    /// A host that rejects the enrollment (invite already used, expired there,
+    /// or the host restarted) produces a readable error and pins nothing.
+    @Test("@spec REMOTE-33.38: If a host refuses an invite, then the application shall report a readable error and pin nothing.")
+    func refusedInviteReportsAReadableErrorAndPinsNothing() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tailcat-invite-refused-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = PinnedHostStore(directory: dir)
+        let client = TailcatInviteClient(
+            pinnedHostStore: store,
+            enroll: { _, _, _, _ in throw DirectSSHHostConnection.ConnectionError.authenticationRejected },
+            saveTailcatEndpoint: { _, _ in }
+        )
+        await #expect(throws: TailcatInviteClientError.refused) {
+            try await client.redeem(
+                invite: Self.invite(hostKey: Curve25519.Signing.PrivateKey()),
+                clientKey: Curve25519.Signing.PrivateKey(),
+                clientDeviceID: RemoteDeviceID(value: "iphone-device"),
+                clientDisplayName: "My iPhone",
+                clientDeviceKind: .iphone
+            )
+        }
+        #expect(TailcatInviteClientError.refused.errorDescription?.isEmpty == false)
+        #expect(try store.list().isEmpty)
+    }
+
     #if canImport(GrafttyTailcat) && canImport(WebRTC)
     @Test("@spec REMOTE-33.29: If a host is pinned with a tailcat: pairing URL and its Tailcat endpoint is missing or unreachable, then RemoteHostDialer.negotiate shall fail with tailcatUnavailable without falling back to WebRTC signaling.")
     func tailcatOnlyPinNeverFallsBackToWebRTCSignaling() async throws {

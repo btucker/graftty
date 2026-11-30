@@ -17,6 +17,17 @@ public enum RemoteHostDialer {
         case tailcatUnavailable
     }
 
+    /// How long a Tailcat dial may take when WebRTC can still be tried. A
+    /// Tailcat-only host keeps the transport's full default.
+    public static let tailcatDialTimeoutBeforeFallback: Duration = .seconds(10)
+
+    /// The endpoint to save from a host's reply. A host restarting its
+    /// listener answers nil, so nil never deletes the saved endpoint.
+    static func learnedTailcatEndpoint(from response: WorktreeManagementResponse?) -> TailcatEndpoint? {
+        guard case .tailcatEndpoint(let endpoint?) = response else { return nil }
+        return endpoint
+    }
+
     /// Orders routing hints for both native clients. Live discovery appears
     /// before persisted metadata; duplicate URLs retain their first kind.
     public static func routingRoutes(
@@ -67,7 +78,9 @@ public enum RemoteHostDialer {
         let isTailcatOnly = pinnedHost.pairingURL.scheme?.lowercased() == "tailcat"
         let tailcat = (preferTailcat || isTailcatOnly) ? link as? RemoteHostConnection : nil
         if let tailcat, let endpoint = try TailcatCredentials.endpoint(for: pinnedHost.fingerprint) {
-            let connected = try await tailcat.connectTailcat(endpoint)
+            let connected = try await tailcat.connectTailcat(
+                endpoint, timeout: isTailcatOnly ? nil : tailcatDialTimeoutBeforeFallback
+            )
             try checkpoint()
             if connected {
                 var refreshed = pinnedHost
@@ -100,7 +113,7 @@ public enum RemoteHostDialer {
             // stays usable and the next dial can discover a newly enabled host.
             let response = try? await link.sendWorktreeManagement(.tailcatEndpoint)
             try checkpoint()
-            if case .tailcatEndpoint(let endpoint) = response {
+            if let endpoint = learnedTailcatEndpoint(from: response) {
                 try? TailcatCredentials.saveEndpoint(endpoint, for: pinnedHost.fingerprint)
             }
         }
