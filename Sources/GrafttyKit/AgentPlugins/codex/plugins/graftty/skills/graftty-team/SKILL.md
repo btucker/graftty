@@ -39,7 +39,7 @@ For another repository, Mac, legacy message envelope, or native reply socket, re
 
 ## Inspect another agent's work
 
-From a worktree in the same project, run `graftty agent list --json` and copy `agent.id` for the agent you want to inspect. Run `graftty agent show <id>` for its status and the commands available to inspect its work. If you already know the pane ID, run `graftty pane show <worktree>:<pane-id>` for recent terminal output. Use `--lines 500` if you need more scrollback.
+From a worktree in the same project, run `graftty agent list --json` and copy `agent.id` for the agent you want to inspect. Run `graftty agent show <id>` for its status and the commands available to inspect its work. Rerun `agent show` if panes change before you use the printed command. If you already know the pane ID, run `graftty pane show <worktree>:<pane-id>` for recent terminal output. Use `--lines 500` if you need more scrollback.
 
 To search a Codex or Claude transcript, run `graftty agent log <id>` on the host that ran the session. Quote the returned path when you pass it to `rg`. Use `graftty agent show <id> --retained` for the full retained text.
 

@@ -29,7 +29,7 @@ struct AgentCLITests {
         let active = codexHome.appendingPathComponent("sessions/2026/11/30/rollout-\(codexSession).jsonl")
         let archived = codexHome.appendingPathComponent("archived_sessions/rollout-\(codexSession).jsonl")
         try writeLog("""
-        {"type":"session_meta","payload":{"id":"\(codexSession)","cwd":"/another/worktree"}}
+        {"type":"session_meta","payload":{"id":"\(codexSession)","cwd":"\(worktree)-other"}}
 
         """, at: active)
         try writeLog("""
@@ -53,6 +53,29 @@ struct AgentCLITests {
             }
             #expect(path == expected.path)
         }
+    }
+
+    @Test("@spec AGENT-6.195: When a first managed Codex session starts from a worktree subdirectory and saves its log in the managed Codex home, the CLI shall find the log without a CODEX_HOME override.")
+    func findsFirstManagedCodexLog() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            .resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mirror = home.appendingPathComponent("managed-codex")
+        let worktree = "/repo/feature"
+        var agent = ManagedAgent(name: "Codex", provider: .codex, parent: nil)
+        let session = UUID().uuidString.lowercased()
+        agent.providerSessionID = session
+        let file = mirror.appendingPathComponent("sessions/rollout-\(session).jsonl")
+        try writeLog("""
+        {"type":"session_meta","payload":{"id":"\(session)","cwd":"\(worktree)/Sources"}}
+
+        """, at: file)
+        let command = try AgentLog.parse([agent.id])
+        let path = try command.logPath(request: .init(action: .list, callerWorktree: "/repo"),
+                                       environment: [:], homeDirectory: home, codexMirrorDirectory: mirror) { _ in
+            [.init(worktree: worktree, agent: agent.summary())]
+        }
+        #expect(path == file.path)
     }
 
     @Test("@spec AGENT-6.192: If the requested managed agent or its provider transcript is unavailable, then agent log shall exit with an error.")

@@ -5734,6 +5734,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.194** If a managed agent has an exact current terminal binding, then its summary shall expose the pane number used by pane show and omit it after that terminal is replaced.
 
+**AGENT-6.195** When a first managed Codex session starts from a worktree subdirectory and saves its log in the managed Codex home, the CLI shall find the log without a CODEX_HOME override.
+
 ## CLI — CLI
 
 ### CLI-1.x

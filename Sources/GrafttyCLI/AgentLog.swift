@@ -15,6 +15,7 @@ struct AgentLog: ParsableCommand {
 
     func logPath(request: AgentControlRequest, environment: [String: String] = ProcessInfo.processInfo.environment,
                  homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+                 codexMirrorDirectory: URL = CodexHomeMirror.defaultMirrorDirectory(),
                  exchange: (AgentControlRequest) throws -> [AgentControlRecord]) throws -> String {
         let record = try AgentCLI.findRecord(id: id, request: request, exchange: exchange)
         let provider = record.agent.provider
@@ -25,13 +26,14 @@ struct AgentLog: ParsableCommand {
         case (.codex, let session?):
             let home = homeDirectory.appendingPathComponent(".codex", isDirectory: true)
             let roots = Self.configuredHomes(environment["CODEX_HOME"], defaultHome: home)
-            transcript = roots.lazy.compactMap {
+            // A fresh managed session can create its log in the mirror before the next home sync.
+            transcript = Self.firstLog(in: roots + [codexMirrorDirectory]) {
                 CodexScrollbackTranscript.logURL(session: session, worktree: record.worktree, codexHome: $0)
-            }.first
+            }
         case (.claude, let session?):
             let home = homeDirectory.appendingPathComponent(".claude", isDirectory: true)
             let roots = Self.configuredHomes(environment["CLAUDE_CONFIG_DIR"], defaultHome: home)
-            transcript = roots.lazy.compactMap { Self.claudeLog(in: $0, session: session) }.first
+            transcript = Self.firstLog(in: roots) { Self.claudeLog(in: $0, session: session) }
         case (.antigravity, _):
             throw LookupError.unsupported(provider)
         case (_, nil):
@@ -39,6 +41,16 @@ struct AgentLog: ParsableCommand {
         }
         guard let transcript else { throw LookupError.unavailable(provider) }
         return transcript.resolvingSymlinksInPath().path
+    }
+
+    private static func firstLog(in roots: [URL], lookup: (URL) -> URL?) -> URL? {
+        var searched = Set<URL>()
+        for root in roots {
+            let directory = root.resolvingSymlinksInPath()
+            guard searched.insert(directory).inserted else { continue }
+            if let log = lookup(directory) { return log }
+        }
+        return nil
     }
 
     private static func configuredHomes(_ path: String?, defaultHome: URL) -> [URL] {

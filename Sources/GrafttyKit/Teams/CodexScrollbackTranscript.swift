@@ -3,6 +3,7 @@ import GrafttyProtocol
 
 /// Reads complete records from one local conversation, retaining a bounded history between rail scans.
 public final class CodexScrollbackTranscript: @unchecked Sendable {
+    private static let maxRecordBytes = 4 * 1024 * 1024
     private let lock = NSLock()
     private let session: UUID?
     private let worktree: String
@@ -32,7 +33,7 @@ public final class CodexScrollbackTranscript: @unchecked Sendable {
                       attributes[.type] as? FileAttributeType == .typeRegular,
                       let file = try? FileHandle(forReadingFrom: url) else { return false }
                 defer { try? file.close() }
-                return (try? headerOffset(in: file, session: session, worktree: worktree)) != nil
+                return (try? headerOffset(in: file, session: session, worktree: worktree, allowSubdirectory: true)) != nil
             }) { return url }
         }
         return nil
@@ -76,7 +77,6 @@ public final class CodexScrollbackTranscript: @unchecked Sendable {
               let number = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value,
               let file = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? file.close() }
-        let maxRecordBytes = 4 * 1024 * 1024
         do {
             let end = try file.seekToEnd()
             if fileNumber != number || end < offset {
@@ -103,7 +103,7 @@ public final class CodexScrollbackTranscript: @unchecked Sendable {
                     let newline = chunk[start...].firstIndex(of: 10)
                     let stop = newline ?? chunk.endIndex
                     if !discardUntilNewline {
-                        if pending.count + stop - start > maxRecordBytes {
+                        if pending.count + stop - start > Self.maxRecordBytes {
                             pending.removeAll(keepingCapacity: false)
                             discardUntilNewline = true
                         } else {
@@ -144,12 +144,13 @@ public final class CodexScrollbackTranscript: @unchecked Sendable {
         }
     }
 
-    private static func headerOffset(in file: FileHandle, session: UUID, worktree: String) throws -> UInt64? {
+    private static func headerOffset(in file: FileHandle, session: UUID, worktree: String,
+                                     allowSubdirectory: Bool = false) throws -> UInt64? {
         try file.seek(toOffset: 0)
         // Session metadata embeds the provider's instructions, so it can span many chunks.
         var header = Data()
         var headerEnd: Data.Index?
-        while headerEnd == nil, header.count < 4 * 1024 * 1024,
+        while headerEnd == nil, header.count < maxRecordBytes,
               let chunk = try file.read(upToCount: 64 * 1024), !chunk.isEmpty {
             let searched = header.endIndex
             header.append(chunk)
@@ -159,9 +160,10 @@ public final class CodexScrollbackTranscript: @unchecked Sendable {
               let record = try JSONSerialization.jsonObject(with: header[..<newline]) as? [String: Any],
               record["type"] as? String == "session_meta", let meta = record["payload"] as? [String: Any],
               let id = meta["id"] as? String, UUID(uuidString: id) == session,
-              let cwd = meta["cwd"] as? String, cwd.hasPrefix("/"),
-              URL(fileURLWithPath: cwd).resolvingSymlinksInPath().path ==
-                URL(fileURLWithPath: worktree).resolvingSymlinksInPath().path else { return nil }
+              let cwd = meta["cwd"] as? String, cwd.hasPrefix("/") else { return nil }
+        let launchPath = URL(fileURLWithPath: cwd).resolvingSymlinksInPath().pathComponents
+        let worktreePath = URL(fileURLWithPath: worktree).resolvingSymlinksInPath().pathComponents
+        guard launchPath == worktreePath || (allowSubdirectory && launchPath.starts(with: worktreePath)) else { return nil }
         return UInt64(newline + 1)
     }
 
