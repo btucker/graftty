@@ -179,7 +179,7 @@ public struct AddHostView: View {
         Task {
             defer { isRedeemingInvite = false }
             do {
-                let stores = ClientRemoteStores()
+                let stores = ClientRemoteStores(directory: ClientIdentityStore.defaultDirectory)
                 let clientKey = try stores.identityStore.loadOrGenerateAndPersist()
                 let clientDeviceID = try stores.deviceIDStore.loadOrGenerateAndPersist()
                 let client = TailcatInviteClient(pinnedHostStore: stores.pinnedHostStore)

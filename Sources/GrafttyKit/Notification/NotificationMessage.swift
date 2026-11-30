@@ -96,8 +96,9 @@ public enum NotificationMessage: Sendable, Equatable {
     case projectAddCapability
     case linuxSetupIdentity
     case completeLinuxSetup(LinuxHostSetupResult)
-    /// Saves a runner whose invite the CLI already redeemed. Carries no secret.
-    case addInvitedRunner(identity: LinuxHostIdentity, endpoint: TailcatEndpoint)
+    /// Saves a host whose invite the CLI already redeemed. Carries no secret.
+    /// `hostKind` is nil from a CLI that predates Mac invites; such a host is a Linux runner.
+    case addInvitedRunner(identity: LinuxHostIdentity, endpoint: TailcatEndpoint, hostKind: RemoteDeviceKind? = nil)
     case previewFiles(path: String, targets: [String], paneSessionName: String? = nil)
     case previewImage(path: String, target: String, paneSessionName: String? = nil)
     case offerResource(path: String, target: String, paneSessionName: String? = nil)
@@ -226,6 +227,7 @@ extension NotificationMessage: Codable {
         case targets
         case type, path, text, clearAfter, index, lines
         case target, request, result, host, identity, endpoint
+        case hostKind = "host_kind"
         case callerWorktree = "caller_worktree"
         case callerAgentID = "caller_agent_id"
         case recipient, priority, worktree, repo, member, unread, all, limit, consuming
@@ -256,10 +258,11 @@ extension NotificationMessage: Codable {
         case .completeLinuxSetup(let result):
             try container.encode("complete_linux_setup", forKey: .type)
             try container.encode(result, forKey: .result)
-        case let .addInvitedRunner(identity, endpoint):
+        case let .addInvitedRunner(identity, endpoint, hostKind):
             try container.encode("add_invited_runner", forKey: .type)
             try container.encode(identity, forKey: .identity)
             try container.encode(endpoint, forKey: .endpoint)
+            try container.encodeIfPresent(hostKind, forKey: .hostKind)
         case let .previewFiles(path, targets, paneSessionName):
             try container.encode("preview_files", forKey: .type)
             try container.encode(path, forKey: .path)
@@ -439,7 +442,8 @@ extension NotificationMessage: Codable {
             self = .completeLinuxSetup(try container.decode(LinuxHostSetupResult.self, forKey: .result))
         case "add_invited_runner":
             self = .addInvitedRunner(identity: try container.decode(LinuxHostIdentity.self, forKey: .identity),
-                                     endpoint: try container.decode(TailcatEndpoint.self, forKey: .endpoint))
+                                     endpoint: try container.decode(TailcatEndpoint.self, forKey: .endpoint),
+                                     hostKind: try container.decodeIfPresent(RemoteDeviceKind.self, forKey: .hostKind))
         case "preview_files":
             self = .previewFiles(path: try container.decode(String.self, forKey: .path),
                                  targets: try container.decode([String].self, forKey: .targets),

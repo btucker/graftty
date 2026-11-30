@@ -8,6 +8,7 @@ import Testing
 @Suite("RemoteConnectionCoordinator Tailcat credential cleanup")
 struct TailcatForgetTests {
     @Test("@spec REMOTE-33.30: When a mobile client forgets a paired host, RemoteConnectionCoordinator.forget shall clear that host's cached Tailcat endpoint alongside its trust pin.")
+    @MainActor
     func forgetClearsCachedTailcatEndpoint() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mobile-tailcat-forget-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -27,7 +28,7 @@ struct TailcatForgetTests {
 
         let cleared = LockBox<[RemoteIdentityFingerprint]>([])
         let coordinator = RemoteConnectionCoordinator(directory: dir)
-        await coordinator.setClearTailcatEndpointForTesting { fp in
+        coordinator.setClearTailcatEndpointForTesting { fp in
             cleared.withValue { $0.append(fp) }
         }
         let host = Host(label: "Studio Mac", baseURL: URL(string: "tailcat:")!, remoteDeviceID: deviceID)

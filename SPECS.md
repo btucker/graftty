@@ -4824,6 +4824,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-33.30** When a mobile client forgets a paired host, RemoteConnectionCoordinator.forget shall clear that host's cached Tailcat endpoint alongside its trust pin.
 
+**REMOTE-33.31** When the user adds a Mac with an invite, the application shall pin and save it as a Mac rather than as a Linux runner.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership

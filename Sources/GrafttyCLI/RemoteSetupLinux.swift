@@ -167,7 +167,7 @@ struct RemoteSetupLinux: AsyncParsableCommand {
         } catch {
             throw ValidationError("Could not reach the runner over Tailcat. Check that it is running and has outbound internet access, then retry.")
         }
-        try CLIEnv.expectOk(CLIEnv.sendRequest(.addInvitedRunner(identity: invite.identity, endpoint: invite.endpoint)),
+        try CLIEnv.expectOk(CLIEnv.sendRequest(.addInvitedRunner(identity: invite.identity, endpoint: invite.endpoint, hostKind: invite.hostKind)),
                             for: "remote add-runner")
     }
     #endif

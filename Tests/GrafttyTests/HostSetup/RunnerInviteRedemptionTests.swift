@@ -59,4 +59,16 @@ struct RunnerInviteRedemptionTests {
         }
         #expect(model.savedRemoteMacs.count == 1)
     }
+
+    @Test("@spec REMOTE-33.31: When the user adds a Mac with an invite, the application shall pin and save it as a Mac rather than as a Linux runner.")
+    func savesInvitedMacAsMac() async throws {
+        let fixture = Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let model = await fixture.model()
+        let endpoint = TailcatEndpoint(address: "fixture", port: 8801)
+        let remote = try fixture.redemption().save(identity: Self.identity(name: "Studio Mac"), endpoint: endpoint,
+                                                   hostKind: .mac, model: model)
+        #expect(try fixture.pins.get(id: remote.id)?.kind == .mac)
+        #expect(remote.transport == .tailcat)
+    }
 }

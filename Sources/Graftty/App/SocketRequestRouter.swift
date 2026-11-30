@@ -206,13 +206,13 @@ extension SocketRequestRouter {
                 Task { _ = try? await remoteMacsModel.connect(to: saved) }
                 return .ok
             } catch { return .error(LinuxHostSetupError.message(for: error)) }
-        case let .addInvitedRunner(identity, endpoint):
+        case let .addInvitedRunner(identity, endpoint, hostKind):
             do {
                 await remoteMacsModel.loadSavedRemotes()
                 try Task.checkCancellation()
                 let saved = try RunnerInviteRedemption(
                     pinnedHostStore: PinnedHostStore(directory: PinnedHostStore.defaultDirectory)
-                ).save(identity: identity, endpoint: endpoint, model: remoteMacsModel)
+                ).save(identity: identity, endpoint: endpoint, hostKind: hostKind ?? .linux, model: remoteMacsModel)
                 // Connection progress is reflected by the model after acknowledging the save.
                 Task { _ = try? await remoteMacsModel.connect(to: saved) }
                 return .ok
