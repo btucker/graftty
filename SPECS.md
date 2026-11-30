@@ -486,7 +486,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.272** While a worktree has a purpose, the sidebar shall show its title and next step in full in a panel of their own above the agent cards, with the branch diff and pull request status when present and the current status in full when no active agent card carries it, and shall keep why it matters, the settled decisions and each purpose title with its date oldest first, folding all but the newest three behind a count, behind one row that names what it holds.
 
-**LAYOUT-2.273** While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the card's first line, which names the agent's runner with its logo above the agent's name and carries the agent's state, so nothing is drawn under the switch.
+**LAYOUT-2.273** While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the card's first line, which names the agent's runner with its logo above the agent's name and says the agent's state in words only while it asks, sleeps or has finished, so nothing is drawn under the switch.
 
 **LAYOUT-2.275** When a new agent starts in a worktree that still shows a finished agent, the application shall keep the finished agent among the agents and move none of them to the terminal drawer.
 
@@ -536,7 +536,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.308** While the sidebar shows an agent's steps, the application shall colour them as the terminal's scrollback rail colours its marks: the rail's orange for the user's own prompts, the rail's teal for the agent's steps, red for failed checks, and green only for code changes.
 
-**LAYOUT-2.309** While an agent is working or asking, the application shall draw a halo round its card in the sidebar in the colour of the one round its logo in the worktree's logo stack, blue while it works and orange while it asks, steady on the card and none otherwise.
+**LAYOUT-2.309** While an agent is working or asking, the application shall draw a steady halo round its card in the sidebar in the colour of the one round its logo in the worktree's logo stack, blue while it works and orange while it asks, and shall keep the staged card's own bright outline and lifted fill with the halo just inside it.
 
 **LAYOUT-2.310** While the pointer rests on an agent's logo in a worktree's logo stack on Mac, the application shall show that agent's card, with its earlier steps and any request, in a popover beside the logo.
 

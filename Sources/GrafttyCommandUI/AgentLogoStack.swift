@@ -178,7 +178,7 @@ public struct AgentLogoStack: View {
 }
 
 /// @spec LAYOUT-2.309
-/// While an agent is working or asking, the application shall draw a halo round its card in the sidebar in the colour of the one round its logo in the worktree's logo stack, blue while it works and orange while it asks, steady on the card and none otherwise.
+/// While an agent is working or asking, the application shall draw a steady halo round its card in the sidebar in the colour of the one round its logo in the worktree's logo stack, blue while it works and orange while it asks, and shall keep the staged card's own bright outline and lifted fill with the halo just inside it.
 public enum AgentStatusHalo {
     public static func color(_ dot: AgentTileDot?, isDark: Bool) -> Color? {
         switch dot {

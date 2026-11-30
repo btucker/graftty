@@ -90,6 +90,12 @@ public struct AgentCard: View {
         return .nothing
     }
 
+    /// A working or idle agent needs no state word: its halo and current step already say so.
+    /// Asking, asleep and finished are said in words (LAYOUT-2.302).
+    public static func showsStateWord(_ status: AgentTileStatus) -> Bool {
+        status.dot == .asking || status.isFinished || status.isDimmed
+    }
+
     /// Earlier steps show only on the card that is on stage, so other cards stay one line tall.
     public static func showsEarlierSteps(milestones: [AgentMilestone], isOnStage: Bool, status: AgentTileStatus) -> Bool {
         isOnStage && !status.isFinished && milestones.count > 1
@@ -143,20 +149,27 @@ public struct AgentCard: View {
                 footer
             }
         }
-        .background(background, in: shape)
+        .background { shape.fill(background).overlay(shape.fill(foreground.opacity(isOnStage && showsOutline ? 0.06 : 0))) }
         .clipShape(shape)
         .overlay {
-            // The same halo the worktree's logo stack draws round this agent (LAYOUT-2.309).
-            // Steady, unlike the small logo's ring: a pulse round a whole card pulls the eye.
-            if !showsOutline {
-                EmptyView()
-            } else if let halo = AgentStatusHalo.color(status.dot, isDark: colorScheme == .dark) {
-                shape.strokeBorder(halo.opacity(0.8), lineWidth: isOnStage ? 2 : 1.5)
-                    .allowsHitTesting(false)
-            } else {
-                shape.strokeBorder(foreground.opacity(AgentSidebarInk.border(isOnStage: isOnStage, isDark: colorScheme == .dark)),
-                                   lineWidth: isOnStage ? 1.5 : 1)
-                    .allowsHitTesting(false)
+            // The staged card keeps its own bright outline and lifted fill whatever its state, and
+            // carries the logo stack's halo just inside it; other cards wear the halo as their outline (LAYOUT-2.309).
+            if showsOutline {
+                let isDark = colorScheme == .dark
+                let halo = AgentStatusHalo.color(status.dot, isDark: isDark)
+                if isOnStage {
+                    shape.strokeBorder(foreground.opacity(AgentSidebarInk.border(isOnStage: true, isDark: isDark)), lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                    if let halo {
+                        shape.inset(by: 3).strokeBorder(halo.opacity(0.8), lineWidth: 1.5).allowsHitTesting(false)
+                    }
+                } else if let halo {
+                    // Steady, unlike the small logo's ring: a pulse round a whole card pulls the eye.
+                    shape.strokeBorder(halo.opacity(0.8), lineWidth: 1.5).allowsHitTesting(false)
+                } else {
+                    shape.strokeBorder(foreground.opacity(AgentSidebarInk.border(isOnStage: false, isDark: isDark)), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
             }
         }
         .padding(.leading, CGFloat(min(depth, 2)) * Self.indent)
@@ -189,7 +202,7 @@ public struct AgentCard: View {
                         name
                     }
                     Spacer(minLength: 4)
-                    state
+                    if Self.showsStateWord(status) { state }
                 }
                 .padding(.trailing, Self.headerTrailingInset(hasAccessory: accessory != nil))
                 if runner != nil { name }

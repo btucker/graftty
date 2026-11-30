@@ -89,6 +89,16 @@ struct AgentCardLeadTests {
         #expect(AgentCard.lead(milestones: [], role: nil, status: status(done: true)) == .text("Running"))
     }
 
+    @Test func onlyStatesTheHaloCannotShowAreSaidInWords() {
+        #expect(!AgentCard.showsStateWord(status(busy: true)))
+        #expect(!AgentCard.showsStateWord(status()))
+        #expect(AgentCard.showsStateWord(status(done: true)))
+        #expect(AgentCard.showsStateWord(AgentTileStatus(needsInput: true, isBusy: false, isCompleted: false, isCached: false,
+                                                         question: "Ship?", result: nil, statusLabel: "Running")))
+        #expect(AgentCard.showsStateWord(AgentTileStatus(needsInput: false, isBusy: false, isCompleted: false, isCached: true,
+                                                         question: nil, result: nil, statusLabel: "Running")))
+    }
+
     @Test func earlierStepsShowOnlyOnTheStagedCard() {
         #expect(AgentCard.showsEarlierSteps(milestones: [earlier, current], isOnStage: true, status: status(busy: true)))
         #expect(!AgentCard.showsEarlierSteps(milestones: [earlier, current], isOnStage: false, status: status(busy: true)))
@@ -228,7 +238,7 @@ struct AgentMilestonePaletteTests {
     }
 }
 
-@Suite("@spec LAYOUT-2.309: While an agent is working or asking, the application shall draw a halo round its card in the sidebar in the colour of the one round its logo in the worktree's logo stack, blue while it works and orange while it asks, steady on the card and none otherwise.")
+@Suite("@spec LAYOUT-2.309: While an agent is working or asking, the application shall draw a steady halo round its card in the sidebar in the colour of the one round its logo in the worktree's logo stack, blue while it works and orange while it asks, and shall keep the staged card's own bright outline and lifted fill with the halo just inside it.")
 struct AgentStatusHaloTests {
     @Test(arguments: [true, false])
     func theHaloFollowsTheAgentsState(isDark: Bool) {
@@ -264,7 +274,7 @@ struct AgentCardPreviewTests {
 }
 
 struct AgentCardHeaderTests {
-    @Test("@spec LAYOUT-2.273: While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the card's first line, which names the agent's runner with its logo above the agent's name and carries the agent's state, so nothing is drawn under the switch.")
+    @Test("@spec LAYOUT-2.273: While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the card's first line, which names the agent's runner with its logo above the agent's name and says the agent's state in words only while it asks, sleeps or has finished, so nothing is drawn under the switch.")
     func theNameAndStateStayClearOfTheSwitch() {
         #expect(AgentCard.runnerLabel(provider: "claude", isPrimary: true) == "Claude · lead")
         #expect(AgentCard.runnerLabel(provider: "codex", isPrimary: false) == "Codex")
