@@ -3,7 +3,7 @@ import XCTest
 
 @MainActor
 final class IPadWorkspaceInteractionTests: XCTestCase {
-    /// @spec IPAD-2.28: While an iPad workspace is visible, the application shall keep agent tabs below the navigation bar, place pane resource controls alongside the tabs, and allow tab selection to change the focused terminal.
+    /// @spec IPAD-2.28: While an iPad workspace is visible, the application shall keep the agent gallery's tiles below the navigation bar and let selecting a tile change the focused terminal.
     func testTabsRemainBelowNavigationAndReceiveTaps() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires iPad navigation chrome")
         defer { XCUIDevice.shared.orientation = .portrait }
@@ -13,7 +13,7 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         }
     }
 
-    /// @spec IPAD-1.31: While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR, Git divergence, and summary as the subtitle, on its emoji wash, offer its agents from the title menu, keep the summary and tabs directly under the navigation bar, gather Worktree context, previews, the focused pane's browser, the terminal drawer toggle, and split actions in one toolbar group, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
+    /// @spec IPAD-1.31: While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR and Git divergence as the subtitle, on its emoji wash, offer its agents from the title menu, keep the agent gallery directly under the navigation bar, gather the sidebar toggle, previews, the focused pane's browser, the terminal drawer toggle, and split actions in one toolbar group, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
     func testWorkspaceLeadsWithIdentityAndOneControlGroup() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires iPad navigation chrome")
         let app = XCUIApplication()
@@ -23,19 +23,20 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         let navigation = app.navigationBars["Workspace"]
         XCTAssertTrue(navigation.waitForExistence(timeout: 10), app.debugDescription)
         // The navigation bar is identified by its title, the worktree's name.
-        let alpha = app.buttons["workspace.tab.alpha"]
+        let alpha = app.buttons["workspace.gallery.tile.alpha"]
         XCTAssertTrue(alpha.waitForExistence(timeout: 5))
-        XCTAssertLessThan(navigation.frame.maxY, alpha.frame.minY + 1, "Tabs are not below the titled navigation bar")
-        if #available(iOS 26.0, *) {
-            let subtitle = navigation.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Rethink panes and tabs")).firstMatch
-            XCTAssertTrue(subtitle.exists, "The summary is not the navigation subtitle")
-        }
-        XCTAssertLessThan(alpha.frame.minY - navigation.frame.maxY, 30,
-            "Empty space pushes the header down: tabs \(alpha.frame) under navigation \(navigation.frame)")
-        XCTAssertTrue(navigation.buttons["worktree.context.open"].exists, "Worktree context is not in the toolbar group")
+        XCTAssertLessThan(navigation.frame.maxY, alpha.frame.minY + 1, "The gallery is not below the titled navigation bar")
+        // IPAD-1.39: the purpose is in the sidebar's purpose block, not the navigation subtitle.
+        let purpose = NSPredicate(format: "label CONTAINS %@", "Rethink panes and tabs")
+        XCTAssertFalse(navigation.staticTexts.containing(purpose).firstMatch.exists, "The purpose is still in the navigation bar")
+        XCTAssertTrue(app.staticTexts.containing(purpose).firstMatch.exists, "The sidebar does not show the worktree's purpose")
+        XCTAssertLessThan(alpha.frame.minY - navigation.frame.maxY, 80,
+            "Empty space pushes the gallery down: tile \(alpha.frame) under navigation \(navigation.frame)")
+        XCTAssertTrue(navigation.buttons["workspace.sidebar.toggle"].exists, "The sidebar toggle is not in the toolbar group")
+        XCTAssertFalse(navigation.buttons["New agent"].exists, "New agent still has a toolbar button beside the sidebar's tile")
         XCTAssertTrue(navigation.buttons["workspace.more"].exists, "Split actions are not in the toolbar's More menu")
         XCTAssertFalse(navigation.buttons["Split Right"].exists, "Split actions still sit directly in the toolbar")
-        XCTAssertEqual(app.buttons.matching(identifier: "worktree.context.open").count, 1, "A second context control remains")
+        XCTAssertFalse(app.buttons["worktree.context.open"].exists, "A context control remains beside the sidebar toggle")
         XCTAssertFalse(app.buttons["terminal.back"].exists, "Back is shown while the sidebar is visible")
         let drawer = navigation.buttons["workspace.drawer.toggle"]
         XCTAssertTrue(drawer.exists, "The terminal drawer toggle is not in the toolbar group")
@@ -67,25 +68,24 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         XCTAssertFalse(forward.isEnabled, "Forward is enabled with no later worktree")
     }
 
-    /// @spec LAYOUT-2.196: While an agent has a live input request, the application shall show the request directly under the tabs of the asking agent's pane, or of the focused pane when the request belongs to no pane, rather than above every pane's tabs.
-    func testInputRequestSitsUnderTheAskingPanesTabs() throws {
+    /// @spec LAYOUT-2.196: While an agent has a live input request, the application shall show the request once, at the top of the focused stage pane, whichever agent asks, and while another agent is on stage, offer to put the asking agent on stage.
+    func testInputRequestSitsAtTheTopOfTheStage() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires iPad navigation chrome")
         let app = XCUIApplication()
         app.launchArguments = ["--ipad-workspace-fixture", "--input-request"]
         app.launch()
         defer { app.terminate() }
-        let beta = app.buttons["workspace.tab.beta"]
-        let alpha = app.buttons["workspace.tab.alpha"]
-        XCTAssertTrue(beta.waitForExistence(timeout: 10) && alpha.exists, app.debugDescription)
+        let beta = app.buttons["workspace.gallery.tile.beta"]
+        XCTAssertTrue(beta.waitForExistence(timeout: 10), app.debugDescription)
         let request = app.buttons["Pick a color?"]
         XCTAssertTrue(request.waitForExistence(timeout: 5), "The input request is not shown")
         XCTAssertEqual(app.buttons.matching(identifier: "Pick a color?").count, 1, "The request shows more than once")
-        XCTAssertGreaterThanOrEqual(request.frame.minY, beta.frame.maxY - 1, "The request is above the asking pane's tabs")
-        XCTAssertLessThan(request.frame.minY - beta.frame.maxY, 40, "The request is not directly under the tabs")
+        XCTAssertLessThan(request.frame.maxX, beta.frame.minX + 1, "The request is not on the stage")
         let navigation = app.navigationBars["Workspace"]
-        XCTAssertGreaterThan(request.frame.minY, navigation.frame.maxY + 30, "The request is above the tab row")
+        XCTAssertGreaterThanOrEqual(request.frame.minY, navigation.frame.maxY - 1, "The request is under navigation chrome")
+        XCTAssertLessThan(request.frame.minY - navigation.frame.maxY, 60, "The request is not at the top of the stage")
         let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "iPad input request under tabs"
+        screenshot.name = "iPad input request at the top of the stage"
         screenshot.lifetime = .keepAlways
         add(screenshot)
     }
@@ -96,23 +96,20 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         XCTAssertEqual(app.frame.width > app.frame.height, orientation.isLandscape)
-        let alpha = app.buttons["workspace.tab.alpha"]
-        let beta = app.buttons["workspace.tab.beta"]
+        let alpha = app.buttons["workspace.gallery.tile.alpha"]
+        let beta = app.buttons["workspace.gallery.tile.beta"]
         XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(beta.exists)
         let navigation = app.navigationBars["Workspace"]
         XCTAssertTrue(navigation.waitForExistence(timeout: 5))
         XCTAssertGreaterThanOrEqual(beta.frame.minY, navigation.frame.maxY - 1,
-            "Tabs are underneath navigation chrome: \(beta.frame), \(navigation.frame)")
+            "Tiles are underneath navigation chrome: \(beta.frame), \(navigation.frame)")
         beta.tap()
         XCTAssertEqual(app.staticTexts["workspace.focus"].label, "beta")
         alpha.tap()
         XCTAssertEqual(app.staticTexts["workspace.focus"].label, "alpha")
-        let header = app.otherElements["workspace.pane.header"]
-        XCTAssertTrue(header.exists)
-        XCTAssertTrue(header.frame.contains(alpha.frame), "Tabs are outside the pane header")
         let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "iPad workspace chrome and tappable tabs"
+        screenshot.name = "iPad workspace chrome and tappable gallery tiles"
         screenshot.lifetime = .keepAlways
         add(screenshot)
     }
@@ -200,8 +197,8 @@ final class RecentPaneInteractionTests: XCTestCase {
         screenshot("Ordinary Back returns to worktrees")
     }
 
-    /// @spec IPAD-2.27: While a compact agent workspace is shown, the application shall open its shells from Terminal in the agent-selection dropdown instead of reserving a button in the top-right controls or a bottom bar.
-    func testAgentWorkspaceTerminalLivesInAgentMenu() throws {
+    /// @spec IPAD-2.27: While a compact agent workspace is shown, the application shall open its shells from Terminal in the sidebar's top row instead of reserving a button in the top-right controls or a bottom bar, and shall open that sidebar only from the header's sidebar button, not from the agent's name.
+    func testAgentWorkspaceTerminalLivesInSidebar() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--recent-panes-fixture", "--agent-workspace"]
         app.launch()
@@ -209,14 +206,16 @@ final class RecentPaneInteractionTests: XCTestCase {
         let alpha = app.buttons["Open alpha"]
         XCTAssertTrue(alpha.waitForExistence(timeout: 10))
         alpha.tap()
-        let switcher = app.buttons["workspace.agent.switcher"]
-        XCTAssertTrue(switcher.waitForExistence(timeout: 10), "the agent dropdown is missing")
+        let sidebar = app.buttons["worktree.context.open"]
+        XCTAssertTrue(sidebar.waitForExistence(timeout: 10), "the sidebar button is missing from the header")
+        XCTAssertFalse(app.buttons["workspace.agent.switcher"].exists, "the agent's name is still a second agent switcher")
         XCTAssertFalse(app.buttons["Terminal"].exists, "Terminal must not reserve a header or bottom-bar button")
-        switcher.tap()
+        sidebar.tap()
         let terminal = app.buttons["Terminal"]
-        XCTAssertTrue(terminal.waitForExistence(timeout: 10), "Terminal is missing from the agent dropdown")
+        XCTAssertTrue(terminal.waitForExistence(timeout: 10), "Terminal is missing from the sidebar")
+        XCTAssertTrue(app.buttons["workspace.gallery.newAgent"].exists, "The new-agent tile is missing from the sidebar")
         let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "Terminal in agent dropdown"
+        attachment.name = "Terminal in the sidebar"
         attachment.lifetime = .keepAlways
         add(attachment)
         terminal.tap()

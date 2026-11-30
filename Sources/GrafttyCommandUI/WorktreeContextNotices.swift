@@ -5,13 +5,15 @@ import SwiftUI
 struct WorktreeContextNotices: View {
     let context: SidebarWorktreeContext
     let secondary: Color
+    /// Limits the list to one agent's results, as on its card.
+    var paneID: String? = nil
     @Environment(\.worktreeContextActions) private var actions
     @State private var isSending = false
     @State private var failure: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            ForEach(context.pending.filter { $0.agentStop?.notice != nil }) { item in
+            ForEach(paneID.map(context.notices(session:)) ?? context.pending.filter { $0.agentStop?.notice != nil }) { item in
                 VStack(alignment: .leading, spacing: 8) {
                     Text("For review").font(.caption).foregroundStyle(secondary)
                     Text(item.agentStop?.notice ?? item.title).fixedSize(horizontal: false, vertical: true)
@@ -24,6 +26,7 @@ struct WorktreeContextNotices: View {
                                 isSending = false
                             }
                         }
+                        .buttonStyle(.bordered)
                         .disabled(isSending)
                         .accessibilityIdentifier("worktree.context.notice.dismiss")
                     }

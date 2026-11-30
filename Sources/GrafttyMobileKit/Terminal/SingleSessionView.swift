@@ -103,6 +103,8 @@ struct SingleSessionView: View {
     /// content bottom. A safe-area inset alone would include the keyboard.
     @State private var windowBottom: CGFloat = 0
     @State private var containedContentBottom: CGFloat = 0
+    /// The terminal's bottom edge, which rises with the keyboard and its control bar.
+    @State private var terminalContentBottom: CGFloat = 0
     @State private var topSafeAreaInset: CGFloat = 0
     @State private var compactHeaderHeight: CGFloat = 0
     @State private var inputRequestHeight: CGFloat = 0
@@ -428,6 +430,8 @@ struct SingleSessionView: View {
         .modifier(MobileWorktreeContextDrawer(context: worktreeContext, theme: terminalTheme, onShowAgent: { id in
             guard let session = compactWorkspace?.agents?.first(where: { $0.id == id })?.presentationSessionName else { return }
             selectWorkspaceSession(session)
+        }, sidebar: compactWorkspace.map { workspace in
+            { close in AnyView(compactSidebar(workspace, close: close)) }
         }))
         .task(id: isCompactShellRoute) {
             guard isCompactShellRoute, let workspace = compactWorkspace else { return }
@@ -604,6 +608,12 @@ struct SingleSessionView: View {
         }
     }
 
+    /// @spec IPAD-1.40
+    /// While an iPad stage pane has no header and its controls are in the toolbar, the application shall reserve no row above the pane, so the stage starts level with the sidebar column.
+    static func embeddedHeaderRowHeight(hasHeader: Bool, exportsControls: Bool) -> CGFloat {
+        hasHeader || !exportsControls ? 44 : 0
+    }
+
     private var sessionView: some View {
         VStack(spacing: 0) {
             if isEmbeddedPane, embeddedPaneHeader != nil || (step.worktreePath != nil && coordinator != nil) {
@@ -612,7 +622,10 @@ struct SingleSessionView: View {
                     else { Spacer(minLength: 0) }
                     remoteOpenControls
                 }
-                .frame(minHeight: 44)
+                // A lone pane has no header: its controls are in the toolbar, and
+                // the row would only push the stage below the sidebar column.
+                .frame(minHeight: Self.embeddedHeaderRowHeight(hasHeader: embeddedPaneHeader != nil,
+                                                               exportsControls: paneControlsSink != nil))
                 // IPAD-1.31: top-row tab headers draw their slice of the wash.
                 .background { terminalTheme.background.worktreeHeaderWash() }
                 .accessibilityElement(children: .contain)
@@ -621,7 +634,7 @@ struct SingleSessionView: View {
             Group {
             if isCompactShellRoute {
                 ContentUnavailableView("Select an agent", systemImage: "terminal",
-                    description: Text("Choose an agent or open Terminal from the agent menu above."))
+                    description: Text("Choose an agent or open Terminal from the sidebar."))
                     .foregroundStyle(terminalTheme.foreground)
                     .padding(.top, compactContentTopInset)
             } else if let agent = completedAgent, let path = step.worktreePath {
@@ -646,9 +659,7 @@ struct SingleSessionView: View {
                     VStack(spacing: 0) {
                         terminalContent
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                            // Reserve chrome in the viewport, so every row stays
-                            // readable without resizing when output arrives.
-                            .padding(.top, isEmbeddedPane || isTerminalSheet ? 0 : topSafeAreaInset + floatingChromeClearance)
+                            .padding(.top, terminalTopInset)
                             .overlay(alignment: .bottom) {
                                 if agentCompletion.isActive, isPaneFocused {
                                     AgentCompletionPicker(model: agentCompletion)
@@ -657,6 +668,7 @@ struct SingleSessionView: View {
                                         .padding(.bottom, 8)
                                 }
                             }
+                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { terminalContentBottom = $0 }
                         // While the keyboard is up, the control bar is laid out
                         // in-flow directly below the terminal. Because this VStack
                         // already lives inside the keyboard-reduced area, the bar
@@ -765,7 +777,8 @@ struct SingleSessionView: View {
                                              recovery: .pairedCodex(sessionAgent),
                                              loadEarlier: loadEarlierCodexPage,
                                              showSavedMessages: sessionAgent?.provider == "codex" && coordinator != nil
-                                                 ? { showsSavedMessages = true } : nil)
+                                                 ? { showsSavedMessages = true } : nil,
+                                             forge: paneWorktreeContext?.worktree.sidebar?.history?.forgeEvents ?? [])
                         .onChange(of: client?.paging?.historyRevision) { model.terminalHistoryDidChange() }
                         .sheet(isPresented: $showsSavedMessages) {
                             if let agent = sessionAgent, let path = paneWorktree?.path {
@@ -776,6 +789,8 @@ struct SingleSessionView: View {
                         }
                         .padding(.top, max(ScrollbackMapLayout.topInset(belowControlsAt: 12, controlsHeight: controlsHeight),
                                           inputRequestHeight > 0 ? topOverlayInset : 0))
+                        // CONTEXT-49: the map ends where the terminal does, above the keyboard and its control bar.
+                        .padding(.bottom, terminalContentBottom > 0 ? max(0, containedContentBottom - terminalContentBottom) : 0)
                 }
             }
             .overlay(alignment: .bottom) {
@@ -922,6 +937,14 @@ struct SingleSessionView: View {
     }
 
     private var floatingChromeClearance: CGFloat { compactWorkspace == nil ? 68 : max(68, compactHeaderHeight + 12) }
+    /// An agent terminal's rows run up behind the floating controls and dissolve into
+    /// the header wash (IOS-4.56). A plain terminal, or one under an input request,
+    /// reserves the chrome so every row stays readable.
+    private var terminalTopInset: CGFloat {
+        if isEmbeddedPane || isTerminalSheet { return 0 }
+        if compactWorkspace != nil, inputRequestHeight == 0 { return topSafeAreaInset }
+        return topSafeAreaInset + floatingChromeClearance
+    }
     private var compactContentTopInset: CGFloat { compactWorkspace == nil ? 0 : topSafeAreaInset + floatingChromeClearance }
     private var topOverlayInset: CGFloat {
         guard inputRequestHeight > 0 else { return 64 }
@@ -929,17 +952,25 @@ struct SingleSessionView: View {
         return max(64, controlsHeight + 12)
     }
 
-    private func compactFloatingHeader(_ workspace: WorktreePanes) -> some View {
+    /// IOS-13.35: the phone's one sidebar.
+    private func compactSidebar(_ workspace: WorktreePanes, close: @escaping () -> Void) -> some View {
         let generation = agentLaunchSelection.generation
-        return VStack(spacing: 8) {
+        return MobileAgentSidebar(host: step.host, worktree: workspace,
+            context: worktreeContext ?? SidebarWorktreeContext(worktree: workspace),
+            stagedSession: step.sessionName, theme: terminalTheme,
+            onSelect: { session in close(); selectWorkspaceSession(session) },
+            onNewAgent: { session in close(); selectCreatedAgent(session, generation: generation) },
+            onOpenTerminal: { close(); openCompactTerminal(in: workspace) },
+            onClose: close)
+    }
+
+    private func compactFloatingHeader(_ workspace: WorktreePanes) -> some View {
+        VStack(spacing: 8) {
             HStack(spacing: 8) {
                 TerminalFloatingControlGroup(compactGlyphs: true) {
                     HStack(spacing: 0) {
                         backButton
-                        CompactAgentBar(worktree: workspace, session: step.sessionName, onSelect: selectWorkspaceSession,
-                            onNewAgent: { selectCreatedAgent($0, generation: generation) },
-                            onOpenTerminal: { openCompactTerminal(in: workspace) },
-                            attentionContext: worktreeContext, hostID: step.host.id, host: step.host, theme: terminalTheme)
+                        CompactAgentBar(worktree: workspace, session: step.sessionName, host: step.host, theme: terminalTheme)
                     }
                 }
                 Spacer(minLength: 0)
@@ -958,6 +989,21 @@ struct SingleSessionView: View {
                 remoteOpenControls.fixedSize()
             }
             WorkspaceInputRequest(context: worktreeContext, selectedSession: step.sessionName, onSelect: selectWorkspaceSession)
+            if let chip = CompactAgentBar.askingChip(worktree: workspace,
+                context: worktreeContext ?? SidebarWorktreeContext(worktree: workspace), session: step.sessionName) {
+                Button { selectWorkspaceSession(chip.session) } label: {
+                    HStack(spacing: 6) {
+                        AgentStatusDot(dot: .asking)
+                        Text("\(chip.title) asks").lineLimit(1)
+                    }
+                    .font(.footnote.weight(.medium))
+                    .padding(.horizontal, 12).frame(minHeight: 36)
+                    .background(.regularMaterial, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("workspace.agent.askingChip")
+            }
         }
         .padding(.horizontal, 12).padding(.top, 12)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { compactHeaderHeight = $0 }

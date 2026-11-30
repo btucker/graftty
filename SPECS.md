@@ -332,9 +332,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.176** When cleanup removes the viewed agent's live pane binding, the application shall retain that agent's completed view using its stable agent identity and shall not replace it when another agent closes.
 
-**LAYOUT-2.177** While a terminal attachment is loading or unavailable, the application shall keep its tab header mounted so users can select another session.
-
-**LAYOUT-2.178** While a worktree displays agent tabs, the application shall list only those tabs in its sidebar in canvas group and tab order, exclude terminal drawer sessions, and retain completed tabs until dismissed.
+**LAYOUT-2.177** While a terminal attachment is loading or unavailable, the application shall keep its pane header mounted so users can still reach that pane's controls.
 
 **LAYOUT-2.179** When the user opens an empty terminal drawer, the application shall request its first terminal automatically; reopening a populated drawer shall reuse its selected terminal.
 
@@ -346,15 +344,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.185** When a user adjusts a native horizontal divider through accessibility, the application shall resize by twenty points and commit the adjustment.
 
-**LAYOUT-2.186** When an agent tab is dragged before or after another tab in its group, the application shall persist the new order without changing selected sessions, keyboard focus, or terminal identities.
+**LAYOUT-2.187** While an agent status badge is visible, the application shall omit the running spinner and display static indicators for idle, waiting, completed, failed, or disconnected agents.
 
-**LAYOUT-2.187** While an agent tab is visible, the application shall omit the running spinner and display static indicators for idle, waiting, completed, failed, or disconnected agents.
-
-**LAYOUT-2.188** While a live agent is listed in the sidebar or agent tabs, the application shall use its current terminal title, omit the provider's animated prefix in tabs, and fall back to its assignment name when the displayed title is blank.
+**LAYOUT-2.188** While a live agent is named on a gallery tile, a stage pane, or a sidebar logo, the application shall use its current terminal title, omit the provider's animated prefix, and fall back to its assignment name when the displayed title is blank.
 
 **LAYOUT-2.189** When a removable linked worktree has a merged PR or MR, the sidebar shall replace its Git divergence counts with a remove button that invokes the existing worktree deletion flow.
 
-**LAYOUT-2.190** When the user selects a live agent or terminal-drawer tab, the application shall give that terminal keyboard focus, including when the tab is already selected.
+**LAYOUT-2.190** When the user puts a live agent on stage or selects a terminal-drawer tab, the application shall give that terminal keyboard focus, including when it is already shown.
 
 **LAYOUT-2.191** When an agent publishes a routine stopped-turn recap without an explicit request for the user, the application shall retain the recap without marking the worktree as needing input.
 
@@ -364,11 +360,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.194** While the selected worktree is its project's main checkout, the application shall draw the header wash from the project icon, or from the project's initials in its accent color when the project has no icon.
 
-**LAYOUT-2.195** While a workspace shows agent tabs, the application shall draw each tab row flush with its pane's leading edge and inset only leading-edge pane content from the sidebar divider.
+**LAYOUT-2.195** While a workspace shows pane headers, the application shall draw each pane header flush with its pane's leading edge and inset only leading-edge pane content from the sidebar divider.
 
-**LAYOUT-2.196** While an agent has a live input request, the application shall show the request directly under the tabs of the asking agent's pane, or of the focused pane when the request belongs to no pane, rather than above every pane's tabs.
+**LAYOUT-2.196** While an agent has a live input request, the application shall show the request once, at the top of the focused stage pane, whichever agent asks, and while another agent is on stage, offer to put the asking agent on stage.
 
-**LAYOUT-2.197** When the user drags an agent tab on Mac, the application shall start a native in-app tab drag after the drag threshold, preserve contextual menus, and select a tab on click without selecting it on drag.
+**LAYOUT-2.197** When the user drags an agent's gallery tile on Mac, the application shall start a native in-app drag after the drag threshold, preserve contextual menus, and put the agent on stage on click without doing so on drag.
 
 **LAYOUT-2.198** When the user expands the terminal drawer, the application shall give its selected terminal keyboard focus, including a first terminal created by that action.
 
@@ -452,9 +448,67 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.244** While header text overlaps the header watermark, the application shall shade the watermark beneath that text, leaving the rest of the watermark and the header outside it unshaded.
 
-**LAYOUT-2.245** When agent tabs are wider than their row, the application shall shrink the widest tabs first to an equal width, no narrower than a minimum, truncating their titles in the middle, and scroll only the tabs that still do not fit.
-
 **LAYOUT-2.246** While a Mac report popover is open, the application shall keep sidebar rows in the positions they had when the first report opened, including when the user moves to another report and when the Mac has no local repository, and shall release them when the last report closes.
+
+**LAYOUT-2.247** When the user puts an off-stage agent on stage, the application shall show it in the focused stage pane and keep the agent it replaces in the gallery off stage.
+
+**LAYOUT-2.248** When the user puts an agent on stage that is already on stage in another pane, the application shall focus that pane and shall not show the agent twice.
+
+**LAYOUT-2.249** When the user removes a pane from a split stage, the application shall keep its agents in the gallery off stage, leave the remaining panes unchanged, and refuse to remove the last pane.
+
+**LAYOUT-2.250** When the user drags a gallery tile before or after another, the application shall persist the new tile order, keep it across stage changes, and leave what is on stage and keyboard focus unchanged.
+
+**LAYOUT-2.251** While an agent is shown as a card in the sidebar, the application shall show an orange dot before its name only while it asks for user input, a pulsing blue dot while it works, dim it once it has finished or while its host sleeps, and keep a one-line caption for it of its question, else its result, else its status.
+
+**LAYOUT-2.252** While a worktree on iPad has one agent, the application shall keep the gallery collapsed so the terminal keeps its full width, and when a second agent starts, the application shall open the gallery without changing what is on stage.
+
+**LAYOUT-2.253** While the gallery and Context are both open on desktop, the application shall show them in one right-hand column, the gallery above Context, so the terminal gives up one column's width.
+
+**LAYOUT-2.254** While a worktree has two or more agents that have not finished, the application shall show one provider logo per such agent beneath its sidebar icon, at most five followed by a count, leave finished agents out, ring a logo in orange while its agent asks for user input and in pulsing blue while it works, and draw a ringed logo above its neighbours with the asking one on top.
+
+**LAYOUT-2.255** When a stage change would hide a shell, such as removing its pane from a split stage or putting an agent on stage in its place, the application shall return the shell to the terminal drawer, because a shell has no gallery tile.
+
+**LAYOUT-2.256** When the user clicks an agent's logo beneath a Mac worktree row's icon, the application shall deliver the click to that logo, so the agent goes on stage, rather than to the row, which only selects the worktree.
+
+**LAYOUT-2.257** While the stage shows one pane on Mac, the application shall show no pane header, so the terminal keeps the row, and shall offer that pane's Chat / Terminal switch on its agent's card.
+
+**LAYOUT-2.258** When a gallery tile is shown before its agent's terminal surface exists, such as while the application restores terminals at launch, the application shall show the agent's conversation map once the surface exists.
+
+**LAYOUT-2.260** When the user drags the leading edge of the right-hand column on Mac, the application shall resize the column between 180 and 600 points, size gallery tiles in proportion to its width, and keep the width for later sessions, separately for the gallery alone or above minimized Context and for the column with Context open.
+
+**LAYOUT-2.261** While the user drags an agent tile over a stage pane on Mac or iPad, the application shall highlight the half of the pane the agent would take, left or right over the pane's side thirds and upper or lower over the top or bottom of its middle, and the whole pane over its center, where the drop replaces what the pane shows.
+
+**LAYOUT-2.262** While a worktree's sidebar holds agents that have finished, the application shall list them in their card order after the control for adding an agent, under a Finished heading that gives their count and stays collapsed until the user opens it.
+
+**LAYOUT-2.263** While an agent is shown as a card in the sidebar or as a row under Finished, the application shall show its provider's logo before its name.
+
+**LAYOUT-2.264** While a worktree in the Mac sidebar has a drawing colour, the application shall fill the agent logos beneath its icon with that drawing's primary colour and draw the logos in white, and shall keep the neutral fill for a worktree with no drawing colour.
+
+**LAYOUT-2.265** While the selected worktree has a header wash and its right-hand column is open on Mac, the application shall continue the header's wash down the top of that column from the colours at the header's bottom edge, fading into the column's background, with no watermark.
+
+**LAYOUT-2.266** When the user clicks the sidebar button in the Mac worktree header, the application shall show or hide one right-hand column that holds the worktree's agents above its Context, however many agents the worktree has, and shall offer no separate control that opens or hides either part.
+
+**LAYOUT-2.267** While Context shares the right-hand column with the agents on Mac, the application shall give Context the column's width, and when the user minimizes Context, the application shall reduce it to a bar at the foot of the column that opens it again and give the agents the rest of the column.
+
+**LAYOUT-2.269** While an agent is shown as a card in the sidebar, the application shall show its name, its state in a word and its role, show a finished agent's result where a role is missing, name what started a top-level agent, and draw the conversation map only for an unfinished agent that has one.
+
+**LAYOUT-2.270** While the sidebar lists a worktree's agents, the application shall place each agent's card after the card of the agent that started it, indented one level and at most two, keep the order of agents with the same starter, put an agent whose starter has no card at the top level, and let a card be moved only among cards at the same level under the same starter.
+
+**LAYOUT-2.271** While an agent has an unread result to review, the application shall show that result at the foot of that agent's card and on no other agent's card, finding the agent by the pane the result was reported from.
+
+**LAYOUT-2.272** While a worktree has a purpose, the sidebar shall show its title above the agent cards with why it matters and the current status under it, list each purpose title with its date oldest first once the purpose has changed, and fold all but the newest three behind a count.
+
+**LAYOUT-2.273** While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the agent's name and state, so neither is drawn under it.
+
+**LAYOUT-2.274** While the pointer is over an agent card's name and role, the application shall treat it as over no message, so a click there stages the agent without moving its terminal.
+
+**LAYOUT-2.275** When a new agent starts in a worktree that still shows a finished agent, the application shall keep the finished agent among the agents and move none of them to the terminal drawer.
+
+**LAYOUT-2.276** While a finished agent is shown as a card in the sidebar, the application shall follow its state word with how long ago it finished, as just now or in whole minutes, hours or days, and shall show the word alone where the host sent no finish time.
+
+**LAYOUT-2.277** When a host publishes a worktree whose agent has finished, the application shall send the time that agent finished.
+
+**LAYOUT-2.278** When a user picks Chat or Terminal on the card of an agent that is off stage, the application shall put that agent on stage in the focused pane and show the chosen view, keeping the stage's other panes.
 
 ### LAYOUT-3.x — Adding Repositories
 
@@ -2504,11 +2558,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.55** When the phone shows a worktree with agents, the application shall list agent cards ordered by waiting for the user, working, idle, failed, then finished, each titled by its live terminal title and showing its question or result, followed by the worktree's shells and a one-line purpose from its brief.
 
-**IOS-4.56** While an iPhone agent terminal is visible, the application shall extend its background to the screen edges, keep its terminal viewport below the floating row containing Back, the agent switcher and resource controls, and reserve the keyboard and its control bar when visible.
+**IOS-4.56** While an iPhone agent terminal is visible, the application shall extend its background to the screen edges, run its terminal rows from the status bar's lower edge behind the floating row containing Back, the agent's name and resource controls, so output dissolves into the header, and reserve the keyboard and its control bar when visible.
 
 **IOS-4.57** While an iPhone agent terminal is visible, the application shall blend the screen's top edge into the shared worktree identity smear, fade that overlay into the terminal below, and preserve the terminal's touch handling.
 
-**IOS-4.58** While an iPhone agent terminal shows resource controls, the application shall order Preview, Browser, and Context from left to right in one top-right capsule, use the right-sidebar glyph for Context, retain at least 44-point targets, and keep the group stable when no latest pane preview exists.
+**IOS-4.58** While an iPhone agent terminal shows resource controls, the application shall order Preview, Browser, and Agents and context from left to right in one top-right capsule, use the right-sidebar glyph for Agents and context, retain at least 44-point targets, and keep the group stable when no latest pane preview exists.
 
 **IOS-4.59** When a mobile terminal displays a Back badge, the application shall count pending requests only in the worktree list that Back opens, respecting its project scope and search query.
 
@@ -2792,6 +2846,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.27** When the user double-taps terminal text on mobile, the application shall select that word with handles, and when the user triple-taps, the application shall select that line.
 
+**IOS-11.28** When the system pastes into the terminal while the clipboard holds an image, such as from the keyboard's photo suggestion, the application shall send the image to the pane's host as the Paste menu does, instead of typing the path of a file saved on the device.
+
 ### IOS-12.x
 
 **IOS-12.1** When graftty open offers a regular file, the application shall retain a bounded temporary snapshot scoped to the caller's worktree and allow paired clients to retrieve only that offered snapshot in bounded chunks.
@@ -2876,6 +2932,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.31** When a mobile pinned tile is tapped while its relayed worktree is available, the application shall indicate that the open is pending and navigate to the worktree through the paired intermediary.
 
+**IOS-13.34** While the phone shows one agent on stage and another agent in the worktree asks for user input that the stage's question bar does not already show, the application shall show a chip naming the asking agent, and tapping it shall put that agent on stage.
+
+**IOS-13.35** While the phone shows an agent workspace, the application shall open one sidebar from the header's sidebar button, holding the worktree's purpose, a card for every agent, the new-agent tile and Terminal, and shall offer no second agent switcher on the agent's name.
+
 ## IPAD — iPad Layout
 
 ### IPAD-1.x — Root Layout and Sidebar
@@ -2906,7 +2966,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-1.15** While the iPad sidebar displays a worktree, the application shall keep its heading on one line without repeating a differing branch or a retained report beneath it.
 
-**IPAD-1.16** While a worktree is selected on iPad, the application shall highlight its whole sidebar group and retain the existing agent tab selection when an agent row is tapped.
+**IPAD-1.16** While a worktree is selected on iPad, the application shall highlight its whole sidebar group and keep the agent on stage unchanged when the worktree row is tapped again.
 
 **IPAD-1.17** When an authenticated panes-state snapshot still contains the selected worktree but its layout no longer includes `IPadAppState.focusedPaneId`'s session name, the application shall reset `focusedPaneId` to the first leaf of the worktree's current layout (or nil if the worktree has no panes).
 
@@ -2936,7 +2996,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-1.30** When IPadAppState is constructed with an injected UserDefaults suite, the application shall read and write the nested sidebar navigation state through that same suite rather than the standard defaults.
 
-**IPAD-1.31** While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR, Git divergence, and summary as the subtitle, on its emoji wash, offer its agents from the title menu, keep the summary and tabs directly under the navigation bar, gather Worktree context, previews, the focused pane's browser, the terminal drawer toggle, and split actions in one toolbar group, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
+**IPAD-1.31** While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR and Git divergence as the subtitle, on its emoji wash, offer its agents from the title menu, keep the agent gallery directly under the navigation bar, gather the sidebar toggle, previews, the focused pane's browser, the terminal drawer toggle, and split actions in one toolbar group, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
 
 **IPAD-1.32** While an iPad workspace is visible, the application shall show worktree history Back and Forward buttons to the left of the worktree name, enabled only when a visited worktree is available in that direction.
 
@@ -2947,6 +3007,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IPAD-1.35** While the iPad sidebar displays a worktree, the application shall draw its name at 13 points, smaller than the 15 points used on iPhone, so the sidebar fits more.
 
 **IPAD-1.36** When the user returns to a worktree, the application shall focus the tab last selected in that worktree's workspace rather than the worktree's first pane.
+
+**IPAD-1.39** While an iPad workspace is visible on iPadOS 26, the application shall leave the worktree's purpose out of the navigation subtitle, because the sidebar's purpose block shows it.
+
+**IPAD-1.40** While an iPad stage pane has no header and its controls are in the toolbar, the application shall reserve no row above the pane, so the stage starts level with the sidebar column.
+
+**IPAD-1.41** When the user taps the sidebar button in the iPad toolbar, the application shall show the agent sidebar when it is hidden and hide it when it is shown, and the toolbar shall hold no new-agent button, because the sidebar holds the new-agent tile.
 
 ### IPAD-2.x — Multi-Pane Detail View
 
@@ -3002,11 +3068,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-2.26** While a compact agent workspace shows the software keyboard, the application shall keep the terminal above the keyboard and place its key accessory bar directly against the keyboard.
 
-**IPAD-2.27** While a compact agent workspace is shown, the application shall open its shells from Terminal in the agent-selection dropdown instead of reserving a button in the top-right controls or a bottom bar.
+**IPAD-2.27** While a compact agent workspace is shown, the application shall open its shells from Terminal in the sidebar's top row instead of reserving a button in the top-right controls or a bottom bar, and shall open that sidebar only from the header's sidebar button, not from the agent's name.
 
-**IPAD-2.28** While an iPad workspace is visible, the application shall keep agent tabs below the navigation bar, place pane resource controls alongside the tabs, and allow tab selection to change the focused terminal.
+**IPAD-2.28** While an iPad workspace is visible, the application shall keep the agent gallery's tiles below the navigation bar and let selecting a tile change the focused terminal.
 
 **IPAD-2.29** While the compact Terminal sheet has a mounted shell, the application shall show its display name beside the switcher icon, expose the full name to accessibility, and mark only that session as selected in the picker, including after switching shells or reconciling a removed shell. Long names shall leave the new-shell and close controls usable.
+
+**IPAD-2.30** When a user picks an agent that is off stage from the iPad title menu, the Context drawer, or the Chat / Terminal switch on its card, the application shall put the agent in the focused stage pane, keep the other panes, and return a shell the change hides to the terminal drawer.
 
 ### IPAD-3.x — Focused-Pane Toolbar
 
@@ -5174,6 +5242,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.52** While a linked worktree has no drawing, the application shall adopt the first valid drawing any agent in that worktree reports, while only the context owner may replace an existing drawing or change the rest of the retained context.
 
+**AGENT-3.53** When any agent in a worktree reports a role, the application shall retain it on that agent with the roles it replaced, whether or not the agent owns the worktree's context, and shall send each agent's role, the agent that started it and what started it to every client, using the first sentence of a launch prompt as the role until the agent reports one.
+
 ### AGENT-4.x
 
 **AGENT-4.1** When `graftty notify` is given `--session <zmx-session>`, the application shall target that pane's attention overlay.
@@ -5834,7 +5904,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-49.x
 
-**CONTEXT-49** While the mobile scrollback map is idle, the application shall show an eight-point strip flush with the pane's right edge. While the map is visible, the application shall keep a 44-point-wide touch target and limit the map height to 150 points. While the map is held, dragged, or hovered, the application shall expand it inward. When the interaction ends or is cancelled, the application shall collapse the card.
+**CONTEXT-49** While the mobile scrollback map is idle, the application shall show an eight-point strip flush with the pane's right edge. While the map is visible, the application shall keep a 44-point-wide touch target and run the map the full height of the terminal it belongs to, following that height as the keyboard shows and hides. While the map is held, dragged, or hovered, the application shall expand it inward. When the interaction ends or is cancelled, the application shall collapse the card.
 
 ### CONTEXT-50.x
 
@@ -5876,7 +5946,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-57.6** While several agent panes are open in a worktree, the application shall offer a scrollback map in each live agent pane, independent of which agent submitted the latest report.
 
-**CONTEXT-57.7** When the user clicks or taps a scrollback message box, the application shall scroll to the first message associated with the box, including when its excerpt is hidden.
+**CONTEXT-57.7** When the user clicks or taps a scrollback message box, the application shall scroll to the message focused inside the box, else the first message associated with the box, including when its excerpt is hidden.
 
 **CONTEXT-57.8** When a paired Codex pane shows a submitted user prompt missing from the host timeline, the application shall mark its loaded terminal row and show its text, excluding the editable composer and generated notices.
 
@@ -5891,6 +5961,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CONTEXT-57.13** While a scrollback map preview card is shown, the application shall draw it on a nearly opaque backing lighter than a dark terminal, so terminal text behind the card does not show through.
 
 **CONTEXT-57.14** When the previewed scrollback message changes, the application shall slide preview cards to their new positions and fade cards that no longer fit out where they stand, keeping unmeasured cards hidden, instead of moving or replacing them instantly. While Reduce Motion is on, the application shall change them without motion.
+
+**CONTEXT-57.15** When a user activates a message on an agent's card, the application shall put that agent on stage and scroll its terminal to that message, trying again until the staged terminal has mounted and loaded it.
+
+**CONTEXT-57.16** While an agent card shows its conversation map, the application shall place its messages on a logarithmic scale from the newest row, so recent messages spread apart and older history packs together, and shall keep a terminal's own map linear.
+
+**CONTEXT-57.17** While a preview card lists several messages on Mac, when the pointer moves over one of them, the application shall focus that message as the rail does, enlarging it and marking it on the rail, without changing which messages the card lists, and activating the card shall go to that message.
+
+**CONTEXT-57.18** While the pointer is over a scrollback rail or its preview cards on Mac, when the user turns the scroll wheel, the application shall move the focused message to the next or previous message, one per wheel notch or per 16 points of trackpad travel, stopping at the first and last message, and shall leave the terminal where it is.
 
 ### CONTEXT-58.x
 
@@ -6007,6 +6085,66 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-86.x
 
 **CONTEXT-86** If a worktree's primary agent has failed or closed, then the application shall accept retained context from the earliest running agent the user launched there, never from a CLI-added additional agent.
+
+### CONTEXT-87.x
+
+**CONTEXT-87** When a message's text occurs in an agent terminal's scrollback only out of chronological order, as another agent's message does when its words appear once near the top, the application shall leave that message without a row and still locate the messages recorded before it.
+
+### CONTEXT-88.x
+
+**CONTEXT-88** When saved worktree history holds the startup prompt Graftty generates for an agent launched without a task, with or without the agent identity appended to it, the application shall leave it out of the timeline and the scrollback map.
+
+### CONTEXT-89.x
+
+**CONTEXT-89** When an agent reports a role in a context update, the application shall accept one line of at most 80 characters as a change by itself, and reject a role that is empty, longer, or holds a line break.
+
+### CONTEXT-90.x
+
+**CONTEXT-90** When a context update changes a worktree's purpose title, the application shall retain each title with the time it took effect, oldest first, keep at most 32, and add nothing when an update repeats the current title.
+
+### CONTEXT-91.x
+
+**CONTEXT-91** The application shall record each landmark in a worktree's pull request: when it was opened, each push to it, and when it was merged or closed.
+
+### CONTEXT-92.x
+
+**CONTEXT-92** When a poll of a worktree's pull request shows that it was opened after the worktree had none, that its head commit changed, or that it was merged or closed, the application shall retain one event with the time, the commit and the latest check result for that commit, keep the newest 64, and record nothing when a poll shows no change or first finds a pull request that already existed.
+
+### CONTEXT-93.x
+
+**CONTEXT-93** While an agent card shows its conversation map, the application shall draw each located message as miniature lines of text at its place in the scrollback, with more lines for a longer message up to what fits before the next one, leave a message that starts within a line of the one above it to that block, and draw the same lines every time.
+
+### CONTEXT-94.x
+
+**CONTEXT-94** While an agent's conversation map is shown, the application shall draw each pull request landmark recorded after the agent's first timed message as one line across the map, placed between the messages before and after it in proportion to the time elapsed, mark a failed check result on it, and prefer it over the message it crosses under the pointer.
+
+### CONTEXT-95.x
+
+**CONTEXT-95** While the rail on an open terminal is shown, the application shall draw each pull request landmark recorded after the agent's first timed message as a line across the strip at its place in time, and mark a failed check result on it.
+
+### CONTEXT-96.x
+
+**CONTEXT-96** When an iPad or iPhone shows an agent's card, the application shall ask the host where that agent's messages sit in its scrollback, sending only the part of each message the search uses, and the host shall answer with the located rows and the scrollback's length, because a paired device holds only the rows it has loaded.
+
+### CONTEXT-97.x
+
+**CONTEXT-97** While a worktree has no retained context yet, the context command shall still accept an update that sets only the reporting agent's role, because a role describes that agent and not the worktree.
+
+### CONTEXT-98.x
+
+**CONTEXT-98** While a worktree's branch has no remote branch and matches no pull request, the application shall record that the worktree has no pull request, so one opened along with the first push is recorded as opened.
+
+### CONTEXT-99.x
+
+**CONTEXT-99** If a worktree's saved history holds a pull request landmark or state of a kind this version does not know, then the application shall still decode the history, keeping the landmarks it knows and writing them back unchanged.
+
+### CONTEXT-100.x
+
+**CONTEXT-100** When a user clicks a pull request landmark on the card of an agent, the application shall find the message before the landmark in the staged terminal and scroll the same number of rows past it, so the jump still lands after staging mounts or resizes the terminal.
+
+### CONTEXT-101.x
+
+**CONTEXT-101** If a repository's remote branches have not been listed yet, or its hosting provider could not be determined, then the application shall not record that its worktrees have no pull request, so a pull request that already existed is not recorded as opened by the next poll.
 
 ## MEM — MEM
 

@@ -3,6 +3,20 @@ import Testing
 @testable import GrafttyKit
 
 struct ManagedAgentTests {
+    @Test func anAgentSavedBeforeRolesStillDecodes() throws {
+        var agent = ManagedAgent(name: "Review", provider: .codex, parent: nil, launchOrigin: .cliAgentAdd, isPrimary: false)
+        agent.recordRole("Reviews the pull request", at: Date(timeIntervalSinceReferenceDate: 100))
+        agent.recordRole("Fixes review findings", at: Date(timeIntervalSinceReferenceDate: 200))
+        #expect(agent.role == "Fixes review findings" && agent.previousRoles?.isEmpty == false)
+        var saved = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(agent)) as? [String: Any])
+        #expect(saved["role"] != nil && saved["previousRoles"] != nil && saved["roleReportedAt"] != nil)
+        for key in ["role", "previousRoles", "roleReportedAt"] { saved[key] = nil }
+        let old = try JSONDecoder().decode(ManagedAgent.self, from: JSONSerialization.data(withJSONObject: saved))
+        #expect(old.role == nil && old.previousRoles == nil)
+        #expect(old.id == agent.id && old.assignmentID == agent.assignmentID && old.name == agent.name)
+    }
+
+
     @Test("@spec AGENT-6.66: When an agent explicitly finishes an assignment, the application shall retain its result and completion identity until cleanup succeeds, including across persistence and repeated finish requests.")
     func durableCompletion() throws {
         var agent = ManagedAgent(name: "Review", provider: .codex, parent: nil, launchOrigin: .cliAgentAdd, isPrimary: false)

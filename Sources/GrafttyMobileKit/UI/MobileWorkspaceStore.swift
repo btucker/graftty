@@ -46,6 +46,17 @@ final class MobileWorkspaceStore {
         save(next, key: key(hostID: hostID, path: worktree.path))
     }
 
+    /// IPAD-2.30: a user's pick of an agent puts it in the focused stage pane. A shell
+    /// has no card, so one the change hides goes back to the drawer (LAYOUT-2.255).
+    func stage(_ session: String, hostID: UUID, worktree: WorktreePanes) {
+        let agents = Set(worktree.agents?.compactMap(\.presentationSessionName) ?? [])
+        update(hostID: hostID, worktree: worktree) { layout in
+            if !layout.sessions.contains(session), agents.contains(session) { layout.addAgent(session, isAgent: agents.contains) }
+            layout.stage(session)
+            layout.returnHiddenShellsToDrawer(isAgent: agents.contains)
+        }
+    }
+
     private func save(_ layout: WorkspaceLayout<String>, key: String) {
         guard layouts[key] != layout else { return }
         layouts[key] = layout

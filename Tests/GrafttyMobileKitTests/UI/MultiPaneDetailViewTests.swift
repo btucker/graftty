@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import Foundation
+import GrafttyCommandUI
 import GrafttyProtocol
 import SwiftUI
 import Testing
@@ -117,6 +118,72 @@ struct MultiPaneDetailViewTests {
         }
         #expect(ratio == 0.32)
         #expect(worktree.layout == Self.layout)
+    }
+
+    @Test("@spec IPAD-2.30: When a user picks an agent that is off stage from the iPad title menu, the Context drawer, or the Chat / Terminal switch on its card, the application shall put the agent in the focused stage pane, keep the other panes, and return a shell the change hides to the terminal drawer.")
+    func pickingAnOffStageAgentStagesItInTheFocusedPane() throws {
+        let suite = "StagePick-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func leaf(_ name: String) -> PaneLayoutNode {
+            .leaf(sessionName: name, title: name, attentionText: nil, isBusy: false, attentionSource: nil)
+        }
+        func agent(_ name: String) -> AgentSessionInfo {
+            AgentSessionInfo(id: name, name: name, provider: "codex", status: "running", sessionName: name)
+        }
+        let row = WorktreePanes(path: "/repo", displayName: "main", repoDisplayName: "repo", displayBranch: "main",
+            state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil,
+            layout: .split(direction: .horizontal, ratio: 0.5, left: leaf("a"),
+                           right: .split(direction: .horizontal, ratio: 0.5, left: leaf("b"), right: leaf("shell"))),
+            agents: [agent("a"), agent("b")])
+        let host = UUID(), store = MobileWorkspaceStore(defaults: defaults)
+        let left = WorkspaceLayout<String>.Group(sessions: ["a"], selected: "a")
+        let right = WorkspaceLayout<String>.Group(sessions: ["shell", "b"], selected: "shell")
+        store.update(hostID: host, worktree: row) { layout in
+            layout = WorkspaceLayout(root: .split(vertical: false, ratio: 0.5, first: .group(left.id), second: .group(right.id)),
+                                     groups: [left, right])
+            layout.select("a")
+        }
+
+        store.stage("b", hostID: host, worktree: row)
+
+        let layout = store.layout(hostID: host, worktree: row)
+        #expect(layout.isOnStage("b") && layout.group(containing: "b")?.id == left.id)
+        #expect(layout.isOnStage("shell"))
+        #expect(layout.focusedSession == "b")
+
+        // A pick that takes a shell's place sends the shell to the drawer.
+        store.update(hostID: host, worktree: row) { $0.select("shell") }
+        store.stage("a", hostID: host, worktree: row)
+        let after = store.layout(hostID: host, worktree: row)
+        #expect(after.isOnStage("a") && after.terminals == ["shell"])
+    }
+
+    @Test func galleryAgentsFollowTheSavedOrderAndCarryTheirStarter() {
+        func agent(_ id: String, parent: String? = nil, done: Bool = false) -> AgentSessionInfo {
+            var info = AgentSessionInfo(id: id, name: id.capitalized, provider: "codex", status: done ? "closed" : "running",
+                sessionName: done ? nil : "s-\(id)", completionID: done ? "c-\(id)" : nil, result: done ? "Done." : nil,
+                retainedSessionName: "s-\(id)", chatAvailable: id == "lead" ? true : nil)
+            info.parentAgentID = parent
+            info.role = id == "lead" ? "Leads the work" : nil
+            info.startedBy = parent?.capitalized
+            return info
+        }
+        let row = WorktreePanes(path: "/repo", displayName: "main", repoDisplayName: "repo", displayBranch: "main",
+            state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil,
+            layout: .leaf(sessionName: "s-lead", title: "Lead", attentionText: nil, isBusy: true, attentionSource: nil),
+            agents: [agent("lead"), agent("helper", parent: "lead"), agent("old", done: true),
+                     AgentSessionInfo(id: "gone", name: "Gone", provider: "codex", status: "closed", sessionName: nil)])
+        let context = SidebarWorktreeContext(worktree: row)
+
+        let unordered = MobileGalleryAgent.agents(in: row, context: context)
+        #expect(unordered.map(\.id) == ["s-lead", "s-helper", "s-old"])
+        let ordered = MobileGalleryAgent.agents(in: row, context: context, order: ["s-helper", "s-lead"])
+        #expect(ordered.map(\.id) == ["s-helper", "s-lead", "s-old"])
+        let lead = ordered[1], helper = ordered[0], old = ordered[2]
+        #expect(lead.status.dot == .working && lead.role == "Leads the work" && lead.offersChat && lead.parentID == nil)
+        #expect(helper.parentID == "s-lead" && helper.startedBy == "Lead" && !helper.offersChat)
+        #expect(old.status.isFinished && old.status.caption == "Done.")
     }
 
     private func makeView(

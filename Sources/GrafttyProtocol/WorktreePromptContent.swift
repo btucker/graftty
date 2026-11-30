@@ -3,6 +3,12 @@ import Foundation
 /// Provider user roles carry both human input and injected context. Classify
 /// the delivery envelopes before displaying saved prompts as human messages.
 public enum WorktreePromptContent {
+    /// The one initial turn of an agent launched with no user task: it reviews
+    /// queued messages and reports that it is ready.
+    public static let bootstrapPrompt = """
+    This Graftty agent session was launched without a user task. During this initial turn, review any Graftty team messages included in the session context and respond when relevant to the scoped repository work. If there are none, briefly report that the session is ready, then wait for a task.
+    """
+
     public struct Part: Codable, Hashable, Sendable {
         public enum Source: Codable, Hashable, Sendable { case user, agent(String?), generated }
         public let source: Source

@@ -113,14 +113,25 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
     private var launchPromptDigest: String?
     private var launchRuntime: String?
     private var consumedLaunchInputID: UUID?
+    /// Pushes and other pull request landmarks, oldest first. Absent until one is seen.
+    public internal(set) var forgeEvents: [ForgeEvent]?
+    var forgeBaseline: ForgeBaseline?
+    var forgeSawNoPullRequest: Bool?
 
     public init(origin: Origin? = nil) {
         self.origin = origin
         inputs = []
     }
 
+    /// An array element that decodes to nothing when this version cannot read it.
+    private struct Known<Value: Decodable>: Decodable {
+        let value: Value?
+        init(from decoder: Decoder) { value = try? Value(from: decoder) }
+    }
+
     private enum CodingKeys: String, CodingKey {
         case origin, inputs, responses, launchPromptDigest, launchRuntime, consumedLaunchInputID
+        case forgeEvents, forgeBaseline, forgeSawNoPullRequest
     }
 
     public init(from decoder: Decoder) throws {
@@ -131,6 +142,10 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
         launchPromptDigest = try values.decodeIfPresent(String.self, forKey: .launchPromptDigest)
         launchRuntime = try values.decodeIfPresent(String.self, forKey: .launchRuntime)
         consumedLaunchInputID = try values.decodeIfPresent(UUID.self, forKey: .consumedLaunchInputID)
+        // CONTEXT-99: a newer host may send a landmark kind or state this version does not know.
+        forgeEvents = try values.decodeIfPresent([Known<ForgeEvent>].self, forKey: .forgeEvents)?.compactMap(\.value)
+        forgeBaseline = (try? values.decodeIfPresent(ForgeBaseline.self, forKey: .forgeBaseline)) ?? nil
+        forgeSawNoPullRequest = try values.decodeIfPresent(Bool.self, forKey: .forgeSawNoPullRequest)
     }
 
     public mutating func record(_ response: AgentResponse) {
@@ -279,6 +294,9 @@ public struct WorktreeTimeline: Sendable {
                 parts = captured
             } else if let source = input.source, source != .user {
                 parts = [.init(source: source, text: input.text)]
+            } else if input.text.hasPrefix(WorktreePromptContent.bootstrapPrompt) {
+                // Saved before launch identity was recognised as part of the startup prompt.
+                parts = []
             } else {
                 // Older captures classified some provider envelopes as user
                 // input. Reclassify their envelopes when projecting saved history.

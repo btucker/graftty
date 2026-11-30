@@ -153,3 +153,38 @@ struct WorktreeBriefTests {
         #expect(legacy.decisions == nil)
     }
 }
+
+@Suite("@spec CONTEXT-90: When a context update changes a worktree's purpose title, the application shall retain each title with the time it took effect, oldest first, keep at most 32, and add nothing when an update repeats the current title.")
+struct WorktreeBriefPurposeChangeTests {
+    private let start = Date(timeIntervalSinceReferenceDate: 1_000)
+    private func purpose(_ title: String) -> AttentionRecap {
+        .init(update: .init(purpose: .init(title: title, context: "Why it matters."), now: .init(summary: "Working.")))
+    }
+
+    @Test func retainsEachTitleOnce() throws {
+        var brief = WorktreeBrief(recap: purpose("Design sprint"), at: start)
+        brief.update(purpose("Design sprint"), at: start.addingTimeInterval(10))
+        brief.update(purpose("Build the gallery"), at: start.addingTimeInterval(20))
+        brief.update(.init(update: .init(now: .init(summary: "Still building."))), at: start.addingTimeInterval(30))
+        brief = try JSONDecoder().decode(WorktreeBrief.self, from: JSONEncoder().encode(brief))
+        #expect(brief.purposeChanges?.map(\.title) == ["Design sprint", "Build the gallery"])
+        #expect(brief.purposeChanges?.map(\.timestamp) == [1_000, 1_020])
+    }
+
+    @Test func aBriefSavedBeforeThisChangeSeedsItsCurrentTitle() throws {
+        let saved = WorktreeBrief(recap: purpose("Old goal"), at: start)
+        var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as? [String: Any])
+        object["purposeChanges"] = nil
+        var brief = try JSONDecoder().decode(WorktreeBrief.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(brief.purposeChanges == nil)
+        brief.update(purpose("New goal"), at: start.addingTimeInterval(50))
+        #expect(brief.purposeChanges?.map(\.title) == ["Old goal", "New goal"])
+    }
+
+    @Test func keepsTheNewestThirtyTwo() {
+        var brief = WorktreeBrief(recap: purpose("Goal 0"), at: start)
+        for index in 1...40 { brief.update(purpose("Goal \(index)"), at: start.addingTimeInterval(Double(index))) }
+        #expect(brief.purposeChanges?.count == 32)
+        #expect(brief.purposeChanges?.last?.title == "Goal 40")
+    }
+}

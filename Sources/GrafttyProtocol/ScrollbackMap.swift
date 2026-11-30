@@ -4,20 +4,29 @@ import Foundation
 /// Where timeline messages appear in an agent terminal's scrollback: one mark per located
 /// human input or peer message, by absolute screen row (0 is the oldest row, as `scroll_to_row`
 /// counts), plus the scrollback's total row count.
-public struct ScrollbackMap: Sendable, Equatable {
-    public enum Kind: Sendable, Equatable { case input, peer }
+public struct ScrollbackMap: Sendable, Equatable, Codable {
+    public enum Kind: String, Sendable, Equatable, Codable { case input, peer }
 
     /// A timeline message to look for, in chronological order.
-    public struct Message: Sendable, Equatable {
+    public struct Message: Sendable, Equatable, Codable {
         public let eventID: String
         public let kind: Kind
         public let text: String
         public init(eventID: String, kind: Kind, text: String) {
             self.eventID = eventID; self.kind = kind; self.text = text
         }
+
+        /// The longest text a message keeps when it is sent to another device to be located.
+        public static let locatingLength = 96
+        /// The message cut to what `locate` reads: the start of the first line that
+        /// still has text once prompt and border glyphs are stripped (CONTEXT-96).
+        public var forLocating: Message {
+            let line = text.split(whereSeparator: \.isNewline).first { !ScrollbackMap.canonicalize(String($0)).isEmpty } ?? ""
+            return Message(eventID: eventID, kind: kind, text: String(line.prefix(Self.locatingLength)))
+        }
     }
 
-    public struct Mark: Sendable, Equatable, Identifiable {
+    public struct Mark: Sendable, Equatable, Identifiable, Codable {
         public var id: String { eventID }
         public let row: Int
         public let kind: Kind
@@ -77,22 +86,57 @@ public struct ScrollbackMap: Sendable, Equatable {
             canonicalRows.append(canonical)
             text += canonical
         }
+        func lastRow(_ needle: [UInt8], before limit: Int) -> Int? {
+            if needle.count < distinctiveLength { return (0..<limit).last { canonicalRows[$0] == needle } }
+            return lastMatch(of: needle, in: text, before: limit < rowStarts.count ? rowStarts[limit] : text.count)
+                .map { row(containing: $0, rowStarts: rowStarts) }
+        }
+        let needles = messages.map { needle(for: $0.text) }
+        // The latest occurrence of a repeated message belongs to its latest sending. An
+        // earlier sending is found below, before the rows located after it.
+        var claimed: Set<[UInt8]> = []
+        var latestRows = [Int?](repeating: nil, count: needles.count)
+        for index in needles.indices.reversed() {
+            guard let needle = needles[index], claimed.insert(needle).inserted else { continue }
+            latestRows[index] = lastRow(needle, before: rows.count)
+        }
+        // A message whose words occur only out of order, as another agent's can, must not
+        // bound the search for older ones: the longest in-order run of latest rows anchors it.
+        let anchors = anchorRows(latestRows)
         var marks: [Mark] = []
         var limit = rows.count  // Rows at or after this index belong to later messages.
-        for message in messages.reversed() {
-            guard let needle = needle(for: message.text) else { continue }
-            let found: Int?
-            if needle.count < distinctiveLength {
-                found = (0..<limit).last { canonicalRows[$0] == needle }
+        for index in messages.indices.reversed() {
+            guard let needle = needles[index] else { continue }
+            let found: Int
+            if let anchor = anchors[index] {
+                found = anchor
             } else {
-                found = lastMatch(of: needle, in: text, before: limit < rowStarts.count ? rowStarts[limit] : text.count)
-                    .map { offset in row(containing: offset, rowStarts: rowStarts) }
+                let floor = anchors[..<index].last { $0 != nil } ?? nil
+                guard let row = lastRow(needle, before: limit), row > floor ?? -1 else { continue }
+                found = row
             }
-            guard let index = found else { continue }
-            marks.append(Mark(row: firstRow + index, kind: message.kind, eventID: message.eventID))
-            limit = index
+            marks.append(Mark(row: firstRow + found, kind: messages[index].kind, eventID: messages[index].eventID))
+            limit = found
         }
         return ScrollbackMap(totalRows: totalRows ?? firstRow + rows.count, marks: marks)
+    }
+
+    /// Keeps each row on the longest strictly increasing run and clears the rest.
+    static func anchorRows(_ rows: [Int?]) -> [Int?] {
+        var length = [Int](repeating: 0, count: rows.count), previous = [Int](repeating: -1, count: rows.count)
+        var best = -1
+        for index in rows.indices {
+            guard let row = rows[index] else { continue }
+            length[index] = 1
+            for earlier in 0..<index where (rows[earlier] ?? .max) < row && length[earlier] + 1 > length[index] {
+                length[index] = length[earlier] + 1
+                previous[index] = earlier
+            }
+            if best < 0 || length[index] >= length[best] { best = index }
+        }
+        var anchors = [Int?](repeating: nil, count: rows.count)
+        while best >= 0 { anchors[best] = rows[best]; best = previous[best] }
+        return anchors
     }
 
     /// Codex echoes submitted prompts after a chevron. Replies can quote the same words

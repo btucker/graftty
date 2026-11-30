@@ -85,3 +85,104 @@ struct WorktreeAgentResponseTests {
         #expect(long.text.count <= 4000 && long.text.utf8.count <= 16_000)
     }
 }
+
+@Suite("@spec CONTEXT-88: When saved worktree history holds the startup prompt Graftty generates for an agent launched without a task, with or without the agent identity appended to it, the application shall leave it out of the timeline and the scrollback map.")
+struct WorktreeStartupPromptTimelineTests {
+    @Test func storedStartupPromptsAreNotEvents() {
+        var history = WorktreeHistory()
+        history.record(.init(text: WorktreePromptContent.bootstrapPrompt + "\n\nManaged agent claude-1, assignment A.", at: Date(timeIntervalSince1970: 100)))
+        history.record(.init(text: "Fix the timeline.", at: Date(timeIntervalSince1970: 200)))
+        let timeline = WorktreeTimeline(history: history, brief: nil)
+        #expect(timeline.events.filter { $0.kind == .user }.map(\.completed) == ["Fix the timeline."])
+        #expect(ScrollbackMap.messages(in: timeline).map(\.text) == ["Fix the timeline."])
+    }
+}
+
+@Suite("@spec CONTEXT-92: When a poll of a worktree's pull request shows that it was opened after the worktree had none, that its head commit changed, or that it was merged or closed, the application shall retain one event with the time, the commit and the latest check result for that commit, keep the newest 64, and record nothing when a poll shows no change or first finds a pull request that already existed.")
+struct WorktreeForgeEventTests {
+    private let start = Date(timeIntervalSinceReferenceDate: 500)
+    private func pr(_ sha: String, _ state: ForgeObservation.State = .open, checks: String? = nil) -> ForgeObservation {
+        .init(number: 905, title: "Stage and gallery", state: state, headSHA: sha, checks: checks)
+    }
+
+    @Test func anExistingPullRequestStartsSilentlyThenRecordsPushes() throws {
+        var history = WorktreeHistory()
+        let changed1 = history.observeForge(pr("aaaaaaa1"), at: start)
+        #expect(changed1)
+        #expect(history.forgeEvents == nil)
+        let changed2 = history.observeForge(pr("aaaaaaa1"), at: start.addingTimeInterval(60))
+        #expect(!changed2)
+        let changed3 = history.observeForge(pr("bbbbbbb2", checks: "pending"), at: start.addingTimeInterval(120))
+        #expect(changed3)
+        let changed4 = history.observeForge(pr("bbbbbbb2", checks: "failure"), at: start.addingTimeInterval(180))
+        #expect(changed4)
+        let changed5 = history.observeForge(pr("bbbbbbb2", .merged, checks: "failure"), at: start.addingTimeInterval(240))
+        #expect(changed5)
+        history = try JSONDecoder().decode(WorktreeHistory.self, from: JSONEncoder().encode(history))
+        let events = try #require(history.forgeEvents)
+        #expect(events.map(\.kind) == [.pushed, .merged])
+        #expect(events.map(\.timestamp) == [620, 740])
+        #expect(events[0].shortCommit == "bbbbbbb" && events[0].checksFailed)
+        let changed6 = history.observeForge(pr("bbbbbbb2", .merged, checks: "failure"), at: start.addingTimeInterval(300))
+        #expect(!changed6)
+    }
+
+    @Test func aPullRequestOpenedLaterIsRecordedAsOpened() {
+        var history = WorktreeHistory()
+        let changed7 = history.observeForge(nil, at: start)
+        #expect(changed7)
+        let changed8 = history.observeForge(nil, at: start.addingTimeInterval(60))
+        #expect(!changed8)
+        let changed9 = history.observeForge(pr("ccccccc3"), at: start.addingTimeInterval(120))
+        #expect(changed9)
+        #expect(history.forgeEvents?.map(\.kind) == [.opened])
+    }
+
+    @Test func aCheckResultSeenWithTheMergeReachesThePushOfTheSameCommit() {
+        var history = WorktreeHistory()
+        history.observeForge(pr("aaaaaaa1"), at: start)
+        history.observeForge(pr("bbbbbbb2", checks: "pending"), at: start.addingTimeInterval(60))
+        // Checks pass and the pull request merges between two polls.
+        history.observeForge(pr("bbbbbbb2", .merged, checks: "success"), at: start.addingTimeInterval(120))
+        #expect(history.forgeEvents?.map(\.kind) == [.pushed, .merged])
+        #expect(history.forgeEvents?.map(\.checks) == ["success", "success"])
+    }
+
+    @Test func keepsTheNewestSixtyFour() {
+        var history = WorktreeHistory()
+        history.observeForge(pr("0"), at: start)
+        for index in 1...80 { history.observeForge(pr("\(index)"), at: start.addingTimeInterval(Double(index))) }
+        #expect(history.forgeEvents?.count == 64)
+        #expect(history.forgeEvents?.last?.commit == "80")
+    }
+
+    @Test("@spec CONTEXT-99: If a worktree's saved history holds a pull request landmark or state of a kind this version does not know, then the application shall still decode the history, keeping the landmarks it knows and writing them back unchanged.")
+    func aLandmarkFromANewerHostDoesNotBreakTheHistory() throws {
+        var history = WorktreeHistory()
+        history.observeForge(pr("aaaaaaa1"), at: start)
+        history.observeForge(pr("bbbbbbb2"), at: start.addingTimeInterval(60))
+        let known = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(history)) as? [String: Any])
+        var newer = known
+        var events = try #require(known["forgeEvents"] as? [[String: Any]])
+        var reopened = events[0]
+        reopened["kind"] = "reopened"
+        reopened["id"] = UUID().uuidString
+        events.append(reopened)
+        newer["forgeEvents"] = events
+        var baseline = try #require(known["forgeBaseline"] as? [String: Any])
+        baseline["state"] = "draft"
+        newer["forgeBaseline"] = baseline
+
+        let decoded = try JSONDecoder().decode(WorktreeHistory.self, from: JSONSerialization.data(withJSONObject: newer))
+        #expect(decoded.forgeEvents == history.forgeEvents)
+        // What this version understands is written back as it was.
+        let roundTrip = try JSONDecoder().decode(WorktreeHistory.self,
+            from: JSONSerialization.data(withJSONObject: known))
+        #expect(roundTrip == history)
+    }
+
+    @Test func historySavedBeforeForgeEventsStillDecodes() throws {
+        let history = try JSONDecoder().decode(WorktreeHistory.self, from: Data(#"{"inputs":[]}"#.utf8))
+        #expect(history.forgeEvents == nil)
+    }
+}

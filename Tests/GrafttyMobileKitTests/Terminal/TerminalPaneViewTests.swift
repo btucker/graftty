@@ -307,6 +307,25 @@ struct TerminalPaneViewTests {
         #expect(contextLengthAtPaste == 0)
     }
 
+    @Test("@spec IOS-11.28: When the system pastes into the terminal while the clipboard holds an image, such as from the keyboard's photo suggestion, the application shall send the image to the pane's host as the Paste menu does, instead of typing the path of a file saved on the device.")
+    func aSystemPasteOfAnImageGoesToTheHost() {
+        let container = TerminalInputContainerView(frame: .zero)
+        let view = container.terminalView
+        container.committedSoftwareInput = .init(insertText: { _ in }, deleteBackward: {})
+        view.insertText("first")
+        var contextLengthAtPaste: [Int] = []
+        container.onPasteRequested = {
+            contextLengthAtPaste.append(view.offset(from: view.beginningOfDocument, to: view.endOfDocument))
+        }
+        view.pasteboardHasImages = { true }
+        view.paste(nil)
+        #expect(contextLengthAtPaste == [0])
+        // Text still takes the terminal's own paste path, with its paste protection.
+        view.pasteboardHasImages = { false }
+        view.paste(nil)
+        #expect(contextLengthAtPaste == [0])
+    }
+
     #if !targetEnvironment(macCatalyst)
     @Test("Arming Ctrl preserves marked text while selecting and deleting it")
     func stickyControlDoesNotTransformPendingComposition() throws {

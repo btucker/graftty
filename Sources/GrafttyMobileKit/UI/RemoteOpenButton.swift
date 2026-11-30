@@ -317,7 +317,7 @@ struct RemoteOpenButton: View {
     private var worktreeContextControl: some View {
         if isPaneFocused, showsWorktreeContext, let openWorktreeContext {
             TerminalFloatingGlyphButton(systemName: showsPreviewLibrary ? "sidebar.right" : "text.alignleft",
-                accessibilityLabel: "Worktree context", action: openWorktreeContext)
+                accessibilityLabel: showsPreviewLibrary ? "Agents and context" : "Worktree context", action: openWorktreeContext)
                 .accessibilityIdentifier("worktree.context.open")
         }
     }

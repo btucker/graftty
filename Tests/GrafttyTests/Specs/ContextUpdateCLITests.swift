@@ -21,6 +21,21 @@ struct ContextUpdateCLITests {
             try ContextUpdate.publish(.init(update: .init(unchanged: true)), worktree: "/wt", agentID: "other", handoff: handoff)
         }
     }
+    @Test("@spec CONTEXT-97: While a worktree has no retained context yet, the context command shall still accept an update that sets only the reporting agent's role, because a role describes that agent and not the worktree.")
+    func aRoleAloneNeedsNoRetainedContext() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let handoff = AttentionFileHandoff(rootDirectory: root)
+        try handoff.publishContext(nil, worktree: "/wt", emoji: nil)
+        var role = WorktreeContextUpdate(); role.role = "Reviews each round"
+        try ContextUpdate.publish(.init(update: role), worktree: "/wt", agentID: "reviewer", handoff: handoff)
+        #expect(try handoff.takeActivities { _ in }.count == 1)
+        #expect(throws: (any Error).self) {
+            var progress = role; progress.now = .init(summary: "Tested.")
+            try ContextUpdate.publish(.init(update: progress), worktree: "/wt", agentID: "reviewer", handoff: handoff)
+        }
+    }
+
     @Test("@spec CONTEXT-72: When the context update command receives sparse JSON, the CLI shall validate changed groups without requiring repeated identity fields and reject unknown top-level fields and unsafe drawings.")
     func sparseValidation() throws {
         let recap = try ContextUpdate.decodeUpdate(Data(#"{"now":{"summary":"Tests passed."}}"#.utf8))

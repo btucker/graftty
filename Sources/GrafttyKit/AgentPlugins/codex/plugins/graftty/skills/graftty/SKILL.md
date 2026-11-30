@@ -52,6 +52,10 @@ Omitted groups stay unchanged. A supplied group replaces that whole group.
   Say what changed and why. Distinguish proposals from decisions.
 - `emoji` and up to three distinct `emojiAlternatives`: task-specific single
   glyphs for initial identity. Omit them once identity is assigned.
+- `role`: one line of at most 80 characters saying what you are here to do
+  in this worktree, such as `Reviews each round before it is pushed`. Every
+  agent sends its own, once its part is clear and again if it changes. It
+  names your part, not the worktree's purpose or your current step.
 
 - Optional `icon`: the worktree's drawing. Send it once you understand the worktree's purpose. Send a replacement when the host asks for a one-time redraw, or when the purpose changes and the old picture no longer fits. Resend `purpose` only when the goal changes. Keep the existing emoji as the fallback; do not repeat it in routine updates.
   - Pick a concrete subject tied to the work, such as a database for fixture data. Give it one odd detail that someone could remember after a glance.

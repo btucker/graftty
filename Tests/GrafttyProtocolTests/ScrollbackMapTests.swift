@@ -52,6 +52,14 @@ struct ScrollbackMapTests {
         #expect(map.marks.map(\.eventID) == ["1", "2"])
     }
 
+    @Test func keepsBothRowsOfARepeatedMessageThatALaterMessageFollows() {
+        let rows = ["> continue", "⏺ First.", "> continue", "⏺ Second.", "> Commit the result now please", "⏺ Done."]
+        let map = ScrollbackMap.locate([input("1", "continue"), input("2", "continue"),
+                                        input("3", "Commit the result now please")], rows: rows)
+        #expect(map.marks.map(\.eventID) == ["1", "2", "3"])
+        #expect(map.marks.map(\.row) == [0, 2, 4])
+    }
+
     @Test func leavesAbsentAndOutOfOrderMessagesUnlocated() {
         let rows = ["> The second request is here", "> The first request comes later"]
         let map = ScrollbackMap.locate([input("1", "The first request comes later"), input("2", "The second request is here"),
@@ -98,5 +106,40 @@ struct ScrollbackMapTests {
         #expect(messages.map(\.kind) == [.input, .peer])
         #expect(messages.map(\.text) == ["Fix the layout.", "Checked."])
         #expect(messages.map(\.eventID) == timeline.events.filter { $0.kind == .user || $0.kind == .agentMessage }.map(\.id))
+    }
+}
+
+@Suite("@spec CONTEXT-87: When a message's text occurs in an agent terminal's scrollback only out of chronological order, as another agent's message does when its words appear once near the top, the application shall leave that message without a row and still locate the messages recorded before it.")
+struct ScrollbackMapOutOfOrderTests {
+    private func input(_ id: String, _ text: String) -> ScrollbackMap.Message { .init(eventID: id, kind: .input, text: text) }
+
+    @Test func aStrayEarlyMatchDoesNotHideOlderMessages() {
+        let rows = [
+            "❯ This session was launched without a user task",
+            "⏺ Ready.",
+            "❯ Please design the agent gallery",
+            "⏺ Here are three directions.",
+            "❯ Build the second direction now",
+            "⏺ Done.",
+            "❯ Install the build on the phone",
+            "⏺ Installed.",
+        ]
+        // The second launch belongs to another agent: its words are in this terminal only at the top.
+        let map = ScrollbackMap.locate([
+            input("launch", "This session was launched without a user task"),
+            input("design", "Please design the agent gallery"),
+            input("build", "Build the second direction now"),
+            input("relaunch", "This session was launched without a user task"),
+            input("install", "Install the build on the phone"),
+        ], rows: rows)
+        #expect(map.marks.map(\.eventID) == ["launch", "design", "build", "install"])
+        #expect(map.marks.map(\.row) == [0, 2, 4, 6])
+    }
+
+    @Test func aRepeatedMessageKeepsBothOfItsRows() {
+        let rows = ["❯ yes", "⏺ First.", "❯ Add the tile rails to the gallery", "⏺ Added.", "❯ yes", "⏺ Second."]
+        let map = ScrollbackMap.locate([input("a", "yes"), input("b", "Add the tile rails to the gallery"), input("c", "yes")], rows: rows)
+        #expect(map.marks.map(\.eventID) == ["a", "b", "c"])
+        #expect(map.marks.map(\.row) == [0, 2, 4])
     }
 }

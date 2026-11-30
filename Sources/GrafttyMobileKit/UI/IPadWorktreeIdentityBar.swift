@@ -28,7 +28,7 @@ struct IPadWorktreePurposeLine: View {
     }
 }
 
-/// IPAD-1.31: the PR, divergence and summary as the navigation title's subtitle, which
+/// IPAD-1.31: the PR and divergence as the navigation title's subtitle, which
 /// iPadOS 26 draws inside the toolbar instead of a separate row.
 struct IPadWorktreeSubtitle: ViewModifier {
     let text: String?
@@ -39,8 +39,8 @@ struct IPadWorktreeSubtitle: ViewModifier {
     }
 
     static func text(for worktree: WorktreePanes, context: SidebarWorktreeContext) -> String? {
-        let parts = [worktree.origin?.deviceLabel, worktree.prBadge.map { "#\($0.number)" }, divergence(worktree.stats),
-                     MobileWorktreeOverview(worktree: worktree, context: context).purpose].compactMap { $0 }
+        // The purpose is in the sidebar's purpose block (IPAD-1.39).
+        let parts = [worktree.origin?.deviceLabel, worktree.prBadge.map { "#\($0.number)" }, divergence(worktree.stats)].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 

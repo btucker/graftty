@@ -922,6 +922,14 @@ struct GrafttyApp: App {
             interval: .seconds(30),
             pauseWhenInactive: { false }
         )
+        services.prStatusStore.onObservation = { path, info in
+            guard let index = binding.wrappedValue.indices(forWorktreePath: path) else { return }
+            var worktree = binding.wrappedValue.repos[index.repo].worktrees[index.worktree]
+            // Most polls change nothing; write state only when the history did.
+            if worktree.observeForge(info, at: Date()) {
+                binding.wrappedValue.repos[index.repo].worktrees[index.worktree] = worktree
+            }
+        }
         services.prStatusStore.start(
             ticker: prTicker,
             getRepos: { binding.wrappedValue.repos }

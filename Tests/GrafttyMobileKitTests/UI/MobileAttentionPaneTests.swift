@@ -33,6 +33,23 @@ struct MobileAttentionPaneTests {
         #expect(text(WorktreeWireStats(ahead: 0, behind: 0, hasUncommittedChanges: false, baseRef: nil)) == nil)
     }
 
+    @Test("@spec IPAD-1.39: While an iPad workspace is visible on iPadOS 26, the application shall leave the worktree's purpose out of the navigation subtitle, because the sidebar's purpose block shows it.")
+    func theSubtitleLeavesThePurposeToTheSidebar() {
+        let brief = WorktreeBrief(recap: .init(update: .init(purpose: .init(title: "Design sprint", context: "Why it matters."),
+                                                              now: .init(summary: "Working."))), at: Date(timeIntervalSinceReferenceDate: 1))
+        let row = WorktreePanes(path: "/w", displayName: "w", repoDisplayName: "r", displayBranch: "w", state: .running, isMainCheckout: false,
+                                prBadge: nil, stats: WorktreeWireStats(ahead: 2, behind: 0, hasUncommittedChanges: false, baseRef: nil),
+                                attentionText: nil, layout: nil, sidebar: .init(id: "/w", projectID: "/r", brief: brief))
+        #expect(IPadWorktreeSubtitle.text(for: row, context: SidebarWorktreeContext(worktree: row)) == "↑2")
+    }
+
+    @Test("@spec IPAD-1.40: While an iPad stage pane has no header and its controls are in the toolbar, the application shall reserve no row above the pane, so the stage starts level with the sidebar column.")
+    func aLonePaneReservesNoHeaderRow() {
+        #expect(SingleSessionView.embeddedHeaderRowHeight(hasHeader: false, exportsControls: true) == 0)
+        #expect(SingleSessionView.embeddedHeaderRowHeight(hasHeader: true, exportsControls: true) == 44)
+        #expect(SingleSessionView.embeddedHeaderRowHeight(hasHeader: false, exportsControls: false) == 44)
+    }
+
     @Test func identityHeaderLeavesNoGapWithoutABadgeOrDivergence() {
         func worktree(_ stats: WorktreeWireStats?) -> WorktreePanes {
             WorktreePanes(path: "/w", displayName: "w", repoDisplayName: "r", displayBranch: "w", state: .running, isMainCheckout: false,
@@ -80,7 +97,7 @@ struct MobileAttentionPaneTests {
             layout: .leaf(sessionName: "agent", title: "Worktree emoji selection", attentionText: nil, isBusy: true, attentionSource: nil),
             agents: [.init(id: "a", name: "Claude", provider: "claude", status: "running", sessionName: "agent")])
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 120))
-        let host = UIHostingController(rootView: CompactAgentBar(worktree: row, session: "agent", onSelect: { _ in }).frame(width: 390))
+        let host = UIHostingController(rootView: CompactAgentBar(worktree: row, session: "agent").frame(width: 390))
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
@@ -89,6 +106,26 @@ struct MobileAttentionPaneTests {
         // The pill drew its name; a spinner, when present, mounts with it.
         #expect(host.sizeThatFits(in: CGSize(width: 390, height: 120)).width > 100)
         #expect(!accessibilityObjects(in: host.view).contains { $0 is UIActivityIndicatorView })
+    }
+
+    @Test("@spec IOS-13.34: While the phone shows one agent on stage and another agent in the worktree asks for user input that the stage's question bar does not already show, the application shall show a chip naming the asking agent, and tapping it shall put that agent on stage.")
+    func askingChipNamesAnotherAgent() {
+        func leaf(_ session: String, asks: Bool) -> PaneLayoutNode {
+            .leaf(sessionName: session, title: session, attentionText: asks ? "Keep the strip?" : nil, isBusy: !asks,
+                  attentionSource: asks ? .agentStop : nil)
+        }
+        let layout: PaneLayoutNode = .split(direction: .horizontal, ratio: 0.5, left: leaf("lead", asks: false),
+            right: .split(direction: .vertical, ratio: 0.5, left: leaf("review", asks: true), right: leaf("tests", asks: true)))
+        let row = WorktreePanes(path: "/repo/chip", displayName: "chip", repoDisplayName: "graftty",
+            displayBranch: "chip", state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+            layout: layout,
+            agents: ["lead", "review", "tests"].map { .init(id: $0, name: $0, provider: "codex", status: "running", sessionName: $0) })
+        let context = SidebarWorktreeContext(worktree: row)
+        let asking = ["review", "tests"].filter { context.needsInput(session: $0) }
+        let uncovered = asking.filter { !(context.question != nil && context.questionPaneID == $0) }
+        #expect(!asking.isEmpty)
+        #expect(CompactAgentBar.askingChip(worktree: row, context: context, session: "lead")?.session == uncovered.first)
+        #expect(CompactAgentBar.askingChip(worktree: row, context: SidebarWorktreeContext(worktree: row), session: "lead")?.session != "lead")
     }
 
     @Test("@spec IOS-13.18: While a mobile worktree row offers to remove a merged worktree, the application shall keep the row as tall as it is without that button.")

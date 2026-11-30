@@ -94,3 +94,24 @@ struct WorktreeContextUpdateTests {
         #expect(value.history.map(\.title) == ["B", "A", "B"])
     }
 }
+
+@Suite("@spec CONTEXT-89: When an agent reports a role in a context update, the application shall accept one line of at most 80 characters as a change by itself, and reject a role that is empty, longer, or holds a line break.")
+struct WorktreeContextUpdateRoleTests {
+    private func update(role: String) -> WorktreeContextUpdate {
+        var update = WorktreeContextUpdate()
+        update.role = role
+        return update
+    }
+
+    @Test func aRoleAloneIsAValidChange() throws {
+        #expect(update(role: "Reviews each round before it is pushed").isValid)
+        let decoded = try JSONDecoder().decode(WorktreeContextUpdate.self, from: Data(#"{"role":"Builds the gallery"}"#.utf8))
+        #expect(decoded.role == "Builds the gallery" && decoded.isValid)
+    }
+
+    @Test func rejectsEmptyLongAndMultilineRoles() {
+        #expect(!update(role: "  ").isValid)
+        #expect(!update(role: String(repeating: "a", count: 81)).isValid)
+        #expect(!update(role: "Builds\nand tests").isValid)
+    }
+}

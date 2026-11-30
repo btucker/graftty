@@ -39,9 +39,7 @@ public enum WorktreeAgentLaunchCommand {
     /// An agent launched with no user task still gets one initial turn so it
     /// reviews messages queued before it started and reports that it is
     /// ready, rather than sitting idle at an empty prompt.
-    public static let bootstrapPrompt = """
-    This Graftty agent session was launched without a user task. During this initial turn, review any Graftty team messages included in the session context and respond when relevant to the scoped repository work. If there are none, briefly report that the session is ready, then wait for a task.
-    """
+    public static let bootstrapPrompt = WorktreePromptContent.bootstrapPrompt
 
     public static func initialPrompt(_ prompt: String?) -> String {
         prompt.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? bootstrapPrompt

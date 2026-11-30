@@ -110,6 +110,9 @@ public final class PRStatusStore {
     /// to `TeamEventDispatcher.dispatchRoutableEvent(...)`.
     @ObservationIgnored public var onTransition: (@MainActor (_ event: RoutableEvent, _ worktreePath: String, _ attrs: [String: String]) -> Void)?
 
+    /// Every poll's result for a worktree: its pull request, or nil when it has none.
+    @ObservationIgnored public var onObservation: (@MainActor (_ worktreePath: String, _ info: PRInfo?) -> Void)?
+
     /// Tests can retain each complete operation until they explicitly run it.
     @ObservationIgnored
     var dispatchWork: (@escaping @MainActor @Sendable () async -> Void) -> Void = { work in
@@ -178,6 +181,8 @@ public final class PRStatusStore {
             if matched == nil || infos[worktreePath]?.headSHA != matched?.headSHA {
                 markLocallyUnpushed(worktreePath)
             }
+            // An unpushed branch has no pull request: one opened with its first push is then new (CONTEXT-98).
+            if matched == nil, knowsRemoteBranches(repoPath: repoPath) { onObservation?(worktreePath, nil) }
             if matched != nil {
                 dispatchRepoFetch(repoPath: repoPath, force: true)
             }
@@ -418,16 +423,21 @@ public final class PRStatusStore {
             }
             guard let pr = matchedHeadRef(for: wt, in: snapshot, fallback: fallback)
                 .flatMap({ snapshot.prsByBranch[$0] }) else {
+                // CONTEXT-101: a snapshot made without a hosting provider, or before the
+                // remote branches are listed, is no evidence that a pull request is missing.
                 if !wt.hasRemote {
                     markLocallyUnpushed(wt.path)
+                    if origin != nil, knowsRemoteBranches(repoPath: repoPath) { onObservation?(wt.path, nil) }
                     continue
                 }
                 if infos[wt.path] != nil {
                     infos.removeValue(forKey: wt.path)
                 }
                 markAbsent(wt.path)
+                if origin != nil { onObservation?(wt.path, nil) }
                 continue
             }
+            onObservation?(wt.path, pr)
             let prev = infos[wt.path]
             if let origin {
                 reconcileAndFireTransitions(
@@ -473,6 +483,13 @@ public final class PRStatusStore {
     private func hasRemoteBranch(repoPath: String, branch: String) -> Bool {
         guard let remoteBranchStore else { return true }
         return remoteBranchStore.hasRemote(repoPath: repoPath, branch: branch)
+    }
+
+    /// Until a repository's remote branches are listed, `hasRemoteBranch` is
+    /// false for every branch, pushed or not.
+    private func knowsRemoteBranches(repoPath: String) -> Bool {
+        guard let remoteBranchStore else { return true }
+        return remoteBranchStore.branchesByRepo[repoPath] != nil
     }
 
     private func reconcileAndFireTransitions(
