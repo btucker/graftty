@@ -4846,6 +4846,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-33.41** When the user pastes a Mac's invite into Add Remote Mac, the application shall enroll this Mac with the host over Tailcat, then save the host as a Mac reached over Tailcat.
 
+**REMOTE-33.42** If a client cannot read a host's saved Tailcat endpoint, then it shall treat the endpoint as missing rather than fail the connection with the storage error.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership

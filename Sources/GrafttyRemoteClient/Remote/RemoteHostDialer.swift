@@ -23,6 +23,15 @@ public enum RemoteHostDialer {
 
     /// The endpoint to save from a host's reply. A host restarting its
     /// listener answers nil, so nil never deletes the saved endpoint.
+    /// Reads the Tailcat endpoint saved for a host. Nil where Tailcat is unavailable.
+    public static func keychainTailcatEndpoint(for fingerprint: RemoteIdentityFingerprint) throws -> TailcatEndpoint? {
+        #if canImport(GrafttyTailcat) && canImport(WebRTC)
+        try TailcatCredentials.endpoint(for: fingerprint)
+        #else
+        nil
+        #endif
+    }
+
     static func learnedTailcatEndpoint(from response: WorktreeManagementResponse?) -> TailcatEndpoint? {
         guard case .tailcatEndpoint(let endpoint?) = response else { return nil }
         return endpoint
@@ -70,6 +79,7 @@ public enum RemoteHostDialer {
         replacingExistingConnection: Bool,
         allowsWake: Bool,
         preferTailcat: Bool = TailcatPreference.isEnabled(),
+        savedTailcatEndpoint: (RemoteIdentityFingerprint) throws -> TailcatEndpoint? = keychainTailcatEndpoint(for:),
         connectedAt now: () -> Date,
         isolation: isolated (any Actor)? = #isolation,
         checkpoint: () throws -> Void = {}
@@ -77,7 +87,8 @@ public enum RemoteHostDialer {
         #if canImport(GrafttyTailcat) && canImport(WebRTC)
         let isTailcatOnly = pinnedHost.pairingURL.scheme?.lowercased() == "tailcat"
         let tailcat = (preferTailcat || isTailcatOnly) ? link as? RemoteHostConnection : nil
-        if let tailcat, let endpoint = try TailcatCredentials.endpoint(for: pinnedHost.fingerprint) {
+        // An unreadable Keychain, such as a locked phone, counts as no endpoint.
+        if let tailcat, let endpoint = try? savedTailcatEndpoint(pinnedHost.fingerprint) {
             let connected = try await tailcat.connectTailcat(
                 endpoint, timeout: isTailcatOnly ? nil : tailcatDialTimeoutBeforeFallback
             )

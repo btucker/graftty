@@ -239,5 +239,28 @@ struct TailcatInviteClientTests {
             )
         }
     }
+
+    @Test("@spec REMOTE-33.42: If a client cannot read a host's saved Tailcat endpoint, then it shall treat the endpoint as missing rather than fail the connection with the storage error.")
+    func unreadableEndpointCountsAsMissing() async throws {
+        struct KeychainUnavailable: Error {}
+        let hostKey = Curve25519.Signing.PrivateKey()
+        let pinned = PinnedHost(
+            id: RemoteDeviceID(value: "tailcat-only-host"), kind: .mac,
+            publicKey: try RemoteIdentityPublicKey(rawRepresentation: hostKey.publicKey.rawRepresentation),
+            displayName: "Studio Mac", pinnedAt: Date(), lastConnectedAt: nil,
+            pairingURL: URL(string: "tailcat:")!
+        )
+        let clientKey = Curve25519.Signing.PrivateKey()
+        let link = RemoteHostConnection(clientKey: clientKey, expectedHostFingerprint: pinned.fingerprint)
+        await #expect(throws: RemoteHostDialer.DialError.tailcatUnavailable) {
+            _ = try await RemoteHostDialer.negotiate(
+                link, signaling: SignalingClient(), pinnedHost: pinned, routes: [],
+                clientKey: clientKey, clientDeviceID: RemoteDeviceID(value: "client-1"),
+                replacingExistingConnection: false, allowsWake: false, preferTailcat: true,
+                savedTailcatEndpoint: { _ in throw KeychainUnavailable() },
+                connectedAt: { Date() }
+            )
+        }
+    }
     #endif
 }
