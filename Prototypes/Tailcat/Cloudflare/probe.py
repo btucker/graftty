@@ -137,19 +137,19 @@ class Probe:
     def run(self):
         credential_hash = hashlib.sha256((self.directory / "secrets.json").read_bytes()).hexdigest()
         report = {"environment": self.environment, "phases": []}
-        if self.args.url:
-            self.request("POST", "/stop")
-            try:
-                self.request("POST", "/wake", authenticated=False)
-                raise RuntimeError("Unauthenticated wake succeeded")
-            except urllib.error.HTTPError as error:
-                if error.code != 401:
-                    raise RuntimeError("Expected unauthenticated wake to return 401") from None
-            report["unauthenticated_wake_rejected"] = True
-            if self.request("GET", "/status").get("running") is not False:
-                raise RuntimeError("Unauthenticated wake started a container")
-        previous = None
         try:
+            if self.args.url:
+                self.request("POST", "/stop")
+                try:
+                    self.request("POST", "/wake", authenticated=False)
+                    raise RuntimeError("Unauthenticated wake succeeded")
+                except urllib.error.HTTPError as error:
+                    if error.code != 401:
+                        raise RuntimeError("Expected unauthenticated wake to return 401") from None
+                report["unauthenticated_wake_rejected"] = True
+                if self.request("GET", "/status").get("running") is not False:
+                    raise RuntimeError("Unauthenticated wake started a container")
+            previous = None
             for name, restart, relay in (("initial", False, False), ("restart", True, False), ("forced-relay", False, True)):
                 if name == "forced-relay" and self.args.url:
                     self.request("POST", "/stop")

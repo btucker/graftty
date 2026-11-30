@@ -12,7 +12,7 @@ The parent listens on TCP 8801 inside Tailcat. The worker dials it, checks the p
 | Stop and start | 2.87 s | 617 ms | DERP relay |
 | Stop and start with DERP forced | 2.93 s | 909 ms | DERP relay |
 
-Each row is one observation. The first time includes the control request, container startup, polling, and verification of the first payload. The second time ends when the parent accepts the worker's announcement. These timings apply to this fixture and deployment.
+Each row is one observation. The first time includes the control request, container startup, polling, and verification of the first payload. The second time ends when the parent accepts the worker's announcement. These timings describe the November deployment. In the published fixture, `/wake` acknowledges the start request and the probe polls `/status` until the Mac verifies the first payload.
 
 Across three 30-second observations, the worker reused the same bootstrap credentials and reported UID 65532, zero effective capabilities, and no open TUN descriptor. The Linux environment provided a TUN device. An unauthenticated wake returned HTTP 401 and the container stayed stopped.
 
@@ -46,6 +46,7 @@ To repeat the cloud test, use a dedicated Worker name in `wrangler.jsonc` and a 
 npm ci
 npm run types
 npm run check
+python3 -m unittest test_probe.py
 npm run dry-run
 npx wrangler deploy --secrets-file .build/home/secrets.json
 ```

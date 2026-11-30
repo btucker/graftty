@@ -28,6 +28,7 @@ import (
 
 	"github.com/tailscale/tailcat"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/sys/unix"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
@@ -273,7 +274,6 @@ func runWorker(ctx context.Context) error {
 		RelayForced: os.Getenv("TS_DEBUG_ALWAYS_USE_DERP") == "true",
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -413,6 +413,15 @@ func runHome(ctx context.Context, directory string) error {
 	if err := os.Chmod(directory, 0700); err != nil {
 		return errors.New("private directory permissions")
 	}
+	// A second parent must not publish conflicting bootstrap keys to this directory.
+	stateDirectory, err := os.Open(directory)
+	if err != nil {
+		return errors.New("private directory unavailable")
+	}
+	defer stateDirectory.Close()
+	if err := unix.Flock(int(stateDirectory.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return errors.New("cannot lock the private directory for this parent")
+	}
 	logFile, err := os.OpenFile(filepath.Join(directory, "events.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		return errors.New("private event log unavailable")
@@ -430,12 +439,14 @@ func runHome(ctx context.Context, directory string) error {
 		return err
 	}
 	statePath := filepath.Join(directory, "home.json")
-	state := homeState{Node: key.NewNode(), PSK: tailcat.NewPresharedKey()}
+	var state homeState
 	if existing, err := os.ReadFile(statePath); err == nil {
 		if err := json.Unmarshal(existing, &state); err != nil || state.Node.IsZero() || state.PSK.IsZero() {
 			return errors.New("invalid saved home identity")
 		}
-	} else if !os.IsNotExist(err) {
+	} else if os.IsNotExist(err) {
+		state = homeState{Node: key.NewNode(), PSK: tailcat.NewPresharedKey()}
+	} else {
 		return errors.New("home identity unavailable")
 	}
 	// Legacy prototype state stored an ID from a compact address without its
@@ -464,7 +475,7 @@ func runHome(ctx context.Context, directory string) error {
 	token, err := os.ReadFile(controlPath)
 	if os.IsNotExist(err) {
 		token = []byte(randomHex(32))
-		err = os.WriteFile(controlPath, token, 0600)
+		err = replacePrivateFile(controlPath, token)
 	}
 	if err != nil {
 		return errors.New("control token unavailable")
@@ -559,7 +570,7 @@ func identityFile(path string) (ssh.Signer, string, error) {
 			return nil, "", errors.New("identity encoding failed")
 		}
 		data = pem.EncodeToMemory(block)
-		if err := os.WriteFile(path, data, 0600); err != nil {
+		if err := replacePrivateFile(path, data); err != nil {
 			return nil, "", errors.New("identity storage failed")
 		}
 	} else if err != nil {
@@ -577,7 +588,20 @@ func writePrivateJSON(path string, value any) error {
 	if err != nil {
 		return errors.New("private state encoding failed")
 	}
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	return replacePrivateFile(path, data)
+}
+
+func replacePrivateFile(path string, data []byte) error {
+	temp, err := os.CreateTemp(filepath.Dir(path), ".pending-*")
+	if err != nil {
+		return errors.New("private state creation failed")
+	}
+	defer os.Remove(temp.Name())
+	if _, err = temp.Write(data); err == nil {
+		err = temp.Sync()
+	}
+	closeErr := temp.Close()
+	if err != nil || closeErr != nil || os.Rename(temp.Name(), path) != nil {
 		return errors.New("private state storage failed")
 	}
 	return nil

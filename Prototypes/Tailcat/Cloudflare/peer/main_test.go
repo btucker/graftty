@@ -195,3 +195,35 @@ func TestParseWorkerConfigRejectsSecretsWithoutEchoingThem(t *testing.T) {
 		t.Fatal("error disclosed the secret address")
 	}
 }
+
+func TestIncompleteSavedIdentityStopsBeforeListening(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "home.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := runHome(ctx, dir)
+	if err == nil || err.Error() != "invalid saved home identity" {
+		t.Fatalf("expected invalid saved identity, got %v", err)
+	}
+}
+
+func TestPrivateStateReplacementKeepsPriorFileIntact(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state")
+	if err := writePrivateJSON(path, "first"); err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	if err := writePrivateJSON(path, "second"); err != nil {
+		t.Fatal(err)
+	}
+	data := make([]byte, len(`"first"`))
+	if _, err := old.ReadAt(data, 0); err != nil || string(data) != `"first"` {
+		t.Fatal("overwrote the previous state in place")
+	}
+}

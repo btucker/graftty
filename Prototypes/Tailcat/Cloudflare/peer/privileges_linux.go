@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"os"
+	"runtime"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -18,6 +19,8 @@ func constrainWorkerPrivileges() error {
 	if os.Getuid() == 0 {
 		return errors.New("worker requires a non-root UID")
 	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
 	var current [2]unix.CapUserData
 	if err := unix.Capget(&header, &current[0]); err != nil {

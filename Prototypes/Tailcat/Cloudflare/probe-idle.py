@@ -32,13 +32,14 @@ def main():
         # Only the Mac sends Tailcat/SSH data during this window. No Worker HTTP polling.
         while time.monotonic() - start < args.seconds:
             time.sleep(max(0, min(1, args.seconds - (time.monotonic()-start))))
+        end_utc = datetime.datetime.now(datetime.timezone.utc)
         final = probe.request("GET", "/status")
         records = []
         for line in (Path(args.state_dir)/"events.jsonl").read_text().splitlines():
             try:
                 item = json.loads(line)
                 at = datetime.datetime.fromisoformat(item.get("at", "").replace("Z", "+00:00"))
-                if item.get("event") == "verified" and item.get("boot_id") == boot_id and at >= start_utc:
+                if item.get("event") == "verified" and item.get("boot_id") == boot_id and start_utc <= at <= end_utc:
                     records.append(item)
             except (json.JSONDecodeError, ValueError):
                 continue

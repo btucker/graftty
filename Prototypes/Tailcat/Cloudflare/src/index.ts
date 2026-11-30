@@ -25,26 +25,27 @@ export default {
 } satisfies ExportedHandler<Env>;
 
 export class PhoneHomeContainer extends DurableObject<Env> {
-  private starting: Promise<void> | undefined;
-  private monitoring: Promise<void> | undefined;
+  private lifecycle = Promise.resolve();
 
   async fetch(request: Request): Promise<Response> {
     const container = this.ctx.container;
     if (!container) return new Response("No container configured", { status: 503 });
     const route = `${request.method} ${new URL(request.url).pathname}`;
-    if (route === "POST /stop") {
-      if (container.running) await container.destroy("Prototype stop requested");
-      return Response.json({ running: false });
+    if (route === "POST /stop" || route === "POST /wake") {
+      const wake = route === "POST /wake";
+      const operation = this.lifecycle.then(async () => {
+        if (wake) {
+          await this.start(new URL(request.url).searchParams.get("relay") === "1");
+        } else if (container.running) {
+          await container.destroy("Prototype stop requested");
+        }
+      });
+      // A failed operation must not prevent a later authenticated stop or retry.
+      this.lifecycle = operation.catch(() => {});
+      await operation;
+      return Response.json({ running: container.running }, { status: wake ? 202 : 200 });
     }
-    if (route === "POST /wake") {
-      const url = new URL(request.url);
-      this.starting ??= this.startAndWait(url.searchParams.get("relay") === "1")
-        .finally(() => { this.starting = undefined; });
-      await this.starting;
-      return Response.json({ running: true, http_ready: true }, { status: 202 });
-    } else if (route !== "GET /status") {
-      return new Response("Not found", { status: 404 });
-    }
+    if (route !== "GET /status") return new Response("Not found", { status: 404 });
     if (!container.running) return Response.json({ running: false });
     await container.setInactivityTimeout(180_000);
     try {
@@ -61,7 +62,7 @@ export class PhoneHomeContainer extends DurableObject<Env> {
     }
   }
 
-  private async startAndWait(forceRelay: boolean): Promise<void> {
+  private async start(forceRelay: boolean): Promise<void> {
     const container = this.ctx.container!;
     if (!container.running) {
       container.start({
@@ -76,26 +77,10 @@ export class PhoneHomeContainer extends DurableObject<Env> {
           POC_MAX_SECONDS: "900",
         },
       });
+      this.ctx.waitUntil(container.monitor().catch(() => {
+        console.log(JSON.stringify({ event: "container-exited" }));
+      }));
     }
     await container.setInactivityTimeout(180_000);
-    if (!this.monitoring) {
-      this.monitoring = container.monitor()
-        .catch(() => { console.log(JSON.stringify({ event: "container-exited" })); })
-        .finally(() => { this.monitoring = undefined; });
-      this.ctx.waitUntil(this.monitoring);
-    }
-    for (let attempt = 0; attempt < 80; attempt++) {
-      try {
-        const response = await container.getTcpPort(8080).fetch("http://container/health", {
-          signal: AbortSignal.timeout(1_000),
-        });
-        await response.body?.cancel();
-        if (response.ok) return;
-      } catch {
-        // Retry only the readiness check; never launch a second instance.
-      }
-      await scheduler.wait(250);
-    }
-    throw new Error("Prototype container did not become ready");
   }
 }
