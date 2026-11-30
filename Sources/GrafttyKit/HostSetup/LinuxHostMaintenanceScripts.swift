@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 
 enum LinuxHostMaintenanceScripts {
     // Bootstrap-compatible inspection: the old host has no read-only identity

@@ -30,9 +30,11 @@ struct PairedDevicesSection: View {
     /// drops immediately instead of surviving until its next userauth
     /// attempt fails.
     let sshConnectionRegistry: SSHConnectionRegistry
+    var makeTailcatInvite: (() -> String?)? = nil
 
     @State private var peers: [TrustedPeer] = []
     @State private var listError: String?
+    @State private var copiedInvite = false
 
     /// Guards against a double-tap on a single row's Remove button firing
     /// two overlapping `performRemove` calls: `remove(_:)` spawns a `Task`
@@ -44,9 +46,27 @@ struct PairedDevicesSection: View {
 
     var body: some View {
         Section {
-            Text("On your iPhone, iPad, or another Mac, tap + and select this Mac under Nearby Macs.")
+            Text("Copy a one-time Tailcat invite to pair an iPhone, iPad, or another Mac from any network.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if let makeTailcatInvite {
+                HStack(spacing: 8) {
+                    Button(copiedInvite ? "Copied Tailcat Invite" : "Copy Tailcat Invite") {
+                        if let invite = makeTailcatInvite() {
+                            Pasteboard.copy(invite)
+                            copiedInvite = true
+                            listError = nil
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .seconds(3))
+                                copiedInvite = false
+                            }
+                        } else {
+                            listError = "Tailcat listener is still starting. Try again in a moment."
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
             errorText(pairingCoordinator.startupError)
             errorText(listError)
             if peers.isEmpty {

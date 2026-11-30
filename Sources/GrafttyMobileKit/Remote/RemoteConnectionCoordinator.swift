@@ -103,6 +103,12 @@ public final class RemoteConnectionCoordinator {
     var stateAfterRegistration: (RemoteHostConnection) async -> RemoteHostConnection.State = { await $0.state }
     /// Internal seam for holding a completed dial before registration.
     var beforeRegistration: (() async -> Void)?
+    /// Internal seam for clearing a host's cached Tailcat endpoint on forget.
+    var clearTailcatEndpoint: (RemoteIdentityFingerprint) throws -> Void = {
+        #if canImport(Security)
+        try RemoteTailcatEndpointStore.save(nil, for: $0)
+        #endif
+    }
 
     /// Successfully negotiated, still-live connections, keyed by `Host.id`.
     private var liveConnections: [UUID: RemoteHostConnection] = [:]
@@ -112,6 +118,7 @@ public final class RemoteConnectionCoordinator {
     private var panesStores: [UUID: WorktreePanesStore] = [:]
     private struct PanesAttempt {
         let id: UUID
+        let connectionIdentity: ObjectIdentifier
         let task: Task<WorktreePanesStore?, Never>
     }
     private var panesStoreAttempts: [UUID: PanesAttempt] = [:]
@@ -633,15 +640,20 @@ public final class RemoteConnectionCoordinator {
         return presentation
     }
 
-    /// Forgetting a Mac removes the local trust pin and closes all channels.
-    /// The Mac intentionally continues to trust this phone until the user
-    /// also removes it from the Mac's paired-device list.
+    /// Forgetting a host removes the local trust pin, any cached Tailcat
+    /// endpoint in Keychain, and closes all channels. The host intentionally
+    /// continues to trust this device until the user also removes it from the
+    /// host's paired-device list.
     public func forget(_ host: Host) async throws {
         await invalidate(host: host)
         previewHistory.remove(hostID: host.id)
         guard let deviceID = host.remoteDeviceID else { return }
+        let existingPin = try? pinnedHostStore.get(id: deviceID)
         discoveredBaseURLs[deviceID] = nil
         HostSnapshotCache().remove(hostID: deviceID)
+        if let fingerprint = existingPin?.fingerprint {
+            try? clearTailcatEndpoint(fingerprint)
+        }
         do {
             try pinnedHostStore.remove(id: deviceID)
         } catch PinnedHostStore.Error.notFound {
@@ -659,34 +671,45 @@ public final class RemoteConnectionCoordinator {
         for host: Host,
         connection: RemoteHostConnection
     ) async throws -> WorktreePanesStore {
+        let connectionIdentity = ObjectIdentifier(connection)
+        guard let current = liveConnections[host.id],
+              ObjectIdentifier(current) == connectionIdentity else {
+            throw ConnectionError.unavailable
+        }
         if let existing = panesStores[host.id] {
             if case .closed = await existing.connectionState {
-                panesStores[host.id] = nil
+                if panesStores[host.id] === existing {
+                    panesStores[host.id] = nil
+                }
                 await existing.unsubscribe()
             } else {
+                guard let current = liveConnections[host.id],
+                      ObjectIdentifier(current) == connectionIdentity else {
+                    throw ConnectionError.unavailable
+                }
                 return existing
             }
         }
-        if let attempt = panesStoreAttempts[host.id] {
+        if let attempt = panesStoreAttempts[host.id],
+           attempt.connectionIdentity == connectionIdentity {
             guard let store = await attempt.task.value else {
                 throw ConnectionError.paneChannelClosed
             }
             guard let current = liveConnections[host.id],
-                  ObjectIdentifier(current) == ObjectIdentifier(connection)
+                  ObjectIdentifier(current) == connectionIdentity
             else {
-                await store.unsubscribe()
                 throw ConnectionError.unavailable
             }
             return store
         }
 
-        let connectionIdentity = ObjectIdentifier(connection)
         let attempt = Task<WorktreePanesStore?, Never> {
             await Self.makePanesStore(connection: connection, hostID: host.id)
         }
         let attemptID = UUID()
         panesStoreAttempts[host.id] = PanesAttempt(
             id: attemptID,
+            connectionIdentity: connectionIdentity,
             task: attempt
         )
         let built = await attempt.value
@@ -889,6 +912,10 @@ public final class RemoteConnectionCoordinator {
         }
         liveConnections.removeValue(forKey: hostID)
         presentations[hostID] = nil
+        if let attempt = panesStoreAttempts[hostID], attempt.connectionIdentity == connectionIdentity {
+            panesStoreAttempts[hostID] = nil
+            attempt.task.cancel()
+        }
         if let store = panesStores.removeValue(forKey: hostID) {
             Task { await store.unsubscribe() }
         }
@@ -909,6 +936,10 @@ public final class RemoteConnectionCoordinator {
 
     func registeredConnectionForTesting(hostID: UUID) -> RemoteHostConnection? {
         liveConnections[hostID]
+    }
+
+    func setClearTailcatEndpointForTesting(_ handler: @escaping (RemoteIdentityFingerprint) throws -> Void) {
+        clearTailcatEndpoint = handler
     }
 }
 #endif

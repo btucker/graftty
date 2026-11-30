@@ -13,6 +13,10 @@ import GrafttyTailcat
 /// coordinator. Attempt tracking, eviction and failure policy stay with each
 /// caller.
 public enum RemoteHostDialer {
+    public enum DialError: Error, Sendable, Equatable {
+        case tailcatUnavailable
+    }
+
     /// Orders routing hints for both native clients. Live discovery appears
     /// before persisted metadata; duplicate URLs retain their first kind.
     public static func routingRoutes(
@@ -60,7 +64,8 @@ public enum RemoteHostDialer {
         checkpoint: () throws -> Void = {}
     ) async throws -> PinnedHost {
         #if canImport(GrafttyTailcat) && canImport(WebRTC)
-        let tailcat = preferTailcat ? link as? RemoteHostConnection : nil
+        let isTailcatOnly = pinnedHost.pairingURL.scheme?.lowercased() == "tailcat"
+        let tailcat = (preferTailcat || isTailcatOnly) ? link as? RemoteHostConnection : nil
         if let tailcat, let endpoint = try TailcatCredentials.endpoint(for: pinnedHost.fingerprint) {
             let connected = try await tailcat.connectTailcat(endpoint)
             try checkpoint()
@@ -69,6 +74,9 @@ public enum RemoteHostDialer {
                 refreshed.lastConnectedAt = now()
                 return refreshed
             }
+        }
+        if isTailcatOnly {
+            throw DialError.tailcatUnavailable
         }
         #endif
         let offerSDP = try await link.createOfferSDP()

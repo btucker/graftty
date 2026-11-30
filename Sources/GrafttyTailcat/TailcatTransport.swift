@@ -229,9 +229,9 @@ public final class TailcatPipe: @unchecked Sendable {
     deinit { bridge.stop() }
 }
 
-// Fixed 32 KiB staging in each direction. Blocking socket I/O applies
-// backpressure without growing a Swift queue. This prototype closes the whole
-// SSH connection on either EOF; arbitrary TCP half-close is not supported.
+// Fixed 32 KiB staging in each direction on dedicated pump threads so long-lived
+// blocking C reads/writes never starve DispatchQueue.global worker pools.
+// On clean local EOF, send a TCP FIN via tc_conn_close_write before teardown.
 private final class SocketBridge: @unchecked Sendable {
     private let resource: Resource
     private let socket: Int32
@@ -243,9 +243,23 @@ private final class SocketBridge: @unchecked Sendable {
     func start() {
         pumps.enter()
         pumps.enter()
-        Runtime.workers.async { [self] in readTailcat(); stop(); pumps.leave() }
-        Runtime.workers.async { [self] in writeTailcat(); stop(); pumps.leave() }
+        startPumpThread(name: "com.graftty.tailcat.read") { [self] in
+            readTailcat()
+            stop()
+            pumps.leave()
+        }
+        startPumpThread(name: "com.graftty.tailcat.write") { [self] in
+            writeTailcat()
+            stop()
+            pumps.leave()
+        }
         pumps.notify(queue: Runtime.workers) { [socket] in _ = closeSocket(socket) }
+    }
+    private func startPumpThread(name: String, body: @escaping @Sendable () -> Void) {
+        let thread = Thread { body() }
+        thread.name = name
+        thread.stackSize = 256 * 1024
+        thread.start()
     }
     func stop() {
         lock.lock()
@@ -289,6 +303,10 @@ private final class SocketBridge: @unchecked Sendable {
         while true {
             let count = buffer.withUnsafeMutableBytes { readSocket(socket, $0.baseAddress, $0.count) }
             if count < 0 && errno == EINTR { continue }
+            if count == 0 {
+                _ = tc_conn_close_write(resource.handle, 0, nil)
+                return
+            }
             guard count > 0 else { return }
             let delivered = buffer.withUnsafeMutableBytes { bytes -> Bool in
                 var sent = 0

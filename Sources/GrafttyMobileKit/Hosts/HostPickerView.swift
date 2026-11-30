@@ -6,7 +6,7 @@ import GrafttyWatchKit
 
 public struct HostPickerView: View {
     private typealias Connections = DownstreamHostConnections<UUID>
-    @AppStorage(TailcatPreference.key) private var usesTailcat = false
+    @AppStorage(TailcatPreference.key) private var usesTailcat = true
     @AppStorage(SidebarLayoutPolicy.projectRailSettingKey) private var showsProjectRail = true
     @AppStorage(WatchCompanionSettings.enabledKey) private var watchEnabled = false
     @Bindable var store: HostStore

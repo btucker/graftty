@@ -28,9 +28,9 @@ struct SSHHostSessionConfiguration: Sendable {
     var inviteEnrollment: InviteEnrollment? = nil
     let ownershipStore: SessionDisplayOwnershipStore
     let ownershipBroadcaster: DisplayOwnershipBroadcaster
-    let teamHandler: TeamChannelHandler.Handler?
-    let teamOnConnect: TeamChannelHandler.OnConnect
-    let teamOnDisconnect: TeamChannelHandler.OnDisconnect
+    var teamHandler: TeamChannelHandler.Handler?
+    var teamOnConnect: TeamChannelHandler.OnConnect
+    var teamOnDisconnect: TeamChannelHandler.OnDisconnect
 
     func makeHandler(
         channel: Channel,

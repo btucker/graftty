@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 
 public struct LinuxHostDestination: Codable, Sendable, Hashable {
     public let value: String

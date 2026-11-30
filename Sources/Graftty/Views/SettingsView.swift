@@ -15,7 +15,7 @@ struct SettingsView: View {
         case cli
     }
 
-    @AppStorage(TailcatPreference.key) private var usesTailcat = false
+    @AppStorage(TailcatPreference.key) private var usesTailcat = true
     @AppStorage(SettingsKeys.worktreeAutoSleep) private var worktreeAutoSleep = false
     @AppStorage(SettingsKeys.worktreeAutoSleepMinutes) private var worktreeAutoSleepMinutes = 15
     @AppStorage(SettingsKeys.editorKind) private var editorKind: String = ""

@@ -47,7 +47,7 @@ public actor RemoteHostConnection: WebRTCIceCandidateReceiver {
     /// construction and observer registration.
     private var onStateChange: (@Sendable (State) -> Void)?
 
-    private let factory: RTCPeerConnectionFactory
+    private var factory: RTCPeerConnectionFactory?
     private var peerConnection: RTCPeerConnection?
     private var dataChannel: RTCDataChannel?
     /// `nonisolated let` so `init` can hand the delegate to
@@ -131,10 +131,6 @@ public actor RemoteHostConnection: WebRTCIceCandidateReceiver {
         clientKey: Curve25519.Signing.PrivateKey,
         expectedHostFingerprint: RemoteIdentityFingerprint
     ) {
-        // SSL and codec subsystems are process-wide; initialize once.
-        WebRTCPeerSupport.initializeSSL()
-        // nil factories: DataChannel-only — no video codec work needed.
-        self.factory = RTCPeerConnectionFactory(encoderFactory: nil, decoderFactory: nil)
         self.delegate = PeerConnectionDelegate()
         self.clientKey = clientKey
         self.expectedHostFingerprint = expectedHostFingerprint
@@ -235,6 +231,15 @@ public actor RemoteHostConnection: WebRTCIceCandidateReceiver {
             mandatoryConstraints: nil,
             optionalConstraints: nil
         )
+        let factory: RTCPeerConnectionFactory
+        if let existing = self.factory {
+            factory = existing
+        } else {
+            WebRTCPeerSupport.initializeSSL()
+            let created = RTCPeerConnectionFactory(encoderFactory: nil, decoderFactory: nil)
+            self.factory = created
+            factory = created
+        }
         guard let pc = factory.peerConnection(
             with: config,
             constraints: constraints,
@@ -467,10 +472,10 @@ public actor RemoteHostConnection: WebRTCIceCandidateReceiver {
     }
 
     public func makeAgentChatClient() throws -> AgentChatChannelClient {
-        guard let transport = sshTransport, let box = sshHandlerBox else {
+        guard let channel = primaryChannel, let box = sshHandlerBox else {
             throw ConnectionError.notConnected
         }
-        return AgentChatChannelClient(parentChannel: transport.channel, parentHandler: box.handler)
+        return AgentChatChannelClient(parentChannel: channel, parentHandler: box.handler)
     }
 
     public func makeChromeTabClient() throws -> ChromeTabChannelClient {

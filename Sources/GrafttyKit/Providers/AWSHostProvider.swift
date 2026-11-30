@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 
 public struct AWSHostProvider: HostProvider {
     public let identifier = "aws"

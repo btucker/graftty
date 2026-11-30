@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import GrafttyCLI
 import GrafttyKit
+import GrafttyProtocol
 
 struct RemoteSetupLinuxCLITests {
     @Test("@spec REMOTE-21.28: The CLI shall accept graftty remote add-runner as another name for graftty remote setup-linux.")

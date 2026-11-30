@@ -311,7 +311,10 @@ final class AppServices {
         return RemoteAccessProtocol.pairedAccessPort
     }()
 
-    func startRemoteMacAccessServices(hostAgentPool: WebRTCHostAgentPool?) async throws {
+    func startRemoteMacAccessServices(
+        hostAgentPool: WebRTCHostAgentPool?,
+        makeTailcatStreamServer: (@Sendable () async -> DirectSSHHostServer)? = nil
+    ) async throws {
         guard remoteMacAccessEnabled else {
             throw RemoteMacAccessServiceError.disabled
         }
@@ -325,6 +328,26 @@ final class AppServices {
         } catch {
             throw RemoteMacAccessServiceError.deviceIDUnavailable(error)
         }
+        let localHostFingerprint = try localHostFingerprint()
+        let hostPublicKeyBase64 = hostKey()?.publicKey.rawRepresentation.base64EncodedString()
+        let hostDisplayName = Self.localHostDisplayName()
+        let streamServerFactory = makeTailcatStreamServer ?? { await hostAgentPool.makeStreamServer() }
+        // Start Tailcat unconditionally ahead of LAN binding so Mac hosts stay
+        // reachable and warm even if the legacy LAN listener fails.
+        tailcatHost.start(
+            makeServer: streamServerFactory,
+            fingerprint: localHostFingerprint,
+            identityProvider: {
+                guard let hostPublicKeyBase64 else { return nil }
+                return LinuxHostIdentity(
+                    deviceID: hostDeviceID.value,
+                    displayName: hostDisplayName,
+                    publicKey: hostPublicKeyBase64,
+                    port: DirectSSHHostServer.defaultPort,
+                    supportsTailcat: true
+                )
+            }
+        )
 
         let endpoint = RemoteAccessEndpoint(
             host: Self.localLANHostName(),
@@ -401,7 +424,6 @@ final class AppServices {
         // Resolve every throwing identity dependency before binding. If this
         // fails after `server.start()`, the listener would not yet be retained
         // by `lanRemoteAccessServer` and therefore could not be stopped.
-        let localHostFingerprint = try localHostFingerprint()
         try server.start()
         guard let port = server.listeningPort else {
             server.stop()
@@ -441,7 +463,6 @@ final class AppServices {
                 )
             }
         }
-        tailcatHost.start(pool: hostAgentPool, fingerprint: localHostFingerprint)
         NSLog("[Graftty] paired remote access listening on [::]:%d", port)
     }
 
