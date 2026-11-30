@@ -157,7 +157,7 @@ public struct AgentLogoStack: View {
             .onHover { hovering in if preview != nil { setPreview(logo.id, hovering: hovering) } }
             .popover(isPresented: Binding(get: { previewed == logo.id }, set: { if !$0, previewed == logo.id { previewed = nil } }),
                      arrowEdge: .trailing) {
-                if let preview { preview(logo).frame(width: 280).padding(8).allowsHitTesting(false) }
+                if let preview { preview(logo).frame(width: 280).allowsHitTesting(false) }
             }
             #endif
             .help(preview == nil ? logo.title : "")
@@ -225,6 +225,7 @@ public struct AgentCardPreview: View {
                   foreground: foreground, background: background,
                   milestones: Self.milestones(context: context, logo: logo),
                   footer: AgentCardRequest(context: context, session: logo.session, foreground: foreground).map { AnyView($0) },
-                  nameKey: logo.id, hostName: agent?.suggestedName)
+                  nameKey: logo.id, hostName: agent?.suggestedName, showsOutline: false)
+            .background(background)
     }
 }

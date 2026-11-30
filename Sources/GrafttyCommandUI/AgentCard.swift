@@ -31,6 +31,8 @@ public struct AgentCard: View {
     let hostName: String?
     /// Called with a name this device generated, so the host can keep it.
     let onSuggestName: ((String) -> Void)?
+    /// Whether the card draws its own outline and halo. A popover frames its card itself.
+    let showsOutline: Bool
     /// A name Apple Intelligence made for an agent that has none of its own (LAYOUT-2.306).
     @State private var suggestedName: String?
     @Environment(\.colorScheme) private var colorScheme
@@ -46,7 +48,9 @@ public struct AgentCard: View {
                 onSelectMilestone: ((AgentMilestone) -> Void)? = nil,
                 onHoverMilestone: ((AgentMilestone?) -> Void)? = nil,
                 accessory: AnyView? = nil, footer: AnyView? = nil,
-                nameKey: String? = nil, hostName: String? = nil, onSuggestName: ((String) -> Void)? = nil) {
+                nameKey: String? = nil, hostName: String? = nil, onSuggestName: ((String) -> Void)? = nil,
+                showsOutline: Bool = true) {
+        self.showsOutline = showsOutline
         self.nameKey = nameKey; self.hostName = hostName; self.onSuggestName = onSuggestName
         self.title = title; self.agentName = agentName; self.provider = provider; self.isPrimary = isPrimary
         self.status = status; self.role = role; self.startedBy = startedBy
@@ -144,7 +148,9 @@ public struct AgentCard: View {
         .overlay {
             // The same halo the worktree's logo stack draws round this agent (LAYOUT-2.309).
             // Steady, unlike the small logo's ring: a pulse round a whole card pulls the eye.
-            if let halo = AgentStatusHalo.color(status.dot, isDark: colorScheme == .dark) {
+            if !showsOutline {
+                EmptyView()
+            } else if let halo = AgentStatusHalo.color(status.dot, isDark: colorScheme == .dark) {
                 shape.strokeBorder(halo.opacity(0.8), lineWidth: isOnStage ? 2 : 1.5)
                     .allowsHitTesting(false)
             } else {
