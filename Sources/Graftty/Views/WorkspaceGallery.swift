@@ -235,3 +235,13 @@ struct StagePaneTopControls: View {
         HStack(alignment: .top, spacing: 8) { banner }
     }
 }
+
+/// @spec LAYOUT-2.311
+/// The gallery's new-agent tile as a menu. A menu at its natural size is as wide as its whole
+/// label, so a long worktree name would widen the column's content past the column.
+enum WorkspaceGalleryNewAgent {
+    static func tile(_ menu: some View) -> some View {
+        // The plain button style draws the tile's own outline and lets its name shorten.
+        menu.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).frame(maxWidth: .infinity)
+    }
+}

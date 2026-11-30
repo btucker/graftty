@@ -155,8 +155,7 @@ struct RemoteWorkspaceContentView: View {
             },
             onMove: { source, target, after in _ = workspace?.moveTile(source, relativeTo: target, after: after) },
             newAgent: {
-                newAgentMenu(label: AnyView(AgentGalleryEmptyTile(worktreePath: worktree.path, foreground: terminalManager.theme.foreground)))
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                WorkspaceGalleryNewAgent.tile(newAgentMenu(label: AnyView(AgentGalleryEmptyTile(worktreePath: worktree.path, foreground: terminalManager.theme.foreground))))
             },
             tileMenu: { session in tileMenu(session) })
             .environment(\.worktreeContextActions, contextActions)

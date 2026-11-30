@@ -216,6 +216,36 @@ struct WorkspaceContentViewTests {
         #expect(StagePaneChrome.showsHeader(paneCount: 2))
     }
 
+    @Test("@spec LAYOUT-2.311: While a worktree's name is longer than the agents column is wide, the application shall keep the new-agent tile within the column and shorten the name in it, so the column's content never spills over the stage or past the window.")
+    func theNewAgentTileStaysWithinANarrowColumn() async throws {
+        final class Measured { var width: CGFloat = 0 }
+        struct Width: PreferenceKey {
+            static let defaultValue: CGFloat = 0
+            static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+        }
+        let measured = Measured()
+        let label = AnyView(AgentGalleryEmptyTile(worktreePath: "/repo/.worktrees/upgrade-to-modern-dotnet-framework-and-linux-hosting",
+                                                  foreground: .white))
+        let column = VStack(spacing: 10) {
+            WorkspaceGalleryNewAgent.tile(NewAgentMenu(label: label) { _, _ in })
+                .frame(height: 44)
+                .background(GeometryReader { Color.clear.preference(key: Width.self, value: $0.size.width) })
+        }
+        .frame(width: 200)
+        .onPreferenceChange(Width.self) { measured.width = $0 }
+        let host = NSHostingView(rootView: column)
+        host.frame = .init(x: 0, y: 0, width: 200, height: 80)
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 200, height: 80), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(200))
+        host.layoutSubtreeIfNeeded()
+        #expect(measured.width > 0)
+        #expect(measured.width <= 200, "The tile is \(measured.width) points wide in a 200-point column")
+    }
+
     @Test func theColumnWashMirrorsTheHeaderBandDownward() {
         #expect(WorktreeColumnWash.stretch(bandHeight: 42) == -10)
         #expect(WorktreeColumnWash.stretch(bandHeight: 0) == 0)

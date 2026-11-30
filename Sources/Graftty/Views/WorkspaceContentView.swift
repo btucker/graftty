@@ -113,8 +113,7 @@ struct WorkspaceContentView: View {
                 mutate { _ = $0.moveTile(source, relativeTo: target, after: after) }
             },
             newAgent: {
-                newAgentMenu(label: AnyView(AgentGalleryEmptyTile(worktreePath: worktree.path, foreground: theme.foreground)))
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                WorkspaceGalleryNewAgent.tile(newAgentMenu(label: AnyView(AgentGalleryEmptyTile(worktreePath: worktree.path, foreground: theme.foreground)), fitsLabel: false))
             },
             tileMenu: { id in if let slot = slot(id) { tileMenu(slot) } })
             .environment(\.worktreeContextActions, contextActions)
@@ -366,7 +365,12 @@ struct WorkspaceContentView: View {
         }
     }
 
-    private func newAgentMenu(label: AnyView? = nil) -> some View {
+    /// `fitsLabel` sizes the menu to its label, as a toolbar button needs; the gallery's tile fills its column instead.
+    @ViewBuilder private func newAgentMenu(label: AnyView? = nil, fitsLabel: Bool = true) -> some View {
+        let menu = newAgentMenuContent(label: label).disabled(launching).foregroundStyle(theme.foreground.opacity(0.7))
+        if fitsLabel { menu.fixedSize().padding(.horizontal, 8) } else { menu }
+    }
+    private func newAgentMenuContent(label: AnyView?) -> some View {
         NewAgentMenu(label: label) { provider, operationID in
             guard let request else { throw AgentLaunchError("Agent controls are not ready.") }
             let response = await request(.init(action: .add, callerWorktree: worktree.path,
@@ -375,9 +379,6 @@ struct WorkspaceContentView: View {
                 operationID: operationID.uuidString, selectTab: true, launchOrigin: .userInterface))
             if case .error(let message) = response { throw AgentLaunchError(message) }
         }
-            .fixedSize().disabled(launching)
-            .foregroundStyle(theme.foreground.opacity(0.7))
-            .padding(.horizontal, 8)
     }
     private func perform(_ operation: AgentControlRequest) {
         guard let request else { failure = "Agent controls are not ready."; return }
