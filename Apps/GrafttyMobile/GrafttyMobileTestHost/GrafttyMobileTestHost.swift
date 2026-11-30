@@ -15,13 +15,18 @@ import GhosttyTerminal
 struct GrafttyMobileTestHost: App {
     init() {
         #if GRAFTTY_BROWSER_CONTROL_FIXTURE
+        if ProcessInfo.processInfo.arguments.contains("--reset-form-trial-host") {
+            UserDefaults.standard.removeObject(forKey: AddWorktreeFixture.lastHostKey)
+        }
         if Self.agentIntegrationEndpoint != nil { NotificationActivationFixture.installRestoredIfNeeded() }
         #endif
     }
     var body: some Scene {
         WindowGroup {
             #if GRAFTTY_BROWSER_CONTROL_FIXTURE
-            if ProcessInfo.processInfo.arguments.contains("--readability-fixture") {
+            if ProcessInfo.processInfo.arguments.contains("--form-trial") {
+                AddWorktreeFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--readability-fixture") {
                 TerminalReadabilityFixture()
             } else if let endpoint = Self.agentIntegrationEndpoint {
                 AgentIntegrationFixture(endpoint: endpoint).ignoresSafeArea()
@@ -56,7 +61,7 @@ struct GrafttyMobileTestHost: App {
         guard let index = arguments.firstIndex(of: "--agent-integration-url"),
               arguments.indices.contains(index + 1) else {
             if arguments.contains(where: ["--readability-fixture", "--ipad-workspace-fixture", "--recent-panes-fixture", "--context-fixture", "--worktree-overview-fixture", "--scrollback-fixture", "--transcript-map-fixture",
-                "--image-controls-fixture", "--browser-control-fixture", "--agent-menu-delay-fixture"].contains) { return nil }
+                "--image-controls-fixture", "--browser-control-fixture", "--agent-menu-delay-fixture", "--form-trial"].contains) { return nil }
             // A notification launches the executable through Springboard,
             // which does not retain XCUIApplication's launch arguments.
             return NotificationActivationFixture.restoredEndpoint
