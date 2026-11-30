@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import GrafttyProtocol
 
-/// One milestone in an agent card's stepper (LAYOUT-2.279).
+/// One milestone in an agent card's stepper (LAYOUT-2.282).
 public struct AgentMilestone: Identifiable, Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
         /// A milestone with recorded line additions or deletions.
@@ -48,7 +48,7 @@ public struct AgentMilestone: Identifiable, Equatable, Sendable {
     public var hasDiff: Bool { totalChurn > 0 }
 }
 
-/// Logarithmic scaling for a milestone's proportional green/red diff meter (LAYOUT-2.279).
+/// Logarithmic scaling for a milestone's proportional green/red diff meter (LAYOUT-2.282).
 public enum AgentMilestoneDiffBar {
     public static func fractions(insertions: Int, deletions: Int, maxChurn: Int) -> (fill: CGFloat, greenRatio: CGFloat)? {
         let ins = max(0, insertions)
@@ -75,7 +75,7 @@ public enum AgentMilestoneDiffBar {
     }
 }
 
-/// Windows a card's milestones to the newest three unless expanded inline (LAYOUT-2.279).
+/// Windows a card's milestones to the newest three unless expanded inline (LAYOUT-2.282).
 public enum AgentMilestoneWindow {
     public static let defaultVisibleCount = 3
 
@@ -85,7 +85,7 @@ public enum AgentMilestoneWindow {
     }
 }
 
-/// @spec LAYOUT-2.279
+/// @spec LAYOUT-2.282
 /// Builds an agent card's chronological milestone stepper from explicit checkpoints,
 /// pull request landmarks, timeline fallbacks, and the agent's live state.
 public enum AgentMilestoneBuilder {
@@ -273,7 +273,7 @@ public enum AgentMilestoneBuilder {
     }
 }
 
-/// Clean card identity that avoids noisy bootstrap terminal titles (LAYOUT-2.280).
+/// Clean card identity that avoids noisy bootstrap terminal titles (LAYOUT-2.283).
 public enum AgentCardIdentity {
     public static func providerDisplayName(_ provider: String?) -> String? {
         guard let raw = provider?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else { return nil }
@@ -326,7 +326,7 @@ public enum AgentCardIdentity {
     }
 }
 
-/// Resolves a clicked milestone to a scrollback anchor (LAYOUT-2.280).
+/// Resolves a clicked milestone to a scrollback anchor (LAYOUT-2.283).
 public enum AgentMilestoneJump {
     public static func anchor(for milestone: AgentMilestone, map: ScrollbackMap?,
                               entries: [String: ScrollbackMapEntry]) -> ConversationMapBlock.Anchor? {

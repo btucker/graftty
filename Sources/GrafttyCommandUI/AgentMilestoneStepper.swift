@@ -20,7 +20,7 @@ enum AgentMilestonePalette {
     }
 }
 
-/// Editorial vertical Milestone Stepper with proportional green/red diff meters (LAYOUT-2.279).
+/// Editorial vertical Milestone Stepper with proportional green/red diff meters (LAYOUT-2.282).
 public struct AgentMilestoneStepper: View {
     let milestones: [AgentMilestone]
     let foreground: Color
@@ -274,7 +274,7 @@ public struct AgentMilestoneStepper: View {
     }
 }
 
-/// Desktop hover popout for a milestone, spilling over the stage (LAYOUT-2.280).
+/// Desktop hover popout for a milestone, spilling over the stage (LAYOUT-2.283).
 public struct AgentMilestonePopout: View {
     let milestone: AgentMilestone
     let canJump: Bool

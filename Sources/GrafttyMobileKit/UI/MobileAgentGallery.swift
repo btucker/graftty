@@ -49,7 +49,7 @@ struct MobileGalleryAgent: Identifiable, Equatable {
     }
 }
 
-/// One agent's card on iPad and iPhone (LAYOUT-2.269, LAYOUT-2.279).
+/// One agent's card on iPad and iPhone (LAYOUT-2.269, LAYOUT-2.282).
 struct MobileGalleryTile: View {
     let agent: MobileGalleryAgent
     let isOnStage: Bool

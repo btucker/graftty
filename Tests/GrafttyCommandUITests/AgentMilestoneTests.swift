@@ -3,7 +3,7 @@ import Testing
 import GrafttyProtocol
 @testable import GrafttyCommandUI
 
-@Suite("@spec LAYOUT-2.279: While an active agent is shown as a card in the sidebar, the application shall build a chronological milestone stepper of up to three visible steps with an inline count for earlier milestones, encode code-change magnitude logarithmically on milestones with line diffs, weave pull request landmarks without duplicating nearby checkpoints, fall back to prompt and response gists when no explicit milestones exist, and append the agent's live working, asking, or idle state.")
+@Suite("@spec LAYOUT-2.282: While an active agent is shown as a card in the sidebar, the application shall build a chronological milestone stepper of up to three visible steps with an inline count for earlier milestones, encode code-change magnitude logarithmically on milestones with line diffs, weave pull request landmarks without duplicating nearby checkpoints, fall back to prompt and response gists when no explicit milestones exist, and append the agent's live working, asking, or idle state.")
 struct AgentMilestoneBuilderTests {
     private func status(asking: Bool = false, busy: Bool = false, done: Bool = false, question: String? = nil) -> AgentTileStatus {
         AgentTileStatus(needsInput: asking, isBusy: busy, isCompleted: done, isCached: false,
@@ -105,7 +105,7 @@ struct AgentMilestoneBuilderTests {
     }
 }
 
-@Suite("@spec LAYOUT-2.280: While an agent card renders its header and milestones, the application shall replace raw bootstrap terminal titles with a clean agent handle and provider label, and clicking a milestone shall resolve to its direct or nearest timestamped scrollback anchor.")
+@Suite("@spec LAYOUT-2.283: While an agent card renders its header and milestones, the application shall replace raw bootstrap terminal titles with a clean agent handle and provider label, and clicking a milestone shall resolve to its direct or nearest timestamped scrollback anchor.")
 struct AgentCardIdentityAndJumpTests {
     @Test func filtersBootstrapTerminalTitlesAndFormatsProviderLabels() {
         let bootstrap = AgentCardIdentity.heading(title: "Graftty agent session ready", agentName: "claude-921a769d5393",
