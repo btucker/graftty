@@ -40,27 +40,36 @@ struct AgentChatRenderingTests {
                 try await Task.sleep(for: .milliseconds(200))
                 host.layoutSubtreeIfNeeded()
                 func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
-                let editor = try #require(descendants(host).compactMap { $0 as? NSTextView }.first { $0.isEditable })
+                let views = descendants(host)
+                let scrollViews = views.compactMap { $0 as? NSScrollView }
+                // Exercise both supported scroller styles without changing the user's preferences.
+                for scroll in scrollViews { scroll.scrollerStyle = theme.isDark ? .legacy : .overlay }
+                host.layoutSubtreeIfNeeded()
+                let editor = try #require(views.compactMap { $0 as? NSTextView }.first { $0.isEditable }?.enclosingScrollView)
                 let editorFrame = editor.convert(editor.bounds, to: host)
                 let column = min(width - 40, 760)
                 #expect(editorFrame.width >= column - 40 && editorFrame.width <= column)
                 #expect(abs(editorFrame.midX - host.bounds.midX) < 8)
-                let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-                host.cacheDisplay(in: host.bounds, to: bitmap)
+                // A legacy scrollbar takes space inside the scroll view on some Macs.
+                let transcript = try #require(scrollViews.max { $0.bounds.height < $1.bounds.height })
+                let viewport = transcript.contentView.convert(transcript.contentView.bounds, to: host)
+                let colors = try referenceColors(for: theme, in: host)
+                let bitmap = try bitmap(of: host)
                 let margin = try #require(bitmap.colorAt(x: 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
-                #expect(Self.matches(margin, theme.backgroundRGB))
+                #expect(Self.matches(margin, colors.background))
 
                 // The middle of this conversation contains the reply and its only link.
                 // Exclude the composer so its insertion point cannot satisfy the accent check.
-                let linkColor = try #require(theme.paletteBlueRGB)
                 var linkPixels = 0, textPixels = 0
                 var firstTextX = bitmap.pixelsWide, lastTextX = 0
-                for y in stride(from: bitmap.pixelsHigh / 4, to: bitmap.pixelsHigh * 3 / 4, by: 3) {
-                    for x in stride(from: 0, to: bitmap.pixelsWide, by: 3) {
+                let scale = CGFloat(bitmap.pixelsWide) / width
+                let step = max(1, Int(scale))
+                for y in stride(from: bitmap.pixelsHigh / 4, to: bitmap.pixelsHigh * 3 / 4, by: step) {
+                    for x in stride(from: Int(viewport.minX * scale), to: Int(viewport.maxX * scale), by: step) {
                         guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
                         // SwiftUI adjusts the link tint slightly in light appearance.
-                        if Self.matches(pixel, linkColor, tolerance: 0.10) { linkPixels += 1 }
-                        if Self.matches(pixel, theme.foregroundRGB) {
+                        if Self.matches(pixel, colors.link, tolerance: 0.10) { linkPixels += 1 }
+                        if Self.matches(pixel, colors.foreground) {
                             textPixels += 1
                             firstTextX = min(firstTextX, x)
                             lastTextX = max(lastTextX, x)
@@ -69,19 +78,51 @@ struct AgentChatRenderingTests {
                 }
                 #expect(linkPixels >= 4, "The reply's link should use this theme's ANSI blue")
                 #expect(textPixels >= 8, "Reply text should use this theme's foreground")
-                let scale = CGFloat(bitmap.pixelsWide) / width
-                let inset = (width - column) / 2
-                #expect(abs(CGFloat(firstTextX) / scale - inset) < 8)
-                #expect(CGFloat(lastTextX) / scale < width - inset + 1)
+                let transcriptWidth = min(viewport.width - 40, 760)
+                let leading = viewport.midX - transcriptWidth / 2
+                #expect(abs(CGFloat(firstTextX) / scale - leading) < 8)
+                #expect(CGFloat(lastTextX) / scale < leading + transcriptWidth + 1)
                 let png = try #require(bitmap.representation(using: .png, properties: [:]))
                 try png.write(to: directory.appendingPathComponent("\(Int(width))-\(theme.isDark ? "dark" : "light").png"))
             }
         }
     }
 
-    private static func matches(_ pixel: NSColor, _ rgb: GhosttyThemeColors.RGB, tolerance: Double = 0.035) -> Bool {
-        abs(pixel.redComponent - rgb.r) < tolerance && abs(pixel.greenComponent - rgb.g) < tolerance
-            && abs(pixel.blueComponent - rgb.b) < tolerance
+    private func bitmap(of view: NSView) throws -> NSBitmapImageRep {
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        return bitmap
+    }
+
+    /// AppKit renders through the window's display profile. Sample opaque reference
+    /// colors through that same window before comparing them with the chat pixels.
+    private func referenceColors(for theme: GhosttyThemeColors, in host: NSView) throws
+        -> (background: NSColor, foreground: NSColor, link: NSColor) {
+        let blue = try #require(theme.paletteBlueRGB)
+        func swatch(_ rgb: GhosttyThemeColors.RGB) -> Color {
+            Color(.sRGB, red: rgb.r, green: rgb.g, blue: rgb.b)
+        }
+        let swatches = NSHostingView(rootView: HStack(spacing: 0) {
+            swatch(theme.backgroundRGB)
+            swatch(theme.foregroundRGB)
+            swatch(blue)
+        }.frame(width: 60, height: 20))
+        swatches.frame = NSRect(x: 0, y: 0, width: 60, height: 20)
+        host.addSubview(swatches)
+        defer { swatches.removeFromSuperview() }
+        swatches.layoutSubtreeIfNeeded()
+        let image = try bitmap(of: swatches)
+        func sample(_ index: Int) throws -> NSColor {
+            try #require(image.colorAt(x: (2 * index + 1) * image.pixelsWide / 6,
+                                       y: image.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        }
+        return try (sample(0), sample(1), sample(2))
+    }
+
+    private static func matches(_ pixel: NSColor, _ color: NSColor, tolerance: Double = 0.035) -> Bool {
+        abs(pixel.redComponent - color.redComponent) < tolerance
+            && abs(pixel.greenComponent - color.greenComponent) < tolerance
+            && abs(pixel.blueComponent - color.blueComponent) < tolerance
     }
 
     @Test("@spec AGENT-6.198: When the user expands work details and command output in agent Chat, the application shall reveal the retained activity and output while keeping the conversation within the pane width.")
