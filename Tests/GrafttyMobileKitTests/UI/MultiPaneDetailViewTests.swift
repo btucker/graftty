@@ -119,6 +119,45 @@ struct MultiPaneDetailViewTests {
         #expect(worktree.layout == Self.layout)
     }
 
+    @Test("@spec IPAD-2.30: When a user picks an agent that is off stage from the iPad title menu, the Context drawer, or the Chat / Terminal switch on its card, the application shall put the agent in the focused stage pane, keep the other panes, and return a shell the change hides to the terminal drawer.")
+    func pickingAnOffStageAgentStagesItInTheFocusedPane() throws {
+        let suite = "StagePick-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func leaf(_ name: String) -> PaneLayoutNode {
+            .leaf(sessionName: name, title: name, attentionText: nil, isBusy: false, attentionSource: nil)
+        }
+        func agent(_ name: String) -> AgentSessionInfo {
+            AgentSessionInfo(id: name, name: name, provider: "codex", status: "running", sessionName: name)
+        }
+        let row = WorktreePanes(path: "/repo", displayName: "main", repoDisplayName: "repo", displayBranch: "main",
+            state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil,
+            layout: .split(direction: .horizontal, ratio: 0.5, left: leaf("a"),
+                           right: .split(direction: .horizontal, ratio: 0.5, left: leaf("b"), right: leaf("shell"))),
+            agents: [agent("a"), agent("b")])
+        let host = UUID(), store = MobileWorkspaceStore(defaults: defaults)
+        let left = WorkspaceLayout<String>.Group(sessions: ["a"], selected: "a")
+        let right = WorkspaceLayout<String>.Group(sessions: ["shell", "b"], selected: "shell")
+        store.update(hostID: host, worktree: row) { layout in
+            layout = WorkspaceLayout(root: .split(vertical: false, ratio: 0.5, first: .group(left.id), second: .group(right.id)),
+                                     groups: [left, right])
+            layout.select("a")
+        }
+
+        store.stage("b", hostID: host, worktree: row)
+
+        let layout = store.layout(hostID: host, worktree: row)
+        #expect(layout.isOnStage("b") && layout.group(containing: "b")?.id == left.id)
+        #expect(layout.isOnStage("shell"))
+        #expect(layout.focusedSession == "b")
+
+        // A pick that takes a shell's place sends the shell to the drawer.
+        store.update(hostID: host, worktree: row) { $0.select("shell") }
+        store.stage("a", hostID: host, worktree: row)
+        let after = store.layout(hostID: host, worktree: row)
+        #expect(after.isOnStage("a") && after.terminals == ["shell"])
+    }
+
     private func makeView(
         worktree: WorktreePanes,
         focusedPaneId: String?

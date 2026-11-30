@@ -1455,11 +1455,7 @@ struct IPadDetailColumn: View {
             }, theme: appState.theme, showsStandaloneControl: !hasFocusedTerminal, onShowAgent: { id in
                 guard let host, let worktree = selectedWorktree,
                       let session = worktree.agents?.first(where: { $0.id == id })?.presentationSessionName else { return }
-                appState.workspaceStore.update(hostID: host.id, worktree: worktree) { layout in
-                    let agents = Set(worktree.agents?.compactMap(\.presentationSessionName) ?? [])
-                    if !layout.sessions.contains(session) { layout.addAgent(session, isAgent: agents.contains) }
-                    layout.select(session)
-                }
+                appState.workspaceStore.stage(session, hostID: host.id, worktree: worktree)
                 appState.focusedPaneId = session
             }))
             .modifier(IPadTerminalDetailChrome())
@@ -1512,7 +1508,10 @@ struct IPadDetailColumn: View {
             .toolbarTitleMenu {
                 let overview = MobileWorktreeOverview(worktree: worktree, context: appState.sidebarNavigation.worktreeContext(worktree))
                 ForEach(overview.agents) { agent in
-                    Button { onSelectPane(agent.session) } label: { Label(agent.title, systemImage: "sparkles") }
+                    Button {
+                        appState.workspaceStore.stage(agent.session, hostID: host.id, worktree: worktree)
+                        onSelectPane(agent.session)
+                    } label: { Label(agent.title, systemImage: "sparkles") }
                 }
                 if !overview.terminals.isEmpty { Divider() }
                 ForEach(overview.terminals) { terminal in

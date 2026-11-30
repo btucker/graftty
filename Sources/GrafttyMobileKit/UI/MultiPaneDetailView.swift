@@ -65,7 +65,7 @@ struct MultiPaneDetailView: View {
     private var showsGallery: Bool { currentWorkspace.showsGallery(agentCount: galleryAgents.count) }
 
     private func stageSession(_ session: String) {
-        mutate { $0.stage(session); returnHiddenShells(&$0) }
+        workspaceStore.stage(session, hostID: host.id, worktree: worktree)
         onSelectPane(session)
     }
 
