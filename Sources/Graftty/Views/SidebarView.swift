@@ -91,9 +91,6 @@ struct SidebarView: View {
 
     @AppStorage(SidebarLayoutPolicy.projectRailSettingKey) private var showsProjectRail = true
     @State var navigation = SidebarNavigationState(prefix: "sidebar.mac")
-    @StateObject private var reportController = SidebarReportController()
-    /// Keeps rows in their order and sections while a report is open.
-    @State private var reportFreeze = SidebarReportFreeze()
     /// The row last selected in each merged project. Paths alone can repeat across hosts.
     @State private var rememberedRowIDs: [String: String] = [:]
     @State private var collapsedMergedFolders: Set<String> = []
@@ -132,19 +129,6 @@ struct SidebarView: View {
             ports: worktree.state == .running ? portBindings.ports(for: worktree.splitTree.allLeaves) : []))
     }
 
-    private func displayedWorktrees(in repo: RepoEntry) -> [WorktreeEntry] {
-        let live = SidebarHostNavigation.displayedWorktrees(in: repo)
-        guard let frozen = reportFreeze.snapshot, let order = frozen.worktreeOrder[repo.id] else { return live }
-        let positions = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) })
-        return live.enumerated().sorted {
-            positions[$0.element.id, default: order.count + $0.offset] < positions[$1.element.id, default: order.count + $1.offset]
-        }.map { entry in
-            var row = entry.element
-            row.isPinned = frozen.pins[row.id] ?? row.isPinned
-            return row
-        }
-    }
-
     /// Every project and row once, from all hosts. Compute once per use: it
     /// projects every worktree.
     private var mergedSidebar: SidebarMergedRows { makeMerged(local: localWorktrees) }
@@ -154,19 +138,11 @@ struct SidebarView: View {
         let known = Set(projects.map(\.id))
         let localID = owner.deviceID
         return SidebarMergedRows.make(projects: projects + sleeping.projects.filter { !known.contains($0.id) }, localRows: local,
-            remoteRows: displayedRemoteRows.values.flatMap { $0 } + sleeping.rows, localDeviceID: localID,
+            remoteRows: remoteMacsModel.worktreePanesByRemote.values.flatMap { $0 } + sleeping.rows, localDeviceID: localID,
             availability: { project in
                 if project.owner?.deviceID == localID || project.isAvailable { return .reachable }
                 return project.owner.map { sleeping.hostIDs.contains($0.deviceID) } == true ? .wakeable : .offline
             })
-    }
-
-    private var displayedRemoteRows: [RemoteMacIdentity: [WorktreePanes]] {
-        Dictionary(uniqueKeysWithValues: remoteMacsModel.worktreePanesByRemote.map { identity, live in
-            guard let frozen = reportFreeze.snapshot?.remoteRows[identity] else { return (identity, live) }
-            let rows = SidebarWorktreeReportOrder(worktrees: frozen).orderedWorktrees(live)
-            return (identity, rows)
-        })
     }
 
     private func openReport(_ context: SidebarWorktreeContext) async -> Bool {
@@ -348,7 +324,7 @@ struct SidebarView: View {
             if let forge = forgeLink(for: repo) {
                 Button(forge.menuTitle) { NSWorkspace.shared.open(forge.url) }
             }
-            Button("Choose Project Icon…") { iconStore.chooseIcon(for: repo.id, state: &appState) }
+            Button("Choose Project Icon…") { iconStore.chooseIcon(for: repo.id, state: $appState) }
             Button("Use Initials") {
                 if let index = appState.repos.firstIndex(where: { $0.id == repo.id }) {
                     appState.repos[index].iconOverride = .initials(project.displayInitials)
@@ -374,7 +350,7 @@ struct SidebarView: View {
     private func remoteSection(contexts: [String: SidebarWorktreeContext], projectFilter: String?, query: String = "",
                                section: SidebarWorktreeSection = .all, singleRow: RemoteMacsSection.SingleRow? = nil) -> some View {
         // One row only reads its own worktree, and every row builds this view.
-        RemoteMacsSection(model: remoteMacsModel, expansion: $remoteSectionExpansion, worktreePanesByRemote: singleRow == nil ? displayedRemoteRows : [:],
+        RemoteMacsSection(model: remoteMacsModel, expansion: $remoteSectionExpansion, worktreePanesByRemote: singleRow == nil ? remoteMacsModel.worktreePanesByRemote : [:],
                           selectedRemoteIdentity: selectedRemoteIdentity, selectedRemoteWorktreePath: selectedRemoteWorktreePath,
                           selectedRemotePaneSessionName: selectedRemotePaneSessionName, theme: theme,
                           onSelectRemoteMac: onSelectRemoteMac, onSelectRemoteWorktree: onSelectRemoteWorktree,
@@ -388,7 +364,6 @@ struct SidebarView: View {
                           editableProjectIDs: Set(projects.filter { $0.isAvailable && $0.supportsWorktreeEditing == true }.map(\.id)),
                           projects: projects, projectIcons: projectIcons, drawings: iconStore.remoteDrawingCache.images,
                           section: section, singleRow: singleRow,
-                          reportController: reportController,
                           onDismissRequest: { navigation.dismissRequest(in: $0) },
                           contextForWorktree: { row in
                               contexts[(row.sidebar?.id ?? row.path) + "\u{0}" + SidebarProjection.projectID(row)] ?? navigation.worktreeContext(row)
@@ -518,24 +493,6 @@ struct SidebarView: View {
                 return Self.paneWebURL(terminalID: terminalID, repos: appState.wrappedValue.repos, host: host, port: port)
             }
         }
-        .onChange(of: reportController.activeID) { _, id in
-            reportFreeze.reportChanged(isOpen: id != nil) {
-                let merged = mergedSidebar
-                return .init(
-                    worktreeOrder: Dictionary(uniqueKeysWithValues: appState.repos.map { ($0.id, SidebarHostNavigation.displayedWorktrees(in: $0).map(\.id)) }),
-                    pins: Dictionary(uniqueKeysWithValues: appState.repos.flatMap(\.worktrees).map { ($0.id, $0.isPinned) }),
-                    remoteRows: remoteMacsModel.worktreePanesByRemote,
-                    mergedOrder: merged.temporaryOrder(),
-                    activity: Dictionary(uniqueKeysWithValues: merged.projects.map { project in
-                        let sections = merged.sections(for: project.id)
-                        return (project.id, WorktreeActivitySections.make(pinned: sections.pinned, temporary: sections.temporary,
-                            context: { navigation.worktreeContext($0) }, holding: nil).hold)
-                    }))
-            }
-        }
-        .onChange(of: navigation.selectedProjectID) { _, _ in reportController.close() }
-        .onChange(of: navigation.query) { _, _ in reportController.close() }
-        .onDisappear { reportController.close() }
         .onChange(of: selectedLocalWorktreePath) { old, new in
             rememberSelection(old)
             // STATE-2.13: leaving a worktree means its finished turn was seen.
@@ -559,7 +516,6 @@ struct SidebarView: View {
         }
         .onChange(of: showsProjectRail) { _, enabled in
             onNavigationIntent()
-            reportController.close()
             navigation.query = ""
             let delta = navigation.railWidth + 1
             appState.sidebarWidth = max(enabled ? delta + 220 : 220, appState.sidebarWidth + (enabled ? delta : -delta))
@@ -631,7 +587,7 @@ struct SidebarView: View {
             ForEach(appState.repos) { repo in
                 let labels = localMetadata.metadata(for: repo,
                     defaultBranch: remoteBranchStore.resolvedDefaultBranch(forRepoAt: repo.path, hint: repo.defaultBranchHint)).labels
-                ForEach(displayedWorktrees(in: repo).filter {
+                ForEach(SidebarHostNavigation.displayedWorktrees(in: repo).filter {
                     contextForLocalWorktree($0, repo: repo, displayName: labels[$0.id] ?? $0.branch).matches(query: navigation.query)
                 }) { worktree in
                     worktreeBlock(worktree, repo: repo, displayName: "\(repo.displayName) / \(labels[worktree.id] ?? worktree.branch)", activityCounts: counts)
@@ -738,9 +694,9 @@ struct SidebarView: View {
     @ViewBuilder
     private func mergedProjectRows(_ project: MergedProject, merged: SidebarMergedRows, section: SidebarWorktreeSection,
                                    counts: SidebarActivityCounts, remoteContexts: [String: SidebarWorktreeContext]) -> some View {
-        let sections = merged.sections(for: project.id, frozenOrder: reportFreeze.snapshot?.mergedOrder[project.id])
+        let sections = merged.sections(for: project.id)
         let activity = WorktreeActivitySections.make(pinned: sections.pinned, temporary: sections.temporary,
-            context: { navigation.worktreeContext($0) }, holding: reportFreeze.snapshot?.activity[project.id],
+            context: { navigation.worktreeContext($0) }, holding: nil,
             pullsWaitingPins: false).placed(in: section)
         if section != .tasks {
             pinnedTiles(activity.pinned, project: project, remoteContexts: remoteContexts)
@@ -810,7 +766,7 @@ struct SidebarView: View {
     private func pinnedTile(_ row: MergedWorktreeRow, word: String, badge: String?, remoteContexts: [String: SidebarWorktreeContext]) -> some View {
         if row.hostID == owner.deviceID,
            let repo = appState.repos.first(where: { $0.worktrees.contains { $0.path == row.row.path } }),
-           let worktree = displayedWorktrees(in: repo).first(where: { $0.path == row.row.path }) {
+           let worktree = repo.worktrees.first(where: { $0.path == row.row.path }) {
             localPinnedTile(worktree, repo: repo, row: row, word: word, badge: badge)
         } else if let mac = remoteMacsModel.remoteMac(delivering: row.row) {
             remoteSection(contexts: remoteContexts, projectFilter: nil, singleRow: .init(worktree: row.row, remoteMac: mac, displayName: row.relativeName,
@@ -892,7 +848,7 @@ struct SidebarView: View {
                            remoteContexts: [String: SidebarWorktreeContext]) -> some View {
         if row.hostID == owner.deviceID,
            let repo = appState.repos.first(where: { $0.worktrees.contains { $0.path == row.row.path } }),
-           let worktree = displayedWorktrees(in: repo).first(where: { $0.path == row.row.path }) {
+           let worktree = repo.worktrees.first(where: { $0.path == row.row.path }) {
             worktreeBlock(worktree, repo: repo, displayName: row.relativeName, activityCounts: counts,
                           hostLabel: SidebarMergedRows.hostText(row, isLocal: true), scrollID: row.id)
                 .modifier(MergedRowInsets(projectColumn: showsProjectRail))

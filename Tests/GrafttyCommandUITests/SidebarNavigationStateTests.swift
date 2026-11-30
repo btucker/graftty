@@ -9,6 +9,55 @@ import GrafttyProtocol
 
 @MainActor
 struct SidebarNavigationStateTests {
+    @Test("@spec LAYOUT-2.287: While a pane request, worktree request, or notice is opening, the sidebar shall preserve the visit across snapshots that still contain its worktree.",
+          arguments: ["stable:pane", "stable", "stable:notice:1"])
+    func reconcilePreservesInFlightActivity(id: String) throws {
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let navigation = SidebarNavigationState(prefix: "test", defaults: defaults)
+        let project = SidebarProject(id: "p", repositoryID: "r", name: "Project")
+        let worktree = WorktreePanes(path: "/wt", displayName: "wt", repoDisplayName: "Project",
+            displayBranch: "wt", state: .running, isMainCheckout: false, prBadge: nil,
+            stats: nil, attentionText: nil, layout: nil, sidebar: .init(id: "stable", projectID: project.id))
+        let item = SidebarActivityItem(id: id, projectID: project.id, worktreeID: worktree.path,
+            paneID: id == "stable:pane" ? "pane" : nil, projectName: project.name, worktreeName: "wt",
+            title: "Review", occurrence: .init(timestamp: .now, text: "Review", source: nil), isBusy: false)
+
+        let visit = navigation.beginOpening(item)
+        navigation.reconcile(worktrees: [worktree], projects: [project])
+        navigation.finishOpening(visit, succeeded: true)
+        #expect(navigation.rememberedWorktrees[project.id] == worktree.path)
+        #expect(navigation.history.entries.first?.id == id)
+
+        let removed = navigation.beginOpening(item)
+        navigation.reconcile(worktrees: [], projects: [project])
+        navigation.finishOpening(removed, succeeded: true)
+        #expect(navigation.selectedAttentionID == nil)
+    }
+
+    @Test func acknowledgedNoticeKeepsItsVisitWithoutReappearing() throws {
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let navigation = SidebarNavigationState(prefix: "test", defaults: defaults)
+        let project = SidebarProject(id: "p", repositoryID: "r", name: "Project")
+        let notice = SidebarAgentStop(agentName: "Codex", stoppedAt: .now,
+            recap: .init(update: .init(attention: .init(kind: .notice, message: "Ready to review."))))
+        func row(notices: [SidebarAgentStop]) -> WorktreePanes {
+            var sidebar = SidebarWorktreeMetadata(id: "stable", projectID: project.id)
+            sidebar.unreadAgentNotices = notices
+            return .init(path: "/wt", displayName: "wt", repoDisplayName: "Project",
+                displayBranch: "wt", state: .running, isMainCheckout: false, prBadge: nil,
+                stats: nil, attentionText: nil, layout: nil, sidebar: sidebar)
+        }
+        let unread = SidebarProjection.activity([row(notices: [notice])])
+        let item = try #require(unread.first)
+        navigation.updateAttentionItems(unread)
+        let visit = navigation.beginOpening(item)
+        navigation.reconcile(worktrees: [row(notices: [])], projects: [project])
+        #expect(navigation.attentionItems(live: [], projects: [project]).isEmpty)
+        navigation.finishOpening(visit, succeeded: true, navigateToProject: true)
+        #expect(navigation.rememberedWorktrees[project.id] == item.worktreeID)
+        #expect(navigation.attentionItems(live: [], projects: [project]).isEmpty)
+    }
+
     @Test("@spec LAYOUT-1.18: While multiple macOS windows are open, the application shall share sidebar attention history and dismissals while keeping each window's navigation independent.")
     func attentionHistoryIsSharedAcrossWindows() throws {
         let suite = "attention-windows-\(UUID())"

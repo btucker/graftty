@@ -32,4 +32,14 @@ describe('SplitLayout', () => {
     expect(screen.getAllByTestId('pane-slot')).toHaveLength(1);
     expect(screen.queryByTestId('split-divider')).toBeNull();
   });
+
+  // @spec WEB-9.11: When a pane slot changes sessions, the web client shall mount fresh tile state for the new session.
+  it('remounts a leaf when its session changes', () => {
+    const renderLeaf = (l: PaneLeaf) => <input defaultValue={l.sessionName} />;
+    const { rerender } = render(<SplitLayout node={leaf('a')} renderLeaf={renderLeaf} />);
+    const originalTile = screen.getByTestId('pane-slot');
+    rerender(<SplitLayout node={leaf('b')} renderLeaf={renderLeaf} />);
+    expect(screen.getByTestId('pane-slot')).not.toBe(originalTile);
+    expect(screen.getByRole('textbox')).toHaveProperty('value', 'b');
+  });
 });

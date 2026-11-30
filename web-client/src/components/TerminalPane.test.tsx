@@ -214,7 +214,8 @@ function ownershipFrame(
   });
 }
 
-test('ownership confirmation after delayed terminal init publishes the fitted owner grid', async () => {
+// @spec WEB-5.11: While the terminal initializes, the web client shall buffer incoming PTY output from the current socket within a fixed limit and replay it in order when the terminal is ready.
+test('delayed terminal init replays buffered output and publishes the fitted owner grid', async () => {
   let resolveInit: (() => void) | undefined;
   ghosttyMock.init.mockImplementationOnce(() => new Promise<void>((resolve) => {
     resolveInit = resolve;
@@ -223,18 +224,34 @@ test('ownership confirmation after delayed terminal init publishes the fitted ow
 
   render(<TerminalPane sessionName="demo session" />);
   await waitFor(() => expect(MockWebSocket.instances.length).toBe(1));
-  const ws = MockWebSocket.instances[0];
+  const first = MockWebSocket.instances[0];
   expect(ghosttyMock.init).toHaveBeenCalledTimes(1);
 
+  vi.useFakeTimers();
+  await act(async () => {
+    first.open();
+    first.receive(makeArrayBuffer([0]));
+    first.receive(new ArrayBuffer(1024 * 1024 + 1));
+    first.close();
+    vi.advanceTimersByTime(10_000);
+  });
+  vi.useRealTimers();
+  const ws = MockWebSocket.instances[1];
   await act(async () => ws.open());
   const hello = textFrames(ws)[0];
   expect(hello).toMatchObject({ type: 'hello', cols: 80, rows: 24 });
+
+  ws.receive(makeArrayBuffer([65, 66]));
+  ws.receive(makeArrayBuffer([67]));
+  ws.receive(new ArrayBuffer(1024 * 1024 + 1));
 
   await act(async () => resolveInit?.());
   await waitFor(() => {
     expect(ghosttyMock.instances.length).toBe(1);
     expect(ghosttyMock.instances[0].resizeHandler).toBeTruthy();
   });
+  expect(ghosttyMock.instances[0].write.mock.calls.map(([data]: [Uint8Array]) => Array.from(data)))
+    .toEqual([[65, 66], [67]]);
   ws.sent.length = 0;
 
   await act(async () => ws.receive(ownershipFrame(hello.clientID, 'web', 80, 24, 5)));
@@ -309,6 +326,27 @@ test('reconnects use a fresh browser client id per websocket connection', async 
 
   expect(textFrames(secondWs)[0].clientID).toMatch(/^web-/);
   expect(textFrames(secondWs)[0].clientID).not.toBe(firstClientID);
+});
+
+// @spec WEB-5.12: When a WebSocket reconnects, the web client shall accept ownership snapshots relative to the new connection.
+test('reconnect accepts an ownership epoch lower than the previous socket', async () => {
+  const { term, ws } = await renderReady();
+  vi.useFakeTimers();
+  await act(async () => {
+    ws.open();
+    ws.receive(ownershipFrame('other-owner', 'mac', 150, 50, 20));
+    ws.close();
+    vi.advanceTimersByTime(10_000);
+  });
+  const next = MockWebSocket.instances[1];
+  await act(async () => {
+    next.open();
+    next.receive(ownershipFrame(textFrames(next)[0].clientID, 'web', 100, 25, 1));
+  });
+  term.dataHandler?.('x');
+  const payload = next.sent.at(-1);
+  expect(ArrayBuffer.isView(payload)).toBe(true);
+  expect(Array.from(payload as Uint8Array)).toEqual([120]);
 });
 
 test('superseded websocket callbacks cannot clear or overwrite the active owner connection', async () => {
@@ -433,6 +471,23 @@ test('follower terminal data claims ownership and flushes after confirmation', a
   expect(Array.from(payload as Uint8Array)).toEqual([108, 115, 10]);
 });
 
+// @spec WEB-5.13: When input arrives before the first ownership snapshot, the web client shall queue the input and await the snapshot before requesting a takeover, then allow a new attempt after a competing ownership change.
+test('typing can request control again after another owner supersedes an early takeover', async () => {
+  const { term, ws } = await renderReady();
+  await act(async () => ws.open());
+  const clientID = textFrames(ws)[0].clientID;
+  term.dataHandler?.('old');
+  expect(textFrames(ws).map((frame) => frame.type)).toEqual(['hello']);
+  await act(async () => {
+    ws.receive(ownershipFrame('mac-a', 'mac', 100, 25, 2));
+    ws.receive(ownershipFrame('mac-b', 'mac', 100, 25, 3));
+  });
+  term.dataHandler?.('new');
+  expect(textFrames(ws).filter((frame) => frame.type === 'takeControl')).toHaveLength(2);
+  await act(async () => ws.receive(ownershipFrame(clientID, 'web', 100, 25, 4)));
+  expect(ws.sent.filter((frame) => ArrayBuffer.isView(frame))).toEqual([new TextEncoder().encode('new')]);
+});
+
 test('take control button sends takeover with active client id and current grid', async () => {
   const { term, ws } = await renderReady();
 
@@ -538,12 +593,21 @@ test('incoming output pins normal-screen scrollback but not alternate screen', a
   expect(term.scrollToLine).not.toHaveBeenCalled();
 });
 
-test('server text status frames are rendered without writing terminal bytes', async () => {
+// @spec WEB-5.14: When the server reports that a session ended, the web client shall retain the ended status and stop reconnecting to that session.
+test('session end survives socket close and tab foregrounding', async () => {
   const { term, ws } = await renderReady();
+  vi.useFakeTimers();
 
-  await act(async () => ws.receive(JSON.stringify({ type: 'sessionEnded', message: 'done' })));
+  await act(async () => {
+    ws.open();
+    ws.receive(JSON.stringify({ type: 'sessionEnded', message: 'done' }));
+    ws.close();
+    document.dispatchEvent(new Event('visibilitychange'));
+    vi.advanceTimersByTime(10_000);
+  });
 
-  expect(await screen.findByText('done')).toBeTruthy();
+  expect(screen.getByText('done')).toBeTruthy();
+  expect(MockWebSocket.instances).toHaveLength(1);
   expect(term.write).not.toHaveBeenCalled();
 });
 

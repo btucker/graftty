@@ -254,13 +254,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.128** When pending-worktree navigation is invoked, the application shall select the next pending worktree in displayed order within the requested project and wrap at the end.
 
-**LAYOUT-2.129** When the user activates the information button beside a worktree name, the application shall show a native Mac report popover without selecting the worktree or acknowledging its request, and hovering shall not open it.
-
-**LAYOUT-2.130** While a Mac report popover is visible, the application shall close it when its information button is removed and cap long reports with scrolling.
-
 **LAYOUT-2.131** While a mobile worktree report is previewed, the application shall wrap its full question and recap within the available width and keep Open and Close controls accessible without acknowledging the request.
-
-**LAYOUT-2.132** While a Mac worktree report popover is visible, the application shall fit short reports including visible history to their content and use the highlighted worktree background and Ghostty foreground colors in light and dark themes.
 
 **LAYOUT-2.133** While an inline worktree question is displayed, the application shall align its accent and text to the leading edge regardless of question length.
 
@@ -448,8 +442,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.244** While header text overlaps the header watermark, the application shall shade the watermark beneath that text, leaving the rest of the watermark and the header outside it unshaded.
 
-**LAYOUT-2.246** While a Mac report popover is open, the application shall keep sidebar rows in the positions they had when the first report opened, including when the user moves to another report and when the Mac has no local repository, and shall release them when the last report closes.
-
 **LAYOUT-2.247** When the user puts an off-stage agent on stage, the application shall show it in the focused stage pane and keep the agent it replaces in the gallery off stage.
 
 **LAYOUT-2.248** When the user puts an agent on stage that is already on stage in another pane, the application shall focus that pane and shall not show the agent twice.
@@ -515,6 +507,22 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **LAYOUT-2.280** If a remote resize update describes different pane leaves or positions, then the viewer shall retain the device-local geometry.
 
 **LAYOUT-2.281** When a remote Mac restores focus to a tab showing Chat, the viewer shall keep terminal input away from that tab and shall focus a different terminal when it becomes visible and selected.
+
+**LAYOUT-2.282** When background state changes while the project icon picker is open, the application shall preserve those changes on confirmation and cancellation.
+
+**LAYOUT-2.283** While a local workspace has a worktree binding, the application shall resolve reads and writes by worktree ID after reordering and discard writes after removal.
+
+**LAYOUT-2.284** When the user switches local worktrees, the application shall mount workspace controls and keyboard focus state for the newly selected worktree.
+
+**LAYOUT-2.285** While a macOS resize handle is visible, the application shall scope its resize cursor to the handle's bounds and remove it with the handle.
+
+**LAYOUT-2.286** When the focused terminal closes, the application shall synchronize the stage with the surviving focus target and preserve a Chat or Completed tab already on stage.
+
+**LAYOUT-2.287** While a pane request, worktree request, or notice is opening, the sidebar shall preserve the visit across snapshots that still contain its worktree.
+
+**LAYOUT-2.288** When the user hides the terminal drawer, the application shall give the returning live agent terminal keyboard focus or clear terminal focus if the agent shows Chat or Completed content.
+
+**LAYOUT-2.289** When the sidebar width observer disappears, the application shall cancel any pending width write and retain the saved positive width.
 
 ### LAYOUT-3.x — Adding Repositories
 
@@ -621,6 +629,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TERM-1.3** When the user triggers Stop on a running worktree that has processes which need quit-confirmation, the application shall present a confirmation dialog whose informative text identifies the worktree by its sidebar display name (per `WorktreeEntry.displayName(amongSiblingPaths:)` / `LAYOUT-2.15`), not its raw `branch` value. For worktrees on a detached HEAD or other git sentinel (`(detached)`, `(bare)`, `(unknown)` — see `PR-7.3`), the display name resolves to the directory basename, which reads naturally ("running processes in my-feature") whereas the raw branch would render as "running processes in (detached)".
 
 **TERM-1.4** When the application reopens a closed worktree with a saved multi-pane split tree, it shall designate exactly one pane for worktree-level startup-command eligibility: the remembered primary pane when it is still present in the split tree. Focus changes shall not change the primary pane. State saved before primary-pane persistence shall migrate once from a valid retained focus, then tree order.
+
+**TERM-1.5** When the user confirms Stop after the worktree changes during the dialog, the application shall stop the current terminals of the same worktree if it still exists.
 
 ### TERM-2.x — Switching Between Worktrees
 
@@ -1626,6 +1636,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **NOTIF-1.29** When an agent request is dismissed or superseded while native notification authorization or identity lookup is pending, the application shall suppress its obsolete notification before submission.
 
+**NOTIF-1.30** When the user navigates elsewhere or a connection for a remote notification fails, the Mac application shall discard that pending activation.
+
 ### NOTIF-2.x — Attention Badge Auto-Population
 
 **NOTIF-2.1** When libghostty fires `COMMAND_FINISHED` with a zero exit code on a pane, the application shall set *that pane's* pane-scoped attention overlay to a checkmark indicator that auto-clears after 3 seconds. Sibling panes in the same worktree are unaffected.
@@ -2072,7 +2084,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-5.5** The client shall size the terminal grid to fill the host element using the renderer's font metrics (`cols = floor(host.clientWidth / metrics.width)`, `rows = floor(host.clientHeight / metrics.height)`) and shall not reserve any horizontal pixels for a native scrollbar, so the canvas occupies the full viewport width and the PTY column count matches the visible grid. Rationale: ghostty-web's bundled `FitAddon` unconditionally subtracts 15 px from available width for a DOM scrollbar (`proposeDimensions()` in `ghostty-web.js`), but Ghostty renders its scrollback scrollbar as a canvas overlay — using `FitAddon` leaves a ~15 px gap on the right edge and narrows wrapping (e.g., 148 cols instead of 150 on a 1200 px viewport with 8 px cells).
 
-**WEB-5.6** When the client's WebSocket closes for any reason other than a deliberate page unmount (mobile tab suspension, laptop sleep, transient network wobble, Tailscale peer rotation), the client shall automatically attempt to reconnect to the same `/ws?session=<name>` URL with exponential backoff starting at 500 ms and capped at 8 s, with ±25 % jitter per attempt, keeping the `Terminal` instance and its scrollback alive across reconnects; on `visibilitychange` to `visible`, if the socket is not `OPEN` the client shall reset backoff and reconnect immediately rather than wait out any pending timeout. On each successful `open`, the client shall send a fresh `hello` control frame with its current grid. If the ownership snapshot confirms that client as display owner after reconnect, it shall then publish the current grid with `ownerResize`; reconnecting as a follower shall not resize the remote PTY. Rationale: without this, every transient drop required a full page refresh — a refresh loses the URL-bound session-picker state and visually blanks the terminal for the ~300 ms of wasm re-init. The daemon session surviving per `WEB-4.5` makes reconnection a safe retry rather than a "recreate from scratch" cost.
+**WEB-5.6** When the client's WebSocket closes while the page is mounted and no explicit session-ended message has arrived, the client shall automatically attempt to reconnect to the same `/ws?session=<name>` URL with exponential backoff starting at 500 ms and capped at 8 s, with ±25 % jitter per attempt, keeping the `Terminal` instance and its scrollback alive across reconnects; on `visibilitychange` to `visible`, if the socket is not `OPEN` the client shall reset backoff and reconnect immediately rather than wait out any pending timeout. On each successful `open`, the client shall send a fresh `hello` control frame with its current grid. If the ownership snapshot confirms that client as display owner after reconnect, it shall then publish the current grid with `ownerResize`; reconnecting as a follower shall not resize the remote PTY. Rationale: without this, every transient drop required a full page refresh — a refresh loses the URL-bound session-picker state and visually blanks the terminal for the ~300 ms of wasm re-init. The daemon session surviving per `WEB-4.5` makes reconnection a safe retry rather than a "recreate from scratch" cost.
 
 **WEB-5.7** On mobile browsers the client shall (a) translate a single-finger vertical drag on the terminal host into `term.scrollLines(-deltaLines)` so scrollback is reachable without a hardware wheel (ghostty-web's built-in scrolling is wheel-only and mobile browsers do not synthesize wheel events from single-finger drag); and (b) size the terminal host to `window.visualViewport.{width,height}` (fallback `window.innerWidth/Height`), updating on `visualViewport` `resize` and `scroll` events, so when the software keyboard opens the host shrinks to the remaining visible area and the existing ResizeObserver refits `(cols, rows)` — keeping the cursor row above the keyboard rather than occluded beneath it. Taps shorter than one character-cell of movement shall still reach the terminal's own focus handler (which shows the mobile keyboard); multi-touch gestures (pinch, two-finger pan) shall pass through untouched. The terminal host shall declare `touch-action: none` and `overscroll-behavior: none` so the browser doesn't interpret the drag as page-scroll/pan/zoom or rubber-band the viewport before our handler sees the event.
 
@@ -2081,6 +2093,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WEB-5.9** The client shall ignore an ownership snapshot whose epoch is older than the latest applied snapshot, so a reordered broadcast cannot revert the owner/grid the client already advanced past.
 
 **WEB-5.10** The client shall ignore a same-epoch ownership snapshot whose revision is lower than the latest applied, so a reordered same-epoch owner resize cannot roll the owner/grid back to a stale state. A same-epoch snapshot with an equal or higher revision is still applied.
+
+**WEB-5.11** While the terminal initializes, the web client shall buffer incoming PTY output from the current socket within a fixed limit and replay it in order when the terminal is ready.
+
+**WEB-5.12** When a WebSocket reconnects, the web client shall accept ownership snapshots relative to the new connection.
+
+**WEB-5.13** When input arrives before the first ownership snapshot, the web client shall queue the input and await the snapshot before requesting a takeover, then allow a new attempt after a competing ownership change.
+
+**WEB-5.14** When the server reports that a session ended, the web client shall retain the ended status and stop reconnecting to that session.
 
 ### WEB-6.x — Security and non-goals
 
@@ -2162,6 +2182,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-9.10** While no ghostty-keybindings provider is wired (e.g. the host app is still starting up), GET /ghostty-keybindings shall return 503 rather than an empty 200 map, so remote clients fall back to their bundled defaults instead of caching an empty binding set as host-resolved.
 
+**WEB-9.11** When a pane slot changes sessions, the web client shall mount fresh tile state for the new session.
+
 ## OWN — Display Ownership
 
 ### OWN-1.x — Follower Convergence
@@ -2213,6 +2235,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **OWN-2.11** While a Mac follower canvas is narrower than its pane with room for framing, the application shall present the terminal and its scrollback inside one centered, rounded, theme-matched frame with a fine border and soft shadow while preserving the leader's native grid.
 
 **OWN-2.12** When a Mac follower replays history that fills the native app mailbox, the application shall keep main-thread mailbox processing available, render the latest history in order, and finish surface replacement and teardown safely.
+
+**OWN-2.13** When the previous follower terminal frame has zero width, the application shall clamp its previous scroll offset to the new canvas bounds.
 
 ## UPDATE — Self-Update
 
@@ -2322,7 +2346,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-3.4** The forge-specific PR/MR reference sidebar badge shall have an accessibility label of the form "Pull request `<number>`, open|merged|closed[, CI failing|CI running|merge conflict]. Click to open in browser." and a tooltip showing "Open `<reference>` on `<host>`". The optional suffix shall match the badge's `ciFailure`, `ciPending`, or `conflicting` tone per `PR-3.5` and `PR-8.20`.
 
-**PR-3.5** While a worktree's PR/MR is open, the forge-specific reference sidebar badge text shall be colored to reflect CI state, overriding the open-state green: red (matching the breadcrumb PR-button failure dot, RGB ~0.97/0.32/0.29) when the latest checks verdict is `failure`, orange (matching the pending dot, RGB ~0.82/0.60/0.13) and pulsing in opacity when the verdict is `pending`. A `success` or absent (`none`) verdict shall keep the open-state green so repos without CI do not lose the open-vs-merged signal. While the PR is merged, the badge shall remain purple regardless of the CI verdict, since CI status on a merged PR is stale and would distract from the actionable signal on still-open PRs.
+**PR-3.5** While a worktree's PR/MR is open, the forge-specific reference sidebar badge text shall be colored to reflect CI state, overriding the open-state green: red (matching the breadcrumb PR-button failure dot, RGB ~0.97/0.32/0.29) when the latest checks verdict is `failure`, orange (matching the pending dot, RGB ~0.82/0.60/0.13) when the verdict is `pending`. The pending indicator shall pulse only while Reduce Motion is off. A `success` or absent (`none`) verdict shall keep the open-state green so repos without CI do not lose the open-vs-merged signal. While the PR is merged, the badge shall remain purple regardless of the CI verdict, since CI status on a merged PR is stale and would distract from the actionable signal on still-open PRs.
+
+**PR-3.6** While Reduce Motion is enabled, the application shall display the pending CI indicator at a steady opacity.
 
 ### PR-4.x — Host Detection
 
