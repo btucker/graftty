@@ -151,8 +151,9 @@ final class MacPagedTerminalRenderer: PagedTerminalRenderer {
         try await resize(cols: checkpoint.cols, rows: checkpoint.rows)
         let installed = await surface.perform(onMainThread: true) { surface in
             checkpoint.ready.withUnsafeBytes { bytes in
-                ghostty_surface_snapshot_ready(surface, generation,
-                    bytes.baseAddress!.assumingMemoryBound(to: UInt8.self), bytes.count)
+                guard let base = bytes.baseAddress else { return false }
+                return ghostty_surface_snapshot_ready(surface, generation,
+                    base.assumingMemoryBound(to: UInt8.self), bytes.count)
             }
         }
         try checkActive()
@@ -197,9 +198,10 @@ final class MacPagedTerminalRenderer: PagedTerminalRenderer {
         #if GRAFTTY_PAGED_HISTORY
         let result = await surface.perform { surface in
             data.withUnsafeBytes { bytes in
+                guard let base = bytes.baseAddress else { return Int32(0) }
                 var rows = 0
                 return ghostty_surface_snapshot_page(surface, generation, screen,
-                    bytes.baseAddress!.assumingMemoryBound(to: UInt8.self), bytes.count, &rows)
+                    base.assumingMemoryBound(to: UInt8.self), bytes.count, &rows)
             }
         }
         guard !Task.isCancelled, surface.isOpen else { return .stale }

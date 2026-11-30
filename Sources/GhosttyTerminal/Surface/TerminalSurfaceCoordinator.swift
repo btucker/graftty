@@ -269,7 +269,6 @@ final class TerminalSurfaceCoordinator {
         pendingRebuild = false
 
         tearDownSurface(removingBridgeFrom: surfaceController ?? previousController ?? controller)
-        pendingRebuild = false
         guard let controller else {
             TerminalDebugLog.log(.lifecycle, "surface rebuild skipped: missing controller")
             return
@@ -394,8 +393,7 @@ final class TerminalSurfaceCoordinator {
         // Redeem a rebuild the zero-size guard deferred. Every caller that
         // could restore a usable size lands here, so this is the one place
         // that reliably observes the transition.
-        if pendingRebuild, hasValidViewSize {
-            pendingRebuild = false
+        if pendingRebuild, !isRebuilding, !isTearingDown, isAttached(), hasValidViewSize {
             rebuildIfReady()
             return
         }
@@ -773,7 +771,7 @@ final class TerminalSurfaceCoordinator {
             // app, so an exit still queued would land there: the live child
             // reads as exited and the next key closes the surface. Draining
             // while the address is unknown drops those messages.
-            controller?.tick()
+            owningController?.tick()
             (delegate as? any TerminalSurfaceLifecycleDelegate)?
                 .terminalDidDetachSurface()
         }

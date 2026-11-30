@@ -149,6 +149,20 @@ struct MacDisplayControlReclaimTests {
         #expect(fixture.backend.writes == [Data([0x7F])])
     }
 
+    @Test("@spec OWN-2.14: While a Mac terminal surface is read-only, a key press shall neither reclaim display ownership nor write directly to the session.")
+    func readOnlyKeyDoesNotReclaimOrWriteDirectly() throws {
+        let fixture = try Self.makeFixture()
+        Self.attachAndClaimMac(fixture)
+        Self.remoteTakesControl(fixture)
+        fixture.view.surfaceOperations.key = { _, _ in true }
+        fixture.view.isReadonly = true
+
+        fixture.view.keyDown(with: try Self.backspaceKeyEvent())
+
+        #expect(fixture.backend.takeControlCount == 0)
+        #expect(fixture.backend.writes.isEmpty)
+    }
+
     @Test("A key press while the Mac pane already owns the session shall not re-claim.")
     func keyDownWhileOwnerDoesNotReclaim() throws {
         let fixture = try Self.makeFixture()

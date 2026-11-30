@@ -346,7 +346,7 @@ struct TerminalAttachmentRecoveryTests {
         #expect(closes == 1, "Current-surface close requests still work")
     }
 
-    @Test("Retry allocation failure keeps the failed pane available for another retry")
+    @Test("@spec TERM-5.15: If terminal recreation fails during Retry, then the application shall keep the pane eligible for another retry and discard the disconnected surface.")
     func retryAllocationFailurePreservesPane() throws {
         _ = NSApplication.shared
         let manager = TerminalManager(socketPath: "/tmp/graftty-attachment-test.sock")
@@ -359,7 +359,7 @@ struct TerminalAttachmentRecoveryTests {
         manager.recordAttachmentFailure("Disconnected", for: old)
         manager.ptyDeviceAvailability = { .unavailable }
         #expect(!manager.retryAttachment(for: id))
-        #expect(manager.handle(for: id) === old)
+        #expect(manager.handle(for: id) == nil)
         #expect(manager.attachmentFailures[id] != nil)
         manager.ptyDeviceAvailability = { .available }
         #expect(manager.retryAttachment(for: id))

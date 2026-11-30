@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import GhosttyKit
 import GrafttyKit
@@ -25,7 +26,7 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
 
         try? backend.write(
             Data(bytes: ptr, count: len),
-            claimEngagement: true
+            claimEngagement: backend.emittedBytesClaimEngagement
         )
     }
 
@@ -44,7 +45,16 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     private var lifecycle: Lifecycle = .idle
     private var surface: ghostty_surface_t?
     private var receiveTask: Task<Void, Never>?
-    private var sendTail: Task<Void, Never>?
+    private typealias Outbound = @Sendable (WebSocketClient) async -> Void
+    private var sendTask: Task<Void, Never>?
+    private var sendQueue: [Outbound] = []
+    private var sendGeneration: UInt64 = 0
+    private struct InputDepth {
+        var user = 0
+        var programmatic = 0
+    }
+    private var inputDepthByThread: [mach_port_t: InputDepth] = [:]
+    private var applyingOwnerPresentation = false
     private var userdataPointer: UnsafeMutableRawPointer?
     private var currentGridSize: () -> (cols: UInt16, rows: UInt16)? = { nil }
     private var requestRefresh: () -> Void
@@ -56,15 +66,16 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         lock.withLock { ownershipLost = handler }
     }
     private var pendingInput: [Data] = []
+    private var pendingNativeInput: [@MainActor (Bool) -> Void] = []
     private var pendingInputBytes = 0
     /// Whether this client has asked to become the display owner.
     private enum Takeover {
         case idle
-        /// Asked while the ownership epoch was `baseEpoch`; `nil` if no
-        /// snapshot had arrived. A later epoch answers the request.
-        case requested(baseEpoch: UInt64?)
+        case awaitingSnapshot
+        case requested(baseEpoch: UInt64, id: UUID)
     }
     private var takeover = Takeover.idle
+    private var takeoverTimeout: Task<Void, Never>?
     private var didReportUnexpectedClose = false
     private var surfaceAccess: MacPagedSurface?
     private var attachmentGrid: DisplayGrid?
@@ -136,6 +147,7 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     }
 
     func start(surface: ghostty_surface_t) throws {
+        let grid = currentGrid()
         lock.lock()
         switch lifecycle {
         case .idle:
@@ -152,19 +164,8 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             lock.unlock()
             throw Error.closed
         }
-        receiveTask = Task { [weak self] in
-            guard let self else { return }
-            if self.client.supportsPagedHistory {
-                await self.receivePagedLoop()
-            } else {
-                await self.receiveLoop(surface: surface)
-            }
-        }
-        lock.unlock()
-
         if client.supportsWebControlTextFrames {
-            let grid = currentGrid()
-            enqueueOutbound { [displayClientID] client in
+            enqueueOutboundLocked { [displayClientID] client in
                 await client.sendHello(
                     clientID: displayClientID,
                     kind: .mac,
@@ -175,31 +176,39 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
                 )
             }
         }
+        receiveTask = Task { [weak self] in
+            guard let self else { return }
+            if self.client.supportsPagedHistory {
+                await self.receivePagedLoop()
+            } else {
+                await self.receiveLoop(surface: surface)
+            }
+        }
+        lock.unlock()
     }
 
     func write(_ data: Data, claimEngagement: Bool = true) throws {
-        guard !data.isEmpty else { return }
+        _ = try writeWithDeliveryResult(data, claimEngagement: claimEngagement)
+    }
 
-        var request: (cols: UInt16, rows: UInt16)?
-        lock.lock()
-        if case .closed = lifecycle {
-            lock.unlock()
-            throw Error.closed
-        }
-        if !client.supportsWebControlTextFrames || isOwnerLocked {
-            lock.unlock()
-            sendBinary(data)
-            return
-        }
-        guard claimEngagement else {
-            lock.unlock()
-            return
-        }
-        queuePendingInputLocked(data)
-        if beginTakeoverLocked() { request = currentGridLocked() }
-        lock.unlock()
-        if let request {
-            enqueueTakeControl(cols: request.cols, rows: request.rows)
+    func writeWithDeliveryResult(_ data: Data, claimEngagement: Bool) throws -> Bool {
+        guard !data.isEmpty else { return true }
+        return try lock.withLock {
+            guard lifecycle != .closed else { throw Error.closed }
+            if isOwnerLocked, applyingOwnerPresentation {
+                queuePendingInputLocked(data)
+                return true
+            }
+            if !client.supportsWebControlTextFrames || isOwnerLocked {
+                enqueueOutboundLocked { client in
+                    try? await client.send(.binary(data))
+                }
+                return true
+            }
+            guard claimEngagement else { return false }
+            queuePendingInputLocked(data)
+            requestTakeoverLocked(grid: ownershipSnapshot?.grid)
+            return true
         }
     }
 
@@ -242,14 +251,16 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         let surfaceAccess = self.surfaceAccess
         task = receiveTask
         receiveTask = nil
-        sendTail?.cancel()
-        sendTail = nil
-        pendingInput.removeAll()
-        pendingInputBytes = 0
-        takeover = .idle
+        cancelOutboundLocked()
+        clearPendingInputLocked()
+        let nativeInput = pendingNativeInput
+        pendingNativeInput.removeAll()
         ownershipSnapshot = nil
         lock.unlock()
 
+        if !nativeInput.isEmpty {
+            Task { @MainActor in for complete in nativeInput { complete(false) } }
+        }
         task?.cancel()
         surfaceAccess?.close()
         client.close()
@@ -275,55 +286,57 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         return userdataPointer
     }
 
-    private func sendBinary(_ data: Data) {
-        guard !data.isEmpty else { return }
-        enqueueOutbound { client in
-            try? await client.send(.binary(data))
+    private func enqueueOutboundLocked(_ operation: @escaping Outbound) {
+        guard lifecycle != .closed else { return }
+        sendQueue.append(operation)
+        guard sendTask == nil else { return }
+
+        let generation = sendGeneration
+        let client = client
+        sendTask = Task { [weak self] in
+            while let batch = self?.nextOutboundBatch(generation: generation) {
+                for operation in batch {
+                    guard !Task.isCancelled else { return }
+                    await operation(client)
+                }
+            }
         }
     }
 
-    private func enqueueOutbound(
-        _ operation: @escaping @Sendable (WebSocketClient) async -> Void
-    ) {
-        lock.lock()
-        if case .closed = lifecycle {
-            lock.unlock()
-            return
+    private func nextOutboundBatch(generation: UInt64) -> [Outbound]? {
+        lock.withLock {
+            guard sendGeneration == generation else { return nil }
+            guard !sendQueue.isEmpty else {
+                sendTask = nil
+                return nil
+            }
+            let batch = sendQueue
+            sendQueue.removeAll(keepingCapacity: true)
+            return batch
         }
-        let previous = sendTail
-        let client = client
-        let task = Task {
-            await previous?.value
-            guard !Task.isCancelled else { return }
-            await operation(client)
-        }
-        sendTail = task
-        lock.unlock()
+    }
+
+    private func cancelOutboundLocked() {
+        sendGeneration &+= 1
+        sendTask?.cancel()
+        sendTask = nil
+        sendQueue.removeAll()
     }
 
     private func receiveResize(cols: UInt16, rows: UInt16) {
-        var ownerEpoch: UInt64?
-        lock.lock()
-        if isRestoringGridLocked { lock.unlock(); return }
-        guard case .closed = lifecycle else {
+        lock.withLock {
+            guard lifecycle != .closed, !isRestoringGridLocked, !applyingOwnerPresentation else { return }
             if client.supportsWebControlTextFrames {
                 if isOwnerLocked, let snapshot = ownershipSnapshot,
                    snapshot.grid.cols != cols || snapshot.grid.rows != rows {
-                    ownerEpoch = snapshot.epoch
+                    enqueueOwnerResizeLocked(epoch: snapshot.epoch, cols: cols, rows: rows)
                 }
-                lock.unlock()
-                if let ownerEpoch {
-                    enqueueOwnerResize(epoch: ownerEpoch, cols: cols, rows: rows)
+            } else {
+                enqueueOutboundLocked { client in
+                    await client.resize(cols: Int(cols), rows: Int(rows))
                 }
-                return
             }
-            lock.unlock()
-            enqueueOutbound { client in
-                await client.resize(cols: Int(cols), rows: Int(rows))
-            }
-            return
         }
-        lock.unlock()
     }
 
     private func receiveLoop(surface: ghostty_surface_t) async {
@@ -335,7 +348,7 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
                 case .binary(let data) where !data.isEmpty:
                     deliver(data, to: surface)
                 case .text(let text):
-                    handleTextFrame(text)
+                    await handleTextFrame(text)
                 case .binary:
                     break
                 case .paged:
@@ -404,16 +417,19 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         // Layout must release the follower canvas before querying the owner's
         // pane size. The native resize callback also forwards later changes.
         guard synchronizeOwner else { return }
-        let resize = lock.withLock { () -> (UInt64, UInt16, UInt16)? in
-            guard case .running = lifecycle, !isRestoringGridLocked,
-                  isOwnerLocked, let snapshot = ownershipSnapshot else { return nil }
-            let current = currentGridLocked()
-            guard current.cols != snapshot.grid.cols || current.rows != snapshot.grid.rows else { return nil }
-            return (snapshot.epoch, current.cols, current.rows)
+        let current = currentGrid()
+        let resizeEpoch = lock.withLock { () -> UInt64? in
+            guard lifecycle == .running, !isRestoringGridLocked, isOwnerLocked,
+                  let snapshot = ownershipSnapshot,
+                  current.cols != snapshot.grid.cols || current.rows != snapshot.grid.rows else { return nil }
+            return snapshot.epoch
         }
-        if let (epoch, cols, rows) = resize {
-            pagedAttachment?.prepareInitialOwnerResize(cols: cols, rows: rows)
-            enqueueOwnerResize(epoch: epoch, cols: cols, rows: rows)
+        if let resizeEpoch {
+            pagedAttachment?.prepareInitialOwnerResize(cols: current.cols, rows: current.rows)
+            lock.withLock {
+                guard isOwnerLocked, ownershipSnapshot?.epoch == resizeEpoch else { return }
+                enqueueOwnerResizeLocked(epoch: resizeEpoch, cols: current.cols, rows: current.rows)
+            }
         }
     }
 
@@ -467,22 +483,9 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     }
 
     private func currentGrid() -> (cols: UInt16, rows: UInt16) {
-        lock.lock()
-        let grid = currentGridLocked()
-        lock.unlock()
-        return grid
-    }
-
-    private func currentGridLocked() -> (cols: UInt16, rows: UInt16) {
-        if let grid = currentGridSize(),
-           grid.cols > 0,
-           grid.rows > 0 {
-            return grid
-        }
-        if let grid = ownershipSnapshot?.grid {
-            return (grid.cols, grid.rows)
-        }
-        return (DisplayGrid.daemonFallback.cols, DisplayGrid.daemonFallback.rows)
+        let (query, fallback) = lock.withLock { (currentGridSize, ownershipSnapshot?.grid ?? .daemonFallback) }
+        if let grid = query(), grid.cols > 0, grid.rows > 0 { return grid }
+        return (fallback.cols, fallback.rows)
     }
 
     private func queuePendingInputLocked(_ data: Data) {
@@ -504,32 +507,53 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         pendingInput.removeAll()
         pendingInputBytes = 0
         takeover = .idle
+        takeoverTimeout?.cancel()
+        takeoverTimeout = nil
     }
 
-    /// Returns false when a request is already outstanding.
-    private func beginTakeoverLocked() -> Bool {
-        guard case .idle = takeover else { return false }
-        takeover = .requested(baseEpoch: ownershipSnapshot?.epoch)
-        return true
-    }
-
-    private func enqueueTakeControl(cols: UInt16, rows: UInt16) {
-        enqueueOutbound { [displayClientID] client in
+    private func requestTakeoverLocked(grid: DisplayGrid?) {
+        guard case .idle = takeover else { return }
+        takeoverTimeout?.cancel()
+        takeoverTimeout = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            self?.expireTakeover()
+        }
+        guard let snapshot = ownershipSnapshot else {
+            takeover = .awaitingSnapshot
+            return
+        }
+        let id = UUID()
+        takeover = .requested(baseEpoch: snapshot.epoch, id: id)
+        let grid = grid ?? snapshot.grid
+        enqueueOutboundLocked { [weak self, displayClientID] client in
+            let stillRequested = self?.lock.withLock {
+                guard let self, case .requested(_, let activeID) = self.takeover else { return false }
+                return id == activeID
+            }
+            guard stillRequested == true, !Task.isCancelled else { return }
             await client.takeControl(
                 clientID: displayClientID,
                 kind: .mac,
-                cols: Int(cols),
-                rows: Int(rows)
+                cols: Int(grid.cols),
+                rows: Int(grid.rows)
             )
         }
     }
 
-    private func enqueueOwnerResize(
-        epoch: UInt64,
-        cols: UInt16,
-        rows: UInt16
-    ) {
-        enqueueOutbound { [displayClientID] client in
+    @MainActor
+    private func expireTakeover() {
+        let nativeInput = lock.withLock { () -> [@MainActor (Bool) -> Void] in
+            guard !Task.isCancelled else { return [] }
+            clearPendingInputLocked()
+            let input = pendingNativeInput
+            pendingNativeInput.removeAll()
+            return input
+        }
+        for complete in nativeInput { complete(false) }
+    }
+
+    private func enqueueOwnerResizeLocked(epoch: UInt64, cols: UInt16, rows: UInt16) {
+        enqueueOutboundLocked { [displayClientID] client in
             await client.ownerResize(
                 clientID: displayClientID,
                 epoch: epoch,
@@ -539,6 +563,7 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         }
     }
 
+    @MainActor
     private func handleTextFrame(_ text: String) {
         guard let envelope = try? WebControlEnvelope.parse(Data(text.utf8)),
               case .ownership(let snapshot) = envelope
@@ -546,58 +571,92 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             return
         }
 
-        var pending: [Data] = []
-        var ownerResize: (epoch: UInt64, cols: UInt16, rows: UInt16)?
-        let refresh: () -> Void
-        let ownershipLoss: (() -> Void)?
-        lock.lock()
-        if let previous = ownershipSnapshot {
-            if snapshot.epoch < previous.epoch
-                || (snapshot.epoch == previous.epoch
-                    && snapshot.revision < previous.revision) {
-                lock.unlock()
-                return
-            }
-        }
-        let wasOwner = isOwnerLocked
-        ownershipSnapshot = snapshot
-        ownershipLoss = wasOwner && !isOwnerLocked ? ownershipLost : nil
-        if isOwnerLocked {
-            let grid = currentGridLocked()
-            if !client.supportsPagedHistory, !isRestoringGridLocked,
-               snapshot.grid.cols != grid.cols || snapshot.grid.rows != grid.rows {
-                ownerResize = (snapshot.epoch, grid.cols, grid.rows)
-            }
-            pending = pendingInput
-            clearPendingInputLocked()
-        } else if case .requested(let baseEpoch?) = takeover, snapshot.epoch > baseEpoch {
-            clearPendingInputLocked()
-        }
-        refresh = requestRefresh
-        lock.unlock()
-        ownershipLoss?()
+        var nativeInput: [@MainActor (Bool) -> Void] = []
+        var allowNativeInput = false
+        let callbacks = lock.withLock { () -> (refresh: () -> Void, ownershipLoss: (() -> Void)?)? in
+            guard lifecycle == .running else { return nil }
+            let previous = ownershipSnapshot
+            if let previous,
+               snapshot.epoch < previous.epoch
+                || (snapshot.epoch == previous.epoch && snapshot.revision < previous.revision) { return nil }
 
-        if ownerResize != nil || !pending.isEmpty {
-            let pendingFrames = pending
-            let resizeRequest = ownerResize
-            enqueueOutbound { [displayClientID] client in
-                if let resizeRequest {
-                    await client.ownerResize(
-                        clientID: displayClientID,
-                        epoch: resizeRequest.epoch,
-                        cols: Int(resizeRequest.cols),
-                        rows: Int(resizeRequest.rows)
-                    )
+            let wasOwner = isOwnerLocked
+            ownershipSnapshot = snapshot
+            let lostTenure = wasOwner && (!isOwnerLocked || snapshot.epoch != previous?.epoch)
+            if lostTenure {
+                cancelOutboundLocked()
+                clearPendingInputLocked()
+            }
+            if isOwnerLocked {
+                applyingOwnerPresentation = true
+            } else {
+                switch takeover {
+                case .awaitingSnapshot:
+                    takeover = .idle
+                    requestTakeoverLocked(grid: snapshot.grid)
+                case .requested(let baseEpoch, _) where snapshot.epoch > baseEpoch:
+                    clearPendingInputLocked()
+                    nativeInput = pendingNativeInput
+                    pendingNativeInput.removeAll()
+                default:
+                    break
                 }
-                for data in pendingFrames {
-                    try? await client.send(.binary(data))
+            }
+            return (requestRefresh, lostTenure ? ownershipLost : nil)
+        }
+        guard let callbacks else { return }
+        callbacks.ownershipLoss?()
+        // Release the fitted follower view before measuring the new owner's
+        // viewport. During the layout pass, native resize and input can race
+        // this frame, so hold them until the promotion resize is queued.
+        updatePagedPresentation(synchronizeOwner: client.supportsPagedHistory)
+        if lock.withLock({ applyingOwnerPresentation && lifecycle == .running }) {
+            let grid = client.supportsPagedHistory ? nil : currentGrid()
+            lock.withLock {
+                applyingOwnerPresentation = false
+                guard lifecycle == .running, isOwnerLocked else { return }
+                if let grid, !isRestoringGridLocked,
+                   snapshot.grid.cols != grid.cols || snapshot.grid.rows != grid.rows {
+                    enqueueOwnerResizeLocked(epoch: snapshot.epoch, cols: grid.cols, rows: grid.rows)
+                }
+                let frames = pendingInput
+                clearPendingInputLocked()
+                nativeInput = pendingNativeInput
+                pendingNativeInput.removeAll()
+                allowNativeInput = true
+                if !frames.isEmpty {
+                    enqueueOutboundLocked { client in
+                        for data in frames {
+                            guard !Task.isCancelled else { return }
+                            try? await client.send(.binary(data))
+                        }
+                    }
                 }
             }
         }
-        if client.supportsPagedHistory {
-            Task { @MainActor [weak self] in self?.updatePagedPresentation() }
+        for complete in nativeInput { complete(allowNativeInput) }
+        callbacks.refresh()
+    }
+
+    private var emittedBytesClaimEngagement: Bool {
+        let thread = pthread_mach_thread_np(pthread_self())
+        return lock.withLock {
+            guard let depth = inputDepthByThread[thread] else { return false }
+            return depth.user > 0 && depth.programmatic == 0
         }
-        refresh()
+    }
+
+    private func withInputDepth(_ depth: WritableKeyPath<InputDepth, Int>, _ body: () -> Void) {
+        let thread = pthread_mach_thread_np(pthread_self())
+        lock.withLock { inputDepthByThread[thread, default: InputDepth()][keyPath: depth] += 1 }
+        defer {
+            lock.withLock {
+                guard var active = inputDepthByThread[thread] else { return }
+                active[keyPath: depth] -= 1
+                inputDepthByThread[thread] = active.user == 0 && active.programmatic == 0 ? nil : active
+            }
+        }
+        body()
     }
 
     private static func backend(from userdata: UnsafeMutableRawPointer) -> RemoteTerminalSurfaceBackend? {
@@ -625,11 +684,39 @@ extension RemoteTerminalSurfaceBackend: SurfaceHandleZmxBackend {
     }
 
     func withProgrammaticInput(_ body: () -> Void) {
-        body()
+        withInputDepth(\.programmatic, body)
     }
 
     func withUserInput(_ body: () -> Void) {
-        body()
+        withInputDepth(\.user, body)
+    }
+
+    // Key encoding and clipboard paste complete through Ghostty's IO thread.
+    // Hold the native action until the host confirms it can accept those bytes.
+    @MainActor
+    func deferUserInputUntilOwned(reclaim: Bool, _ completion: @escaping @MainActor (Bool) -> Void) -> Bool {
+        guard client.supportsWebControlTextFrames else { return false }
+        let queued = lock.withLock { () -> Bool? in
+            guard lifecycle == .running, !isOwnerLocked else { return nil }
+            if !reclaim, case .idle = takeover { return nil }
+            guard pendingNativeInput.count < Self.maxPendingInputFrames else { return false }
+            pendingNativeInput.append(completion)
+            requestTakeoverLocked(grid: ownershipSnapshot?.grid)
+            return true
+        }
+        if queued == false { completion(false) }
+        return queued != nil
+    }
+
+    var canTakeDisplayControl: Bool {
+        lock.withLock {
+            lifecycle == .running && client.supportsWebControlTextFrames
+                && ownershipSnapshot != nil && !isOwnerLocked
+        }
+    }
+
+    var followerDisplayGrid: DisplayGrid? {
+        lock.withLock { isOwnerLocked ? nil : lastPagedGrid ?? ownershipSnapshot?.grid }
     }
 
     func markLayoutSettled() {
@@ -637,39 +724,21 @@ extension RemoteTerminalSurfaceBackend: SurfaceHandleZmxBackend {
     }
     func remoteClientsDidDetach() {}
     func resyncVisibleGrid() {
-        lock.lock()
-        guard case .running = lifecycle,
-              !isRestoringGridLocked,
-              isOwnerLocked,
-              let snapshot = ownershipSnapshot
-        else {
-            lock.unlock()
-            return
-        }
-        let grid = currentGridLocked()
-        // Presentation layout runs again for every ownership broadcast. Echoing
-        // an acknowledged grid here would request another broadcast forever.
-        guard grid.cols != snapshot.grid.cols || grid.rows != snapshot.grid.rows else {
-            lock.unlock()
-            return
-        }
-        lock.unlock()
-        enqueueOwnerResize(epoch: snapshot.epoch, cols: grid.cols, rows: grid.rows)
+        guard client.supportsWebControlTextFrames else { return }
+        let grid = currentGrid()
+        receiveResize(cols: grid.cols, rows: grid.rows)
     }
 
     func takeControl() -> Bool {
         guard client.supportsWebControlTextFrames else { return false }
-        lock.lock()
-        guard case .running = lifecycle, !isOwnerLocked else {
-            lock.unlock()
-            return false
+        let grid = currentGrid()
+        return lock.withLock {
+            guard lifecycle == .running, !isOwnerLocked else { return false }
+            requestTakeoverLocked(grid: try? DisplayGrid(cols: grid.cols, rows: grid.rows))
+            return true
         }
-        let grid = currentGridLocked()
-        let requested = beginTakeoverLocked()
-        lock.unlock()
-        if requested { enqueueTakeControl(cols: grid.cols, rows: grid.rows) }
-        return true
     }
+
 }
 
 private final class RemoteTerminalSurfaceBackendUserdata {

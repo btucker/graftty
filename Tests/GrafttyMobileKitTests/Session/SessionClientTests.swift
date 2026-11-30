@@ -2336,6 +2336,51 @@ struct SessionClientTests {
         #expect(takeovers.count == 1)
     }
 
+    @Test("@spec IOS-4.72: When a mobile terminal client is released during a suspended socket send, the application shall close the socket and release the client.", arguments: [false, true])
+    func deinitClosesSocketWithSuspendedSend(pauseHello: Bool) async throws {
+        let ws = FakeWS()
+        var client: SessionClient? = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        weak var released = client
+        defer {
+            client?.stop()
+            ws.releaseSend()
+        }
+        if pauseHello { ws.pauseNextSend() }
+        client?.start()
+        if let client {
+            primeViewport(client, columns: 80, rows: 24)
+            if !pauseHello {
+                try await confirmOwner(client, ws: ws, cols: 80, rows: 24)
+                ws.pauseNextSend()
+                client.sendSoftwareKeyboardText("pending")
+            }
+        }
+        try await waitUntil("suspended send") { ws.hasPausedSend }
+
+        client = nil
+        try await waitUntil("client deinit closes its socket") { released == nil && ws.closed }
+    }
+
+    @Test("@spec IOS-4.71: When a mobile client types before its first ownership snapshot, the application shall allow a fresh takeover after a later ownership change.")
+    func earlyInputCanRecoverFromLostTakeover() async throws {
+        let ws = FakeWS()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.start()
+        defer { client.stop() }
+        primeViewport(client, columns: 80, rows: 24)
+        _ = try await waitForHelloClientID(ws)
+
+        client.sendSoftwareKeyboardText("early")
+        try confirmFollower(client, epoch: 1)
+        func takeovers() -> Int {
+            envelopes(ws).filter { if case .takeControl = $0 { return true }; return false }.count
+        }
+        try await waitUntil("first takeover") { takeovers() == 1 }
+        try confirmFollower(client, epoch: 2)
+        client.sendSoftwareKeyboardText("retry")
+        try await waitUntil("fresh takeover after ownership changes") { takeovers() == 2 }
+    }
+
     @Test("Follower input claims ownership and flushes queued bytes after confirmation")
     func followerInputClaimsOwnershipAndFlushesQueuedBytesAfterConfirmation() async throws {
         let ws = FakeWS()

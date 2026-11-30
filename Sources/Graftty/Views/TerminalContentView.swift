@@ -148,29 +148,13 @@ struct TerminalContentView: View {
                     }
                 })
                     .paneFocusDimming(fill: theme.unfocusedSplitFill, style: dimmingStyle)
-                    // Mirror the iOS "Take Control" affordance (OWN-2.1):
-                    // offered when another display client (iOS/web) owns this
-                    // pane, and when the session is ownerless after a prior
-                    // takeover (the remote owner disconnected) — in both
-                    // states the Mac can reclaim without typing. Visibility
-                    // tracks ownership changes reactively via
-                    // TerminalManager's store observer.
                     .overlay(alignment: .top) {
                         Group {
-                        if tm.attachmentFailures[terminalID] != nil {
-                            HStack(spacing: 12) {
-                                Label("Terminal disconnected", systemImage: "exclamationmark.triangle")
-                                Button("Retry") { tm.retryAttachment(for: terminalID) }
+                            if tm.attachmentFailures[terminalID] != nil {
+                                attachmentRetryBanner(for: terminalID)
+                            } else if handle.displayControlPresentation.canTakeControl {
+                                takeControlButton { _ = tm.takeDisplayControl(for: terminalID) }
                             }
-                            .font(.callout)
-                            .padding(12)
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-                            .padding(12)
-                        } else if tm.canTakeDisplayControl(for: terminalID) {
-                            takeControlButton {
-                                _ = tm.takeDisplayControl(for: terminalID)
-                            }
-                        }
                         }
                         .padding(.top, inputRequestHeights[terminalID] ?? 0)
                     }
@@ -197,14 +181,28 @@ struct TerminalContentView: View {
         } else {
             return AnyView(
                 Color.black
-                    .overlay(
-                        ProgressView()
-                            .controlSize(.small)
-                    )
+                    .overlay(alignment: terminalManager.attachmentFailures[terminalID] == nil ? .center : .top) {
+                        if terminalManager.attachmentFailures[terminalID] != nil {
+                            attachmentRetryBanner(for: terminalID)
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
                     .paneFocusDimming(fill: theme.unfocusedSplitFill, style: dimmingStyle)
                     .id(terminalID)
             )
         }
+    }
+
+    private func attachmentRetryBanner(for terminalID: PaneSlotID) -> some View {
+        HStack(spacing: 12) {
+            Label("Terminal disconnected", systemImage: "exclamationmark.triangle")
+            Button("Retry") { terminalManager.retryAttachment(for: terminalID) }
+        }
+        .font(.callout)
+        .padding(12)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .padding(12)
     }
 
     private func splitView(_ split: SplitTree.Node.Split, leading: Bool) -> AnyView {

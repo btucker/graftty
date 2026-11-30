@@ -197,6 +197,17 @@ public struct TerminalPaneView: UIViewRepresentable {
     public func makeUIView(context: Context) -> TerminalInputContainerView {
         let view = retainedContainer ?? TerminalInputContainerView()
         view.controlAttachmentID = context.coordinator.controlAttachmentID
+        apply(to: view, coordinator: context.coordinator)
+        return view
+    }
+
+    public func updateUIView(_ view: TerminalInputContainerView, context: Context) {
+        // An outgoing route can update after another route adopts the container.
+        guard view.controlAttachmentID == context.coordinator.controlAttachmentID else { return }
+        apply(to: view, coordinator: context.coordinator)
+    }
+
+    private func apply(to view: TerminalInputContainerView, coordinator: Coordinator) {
         view.overrideUserInterfaceStyle = preferredInterfaceStyle
         view.reservesTopChromeSpace = reservesTopChromeSpace
         view.topChromeClearance = topChromeClearance
@@ -221,41 +232,9 @@ public struct TerminalPaneView: UIViewRepresentable {
         view.openURL = onOpenURL ?? { _ in }
         view.linkContext = linkContext
         view.hostLabel = hostLabel
-        context.coordinator.onFocusRequestsConsumed = onFocusRequestsConsumed
+        coordinator.onFocusRequestsConsumed = onFocusRequestsConsumed
         captureContainer?(view)
-        context.coordinator.applyFocusRequest(pendingFocusRequests, to: view)
-        return view
-    }
-
-    public func updateUIView(_ view: TerminalInputContainerView, context: Context) {
-        // SwiftUI can update an outgoing representable after its retained
-        // container has already been adopted by a replacement route.
-        guard view.controlAttachmentID == context.coordinator.controlAttachmentID else { return }
-        view.overrideUserInterfaceStyle = preferredInterfaceStyle
-        view.reservesTopChromeSpace = reservesTopChromeSpace
-        view.topChromeClearance = topChromeClearance
-        view.authoritativeGrid = authoritativeGrid
-        view.snapshotScrollView.showsAdditionalHistory = showsAdditionalHistory
-        view.terminalView.configuration = TerminalSurfaceOptions(backend: .inMemory(session))
-        view.scrollbackSession = session
-        view.agentCompletion = agentCompletion
-        view.terminalView.isAutocorrectionEnabled = isAutocorrectionEnabled
-        view.committedSoftwareInput = committedSoftwareInput
-        view.hardwareKeyboardCommands = hardwareKeyboardCommands
-        view.terminalView.renderPace = renderPace
-        view.onUserInteraction = onUserInteraction
-        view.onApplicationScrollRequested = onApplicationScrollRequested
-        view.configureFontSizeObservation(
-            initialFontSize: configuredFontSize,
-            onChange: onFontSizeChange
-        )
-        view.onPasteRequested = onPasteRequested
-        view.onBackRequested = onBackRequested
-        view.openURL = onOpenURL ?? { _ in }
-        view.linkContext = linkContext
-        view.hostLabel = hostLabel
-        context.coordinator.onFocusRequestsConsumed = onFocusRequestsConsumed
-        context.coordinator.applyFocusRequest(pendingFocusRequests, to: view)
+        coordinator.applyFocusRequest(pendingFocusRequests, to: view)
     }
 }
 #endif
