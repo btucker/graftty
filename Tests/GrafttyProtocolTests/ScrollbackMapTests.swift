@@ -52,6 +52,14 @@ struct ScrollbackMapTests {
         #expect(map.marks.map(\.eventID) == ["1", "2"])
     }
 
+    @Test func keepsBothRowsOfARepeatedMessageThatALaterMessageFollows() {
+        let rows = ["> continue", "⏺ First.", "> continue", "⏺ Second.", "> Commit the result now please", "⏺ Done."]
+        let map = ScrollbackMap.locate([input("1", "continue"), input("2", "continue"),
+                                        input("3", "Commit the result now please")], rows: rows)
+        #expect(map.marks.map(\.eventID) == ["1", "2", "3"])
+        #expect(map.marks.map(\.row) == [0, 2, 4])
+    }
+
     @Test func leavesAbsentAndOutOfOrderMessagesUnlocated() {
         let rows = ["> The second request is here", "> The first request comes later"]
         let map = ScrollbackMap.locate([input("1", "The first request comes later"), input("2", "The second request is here"),

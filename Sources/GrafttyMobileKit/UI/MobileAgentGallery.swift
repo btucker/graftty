@@ -53,7 +53,7 @@ final class MobileConversationMaps {
             guard !Task.isCancelled else { return }
             // An older host answers with an error; the card then shows no map.
             let response = try? await coordinator.sendWorktreeManagement(
-                .conversationMap(worktreeID: worktree, paneID: session, messages: sent), to: host)
+                .conversationMap(worktreeID: worktree, paneID: session, messages: sent), to: host, wake: .never)
             guard !Task.isCancelled else { return }
             if case .conversationMap(let map)? = response { maps[session] = map } else { maps[session] = nil }
         }

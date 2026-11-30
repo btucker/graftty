@@ -138,6 +138,16 @@ struct WorktreeForgeEventTests {
         #expect(history.forgeEvents?.map(\.kind) == [.opened])
     }
 
+    @Test func aCheckResultSeenWithTheMergeReachesThePushOfTheSameCommit() {
+        var history = WorktreeHistory()
+        history.observeForge(pr("aaaaaaa1"), at: start)
+        history.observeForge(pr("bbbbbbb2", checks: "pending"), at: start.addingTimeInterval(60))
+        // Checks pass and the pull request merges between two polls.
+        history.observeForge(pr("bbbbbbb2", .merged, checks: "success"), at: start.addingTimeInterval(120))
+        #expect(history.forgeEvents?.map(\.kind) == [.pushed, .merged])
+        #expect(history.forgeEvents?.map(\.checks) == ["success", "success"])
+    }
+
     @Test func keepsTheNewestSixtyFour() {
         var history = WorktreeHistory()
         history.observeForge(pr("0"), at: start)

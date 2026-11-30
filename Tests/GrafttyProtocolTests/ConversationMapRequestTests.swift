@@ -21,4 +21,12 @@ struct ConversationMapRequestTests {
         let response = WorktreeManagementResponse.conversationMap(trimmed)
         #expect(try JSONDecoder().decode(WorktreeManagementResponse.self, from: JSONEncoder().encode(response)) == response)
     }
+
+    @Test func aLeadingLineOfOnlyPromptGlyphsIsNotTheLineThePhoneSends() {
+        let message = ScrollbackMap.Message(eventID: "a", kind: .input, text: ">\nPlease fix the sidebar layout on the phone")
+        let rows = ["filler", "> Please fix the sidebar layout on the phone", "more"]
+        let full = ScrollbackMap.locate([message], rows: rows)
+        #expect(full.marks.map(\.row) == [1])
+        #expect(ScrollbackMap.locate([message.forLocating], rows: rows) == full)
+    }
 }

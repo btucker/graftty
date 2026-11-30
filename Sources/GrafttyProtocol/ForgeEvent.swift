@@ -76,10 +76,12 @@ extension WorktreeHistory {
             if baseline.state != observation.state, observation.state != .open {
                 events.append(event(observation.state == .merged ? .merged : .closed)); changed = true
             }
-            if let head = observation.headSHA,
-               let index = events.lastIndex(where: { $0.number == observation.number && $0.commit == head }),
-               events[index].checks != observation.checks {
-                events[index].checks = observation.checks; changed = true
+            // A push and the merge that follows it share a commit: both carry its latest result.
+            if let head = observation.headSHA {
+                for index in events.indices where events[index].number == observation.number
+                    && events[index].commit == head && events[index].checks != observation.checks {
+                    events[index].checks = observation.checks; changed = true
+                }
             }
             if baseline.state != observation.state || (observation.headSHA != nil && baseline.headSHA != observation.headSHA) { changed = true }
         } else {

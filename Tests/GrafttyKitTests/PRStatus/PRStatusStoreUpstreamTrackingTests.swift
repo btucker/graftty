@@ -180,3 +180,44 @@ extension PRStatusStoreUpstreamTrackingTests {
         #expect(history.forgeEvents?.map(\.kind) == [.opened])
     }
 }
+
+extension PRStatusStoreUpstreamTrackingTests {
+    private static let unknownRepo = RepoEntry(path: "/repo", displayName: "repo",
+                                               worktrees: [WorktreeEntry(path: "/wt", branch: "feature", state: .running)])
+
+    @MainActor
+    @Test("@spec CONTEXT-101: If a repository's remote branches have not been listed yet, or its hosting provider could not be determined, then the application shall not record that its worktrees have no pull request, so a pull request that already existed is not recorded as opened by the next poll.")
+    func anUnlistedRepositoryIsNotObservedWithoutAPullRequest() {
+        // Never refreshed: whether `feature` has a remote branch is not known yet.
+        let remoteBranchStore = RemoteBranchStore(list: { _ in RemoteBranchSnapshot(remoteBranchNames: ["feature"], upstreams: [:]) })
+        let store = PRStatusStore(executor: FakeCLIExecutor(), detectHost: { _ in nil }, remoteBranchStore: remoteBranchStore)
+        store.start(ticker: ManualTicker(), getRepos: { [Self.unknownRepo] })
+        defer { store.stop() }
+        var observed: [String] = []
+        store.onObservation = { path, info in if info == nil { observed.append(path) } }
+
+        store.refresh(worktreePath: "/wt", repoPath: "/repo", branch: "feature")
+
+        #expect(observed.isEmpty)
+    }
+
+    @MainActor
+    @Test func aFailedHostDetectionIsNotObservedWithoutAPullRequest() async throws {
+        struct DetectionFailed: Error {}
+        let remoteBranchStore = RemoteBranchStore(list: { _ in RemoteBranchSnapshot(remoteBranchNames: ["feature"], upstreams: [:]) })
+        remoteBranchStore.refresh(repoPath: "/repo")
+        try await waitUntil(timeout: 1.0) { remoteBranchStore.hasRemote(repoPath: "/repo", branch: "feature") }
+        let store = PRStatusStore(executor: FakeCLIExecutor(), detectHost: { _ in throw DetectionFailed() },
+                                  remoteBranchStore: remoteBranchStore)
+        store.start(ticker: ManualTicker(), getRepos: { [Self.unknownRepo] })
+        defer { store.stop() }
+        var observed: [String] = []
+        store.onObservation = { path, info in if info == nil { observed.append(path) } }
+
+        store.refresh(worktreePath: "/wt", repoPath: "/repo", branch: "feature")
+        // The poll ran and found nothing to show: the worktree is marked absent.
+        try await waitUntil(timeout: 1.0) { store.absent.contains("/wt") }
+
+        #expect(observed.isEmpty)
+    }
+}

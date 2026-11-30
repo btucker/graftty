@@ -182,7 +182,7 @@ public final class PRStatusStore {
                 markLocallyUnpushed(worktreePath)
             }
             // An unpushed branch has no pull request: one opened with its first push is then new (CONTEXT-98).
-            if matched == nil { onObservation?(worktreePath, nil) }
+            if matched == nil, knowsRemoteBranches(repoPath: repoPath) { onObservation?(worktreePath, nil) }
             if matched != nil {
                 dispatchRepoFetch(repoPath: repoPath, force: true)
             }
@@ -423,16 +423,18 @@ public final class PRStatusStore {
             }
             guard let pr = matchedHeadRef(for: wt, in: snapshot, fallback: fallback)
                 .flatMap({ snapshot.prsByBranch[$0] }) else {
+                // CONTEXT-101: a snapshot made without a hosting provider, or before the
+                // remote branches are listed, is no evidence that a pull request is missing.
                 if !wt.hasRemote {
                     markLocallyUnpushed(wt.path)
-                    onObservation?(wt.path, nil)
+                    if origin != nil, knowsRemoteBranches(repoPath: repoPath) { onObservation?(wt.path, nil) }
                     continue
                 }
                 if infos[wt.path] != nil {
                     infos.removeValue(forKey: wt.path)
                 }
                 markAbsent(wt.path)
-                onObservation?(wt.path, nil)
+                if origin != nil { onObservation?(wt.path, nil) }
                 continue
             }
             onObservation?(wt.path, pr)
@@ -481,6 +483,13 @@ public final class PRStatusStore {
     private func hasRemoteBranch(repoPath: String, branch: String) -> Bool {
         guard let remoteBranchStore else { return true }
         return remoteBranchStore.hasRemote(repoPath: repoPath, branch: branch)
+    }
+
+    /// Until a repository's remote branches are listed, `hasRemoteBranch` is
+    /// false for every branch, pushed or not.
+    private func knowsRemoteBranches(repoPath: String) -> Bool {
+        guard let remoteBranchStore else { return true }
+        return remoteBranchStore.branchesByRepo[repoPath] != nil
     }
 
     private func reconcileAndFireTransitions(

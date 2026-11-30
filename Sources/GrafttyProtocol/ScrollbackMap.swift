@@ -18,9 +18,10 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
 
         /// The longest text a message keeps when it is sent to another device to be located.
         public static let locatingLength = 96
-        /// The message cut to what `locate` reads: the start of its first line with text (CONTEXT-96).
+        /// The message cut to what `locate` reads: the start of the first line that
+        /// still has text once prompt and border glyphs are stripped (CONTEXT-96).
         public var forLocating: Message {
-            let line = text.split(whereSeparator: \.isNewline).first { !$0.allSatisfy(\.isWhitespace) } ?? ""
+            let line = text.split(whereSeparator: \.isNewline).first { !ScrollbackMap.canonicalize(String($0)).isEmpty } ?? ""
             return Message(eventID: eventID, kind: kind, text: String(line.prefix(Self.locatingLength)))
         }
     }
@@ -91,9 +92,17 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
                 .map { row(containing: $0, rowStarts: rowStarts) }
         }
         let needles = messages.map { needle(for: $0.text) }
+        // The latest occurrence of a repeated message belongs to its latest sending. An
+        // earlier sending is found below, before the rows located after it.
+        var claimed: Set<[UInt8]> = []
+        var latestRows = [Int?](repeating: nil, count: needles.count)
+        for index in needles.indices.reversed() {
+            guard let needle = needles[index], claimed.insert(needle).inserted else { continue }
+            latestRows[index] = lastRow(needle, before: rows.count)
+        }
         // A message whose words occur only out of order, as another agent's can, must not
         // bound the search for older ones: the longest in-order run of latest rows anchors it.
-        let anchors = anchorRows(needles.map { $0.flatMap { lastRow($0, before: rows.count) } })
+        let anchors = anchorRows(latestRows)
         var marks: [Mark] = []
         var limit = rows.count  // Rows at or after this index belong to later messages.
         for index in messages.indices.reversed() {
