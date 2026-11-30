@@ -680,6 +680,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-5.14** When a terminal surface is torn down with output blocked on the app mailbox, the application shall invalidate queued output, drain the mailbox until active output finishes, suppress callbacks to the retiring view, and keep the native surface alive until then.
 
+**TERM-5.15** If terminal recreation fails during Retry, then the application shall keep the pane eligible for another retry and discard the disconnected surface.
+
+**TERM-5.16** When an explicit terminal launch is replaced before its shell becomes ready, the application shall ignore the old launch's timeout and deliver the replacement input once on shell readiness.
+
+**TERM-5.17** When a Mac terminal surface retires, the application shall deny pending native clipboard requests exactly once and reject new requests for that surface.
+
 ### TERM-6.x — Stopping a Worktree
 
 **TERM-6.1** When the user triggers "Stop" on a running worktree, if any terminal surface has a running process, then the application shall display a confirmation dialog before proceeding.
@@ -789,6 +795,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TERM-11.24** When a new zmx session inherits a controlling client's dimensions, the native backend shall start its PTY at those dimensions even if its unmounted host renderer reports another grid.
 
 **TERM-11.25** When a new pane inherits startup dimensions from an existing pane, the application shall use that pane's attached display owner's grid, falling back to its host viewport when it has no owner.
+
+**TERM-11.26** When an authoritative viewport sync supersedes a pending drag resize, the application shall cancel its quiet window so the next resize can be forwarded immediately.
+
+**TERM-11.27** When an engaging write is queued before a Mac follower attaches, the application shall use its startup grid to take control and deliver the write.
+
+**TERM-11.28** When a Mac terminal backend closes while draining its startup input, the application shall discard the rest of the queued input.
 
 ### TERM-12.x — Paged History on Mac and Mobile
 
@@ -935,6 +947,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TERM-12.73** While retained terminal history remains readable, the application shall show checkpoint recovery only after user history interaction at the oldest loaded boundary on Mac and mobile, preserve retained content, and hide the warning when the reader moves away.
 
 **TERM-12.74** If a Mac initial owner resize times out after the user requests history, then the application shall retain that demand and show recovery at the loaded-history boundary.
+
+**TERM-12.75** While a terminal view is detached, the application shall preserve its pending rebuild even if its bounds remain usable.
+
+**TERM-12.76** When a remote Mac types before its first ownership snapshot, the application shall queue that input and allow a fresh takeover after a later ownership change.
+
+**TERM-12.77** While a remote Mac follows another display, the application shall discard native terminal replies that lack user input context without requesting ownership.
+
+**TERM-12.78** When terminal teardown triggers a reentrant rebuild request, the application shall retain it until the active rebuild completes.
+
+**TERM-12.79** While a remote Mac is waiting for display control, the application shall hold native input until the host confirms ownership.
+
+**TERM-12.80** When a remote Mac loses display control or closes, the application shall discard all terminal writes that have yet to reach the socket.
 
 ### TERM-13.x — Native Windows terminal backend
 
@@ -2208,6 +2232,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **OWN-2.12** When a Mac follower replays history that fills the native app mailbox, the application shall keep main-thread mailbox processing available, render the latest history in order, and finish surface replacement and teardown safely.
 
+**OWN-2.13** While a Mac terminal surface is read-only, a key press shall neither reclaim display ownership nor write directly to the session.
+
 ## UPDATE — Self-Update
 
 ### UPDATE-1.x — Install flow
@@ -2584,6 +2610,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.68** When a fullscreen mobile terminal first connects, the application shall wait for its confirmed physical viewport and pass that grid to the transport before shell startup, while cancellation before confirmation shall prevent the dial.
 
+**IOS-4.69** When a mobile client types before its first ownership snapshot, the application shall allow a fresh takeover after a later ownership change.
+
+**IOS-4.70** When a mobile terminal client is released during a suspended socket send, the application shall close the socket and release the client.
+
 ### IOS-5.x — Multi-pane layout
 
 **IOS-5.4** When multiple panes exist, only one pane shall be focused at a time. The keyboard accessory bar and hardware keyboard routing shall deliver input only to the focused pane.
@@ -2694,7 +2724,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-6.44** When a mobile terminal that reserves space for top chrome replaces its screen content without received output, the application shall re-evaluate first-line clearance.
 
-**IOS-6.45** While the window scene of a mobile terminal that reserves space for top chrome is in the background, the application shall not poll its viewport for first-line clearance, and shall resume polling when the scene returns to the foreground.
+**IOS-6.45** While a mobile terminal's window scene is in the background, the application shall pause polling for first-line clearance and additional history until the scene returns to the foreground.
 
 **IOS-6.46** When a two-finger trackpad scroll reaches an iPad terminal, the application shall scroll the terminal and shall not start a pointer-drag text selection.
 
@@ -2703,6 +2733,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-6.48** While a mobile terminal's content is unchanged, the application shall stop presenting frames rather than redraw on every display refresh, and shall present new output when it arrives.
 
 **IOS-6.49** While mobile history requires recovery, the application shall refresh recovery visibility after live output is parsed even if a screen switch leaves scrollbar dimensions unchanged.
+
+**IOS-6.50** When a mobile terminal hardware key invokes a one-shot app shortcut, the application shall deliver the shortcut once and leave hardware repeat stopped.
 
 ### IOS-7.x — Lifecycle
 

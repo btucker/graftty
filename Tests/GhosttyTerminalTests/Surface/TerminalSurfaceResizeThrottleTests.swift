@@ -40,6 +40,18 @@ struct TerminalSurfaceResizeThrottleTests {
         #expect(coordinator.testHooks_pendingRebuild)
     }
 
+    @Test("@spec TERM-12.75: While a terminal view is detached, the application shall preserve its pending rebuild even if its bounds remain usable.")
+    func detachedBoundsDoNotConsumeDeferredRebuild() {
+        let coordinator = TerminalSurfaceCoordinator()
+        coordinator.viewSize = { (100, 50) }
+        coordinator.isAttached = { false }
+        coordinator.testHooks_pendingRebuild = true
+
+        coordinator.synchronizeMetrics()
+
+        #expect(coordinator.testHooks_pendingRebuild)
+    }
+
     @Test
     func `the throttle is inert by default`() {
         let coordinator = TerminalSurfaceCoordinator()

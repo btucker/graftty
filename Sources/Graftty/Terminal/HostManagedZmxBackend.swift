@@ -272,6 +272,9 @@ final class HostManagedZmxBackend {
     private let scheduleCoalescedResize: ResizeCoalescingScheduler
     private let sessionFactory: SessionFactory
     private let lock = NSLock()
+    // Serializes PTY resize transactions. Acquire before the state lock and
+    // release before calling into Ghostty or refreshing the surface.
+    private let resizeLock = NSLock()
     private var attachmentFailure: (String) -> Void = { _ in }
 
     private var lifecycle: Lifecycle = .idle
@@ -285,6 +288,8 @@ final class HostManagedZmxBackend {
     /// to write by the display ownership gate.
     private var pendingWrites: [(data: Data, claimEngagement: Bool)] = []
     private var lastWithheldResize: PendingResize?
+    private var latestReportedResize: PendingResize?
+    private var resizeReportGeneration: UInt64 = 0
     private var userdataPointer: UnsafeMutableRawPointer!
 
     /// TERM-11.9 coalescing state. `coalesceCancel != nil` means the
@@ -300,6 +305,7 @@ final class HostManagedZmxBackend {
     /// it is the failure sentinel that keeps the coalescer's `pending ==
     /// lastForwardedResize` dedup from suppressing a re-forward of a size
     /// the PTY never actually adopted.
+    private var coalesceGeneration: UInt64 = 0
     private var coalesceCancel: (() -> Void)?
     private var pendingCoalescedResize: PendingResize?
     private var lastForwardedResize: PendingResize?
@@ -416,19 +422,7 @@ final class HostManagedZmxBackend {
         // provider is bound (it is, before any deferred start) — the
         // construction-time initialSize is the eviction-cache fallback
         // and can be stale relative to the settled layout.
-        lock.lock()
-        let windowQuery = currentWindowSize
-        let gridQuery = currentGridSize
-        let initialPixelSize = latestPixelSize
-        lock.unlock()
-        let spawnSize = initialWindowSize ?? windowQuery() ?? gridQuery().map {
-            PtyProcess.WindowSize(
-                cols: $0.cols,
-                rows: $0.rows,
-                xpixel: initialPixelSize.xpixel,
-                ypixel: initialPixelSize.ypixel
-            )
-        } ?? initialSize
+        let spawnSize = initialWindowSize ?? sampleLiveWindowSize().size ?? initialSize
         attachToOwnershipIfNeeded(
             grid: spawnSize.flatMap { Self.displayGrid(from: $0) } ?? .daemonFallback
         )
@@ -458,13 +452,15 @@ final class HostManagedZmxBackend {
             newSession.close()
             throw Error.closed
         }
+        // Teardown can now close the native session even during start or
+        // startup writes. Normal input and resize callbacks still queue.
+        session = newSession
         lock.unlock()
 
         do {
             try newSession.start()
         } catch {
             close()
-            newSession.close()
             throw error
         }
 
@@ -473,27 +469,14 @@ final class HostManagedZmxBackend {
             switch lifecycle {
             case .closed:
                 lock.unlock()
-                newSession.close()
                 throw Error.closed
             case .starting:
                 if let resize = pendingResize {
                     pendingResize = nil
-                    guard let authorized = authorizeOwnerResizeLocked(resize) else {
-                        lock.unlock()
-                        continue
-                    }
                     lock.unlock()
-                    if (try? newSession.resize(windowSize: resize)) == nil {
-                        lock.lock()
-                        if lastForwardedResize == resize { lastForwardedResize = nil }
-                        lock.unlock()
-                    } else {
-                        lock.lock()
-                        let result = commitOwnerResizeLocked(authorized)
-                        lock.unlock()
-                        if !result.accepted, let snapshot = result.snapshot {
-                            repairSession(newSession, to: snapshot)
-                        }
+                    resizeLock.withLock {
+                        guard let authorized = lock.withLock({ authorizeOwnerResizeLocked(resize) }) else { return }
+                        _ = applyResize(authorized, to: newSession)
                     }
                     continue
                 }
@@ -505,13 +488,14 @@ final class HostManagedZmxBackend {
                     pendingWrites = []
                     lock.unlock()
                     for entry in queued {
-                        if writeAllowed() {
-                            try? newSession.write(entry.data)
-                        }
+                        guard lock.withLock({ lifecycle == .starting }) else { break }
+                        let canWrite = writeAllowed() || (entry.claimEngagement
+                            && takeControl(whileStarting: true, fallbackSize: spawnSize)
+                            && writeAllowed())
+                        if canWrite { try? newSession.write(entry.data) }
                     }
                     continue
                 }
-                session = newSession
                 lifecycle = .running
                 lock.unlock()
                 return
@@ -524,7 +508,7 @@ final class HostManagedZmxBackend {
     }
 
     func waitForStartup() async -> Bool {
-        guard let current = lock.withLock({ session }) else { return false }
+        guard let current = lock.withLock({ lifecycle == .running ? session : nil }) else { return false }
         return await current.waitForStartup()
     }
 
@@ -618,16 +602,8 @@ final class HostManagedZmxBackend {
         lock.withLock { attachmentFailure = handler }
     }
 
-    /// Binds the surface-sync closures. To be called by SurfaceHandle after
-    /// ghostty_surface_new succeeds and before start(surface:). The
-    /// closures must be safe to call from the backend's lock (they issue
-    /// a single libghostty query / refresh request — no re-entrancy into
-    /// the backend), and they are invoked from whatever thread triggers a
-    /// flush — libghostty's IO thread (`write` via receiveBufferCallback),
-    /// IPC threads, or AppKit's main thread (`markLayoutSettled`) — NOT
-    /// only the main thread. The flush paths never run after `close()`
-    /// (lifecycle-gated), which orders before ghostty_surface_free in
-    /// SurfaceHandle.deinit, so a bound surface pointer cannot dangle.
+    /// Surface queries and refreshes can run on any caller's thread.
+    /// Both execute outside the backend locks.
     func bindSurfaceSync(
         currentWindowSize: @escaping () -> PtyProcess.WindowSize?,
         requestRefresh: @escaping () -> Void
@@ -659,13 +635,13 @@ final class HostManagedZmxBackend {
     /// presentation. Pre-settle callbacks remain withheld because
     /// libghostty can report placeholder grids before AppKit has laid out.
     func markLayoutSettled() {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !layoutSettled else { return }
-        layoutSettled = true
-        // Refresh deliberately dropped: setFrameSize already issued one
-        // on this same frame event two statements before notifying us.
-        _ = flushSizeToPtyLocked(reason: "layoutSettled")
+        let settledNow = lock.withLock {
+            guard !layoutSettled else { return false }
+            layoutSettled = true
+            return true
+        }
+        // The view already requests a refresh on the same layout event.
+        if settledNow { _ = flushSizeToPty(reason: "layoutSettled") }
     }
 
     /// TERM-11.4: the last remote client detached from this session. A
@@ -678,144 +654,71 @@ final class HostManagedZmxBackend {
 
     @discardableResult
     func takeControl() -> Bool {
-        guard let ownership else { return false }
-
-        lock.lock()
-        guard attachedToOwnership else {
-            lock.unlock()
-            return false
-        }
-        let liveWindow = currentWindowSize()
-        let legacyGrid = liveWindow == nil ? currentGridSize() : nil
-        let target = liveWindow ?? legacyGrid.map {
-            PendingResize(
-                cols: $0.cols,
-                rows: $0.rows,
-                xpixel: latestPixelSize.xpixel,
-                ypixel: latestPixelSize.ypixel
-            )
-        } ?? lastWithheldResize
-        guard let target, let grid = Self.displayGrid(from: target) else {
-            lock.unlock()
-            return false
-        }
-        guard case .running = lifecycle, let currentSession = session else {
-            lock.unlock()
-            return false
-        }
-        let previousSnapshot = ownership.snapshot(fallbackGrid: fallbackDisplayGridLocked())
-        let result = ownership.claim(grid: previousSnapshot.grid)
-        ownershipSnapshot = result.snapshot
-        guard result.accepted else {
-            lock.unlock()
-            return false
-        }
-        let resize = PendingResize(
-            cols: grid.cols,
-            rows: grid.rows,
-            xpixel: target.xpixel,
-            ypixel: target.ypixel
-        )
-        pendingCoalescedResize = nil
-        lastForwardedResize = resize
-        let refresh = requestRefresh
-        lock.unlock()
-
-        if (try? currentSession.resize(windowSize: resize)) == nil {
-            lock.lock()
-            if lastForwardedResize == resize { lastForwardedResize = nil }
-            let restoredSnapshot = ownership.restoreFailedClaim(
-                failedEpoch: result.snapshot.epoch,
-                previousSnapshot: previousSnapshot,
-                fallbackGrid: fallbackDisplayGridLocked()
-            )
-            ownershipSnapshot = restoredSnapshot
-            lock.unlock()
-            return false
-        }
-        let resizeResult = ownership.ownerResize(epoch: result.snapshot.epoch, grid: grid)
-        lock.lock()
-        ownershipSnapshot = resizeResult.snapshot
-        if !resizeResult.accepted {
-            if lastForwardedResize == resize { lastForwardedResize = nil }
-        }
-        lock.unlock()
-        guard resizeResult.accepted else {
-            repairSession(currentSession, to: resizeResult.snapshot)
-            return false
-        }
-        refresh()
-        return true
+        takeControl(whileStarting: false, fallbackSize: nil)
     }
 
-    /// TERM-11.13 / TERM-11.17: a pane entered the visible set. While it was
-    /// occluded the window's grid may have drifted to a row/col count the PTY
-    /// never received: libghostty emits a viewport callback only on a grid
-    /// *delta*, and an occluded surface shown at a size it already held
-    /// produces none, so the PTY keeps its stale latched dims and the
-    /// session's TUI renders off-anchor (the "off by N lines" desync) until a
-    /// real resize forces a SIGWINCH — which is exactly why a manual vertical
-    /// resize fixes it. This also applies to first visibility after an
-    /// explicit background start: the session is already running, but no
-    /// layout callback has settled the never-mounted view.
-    ///
-    /// We forward the live grid unconditionally rather than short-circuiting
-    /// when it "matches" `lastForwardedResize`. That record is an optimistic
-    /// proxy set BEFORE the resize call, with errors swallowed by `try?`, so
-    /// it can lie about what the PTY actually adopted (a failed ioctl leaves it
-    /// stale). Trusting it would hide a real Mac↔daemon size divergence until
-    /// the user manually resizes. A same-size `TIOCSWINSZ` is a kernel no-op
-    /// (no SIGWINCH emitted), so forwarding on every show costs one syscall
-    /// and never churns the TUI, while correctly recovering from any prior
-    /// failed forward. "Same-size" means the WHOLE winsize — the kernel
-    /// compares pixel fields too, so a show at unchanged cells but drifted
-    /// pixels is one real (and legitimate, per ZMX-9.3) SIGWINCH, not a
-    /// no-op. The daemon side must never *fabricate* pixel deltas of its
-    /// own; ZMX-9.4 pins that invariant after the pixel-size extension
-    /// broke it by substituting unset client pixels as zeros. A running background session deliberately bypasses the
-    /// viewport callback's pre-layout gate here: visibility is an explicit
-    /// authoritative lifecycle event, not unsolicited placeholder noise.
-    /// Ordinary deferred panes are still idle and therefore no-op; followers
-    /// still no-op when the ownership check rejects the resize.
-    /// Keep the attach client's PTY at the authoritative grid. zmx may still
-    /// consider this attachment its leader until another client types.
-    /// Resizing that existing leader applies Take Control without fake input.
+    private func takeControl(whileStarting: Bool, fallbackSize: PendingResize?) -> Bool {
+        guard let ownership else { return false }
+        let live = sampleLiveWindowSize()
+        let refresh = resizeLock.withLock { () -> (() -> Void)? in
+            lock.lock()
+            guard lifecycle == .running || (whileStarting && lifecycle == .starting),
+                  attachedToOwnership, let currentSession = session,
+                  let target = currentSampleLocked(live) ?? lastWithheldResize ?? fallbackSize,
+                  let grid = Self.displayGrid(from: target) else {
+                lock.unlock()
+                return nil
+            }
+            let previous = ownership.snapshot(fallbackGrid: grid)
+            let claim = ownership.claim(grid: previous.grid)
+            ownershipSnapshot = claim.snapshot
+            guard claim.accepted else {
+                lock.unlock()
+                return nil
+            }
+            cancelCoalesceWindowLocked()
+            let refresh = requestRefresh
+            lock.unlock()
+
+            let result = applyResize(AuthorizedResize(resize: target, epoch: claim.snapshot.epoch), to: currentSession)
+            if result == .failed {
+                lock.withLock {
+                    ownershipSnapshot = ownership.restoreFailedClaim(
+                        failedEpoch: claim.snapshot.epoch, previousSnapshot: previous, fallbackGrid: previous.grid
+                    )
+                }
+            }
+            return result == .applied ? refresh : nil
+        }
+        refresh?()
+        return refresh != nil
+    }
+
+    /// Keep an existing zmx resize leader at the new owner's grid, even
+    /// before that owner writes a byte to take over the attach PTY.
     func synchronizeFollowerGrid() {
         guard let ownership else { return }
-        lock.lock()
-        let snapshot = ownership.snapshot(fallbackGrid: fallbackDisplayGridLocked())
-        guard case .running = lifecycle, let session,
-              !snapshot.isOwnerless, snapshot.ownerClientID != ownership.clientID else {
-            lock.unlock()
-            return
+        resizeLock.withLock {
+            let follower = lock.withLock { () -> (HostManagedZmxSession, DisplayOwnershipSnapshot)? in
+                guard case .running = lifecycle, let session else { return nil }
+                let snapshot = ownership.snapshot(fallbackGrid: fallbackDisplayGridLocked())
+                guard !snapshot.isOwnerless, snapshot.ownerClientID != ownership.clientID else { return nil }
+                cancelCoalesceWindowLocked()
+                return (session, snapshot)
+            }
+            guard let (session, snapshot) = follower else { return }
+            repairSession(session, to: snapshot)
+            // Repair again if a different owner won during the ioctl.
+            let latest = ownership.snapshot(fallbackGrid: snapshot.grid)
+            if latest.revision != snapshot.revision { repairSession(session, to: latest) }
         }
-        pendingCoalescedResize = nil
-        lock.unlock()
-        repairSession(session, to: snapshot)
-        // A newer owner can win while the ioctl runs. Repair to that winner.
-        let latest = ownership.snapshot(fallbackGrid: snapshot.grid)
-        if latest.revision != snapshot.revision { repairSession(session, to: latest) }
     }
 
+    /// A show event reasserts the full live window size, including pixels.
+    /// The PTY may still have an older grid even when the viewport did not move.
     func resyncVisibleGrid() {
-        lock.lock()
-        // No `currentGridSize() != nil` pre-check here: `flushSizeToPtyLocked`
-        // re-reads the grid and handles a nil target (NO-TARGET) itself, so a
-        // pre-check would just query libghostty twice under the lock.
-        guard case .running = lifecycle else {
-            lock.unlock()
-            return
-        }
-        // Forward the live grid unconditionally. We deliberately do NOT
-        // short-circuit when it "matches" `lastForwardedResize`: that record is
-        // an optimistic proxy (set before the resize, with the failure swallowed
-        // by `try?`), so trusting it can hide a real Mac/daemon size divergence
-        // and leave the TUI rendering off-anchor until a manual resize. A
-        // same-size `TIOCSWINSZ` is a kernel no-op (no SIGWINCH), so forwarding on
-        // every show costs one syscall and never churns the TUI, while a forward
-        // after a previously-failed/ignored resize corrects the divergence.
-        let refresh = flushSizeToPtyLocked(reason: "showResync")
-        lock.unlock()
+        guard lock.withLock({ if case .running = lifecycle { return true }; return false }) else { return }
+        let refresh = flushSizeToPty(reason: "showResync")
         refresh?()
     }
 
@@ -848,11 +751,7 @@ final class HostManagedZmxBackend {
         session = nil
         pendingResize = nil
         pendingWrites = []
-        // TERM-11.9: cancel an in-flight quiet window; a fire that races
-        // this cancel is also lifecycle-gated in coalesceWindowExpired.
-        let cancelCoalesce = coalesceCancel
-        coalesceCancel = nil
-        pendingCoalescedResize = nil
+        cancelCoalesceWindowLocked()
         let shouldDetach = attachedToOwnership
         attachedToOwnership = false
         let detachFallback = fallbackDisplayGridLocked()
@@ -861,7 +760,6 @@ final class HostManagedZmxBackend {
         if shouldDetach, let ownership {
             _ = ownership.detach(fallbackGrid: detachFallback)
         }
-        cancelCoalesce?()
         currentSession?.close()
     }
 
@@ -889,211 +787,144 @@ final class HostManagedZmxBackend {
         return userdataPointer
     }
 
-    private func receiveResize(_ resize: PendingResize) {
-        let currentSession: HostManagedZmxSession?
+    private func receiveResize(_ reported: PendingResize) {
+        // TERM-11.20: when cells match, use the same pixel convention as
+        // layout and show. The callback reports the bare cell-grid area.
+        let windowQuery = lock.withLock {
+            lifecycle != .closed && attachmentGrid == nil ? currentWindowSize : nil
+        }
+        guard let windowQuery else { return }
+        let live = windowQuery()
+        let resize = live.flatMap { $0.cols == reported.cols && $0.rows == reported.rows ? $0 : nil } ?? reported
 
-        lock.lock()
-        if attachmentGrid != nil { lock.unlock(); return }
-        // TERM-11.20: every flush path forwards the live window query's
-        // pixel convention (screen pixels, padding included), while this
-        // callback reports the bare cell-grid area. XNU compares the whole
-        // winsize, so forwarding one grid under alternating conventions
-        // raised a spurious SIGWINCH on every show reconcile. When the
-        // grids agree, the live query is the single source of truth.
-        var resize = resize
-        if let live = currentWindowSize(), live.cols == resize.cols, live.rows == resize.rows {
-            resize = live
-        }
-        latestPixelSize = (xpixel: resize.xpixel, ypixel: resize.ypixel)
-        // TERM-11.7: withhold while layout hasn't settled. These
-        // callbacks are pre-layout placeholder noise and must never reach
-        // the PTY, regardless of display ownership.
-        if !layoutSettled {
-            lastWithheldResize = resize
-            lock.unlock()
-            Self.trace.notice("receiveResize \(self.spawnConfiguration.sessionName, privacy: .public) \(resize.cols)x\(resize.rows) pixels=\(resize.xpixel)x\(resize.ypixel) WITHHELD layout")
-            return
-        }
-        guard let authorized = authorizeOwnerResizeLocked(resize) else {
-            lock.unlock()
-            Self.trace.notice("receiveResize \(self.spawnConfiguration.sessionName, privacy: .public) \(resize.cols)x\(resize.rows) pixels=\(resize.xpixel)x\(resize.ypixel) BLOCKED follower-or-stale")
-            return
-        }
-        // Forwarding live dims supersedes anything withheld earlier;
-        // clearing keeps later flushes from resurrecting a stale
-        // pre-layout size when no grid provider is bound.
-        lastWithheldResize = nil
-        switch lifecycle {
-        case .idle, .starting:
-            pendingResize = resize
-            currentSession = nil
-        case .running:
-            // TERM-11.9: while the quiet window is open (a drag in
-            // progress), park the latest size instead of forwarding —
-            // the window's trailing fire delivers it.
-            if coalesceCancel != nil {
-                pendingCoalescedResize = resize
-                lock.unlock()
-                Self.trace.notice("receiveResize \(self.spawnConfiguration.sessionName, privacy: .public) \(resize.cols)x\(resize.rows) pixels=\(resize.xpixel)x\(resize.ypixel) COALESCED")
-                return
-            }
-            lastForwardedResize = resize
-            openCoalesceWindowLocked()
-            currentSession = session
-        case .closed:
-            currentSession = nil
-        }
-        lock.unlock()
-
-        Self.trace.notice("receiveResize \(self.spawnConfiguration.sessionName, privacy: .public) \(resize.cols)x\(resize.rows) pixels=\(resize.xpixel)x\(resize.ypixel) \(currentSession != nil ? "FORWARDED" : "QUEUED", privacy: .public)")
-        if let s = currentSession, (try? s.resize(windowSize: resize)) == nil {
-            // Forward failed — don't let the optimistic record lie about what the
-            // PTY adopted. Clear only if it's still ours (a newer forward may have
-            // landed between unlock and now).
-            lock.lock()
-            if lastForwardedResize == resize {
-                lastForwardedResize = nil
-            }
-            lock.unlock()
-        } else if currentSession != nil {
-            lock.lock()
-            let result = commitOwnerResizeLocked(authorized)
-            if !result.accepted, lastForwardedResize == resize {
-                lastForwardedResize = nil
-            }
-            lock.unlock()
-            if !result.accepted, let snapshot = result.snapshot, let currentSession {
-                repairSession(currentSession, to: snapshot)
-            }
-        }
-    }
-
-    /// Opens the TERM-11.9 quiet window. Caller holds `lock`. The
-    /// scheduler only enqueues the trailing fire (no synchronous
-    /// callback, no backend re-entry), so invoking it under the lock is
-    /// safe.
-    private func openCoalesceWindowLocked() {
-        coalesceCancel = scheduleCoalescedResize(Self.resizeCoalesceDelay) { [weak self] in
-            self?.coalesceWindowExpired()
-        }
-    }
-
-    /// Trailing edge of the TERM-11.9 quiet window: forward the latest
-    /// parked size (if it still differs from what the PTY last saw) and
-    /// reopen the window so a sustained drag keeps throttling.
-    private func coalesceWindowExpired() {
-        lock.lock()
-        coalesceCancel = nil
-        guard case .running = lifecycle,
-              let pending = pendingCoalescedResize else {
-            pendingCoalescedResize = nil
-            lock.unlock()
-            return
-        }
-        pendingCoalescedResize = nil
-        guard let authorized = authorizeOwnerResizeLocked(pending) else {
-            lock.unlock()
-            Self.trace.notice("receiveResize \(self.spawnConfiguration.sessionName, privacy: .public) \(pending.cols)x\(pending.rows) TRAILING-BLOCKED")
-            return
-        }
-        if pending == lastForwardedResize {
-            lock.unlock()
-            return
-        }
-        lastForwardedResize = pending
-        openCoalesceWindowLocked()
-        let currentSession = session
-        lock.unlock()
-
-        Self.trace.notice("receiveResize \(self.spawnConfiguration.sessionName, privacy: .public) \(pending.cols)x\(pending.rows) TRAILING")
-        if let s = currentSession, (try? s.resize(windowSize: pending)) == nil {
-            lock.lock()
-            if let lf = lastForwardedResize, lf == pending { lastForwardedResize = nil }
-            lock.unlock()
-        } else if currentSession != nil {
-            lock.lock()
-            let result = commitOwnerResizeLocked(authorized)
-            if !result.accepted, lastForwardedResize == pending {
-                lastForwardedResize = nil
-            }
-            lock.unlock()
-            if !result.accepted, let snapshot = result.snapshot, let currentSession {
-                repairSession(currentSession, to: snapshot)
-            }
-        }
-    }
-
-    /// Shared sync tail for markLayoutSettled / resyncVisibleGrid /
-    /// takeControl. Caller holds `lock`.
-    /// Resolves the sync target — the live window when a provider is bound,
-    /// else the last withheld viewport size — and ships it to the PTY (or
-    /// queues it when the session is still starting). `resize` does take
-    /// the session's ioLock, but ioLock holders never take the backend
-    /// lock, so the backend→ioLock order is acyclic; the ioctl itself is
-    /// milliseconds at most, keeping the contention window bounded.
-    ///
-    /// Returns the bound `requestRefresh` closure when a running-session
-    /// resize landed (captured under `lock`), nil otherwise. The caller
-    /// invokes it AFTER releasing `lock` — the refresh re-enters
-    /// libghostty, and issuing it lock-free keeps the backend-lock ↔
-    /// libghostty-internal-lock pair acyclic even when this path runs
-    /// inside a libghostty callback.
-    private func flushSizeToPtyLocked(reason: StaticString) -> (() -> Void)? {
-        // Bail before touching the closures on a closed backend: close()
-        // happens-before ghostty_surface_free, so this lifecycle gate is
-        // what keeps a bound surface-size query from being
-        // dereferenced after the surface is gone.
-        if case .closed = lifecycle { return nil }
-        let queued = lastWithheldResize
-        lastWithheldResize = nil
-        let liveWindow = currentWindowSize()
-        let legacyGrid = liveWindow == nil ? currentGridSize() : nil
-        let pending = liveWindow ?? legacyGrid.map {
-            PendingResize(
-                cols: $0.cols,
-                rows: $0.rows,
-                xpixel: latestPixelSize.xpixel,
-                ypixel: latestPixelSize.ypixel
-            )
-        } ?? queued
-        guard let pending else {
-            Self.trace.notice("flush(\(reason, privacy: .public)) \(self.spawnConfiguration.sessionName, privacy: .public) NO-TARGET")
-            return nil
-        }
-        guard let authorized = authorizeOwnerResizeLocked(pending) else {
-            Self.trace.notice("flush(\(reason, privacy: .public)) \(self.spawnConfiguration.sessionName, privacy: .public) BLOCKED follower-or-stale")
-            return nil
-        }
-        Self.trace.notice("flush(\(reason, privacy: .public)) \(self.spawnConfiguration.sessionName, privacy: .public) -> \(pending.cols)x\(pending.rows) fromWindow=\(liveWindow != nil) fromLegacyGrid=\(legacyGrid != nil) queued=\(queued.map { "\($0.cols)x\($0.rows)" } ?? "nil", privacy: .public)")
-        switch lifecycle {
-        case .running:
-            // TERM-11.9: the flush supersedes any mid-drag size parked
-            // in the quiet window — a stale coalesced resize must not
-            // land after this authoritative sync.
-            pendingCoalescedResize = nil
-            if (try? session?.resize(windowSize: pending)) != nil {
-                let result = commitOwnerResizeLocked(authorized)
-                if result.accepted {
-                    lastForwardedResize = pending
-                } else {
-                    lastForwardedResize = nil
-                    if let snapshot = result.snapshot {
-                        try? session?.resize(
-                            windowSize: Self.gridOnlyWindowSize(snapshot.grid)
-                        )
-                    }
+        resizeLock.withLock {
+            let work = lock.withLock { () -> (HostManagedZmxSession, AuthorizedResize)? in
+                guard lifecycle != .closed, attachmentGrid == nil else { return nil }
+                resizeReportGeneration &+= 1
+                latestReportedResize = resize
+                latestPixelSize = (xpixel: resize.xpixel, ypixel: resize.ypixel)
+                guard layoutSettled else {
+                    lastWithheldResize = resize
                     return nil
                 }
-            } else {
-                lastForwardedResize = nil
+                guard let authorized = authorizeOwnerResizeLocked(resize) else { return nil }
+                lastWithheldResize = nil
+                guard lifecycle == .running, let session else {
+                    pendingResize = resize
+                    return nil
+                }
+                if coalesceCancel != nil {
+                    pendingCoalescedResize = resize
+                    return nil
+                }
+                openCoalesceWindowLocked()
+                return (session, authorized)
             }
-            return requestRefresh
-        case .idle, .starting:
-            pendingResize = pending
-            return nil
-        case .closed:
-            return nil
+            if let (session, resize) = work { _ = applyResize(resize, to: session) }
         }
+    }
+
+    // The scheduler only enqueues the fire. A canceled fire may already be
+    // running, so validate its generation before consuming the next window.
+    private func openCoalesceWindowLocked() {
+        coalesceGeneration &+= 1
+        let generation = coalesceGeneration
+        coalesceCancel = scheduleCoalescedResize(Self.resizeCoalesceDelay) { [weak self] in
+            self?.coalesceWindowExpired(generation: generation)
+        }
+    }
+
+    private func cancelCoalesceWindowLocked() {
+        coalesceGeneration &+= 1
+        coalesceCancel?()
+        coalesceCancel = nil
+        pendingCoalescedResize = nil
+    }
+
+    private func coalesceWindowExpired(generation: UInt64) {
+        resizeLock.withLock {
+            let work = lock.withLock { () -> (HostManagedZmxSession, AuthorizedResize)? in
+                guard generation == coalesceGeneration else { return nil }
+                coalesceCancel = nil
+                let pending = pendingCoalescedResize
+                pendingCoalescedResize = nil
+                guard let session, let pending, pending != lastForwardedResize,
+                      let authorized = authorizeOwnerResizeLocked(pending) else { return nil }
+                openCoalesceWindowLocked()
+                return (session, authorized)
+            }
+            if let (session, resize) = work { _ = applyResize(resize, to: session) }
+        }
+    }
+
+    private struct WindowSizeSample {
+        let size: PendingResize?
+        let reportGeneration: UInt64
+    }
+
+    private func sampleLiveWindowSize() -> WindowSizeSample {
+        let queries = lock.withLock {
+            lifecycle == .closed ? nil : (currentWindowSize, currentGridSize, latestPixelSize, resizeReportGeneration)
+        }
+        guard let (window, grid, pixels, generation) = queries else {
+            return WindowSizeSample(size: nil, reportGeneration: 0)
+        }
+        let size = window() ?? grid().map {
+            PendingResize(cols: $0.cols, rows: $0.rows, xpixel: pixels.xpixel, ypixel: pixels.ypixel)
+        }
+        return WindowSizeSample(size: size, reportGeneration: generation)
+    }
+
+    private func currentSampleLocked(_ sample: WindowSizeSample) -> PendingResize? {
+        // A native callback may have completed while the live query was away
+        // from the state lock. Its later resize must win.
+        sample.reportGeneration == resizeReportGeneration ? sample.size : latestReportedResize
+    }
+
+    private func flushSizeToPty(reason: StaticString) -> (() -> Void)? {
+        let live = sampleLiveWindowSize()
+        return resizeLock.withLock {
+            let work = lock.withLock { () -> (HostManagedZmxSession, AuthorizedResize, () -> Void)? in
+                let target = currentSampleLocked(live) ?? lastWithheldResize
+                lastWithheldResize = nil
+                guard let target, let authorized = authorizeOwnerResizeLocked(target) else {
+                    Self.trace.notice("flush(\(reason, privacy: .public)) \(self.spawnConfiguration.sessionName, privacy: .public) NO AUTHORIZED TARGET")
+                    return nil
+                }
+                guard lifecycle == .running, let session else {
+                    pendingResize = target
+                    return nil
+                }
+                cancelCoalesceWindowLocked()
+                return (session, authorized, requestRefresh)
+            }
+            guard let (session, resize, refresh) = work else { return nil }
+            return applyResize(resize, to: session) == .rejected ? nil : refresh
+        }
+    }
+
+    private enum ResizeResult {
+        case applied
+        case failed
+        case rejected
+    }
+
+    /// All native PTY resize paths share this transaction. The resize lock
+    /// remains held while the state lock is released for the session call.
+    private func applyResize(_ resize: AuthorizedResize, to session: HostManagedZmxSession) -> ResizeResult {
+        guard (try? session.resize(windowSize: resize.resize)) != nil else {
+            lock.withLock { lastForwardedResize = nil }
+            return .failed
+        }
+        let result = lock.withLock { () -> (accepted: Bool, snapshot: DisplayOwnershipSnapshot?) in
+            guard lifecycle != .closed else { return (false, nil) }
+            let result = commitOwnerResizeLocked(resize)
+            lastForwardedResize = result.accepted ? resize.resize : nil
+            return result
+        }
+        if result.accepted { return .applied }
+        if let snapshot = result.snapshot { repairSession(session, to: snapshot) }
+        return .rejected
     }
 
     private func activeSession() throws -> HostManagedZmxSession {
@@ -1144,7 +975,7 @@ final class HostManagedZmxBackend {
     }
 
     private func authorizeOwnerResizeLocked(_ resize: PendingResize) -> AuthorizedResize? {
-        guard attachmentGrid == nil else { return nil }
+        guard lifecycle != .closed, attachmentGrid == nil else { return nil }
         guard let ownership else { return AuthorizedResize(resize: resize, epoch: 0) }
         guard Self.displayGrid(from: resize) != nil else { return nil }
         let fallback = fallbackDisplayGridLocked()
@@ -1180,12 +1011,6 @@ final class HostManagedZmxBackend {
     }
 
     private func fallbackDisplayGridLocked() -> DisplayGrid {
-        if let grid = currentWindowSize().flatMap(Self.displayGrid(from:)) {
-            return grid
-        }
-        if let grid = currentGridSize().flatMap(Self.displayGrid(fromGridSize:)) {
-            return grid
-        }
         if let lastWithheldResize,
            let grid = Self.displayGrid(from: lastWithheldResize) {
             return grid
@@ -1194,13 +1019,7 @@ final class HostManagedZmxBackend {
            let grid = Self.displayGrid(from: pendingResize) {
             return grid
         }
-        return ownershipSnapshot?.grid ?? .daemonFallback
-    }
-
-    private static func displayGrid(
-        fromGridSize size: (cols: UInt16, rows: UInt16)
-    ) -> DisplayGrid? {
-        return try? DisplayGrid(cols: size.cols, rows: size.rows)
+        return ownershipSnapshot?.grid ?? initialSize.flatMap(Self.displayGrid(from:)) ?? .daemonFallback
     }
 
     private static func displayGrid(from resize: PendingResize) -> DisplayGrid? {

@@ -11,9 +11,9 @@ final class RetainedPaneClientPool<Client: PanePreviewClienting> {
     }
 
     private let capacity: Int
-    private var clients: [Key: Client] = [:]
-    private var recency: [Key] = []
-    private var attachments: [Key: Set<UUID>] = [:]
+    @ObservationIgnored private var clients: [Key: Client] = [:]
+    @ObservationIgnored private var recency: [Key] = []
+    @ObservationIgnored private var attachments: [Key: Set<UUID>] = [:]
 
     init(capacity: Int = 4) { self.capacity = max(1, capacity) }
 

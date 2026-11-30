@@ -107,15 +107,19 @@ final class TerminalManager: ObservableObject {
     /// Host-managed panes hold explicit launch input until shell integration
     /// reports the first prompt. Writing immediately after `zmx attach`
     /// starts can race shell startup and be consumed or discarded by init.
-    private var pendingShellReadyInitialInput: [PaneSlotID: String] = [:]
+    private struct PendingInitialInput {
+        let text: String
+        let generation = UUID()
+        var waiters: [CheckedContinuation<Bool, Never>] = []
+    }
+
+    private var pendingShellReadyInitialInput: [PaneSlotID: PendingInitialInput] = [:]
     private var shellStartupCommands: [PaneSlotID: String] = [:]
     private var shellStartupReceipts: [PaneSlotID: URL] = [:]
     /// ATTN-1.28: cleanup for an agent launch staged in a pane (its prompt
     /// file and durable initial task), run when the pane is destroyed.
     private var stagedLaunchCleanups: [PaneSlotID: () -> Void] = [:]
     private var initialInputDeliveryResults: [PaneSlotID: Bool] = [:]
-    private var initialInputDeliveryWaiters:
-        [PaneSlotID: [CheckedContinuation<Bool, Never>]] = [:]
 
     private enum ZmxSessionSnapshot {
         case live(Set<String>)
@@ -189,7 +193,6 @@ final class TerminalManager: ObservableObject {
                         (handle?.view as? SurfaceNSView)?.agentCompletion.cancel(preserveLiteral: false)
                     }
                     handle?.synchronizeDisplayOwnership()
-                    self?.objectWillChange.send()
                 }
             }
         }
@@ -1064,12 +1067,10 @@ final class TerminalManager: ObservableObject {
         if let result = initialInputDeliveryResults[terminalID] {
             return result
         }
-        guard pendingShellReadyInitialInput[terminalID] != nil else {
-            return true
-        }
+        guard let generation = pendingShellReadyInitialInput[terminalID]?.generation else { return true }
 
         return await withCheckedContinuation { continuation in
-            initialInputDeliveryWaiters[terminalID, default: []].append(continuation)
+            pendingShellReadyInitialInput[terminalID]?.waiters.append(continuation)
             let nanoseconds = UInt64(max(0, timeout) * 1_000_000_000)
             Task { @MainActor [weak self] in
                 do {
@@ -1077,9 +1078,7 @@ final class TerminalManager: ObservableObject {
                 } catch {
                     return
                 }
-                guard self?.pendingShellReadyInitialInput[terminalID] != nil else {
-                    return
-                }
+                guard self?.pendingShellReadyInitialInput[terminalID]?.generation == generation else { return }
                 self?.completeInitialInputDelivery(for: terminalID, success: false)
             }
         }
@@ -1089,7 +1088,10 @@ final class TerminalManager: ObservableObject {
         _ input: String,
         for terminalID: PaneSlotID
     ) {
-        pendingShellReadyInitialInput[terminalID] = input
+        if pendingShellReadyInitialInput[terminalID] != nil {
+            completeInitialInputDelivery(for: terminalID, success: false)
+        }
+        pendingShellReadyInitialInput[terminalID] = PendingInitialInput(text: input)
         initialInputDeliveryResults.removeValue(forKey: terminalID)
     }
 
@@ -1097,9 +1099,8 @@ final class TerminalManager: ObservableObject {
         for terminalID: PaneSlotID,
         success: Bool
     ) {
-        pendingShellReadyInitialInput.removeValue(forKey: terminalID)
+        let waiters = pendingShellReadyInitialInput.removeValue(forKey: terminalID)?.waiters ?? []
         initialInputDeliveryResults[terminalID] = success
-        let waiters = initialInputDeliveryWaiters.removeValue(forKey: terminalID) ?? []
         for waiter in waiters {
             waiter.resume(returning: success)
         }
@@ -1127,7 +1128,7 @@ final class TerminalManager: ObservableObject {
         }
         if let input = pendingShellReadyInitialInput[terminalID] {
             let accepted = surfaces[terminalID]?.writeText(
-                input,
+                input.text,
                 claimEngagement: false
             ) ?? false
             completeInitialInputDelivery(for: terminalID, success: accepted)
@@ -1312,7 +1313,6 @@ final class TerminalManager: ObservableObject {
 
     func destroySurface(terminalID: PaneSlotID) {
         ImagePreviewStore.shared.dismiss(terminalID)
-        _ = wakePane(terminalID)
         if let scanner = portScanner {
             Task { await scanner.unregisterPane(terminalID) }
         }
@@ -1383,14 +1383,12 @@ final class TerminalManager: ObservableObject {
     @discardableResult
     func retryAttachment(for terminalID: PaneSlotID) -> Bool {
         guard attachmentFailures[terminalID] != nil,
-              let handle = surfaces[terminalID],
-              let sessionID = paneSessionIDs[terminalID] else { return false }
-        let path = paneWorktreePaths[terminalID] ?? handle.worktreePath
+              let sessionID = paneSessionIDs[terminalID],
+              let path = paneWorktreePaths[terminalID] ?? surfaces[terminalID]?.worktreePath else { return false }
         let wasFocused = focusedTerminalID == terminalID
         evictSurface(terminalID: terminalID, forRetry: true)
         guard createSurface(terminalID: terminalID, paneSessionID: sessionID,
                             worktreePath: path) != nil else {
-            surfaces[terminalID] = handle
             attachmentFailures[terminalID] = "Could not recreate the terminal view. Retry to try again."
             return false
         }
@@ -1477,7 +1475,7 @@ final class TerminalManager: ObservableObject {
             completeInitialInputDelivery(for: terminalID, success: false)
         }
         initialInputDeliveryResults.removeValue(forKey: terminalID)
-        initialInputDeliveryWaiters.removeValue(forKey: terminalID)
+        rememberedPositions = rememberedPositions.filter { $0.key.terminalID != terminalID }
         shellReadyFired.remove(terminalID)
         explicitInitialInputSurfaces.remove(terminalID)
         firstPaneMarkers.remove(terminalID)

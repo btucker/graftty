@@ -1,4 +1,5 @@
 import AppKit
+import GhosttyKit
 
 /// The editable document is only the current composition. Terminal output and
 /// previously committed input cannot be replaced through AppKit text ranges.
@@ -48,12 +49,20 @@ extension SurfaceNSView: NSTextInputClient {
         let text = Self.singleLineNativeText(committed)
         guard !text.isEmpty, let surface else { return }
         if agentCompletion.handleText(text) { return }
+        if deferUserInputUntilOwned?(true, { [weak self] owned in
+            guard owned, let self, self.canReceiveNativeText, let surface = self.surface else { return }
+            self.deliverNativeText(text, to: surface)
+        }) == true { return }
         if canTakeDisplayControlNotifier?() == true {
             guard takeDisplayControlNotifier?() == true else {
                 NSSound.beep()
                 return
             }
         }
+        deliverNativeText(text, to: surface)
+    }
+
+    private func deliverNativeText(_ text: String, to surface: ghostty_surface_t) {
         let deliver = { self.surfaceOperations.text(surface, text) }
         if let hostManagedUserInputScope { hostManagedUserInputScope(deliver) }
         else { deliver() }

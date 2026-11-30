@@ -101,6 +101,33 @@ struct TerminalCoordinatorLifecycleStressTests {
         #expect(tally.detaches == 0)
     }
 
+    @MainActor
+    @Test("@spec TERM-12.78: When terminal teardown triggers a reentrant rebuild request, the application shall retain it until the active rebuild completes.")
+    func reentrantRebuildSurvivesTeardown() async throws {
+        let harness = await GhosttySurfaceHarness.make()
+        defer { harness.tearDown() }
+        let platformView = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        let coordinator = Self.coordinator(platformView: platformView)
+        let session = InMemoryTerminalSession(write: { _ in }, resize: { _ in })
+        let probe = CallbackProbe(CallbackTally())
+        coordinator.delegate = probe
+        coordinator.configuration = TerminalSurfaceOptions(backend: .inMemory(session))
+        coordinator.controller = TerminalController()
+        try #require(coordinator.surface != nil)
+
+        probe.onDetach = { [weak coordinator] in
+            coordinator?.configuration.fontSize = 16
+        }
+        coordinator.configuration.fontSize = 14
+        #expect(coordinator.testHooks_pendingRebuild)
+
+        probe.onDetach = nil
+        await LifecycleStress.drainMainQueue()
+        #expect(!coordinator.testHooks_pendingRebuild)
+        #expect(probe.tally.attaches == 3)
+        withExtendedLifetime(platformView) {}
+    }
+
     // MARK: - Cycle
 
     @MainActor
@@ -242,6 +269,7 @@ private final class CallbackProbe:
     TerminalSurfaceCloseDelegate
 {
     let tally: CallbackTally
+    var onDetach: (() -> Void)?
 
     init(_ tally: CallbackTally) {
         self.tally = tally
@@ -253,6 +281,7 @@ private final class CallbackProbe:
 
     func terminalDidDetachSurface() {
         tally.detaches += 1
+        onDetach?()
     }
 
     func terminalDidChangeTitle(_ title: String) {

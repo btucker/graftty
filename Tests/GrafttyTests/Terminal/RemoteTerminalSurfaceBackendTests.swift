@@ -352,6 +352,154 @@ struct RemoteTerminalSurfaceBackendTests {
         #expect(closeFinished.value)
     }
 
+    @Test("@spec TERM-12.76: When a remote Mac types before its first ownership snapshot, the application shall queue that input and allow a fresh takeover after a later ownership change.")
+    func earlyInputCanRecoverFromLostTakeover() async throws {
+        let client = FakeRemoteTerminalWebSocketClient(supportsWebControlTextFrames: true)
+        let backend = RemoteTerminalSurfaceBackend(client: client)
+        defer { backend.close(); backend.surfaceWasFreed() }
+        let snapshots = RemoteSurfaceRecorder()
+        backend.bindSurfaceSync(currentGridSize: { (80, 24) }, requestRefresh: snapshots.requestRefresh)
+        try backend.start(surface: fakeSurface())
+        try await client.waitForControlCounts(hello: 1)
+
+        try backend.write(Data("early".utf8))
+        func deliverFollower(epoch: UInt64) throws {
+            client.deliver(.text(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
+                sessionName: "main", ownerClientID: DisplayClientID("other"), ownerKind: .ios,
+                grid: DisplayGrid(cols: 80, rows: 24), epoch: epoch, revision: epoch
+            )).encoded()))
+        }
+        try deliverFollower(epoch: 1)
+        try await client.waitForControlCounts(takeControl: 1)
+        try deliverFollower(epoch: 2)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while snapshots.refreshCount() < 2 {
+            guard ContinuousClock.now < deadline else { throw TestTimeout() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try backend.write(Data("retry".utf8))
+        try await client.waitForControlCounts(takeControl: 2)
+
+        let hello = try #require(client.hellos().first)
+        client.deliver(.text(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
+            sessionName: "main", ownerClientID: hello.clientID, ownerKind: .mac,
+            grid: DisplayGrid(cols: 80, rows: 24), epoch: 3, revision: 3
+        )).encoded()))
+        try await client.waitForSentFrames(count: 1)
+        #expect(client.sentFrames() == [.binary(Data("retry".utf8))])
+    }
+
+    @Test("@spec TERM-12.77: While a remote Mac follows another display, the application shall discard native terminal replies that lack user input context without requesting ownership.")
+    func nativeRepliesDoNotRequestTakeover() async throws {
+        let client = FakeRemoteTerminalWebSocketClient(supportsWebControlTextFrames: true)
+        let backend = RemoteTerminalSurfaceBackend(client: client)
+        defer { backend.close(); backend.surfaceWasFreed() }
+        backend.bindSurfaceSync(currentGridSize: { (80, 24) }, requestRefresh: {})
+        try backend.start(surface: fakeSurface())
+        try await client.waitForControlCounts(hello: 1)
+        let hello = try #require(client.hellos().first)
+
+        let reply = Array("\u{1B}[0n".utf8)
+        backend.withProgrammaticInput {
+            reply.withUnsafeBufferPointer {
+                RemoteTerminalSurfaceBackend.receiveBufferCallback(backend.userdataForTesting, $0.baseAddress, $0.count)
+            }
+        }
+        try backend.write(Data("user".utf8))
+        client.deliver(.text(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
+            sessionName: "main", ownerClientID: hello.clientID, ownerKind: .mac,
+            grid: DisplayGrid(cols: 80, rows: 24), epoch: 1, revision: 1
+        )).encoded()))
+        try await client.waitForSentFrames(count: 1)
+        #expect(client.sentFrames() == [.binary(Data("user".utf8))])
+    }
+
+    @Test("@spec TERM-12.79: While a remote Mac is waiting for display control, the application shall hold native input until the host confirms ownership.")
+    @MainActor
+    func nativeInputWaitsForConfirmedOwnership() async throws {
+        let client = FakeRemoteTerminalWebSocketClient(supportsWebControlTextFrames: true)
+        let backend = RemoteTerminalSurfaceBackend(client: client)
+        defer { backend.close(); backend.surfaceWasFreed() }
+        let recorder = RemoteSurfaceRecorder()
+        backend.bindSurfaceSync(currentGridSize: { (80, 24) }, requestRefresh: recorder.requestRefresh)
+        try backend.start(surface: fakeSurface())
+        try await client.waitForControlCounts(hello: 1)
+        let hello = try #require(client.hellos().first)
+        var completed: [Bool] = []
+        #expect(backend.deferUserInputUntilOwned(reclaim: true) { completed.append($0) })
+        client.deliver(.text(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
+            sessionName: "main", ownerClientID: DisplayClientID("other"), ownerKind: .ios,
+            grid: DisplayGrid(cols: 80, rows: 24), epoch: 1, revision: 1
+        )).encoded()))
+        try await client.waitForControlCounts(takeControl: 1)
+        #expect(completed.isEmpty)
+        #expect(backend.canTakeDisplayControl)
+        let followerGrid = try DisplayGrid(cols: 80, rows: 24)
+        #expect(backend.followerDisplayGrid == followerGrid)
+
+        client.deliver(.text(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
+            sessionName: "main", ownerClientID: hello.clientID, ownerKind: .mac,
+            grid: DisplayGrid(cols: 80, rows: 24), epoch: 2, revision: 2
+        )).encoded()))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while completed.isEmpty {
+            guard ContinuousClock.now < deadline else { throw TestTimeout() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(completed == [true])
+        #expect(!backend.canTakeDisplayControl)
+        #expect(backend.followerDisplayGrid == nil)
+    }
+
+    @Test("@spec TERM-12.80: When a remote Mac loses display control or closes, the application shall discard all terminal writes that have yet to reach the socket.", arguments: [false, true])
+    func staleQueuedWritesAreDiscarded(close: Bool) async throws {
+        let client = FakeRemoteTerminalWebSocketClient(supportsWebControlTextFrames: true)
+        let backend = RemoteTerminalSurfaceBackend(client: client)
+        defer { backend.close(); backend.surfaceWasFreed(); client.releaseSend() }
+        let recorder = RemoteSurfaceRecorder()
+        backend.bindSurfaceSync(currentGridSize: { (80, 24) }, requestRefresh: recorder.requestRefresh)
+        try backend.start(surface: fakeSurface())
+        try await client.waitForControlCounts(hello: 1)
+        let id = try #require(client.hellos().first).clientID
+        func publish(owner: DisplayClientID, kind: DisplayClientKind, epoch: UInt64) throws {
+            client.deliver(.text(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
+                sessionName: "main", ownerClientID: owner, ownerKind: kind,
+                grid: DisplayGrid(cols: 80, rows: 24), epoch: epoch, revision: epoch
+            )).encoded()))
+        }
+        try publish(owner: id, kind: .mac, epoch: 1)
+        let deadline = ContinuousClock.now + .seconds(2)
+        func waitUntil(_ condition: () -> Bool) async throws {
+            while !condition() {
+                guard ContinuousClock.now < deadline else { throw TestTimeout() }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        try await waitUntil { recorder.refreshCount() >= 1 }
+        client.pauseNextSend()
+        try backend.write(Data("in flight".utf8))
+        try await waitUntil { client.hasPausedSend }
+        try backend.write(Data("stale one".utf8))
+        try backend.write(Data("stale two".utf8))
+        if close {
+            backend.close()
+        } else {
+            try publish(owner: DisplayClientID("other"), kind: .ios, epoch: 2)
+            try await waitUntil { recorder.refreshCount() >= 2 }
+        }
+        client.releaseSend()
+        try await client.waitForSentFrames(count: 1)
+        if !close {
+            try publish(owner: id, kind: .mac, epoch: 3)
+            try await waitUntil { recorder.refreshCount() >= 3 }
+            try backend.write(Data("fresh".utf8))
+            try await client.waitForSentFrames(count: 2)
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        let accepted: [WebSocketFrame] = [.binary(Data("in flight".utf8))]
+        #expect(client.sentFrames() == (close ? accepted : accepted + [.binary(Data("fresh".utf8))]))
+    }
+
     @Test func ownerAwareTransportQueuesInputUntilMacOwnsDisplay() async throws {
         let client = FakeRemoteTerminalWebSocketClient(
             supportsWebControlTextFrames: true
@@ -648,6 +796,20 @@ private final class FakeRemoteTerminalWebSocketClient: WebSocketClient, @uncheck
     let supportsWebControlTextFrames: Bool
     let supportsPagedHistory: Bool
     private var recordedSentFrames: [WebSocketFrame] = []
+    private var pauseSend = false
+    private var parkedSend: CheckedContinuation<Void, Never>?
+    var hasPausedSend: Bool { lock.withLock { parkedSend != nil } }
+
+    func pauseNextSend() { lock.withLock { pauseSend = true } }
+
+    func releaseSend() {
+        let parked = lock.withLock {
+            let parked = parkedSend
+            parkedSend = nil
+            return parked
+        }
+        parked?.resume()
+    }
     private var recordedResizes: [RemoteResize] = []
     private var recordedHellos: [RecordedHello] = []
     private var recordedTakeControls: [RecordedTakeControl] = []
@@ -665,6 +827,15 @@ private final class FakeRemoteTerminalWebSocketClient: WebSocketClient, @uncheck
     }
 
     func send(_ frame: WebSocketFrame) async throws {
+        await withCheckedContinuation { continuation in
+            let park = lock.withLock {
+                guard pauseSend else { return false }
+                pauseSend = false
+                parkedSend = continuation
+                return true
+            }
+            if !park { continuation.resume() }
+        }
         let ready: [CheckedContinuation<Void, Error>]
         ready = lock.withLock {
             recordedSentFrames.append(frame)

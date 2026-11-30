@@ -48,6 +48,26 @@ struct HostManagedZmxBackendTests {
         #expect(otherLeader ? session.resizes().isEmpty : session.resizes().contains(Resize(cols: 140, rows: 50)))
     }
 
+    @Test("@spec TERM-11.27: When an engaging write is queued before a Mac follower attaches, the application shall use its startup grid to take control and deliver the write.")
+    func startupEngagementUsesInheritedGrid() throws {
+        let store = SessionDisplayOwnershipStore()
+        let phone = DisplayClientID("phone")
+        _ = store.attachClient(sessionName: "graftty-test", clientID: phone, kind: .ios,
+                               role: .interactive, visible: true, grid: .daemonFallback)
+        _ = store.claimOwner(sessionName: "graftty-test", clientID: phone, kind: .ios, grid: .daemonFallback)
+        let session = FakeHostManagedSession()
+        let backend = Self.makeBackend(session: session, ownership: Self.ownership(store: store, clientID: "mac"))
+        defer { backend.releaseReceiveUserdataAfterSurfaceFree() }
+
+        try backend.write(Data("terminal reply".utf8), claimEngagement: false)
+        try backend.write(Data("user input".utf8), claimEngagement: true)
+        try backend.start(surface: Self.fakeSurface(), initialWindowSize: .init(cols: 140, rows: 50))
+
+        #expect(store.snapshot(sessionName: "graftty-test").ownerClientID == DisplayClientID("mac"))
+        #expect(session.resizes() == [Resize(cols: 140, rows: 50)])
+        #expect(session.writes() == [Data("user input".utf8)])
+    }
+
     @Test("Mac owner forwards viewport resizes and PTY-bound input through the ownership gate.")
     func macOwnerForwardsResizeAndInput() throws {
         let store = SessionDisplayOwnershipStore()
@@ -796,6 +816,23 @@ struct HostManagedZmxBackendTests {
         #expect(session.closeCount() == 1)
     }
 
+    @Test("@spec TERM-11.28: When a Mac terminal backend closes while draining its startup input, the application shall discard the rest of the queued input.")
+    func startupDrainStopsWhenSessionCloses() throws {
+        weak var backend: HostManagedZmxBackend?
+        let session = FakeHostManagedSession(writeHook: { backend?.close() })
+        let target = Self.makeBackend(session: session)
+        backend = target
+        defer { target.releaseReceiveUserdataAfterSurfaceFree() }
+        try target.write(Data("first".utf8))
+        try target.write(Data("stale".utf8))
+
+        #expect(throws: HostManagedZmxBackend.Error.closed) {
+            try target.start(surface: Self.fakeSurface())
+        }
+        #expect(session.writes() == [Data("first".utf8)])
+        #expect(session.closeCount() == 1)
+    }
+
     @Test func writeForwardsExtraInputToStartedSession() throws {
         let session = FakeHostManagedSession()
         let backend = Self.makeBackend(session: session)
@@ -1499,7 +1536,7 @@ struct HostManagedZmxBackendTests {
         #expect(session.resizes().last == Resize(cols: 106, rows: 82))
     }
 
-    @Test("A sync flush (layout-settle / show reconcile) shall supersede any pending coalesced resize so a stale mid-drag size cannot land after the flush (TERM-11.9).")
+    @Test("@spec TERM-11.26: When an authoritative viewport sync supersedes a pending drag resize, the application shall cancel its quiet window so the next resize can be forwarded immediately.")
     func flushSupersedesPendingCoalescedResize() throws {
         let session = FakeHostManagedSession()
         let coalescer = ManualResizeCoalescer()
@@ -1523,6 +1560,7 @@ struct HostManagedZmxBackendTests {
         backend.resyncVisibleGrid()
         let afterFlush = session.resizes()
         #expect(afterFlush.last == Resize(cols: 106, rows: 82))
+        #expect(coalescer.cancelCount == 1)
 
         coalescer.fireAll()
         #expect(session.resizes() == afterFlush)
@@ -1816,6 +1854,7 @@ private final class FakeHostManagedSession: HostManagedZmxSession {
     private let lock = NSLock()
     private let startError: Error?
     private let startHook: (() -> Void)?
+    private let writeHook: (() -> Void)?
     private let resizeHook: ((UInt16, UInt16) -> Void)?
     private var storedWrites: [Data] = []
     private var storedResizes: [Resize] = []
@@ -1827,11 +1866,13 @@ private final class FakeHostManagedSession: HostManagedZmxSession {
     init(
         startError: Error? = nil,
         startHook: (() -> Void)? = nil,
-        resizeHook: ((UInt16, UInt16) -> Void)? = nil
+        resizeHook: ((UInt16, UInt16) -> Void)? = nil,
+        writeHook: (() -> Void)? = nil
     ) {
         self.startError = startError
         self.startHook = startHook
         self.resizeHook = resizeHook
+        self.writeHook = writeHook
     }
 
     func start() throws {
@@ -1851,6 +1892,7 @@ private final class FakeHostManagedSession: HostManagedZmxSession {
         lock.lock()
         storedWrites.append(data)
         lock.unlock()
+        writeHook?()
     }
 
     func resize(cols: UInt16, rows: UInt16) throws {
