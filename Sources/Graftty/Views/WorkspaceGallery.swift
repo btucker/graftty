@@ -64,28 +64,12 @@ struct WorkspaceRightColumn<Gallery: View>: View {
 }
 
 /// One agent's tile, as the gallery needs it.
-/// Scrolls the agent a card just put on stage to the message it pointed
+/// Scrolls the agent a card just put on stage to the step it pointed
 /// at (CONTEXT-57.15). Staging can resize the terminal and reflow its rows,
 /// so the jump finds the message again once the staged surface has settled.
 @MainActor
 enum MacGalleryJump {
     private static var task: Task<Void, Never>?
-
-    /// `offset` is rows past the message, for a landmark between two messages (CONTEXT-100).
-    static func reveal(_ eventID: String, offset: Int = 0, timeline: WorktreeTimeline?, handle: @escaping @MainActor () -> SurfaceHandle?) {
-        let messages = timeline.map(ScrollbackMap.messages(in:)) ?? []
-        task?.cancel()
-        task = Task {
-            _ = await StagedMessageReveal.reveal {
-                guard let handle = handle() else { return false }
-                var row = handle.scrollbackMapModel.map?.row(for: eventID)
-                if row == nil { row = await handle.scrollbackMap(for: messages)?.row(for: eventID) }
-                guard let row else { return false }
-                handle.scroll(toRow: row + offset)
-                return true
-            }
-        }
-    }
 
     /// Resolves a clicked milestone against the agent's scrollback map and scrolls there (LAYOUT-2.301).
     static func revealMilestone(_ milestone: AgentMilestone, timeline: WorktreeTimeline?, handle: @escaping @MainActor () -> SurfaceHandle?) {

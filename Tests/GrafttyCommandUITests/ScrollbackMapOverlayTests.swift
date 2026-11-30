@@ -474,19 +474,6 @@ struct ScrollbackMapPreviewTests {
         #expect(groups[1].startY == 30 && groups[1].endY == 76 && groups[1].y == 53)
     }
 
-    @Test("@spec CONTEXT-57.16: While an agent card shows its conversation map, the application shall place its messages on a logarithmic scale from the newest row, so recent messages spread apart and older history packs together, and shall keep a terminal's own map linear.")
-    func aTileRailSpreadsRecentHistory() {
-        let linear = ScrollbackMapLayout(height: 100, totalRows: 1000)
-        let recent = ScrollbackMapLayout(height: 100, totalRows: 1000, scale: .recent)
-        #expect(linear.y(forRow: 900) == 90)
-        #expect(recent.y(forRow: 0) == 0 && recent.y(forRow: 1000) == 100)
-        // The newest tenth of the rows takes over a third of the strip.
-        #expect(recent.y(forRow: 900) < 65)
-        #expect((0..<1000).allSatisfy { recent.y(forRow: $0) < recent.y(forRow: $0 + 1) })
-        #expect(recent.row(forY: recent.y(forRow: 950)) == 950)
-        #expect(recent.y(forRow: 990) - recent.y(forRow: 980) > 3 * (recent.y(forRow: 110) - recent.y(forRow: 100)))
-    }
-
     @Test("@spec CONTEXT-57.17: While a preview card lists several messages on Mac, when the pointer moves over one of them, the application shall focus that message as the rail does, enlarging it and marking it on the rail, without changing which messages the card lists, and activating the card shall go to that message.")
     func hoveringARowFocusesItWithoutMovingTheWindow() throws {
         let messages = (0..<10).map { index in
@@ -845,7 +832,7 @@ struct ScrollbackMapMobileCollapseTests {
 
 @MainActor
 struct ScrollbackMapTileRailTests {
-    @Test("@spec CONTEXT-57.15: When a user activates a message on an agent's card, the application shall put that agent on stage and scroll its terminal to that message, trying again until the staged terminal has mounted and loaded it.")
+    @Test("@spec CONTEXT-57.15: When a user activates a step on an agent's card, the application shall put that agent on stage and scroll its terminal to the message nearest that step in time, trying again until the staged terminal has mounted and loaded it.")
     func aStagedJumpRetriesUntilTheMessageIsRevealed() async {
         var calls = 0
         let revealed = await StagedMessageReveal.reveal(attempts: 5, sleep: { _ in }) {

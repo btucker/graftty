@@ -462,7 +462,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.257** While the stage shows one pane on Mac, the application shall show no pane header, so the terminal keeps the row, and shall offer that pane's Chat / Terminal switch on its agent's card.
 
-**LAYOUT-2.258** When a gallery tile is shown before its agent's terminal surface exists, such as while the application restores terminals at launch, the application shall show the agent's conversation map once the surface exists.
+**LAYOUT-2.258** When a gallery tile is shown before its agent's terminal surface exists, such as while the application restores terminals at launch, the application shall reach that terminal from the agent's card once the surface exists.
 
 **LAYOUT-2.260** When the user drags the leading edge of the agents column on Mac, the application shall resize the column between 180 and 600 points and keep the width for later sessions.
 
@@ -6080,9 +6080,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-57.14** When the previewed scrollback message changes, the application shall slide preview cards to their new positions and fade cards that no longer fit out where they stand, keeping unmeasured cards hidden, instead of moving or replacing them instantly. While Reduce Motion is on, the application shall change them without motion.
 
-**CONTEXT-57.15** When a user activates a message on an agent's card, the application shall put that agent on stage and scroll its terminal to that message, trying again until the staged terminal has mounted and loaded it.
-
-**CONTEXT-57.16** While an agent card shows its conversation map, the application shall place its messages on a logarithmic scale from the newest row, so recent messages spread apart and older history packs together, and shall keep a terminal's own map linear.
+**CONTEXT-57.15** When a user activates a step on an agent's card, the application shall put that agent on stage and scroll its terminal to the message nearest that step in time, trying again until the staged terminal has mounted and loaded it.
 
 **CONTEXT-57.17** While a preview card lists several messages on Mac, when the pointer moves over one of them, the application shall focus that message as the rail does, enlarging it and marking it on the rail, without changing which messages the card lists, and activating the card shall go to that message.
 
@@ -6216,21 +6214,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-92** When a poll of a worktree's pull request shows that it was opened after the worktree had none, that its head commit changed, or that it was merged or closed, the application shall retain one event with the time, the commit and the latest check result for that commit, keep the newest 64, and record nothing when a poll shows no change or first finds a pull request that already existed.
 
-### CONTEXT-93.x
-
-**CONTEXT-93** While an agent card shows its conversation map, the application shall draw each located message as miniature lines of text at its place in the scrollback, with more lines for a longer message up to what fits before the next one, leave a message that starts within a line of the one above it to that block, and draw the same lines every time.
-
-### CONTEXT-94.x
-
-**CONTEXT-94** While an agent's conversation map is shown, the application shall draw each pull request landmark recorded after the agent's first timed message as one line across the map, placed between the messages before and after it in proportion to the time elapsed, mark a failed check result on it, and prefer it over the message it crosses under the pointer.
-
 ### CONTEXT-95.x
 
 **CONTEXT-95** While the rail on an open terminal is shown, the application shall draw each pull request landmark recorded after the agent's first timed message as a line across the strip at its place in time, and mark a failed check result on it.
-
-### CONTEXT-96.x
-
-**CONTEXT-96** When an iPad or iPhone shows an agent's card, the application shall ask the host where that agent's messages sit in its scrollback, sending only the part of each message the search uses, and the host shall answer with the located rows and the scrollback's length, because a paired device holds only the rows it has loaded.
 
 ### CONTEXT-97.x
 
@@ -6243,10 +6229,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-99.x
 
 **CONTEXT-99** If a worktree's saved history holds a pull request landmark or state of a kind this version does not know, then the application shall still decode the history, keeping the landmarks it knows and writing them back unchanged.
-
-### CONTEXT-100.x
-
-**CONTEXT-100** When a user clicks a pull request landmark on the card of an agent, the application shall find the message before the landmark in the staged terminal and scroll the same number of rows past it, so the jump still lands after staging mounts or resizes the terminal.
 
 ### CONTEXT-101.x
 

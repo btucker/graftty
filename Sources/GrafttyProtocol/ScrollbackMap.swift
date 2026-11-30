@@ -16,14 +16,6 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
             self.eventID = eventID; self.kind = kind; self.text = text
         }
 
-        /// The longest text a message keeps when it is sent to another device to be located.
-        public static let locatingLength = 96
-        /// The message cut to what `locate` reads: the start of the first line that
-        /// still has text once prompt and border glyphs are stripped (CONTEXT-96).
-        public var forLocating: Message {
-            let line = text.split(whereSeparator: \.isNewline).first { !ScrollbackMap.canonicalize(String($0)).isEmpty } ?? ""
-            return Message(eventID: eventID, kind: kind, text: String(line.prefix(Self.locatingLength)))
-        }
     }
 
     public struct Mark: Sendable, Equatable, Identifiable, Codable {

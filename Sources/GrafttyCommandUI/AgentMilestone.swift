@@ -149,7 +149,7 @@ public enum AgentMilestoneBuilder {
                     let kind: AgentMilestone.Kind = event.checksFailed
                         ? .forge(failed: true, pending: false)
                         : (event.checks == "pending" ? .forge(failed: false, pending: true) : settled)
-                    let mergedDetail = [existing.detail, ConversationMapPreview.forgeHeading(event)].compactMap { $0 }.joined(separator: "\n")
+                    let mergedDetail = [existing.detail, ConversationMapLayout.forgeHeading(event)].compactMap { $0 }.joined(separator: "\n")
                     steps[matchIndex] = AgentMilestone(
                         id: existing.id, kind: kind, title: existing.title,
                         detail: mergedDetail.isEmpty ? nil : mergedDetail,
@@ -161,7 +161,7 @@ public enum AgentMilestoneBuilder {
                     steps.append(AgentMilestone(
                         id: "forge:\(event.id.uuidString)",
                         kind: .forge(failed: event.checksFailed, pending: event.checks == "pending"),
-                        title: ConversationMapPreview.forgeHeading(event),
+                        title: ConversationMapLayout.forgeHeading(event),
                         detail: event.title.isEmpty ? nil : event.title,
                         timestamp: event.timestamp,
                         forgeLabel: badge
@@ -344,7 +344,7 @@ public enum AgentCardIdentity {
 /// Resolves a clicked milestone to a scrollback anchor (LAYOUT-2.301).
 public enum AgentMilestoneJump {
     public static func anchor(for milestone: AgentMilestone, map: ScrollbackMap?,
-                              entries: [String: ScrollbackMapEntry]) -> ConversationMapBlock.Anchor? {
+                              entries: [String: ScrollbackMapEntry]) -> ScrollbackAnchor? {
         guard let map, !map.marks.isEmpty else { return nil }
         if let eventID = milestone.eventID, map.row(for: eventID) != nil {
             return .init(eventID: eventID, offset: 0)

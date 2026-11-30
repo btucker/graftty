@@ -231,7 +231,7 @@ struct WorkspaceContentViewTests {
         #expect(tile.provider == "codex")
     }
 
-    @Test("@spec LAYOUT-2.258: When a gallery tile is shown before its agent's terminal surface exists, such as while the application restores terminals at launch, the application shall show the agent's conversation map once the surface exists.")
+    @Test("@spec LAYOUT-2.258: When a gallery tile is shown before its agent's terminal surface exists, such as while the application restores terminals at launch, the application shall reach that terminal from the agent's card once the surface exists.")
     func aTileFindsASurfaceCreatedAfterItWasBuilt() throws {
         var (entry, first, _) = twoAgentEntry()
         let binding = Binding(get: { entry }, set: { entry = $0 })
