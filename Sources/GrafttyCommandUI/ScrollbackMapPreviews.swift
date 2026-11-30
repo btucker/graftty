@@ -91,8 +91,6 @@ struct ScrollbackMapPreviews: View {
     let focusedID: String?
     /// The message the rail points at, which fixes each card's window of rows.
     var windowID: String? = nil
-    /// The message whose row the pointer is over, if any.
-    var hoveredID: String? = nil
     /// Scroll-wheel travel over a card: the delta and whether it is precise.
     var onWheel: (CGFloat, Bool) -> Void = { _, _ in }
     let responseGist: (entry: ScrollbackMapEntry, gist: PeerMessageGist)?
@@ -165,7 +163,7 @@ struct ScrollbackMapPreviews: View {
 
     /// Activating a card goes to the message focused inside it, else its first (CONTEXT-57.7).
     private func target(in group: ScrollbackMapPreviewGroup) -> String {
-        group.messages.first { $0.id == hoveredID }?.id ?? group.id
+        group.messages.first { $0.id == focusedID }?.id ?? group.id
     }
 
     @ViewBuilder private func card(for group: ScrollbackMapPreviewGroup, now: Date) -> some View {

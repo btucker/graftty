@@ -80,13 +80,7 @@ struct WorkspaceContentView: View {
         .onChange(of: worktree.path) { _, _ in synchronize(initial: true) }
         .onChange(of: worktree.splitTree.allLeaves) { _, _ in synchronize() }
         .onChange(of: worktree.agents) { _, _ in synchronize() }
-        .onChange(of: worktree.focusedPaneSlotID) { old, slot in
-            // Teardown's fallback focus must not replace a selected completed agent.
-            guard old == nil || old.map(worktree.splitTree.containsLeaf) == true, let slot else { return }
-            if worktree.splitTree.zoomed != slot { worktree.splitTree = worktree.splitTree.withZoom(nil) }
-            worktree.ensureWorkspaceLayout()
-            mutate { $0.select(slot) }
-        }
+        .onChange(of: worktree.focusedPaneSlotID, synchronizeTerminalFocus)
         .alert("Agent operation failed", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK") { failure = nil }
         } message: { Text(failure ?? "") }
@@ -320,10 +314,8 @@ struct WorkspaceContentView: View {
             Spacer(minLength: 0)
             Button(action: onNewTerminal) { Image(systemName: "plus") }.buttonStyle(.plain).help("New terminal")
             if layout.drawerVisible {
-                Button {
-                    var next = layout; let previous = next.hideDrawer(); worktree.workspaceLayout = next
-                    if let previous { onFocusTerminal(previous) }
-                } label: { Image(systemName: "chevron.down") }.buttonStyle(.plain).help("Hide terminal")
+                Button(action: toggleDrawer) { Image(systemName: "chevron.down") }
+                    .buttonStyle(.plain).help("Hide terminal")
             }
         }.font(.system(size: 12)).padding(.horizontal, 12).frame(height: 30)
             .background(theme.foreground.opacity(0.04))
@@ -335,7 +327,8 @@ struct WorkspaceContentView: View {
         if next.drawerVisible {
             let previous = next.hideDrawer()
             worktree.workspaceLayout = next
-            if let previous { onFocusTerminal(previous) }
+            if let previous { focus(previous, activate: true) }
+            else { clearFocus() }
         } else {
             let needsTerminal = next.openDrawer()
             worktree.workspaceLayout = next
@@ -436,6 +429,24 @@ struct WorkspaceContentView: View {
     private func clearFocus() {
         if let onClearFocus { onClearFocus() }
         else { terminalManager.clearFocus() }
+    }
+    func synchronizeTerminalFocus(from old: PaneSlotID?, to slot: PaneSlotID?) {
+        guard let slot, worktree.splitTree.containsLeaf(slot) else { return }
+        let followsClose = old.map { !worktree.splitTree.containsLeaf($0) } ?? false
+        // A completed tab can still be on stage after its terminal closes.
+        if followsClose, let shown = worktree.presentationPane,
+           worktree.showsNonTerminalContent(in: shown) {
+            clearFocus()
+            return
+        }
+        if worktree.splitTree.zoomed != slot { worktree.splitTree = worktree.splitTree.withZoom(nil) }
+        worktree.ensureWorkspaceLayout()
+        mutate { $0.select(slot) }
+        if worktree.showsNonTerminalContent(in: slot) {
+            clearFocus()
+        } else if followsClose, worktree.visiblePaneSlots.contains(slot) {
+            onActivateTerminal(slot)
+        }
     }
     private func synchronize(initial: Bool = false) {
         let hadLayout = worktree.workspaceLayout != nil

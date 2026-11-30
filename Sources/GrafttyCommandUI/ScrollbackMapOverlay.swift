@@ -515,7 +515,7 @@ public struct ScrollbackMapOverlay: View {
             ScrollbackMapPreviews(groups: groups, height: availableHeight, cardWidth: cardWidth,
                                   gap: gap, railCenter: railCenter, focusY: focusY, maximumShift: maximumShift,
                                   focusedID: focused?.eventID, windowID: wheelFocus ?? railMark(in: layout)?.eventID,
-                                  hoveredID: wheelFocus ?? cardFocus, onWheel: { wheel(delta: $0, precise: $1, layout: layout) },
+                                  onWheel: { wheel(delta: $0, precise: $1, layout: layout) },
                                   responseGist: responseGist) { firstID in
                 if let row = map.row(for: firstID) { scroll(row) }
                 #if !os(macOS)

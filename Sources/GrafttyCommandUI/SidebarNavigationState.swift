@@ -22,6 +22,7 @@ public final class SidebarNavigationState {
     private struct Opening {
         let item: SidebarActivityItem
         let previousSelection: String?
+        var noticeAcknowledged = false
     }
     private let attention: SidebarAttentionStorage
     private var opening: [UUID: Opening] = [:]
@@ -53,12 +54,15 @@ public final class SidebarNavigationState {
         guard let visit = opening.removeValue(forKey: id) else { return }
         let isCurrentSelection = selectionOpeningID == id
         if succeeded {
-            opened(visit.item)
+            if !visit.noticeAcknowledged { opened(visit.item) }
             if isCurrentSelection {
                 rememberedWorktrees[visit.item.projectID] = visit.item.worktreeID
                 selectedProjectID = visit.item.projectID
                 if navigateToProject { showProject(visit.item.projectID) }
-                else { selectionOpeningID = nil }
+                else {
+                    selectionOpeningID = nil
+                    if visit.noticeAcknowledged { selectedAttentionID = nil }
+                }
             }
         } else if isCurrentSelection {
             selectedAttentionID = visit.previousSelection
@@ -91,7 +95,7 @@ public final class SidebarNavigationState {
     }
     public func attentionItems(live: [SidebarActivityItem], projects: [SidebarProject]) -> [SidebarActivityItem] {
         var current = attention.workspace
-        current.merge(opening.values.map(\.item))
+        current.merge(opening.values.filter { !$0.noticeAcknowledged }.map(\.item))
         current.merge(live)
         var rows = current.items
         if filter != .needsYou {
@@ -132,18 +136,28 @@ public final class SidebarNavigationState {
                       authoritativeProjectIDs: availableProjectIDs)
         var cards = attention.workspace
         cards.reconcile(worktrees: worktrees, availableProjectIDs: availableProjectIDs)
-        var deletedIDs = Set(attention.workspace.items.map(\.id)).subtracting(cards.items.map(\.id))
-        for visit in opening.values {
+        let deletedIDs = Set(attention.workspace.items.map(\.id)).subtracting(cards.items.map(\.id))
+        opening = opening.compactMapValues { visit in
             let item = visit.item
-            if attention.workspace.isDismissed(item) || (
-                availableProjectIDs.contains(item.projectID)
-                    && !worktrees.contains { SidebarWorktreeContext.matchesRetainedReport(item, worktree: $0) }
-            ) {
-                deletedIDs.insert(item.id)
+            guard !attention.workspace.isDismissed(item) else { return nil }
+            guard availableProjectIDs.contains(item.projectID) else { return visit }
+            let target = worktrees.first { worktree in
+                if item.agentStop != nil && item.id.hasSuffix(":stop") {
+                    return SidebarWorktreeContext.matchesRetainedReport(item, worktree: worktree)
+                }
+                return worktree.path == item.worktreeID && SidebarProjection.projectID(worktree) == item.projectID
             }
+            guard let target else { return nil }
+            if item.agentStop?.notice != nil, let notices = target.sidebar?.unreadAgentNotices,
+               !notices.contains(where: { $0.occurrence == item.occurrence }) {
+                var acknowledged = visit
+                acknowledged.noticeAcknowledged = true
+                return acknowledged
+            }
+            return visit
         }
-        opening = opening.filter { !deletedIDs.contains($0.value.item.id) }
-        if let selectedAttentionID, deletedIDs.contains(selectedAttentionID) {
+        if let selectedAttentionID,
+           selectionOpeningID.map({ opening[$0] == nil }) ?? deletedIDs.contains(selectedAttentionID) {
             self.selectedAttentionID = nil
             selectionOpeningID = nil
         }

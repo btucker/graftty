@@ -259,8 +259,7 @@ struct ScrollbackMapScrubTests {
         #expect(terminal.clicks == 0)
     }
 
-    @Test("@spec CONTEXT-57.7: When the user clicks or taps a scrollback message box, the application shall scroll to the message focused inside the box, else the first message associated with the box, including when its excerpt is hidden.")
-    func clickingGroupedBoxJumpsToItsEarliestMessage() async throws {
+    @Test func clickingGroupedBoxAfterWheelScrubJumpsToFocusedMessage() async throws {
         _ = NSApplication.shared
         let terminal = MapTerminalFixture()
         var history = WorktreeHistory()
@@ -420,6 +419,31 @@ private struct MapTerminalRepresentable: NSViewRepresentable {
 
 @Suite("@spec CONTEXT-57.1: While the user hovers over, holds, or scrubs the scrollback map, the application shall group close user messages in shared cards beside their marks and connect each group to its span with a gradient. If all cards cannot fit, then the application shall prioritize the focused message and nearby cards.")
 struct ScrollbackMapPreviewTests {
+    @MainActor
+    @Test("@spec CONTEXT-57.7: When the user clicks or taps a scrollback message box, the application shall scroll to the message focused inside the box, else the first message associated with the box, including when its excerpt is hidden.",
+          arguments: [true, false])
+    func clickingGroupUsesFocusedMessageWhenItBelongsToTheGroup(focused: Bool) async throws {
+        let group = ScrollbackMapPreviewGroup(messages: ["first", "second"].enumerated().map { index, id in
+            ScrollbackMapPreview(id: id, entry: .init(kind: .input, text: id, timestamp: nil, sender: nil),
+                y: 65 + CGFloat(index) * 8)
+        })
+        var selected: [String] = []
+        let window = try await settledWindow(showing: ScrollbackMapPreviews(
+            groups: [group], height: 150, cardWidth: 180, gap: 48, railCenter: 18, focusY: 73,
+            maximumShift: 24, focusedID: focused ? "second" : nil, responseGist: nil,
+            onSelect: { selected.append($0) }), size: CGSize(width: 228, height: 150))
+        defer { window.close() }
+        let host = try #require(window.contentView)
+        let location = host.convert(NSPoint(x: 90, y: 73), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(try #require(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)))
+        }
+        await waitUntil { !selected.isEmpty }
+        #expect(selected == [focused ? "second" : "first"])
+    }
+
     @Test func previewsAllLocatedInputsAndOnlyTheFocusedAgentMessage() {
         let layout = ScrollbackMapLayout(height: 150, totalRows: 150)
         let first = ScrollbackMap.Mark(row: 20, kind: .input, eventID: "first")

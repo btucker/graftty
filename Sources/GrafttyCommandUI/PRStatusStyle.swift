@@ -44,20 +44,24 @@ extension PRInfo.Mergeable {
     }
 }
 
-/// Subtle pulsing opacity for a pending CI indicator.
+/// @spec PR-3.6
+/// While Reduce Motion is enabled, the application shall display the pending CI indicator at a steady opacity.
 public struct PulseIfPending: ViewModifier {
     let isPending: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase = 0.0
 
     public init(isPending: Bool) { self.isPending = isPending }
 
     public func body(content: Content) -> some View {
+        let pulses = isPending && !reduceMotion
         content
-            .opacity(isPending ? (0.5 + 0.5 * abs(cos(phase))) : 1.0)
-            .task(id: isPending) {
-                guard isPending else { return }
+            .opacity(pulses ? (0.5 + 0.5 * abs(cos(phase))) : 1.0)
+            .task(id: pulses) {
+                guard pulses else { return }
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(33))
+                    guard !Task.isCancelled else { return }
                     phase += .pi / 36
                 }
             }

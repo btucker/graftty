@@ -42,8 +42,66 @@ struct WorkspaceContentViewTests {
         #expect(creations == (startsEmpty ? 1 : 0))
         view.toggleDrawer()
         view.toggleDrawer()
-        #expect(activated == [terminal, terminal])
+        #expect(activated == [terminal, agent, terminal])
         #expect(creations == (startsEmpty ? 1 : 0))
+    }
+
+    @Test("@spec LAYOUT-2.280: When the user hides the terminal drawer, the application shall give the returning live agent terminal keyboard focus or clear terminal focus if the agent shows Chat or Completed content.",
+          arguments: ["terminal", "chat", "completed"])
+    func hidingDrawerReturnsFocusToStage(content: String) throws {
+        var (entry, first, _) = twoAgentEntry()
+        let shell = PaneSlotID()
+        entry.splitTree = entry.splitTree.inserting(shell, at: first, direction: .vertical)
+        if content == "completed" {
+            _ = try entry.agents[0].finish(assignment: entry.agents[0].assignmentID, result: "Done")
+        } else if content == "chat" {
+            entry.agents[0].providerSessionID = "chat-session"
+            entry.workspaceLayout?.setShowsChat(true, for: first)
+        }
+        entry.workspaceLayout?.addTerminal(shell)
+        entry.workspaceLayout?.select(shell)
+        entry.focusedPaneSlotID = shell
+        #expect(entry.showsNonTerminalContent(in: first) == (content != "terminal"))
+        var focused: [PaneSlotID] = [], activated: [PaneSlotID] = []
+        var cleared = false
+        let view = WorkspaceContentView(terminalManager: TerminalManager(socketPath: "/tmp/graftty-drawer-hide-test.sock"),
+            worktree: Binding(get: { entry }, set: { entry = $0 }),
+            onFocusTerminal: { focused.append($0) }, onNewTerminal: {}, onCloseTerminal: { _ in },
+            onActivateTerminal: { activated.append($0) }, onClearFocus: { cleared = true })
+
+        view.toggleDrawer()
+
+        #expect(entry.workspaceLayout?.drawerVisible == false)
+        #expect(entry.workspaceLayout?.focusedSession == first)
+        #expect(focused == (content == "terminal" ? [first] : []))
+        #expect(activated == focused)
+        #expect(cleared == (content != "terminal"))
+    }
+
+    @Test("@spec LAYOUT-2.286: When the focused terminal closes, the application shall synchronize the stage with the surviving focus target and preserve a Chat or Completed tab already on stage.",
+          arguments: ["terminal", "chat", "completed"])
+    func closingFocusedTerminalSynchronizesStage(content: String) throws {
+        var (entry, first, second) = twoAgentEntry()
+        if content == "completed" {
+            let assignment = entry.agents[0].assignmentID
+            _ = try entry.agents[0].finish(assignment: assignment, result: "Done")
+        } else if content == "chat" {
+            entry.agents[1].providerSessionID = "chat-session"
+            entry.workspaceLayout?.setShowsChat(true, for: second)
+        }
+        entry.focusedPaneSlotID = second
+        var activated: [PaneSlotID] = []
+        var cleared = false
+        let view = WorkspaceContentView(terminalManager: TerminalManager(socketPath: "/tmp/graftty-closed-pane-focus-test.sock"),
+            worktree: Binding(get: { entry }, set: { entry = $0 }),
+            onFocusTerminal: { _ in }, onNewTerminal: {}, onCloseTerminal: { _ in },
+            onActivateTerminal: { activated.append($0) }, onClearFocus: { cleared = true })
+
+        view.synchronizeTerminalFocus(from: PaneSlotID(), to: second)
+
+        #expect(entry.workspaceLayout?.focusedSession == (content == "completed" ? first : second))
+        #expect(activated == (content == "terminal" ? [second] : []))
+        #expect(cleared == (content != "terminal"))
     }
 
     @Test func absentLivenessEntryMatchesRemoteIdleProjection() {

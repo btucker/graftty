@@ -134,21 +134,40 @@ public struct ProportionalSplitView<First: View, Second: View>: View {
     }
 }
 
+/// @spec LAYOUT-2.285
+/// While a macOS resize handle is visible, the application shall scope its resize cursor to the handle's bounds and remove it with the handle.
 struct ResizeCursorModifier: ViewModifier {
     let isHorizontal: Bool
 
     func body(content: Content) -> some View {
         #if os(macOS)
-        content.onHover { inside in
-            if inside {
-                (isHorizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown)
-                    .push()
-            } else {
-                NSCursor.pop()
-            }
-        }
+        content.background { ResizeCursorRegion(isHorizontal: isHorizontal) }
         #else
         content
         #endif
     }
 }
+
+#if os(macOS)
+private struct ResizeCursorRegion: NSViewRepresentable {
+    let isHorizontal: Bool
+
+    func makeNSView(context: Context) -> CursorView { CursorView() }
+
+    func updateNSView(_ view: CursorView, context: Context) {
+        guard view.isHorizontal != isHorizontal else { return }
+        view.isHorizontal = isHorizontal
+        view.window?.invalidateCursorRects(for: view)
+    }
+
+    final class CursorView: NSView {
+        var isHorizontal = true
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: isHorizontal ? .resizeLeftRight : .resizeUpDown)
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+#endif

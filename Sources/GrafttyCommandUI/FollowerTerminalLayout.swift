@@ -68,13 +68,18 @@ public enum FollowerTerminalLayout {
 
         public func anchoredOffset(from oldFrame: CGRect, oldOffset: CGPoint,
                                    to newFrame: CGRect, anchor: CGPoint) -> CGPoint {
-            let ratio = newFrame.width / oldFrame.width
-            return CGPoint(
-                x: min(max(0, newFrame.minX + (oldOffset.x + anchor.x - oldFrame.minX) * ratio - anchor.x),
-                       max(0, contentSize.width - viewport.width)),
-                y: min(max(0, newFrame.minY + (oldOffset.y + anchor.y - oldFrame.minY) * ratio - anchor.y),
-                       max(0, contentSize.height - viewport.height))
-            )
+            let offset: CGPoint
+            if oldFrame.width > 0 {
+                let ratio = newFrame.width / oldFrame.width
+                offset = CGPoint(
+                    x: newFrame.minX + (oldOffset.x + anchor.x - oldFrame.minX) * ratio - anchor.x,
+                    y: newFrame.minY + (oldOffset.y + anchor.y - oldFrame.minY) * ratio - anchor.y
+                )
+            } else {
+                offset = oldOffset
+            }
+            return CGPoint(x: min(max(0, offset.x), max(0, contentSize.width - viewport.width)),
+                           y: min(max(0, offset.y), max(0, contentSize.height - viewport.height)))
         }
     }
 
