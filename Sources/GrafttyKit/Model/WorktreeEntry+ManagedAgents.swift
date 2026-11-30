@@ -11,6 +11,13 @@ public extension WorktreeEntry {
         return successorToEndedPrimary?.id == agent.id
     }
 
+    /// The one agent a card marks as the worktree's lead: the successor once the recorded
+    /// primary has ended, so a failed primary and its replacement are never both the lead.
+    func isLeadAgent(_ agent: ManagedAgent) -> Bool {
+        if let successor = successorToEndedPrimary { return successor.id == agent.id }
+        return isRecordedPrimaryAgent(agent)
+    }
+
     /// The role a durable record keeps. Succession after an ended primary is
     /// derived on demand and never saved, so a revived primary stays the only owner.
     func isRecordedPrimaryAgent(_ agent: ManagedAgent) -> Bool {

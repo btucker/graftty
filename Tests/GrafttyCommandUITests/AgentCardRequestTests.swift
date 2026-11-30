@@ -18,6 +18,34 @@ struct AgentCardRequestTests {
         #expect(AgentCardRequest.foldsToARow(context: context, session: "lead"))
     }
 
+    @Test("@spec CONTEXT-104: While a worktree has an unread result whose agent has no card, the sidebar shall show that result with its dismissal control between the worktree's panel and the agent cards.")
+    func aResultWithNoCardIsStillShown() {
+        let notice = SidebarAgentStop(agentName: "Codex", stoppedAt: Date(timeIntervalSinceReferenceDate: 100),
+            recap: .init(update: .init(attention: .init(kind: .notice, message: "Ready to review."))), providerSessionKey: "codex:one")
+        var metadata = SidebarWorktreeMetadata(id: "wt", projectID: "p")
+        metadata.unreadAgentNotices = [notice]
+        let row = WorktreePanes(path: "/wt", displayName: "wt", repoDisplayName: "Project", displayBranch: "wt",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+            layout: .split(direction: .horizontal, ratio: 0.5,
+                left: .leaf(sessionName: "lead", title: "lead", attentionText: nil, isBusy: false, attentionSource: nil),
+                right: .leaf(sessionName: "review", title: "review", attentionText: nil, isBusy: false, attentionSource: nil)),
+            sidebar: metadata, agents: ["lead", "review"].map { .init(id: $0, name: $0, provider: "codex", status: "running", sessionName: $0) })
+        let context = SidebarWorktreeContext(worktree: row, isViewed: { _ in true })
+        // The notice names no pane and two are open, so no card can claim it.
+        #expect(context.notices(session: "lead").isEmpty && context.notices(session: "review").isEmpty)
+        #expect(context.notices(outside: ["lead", "review"]).map { $0.agentStop?.notice } == ["Ready to review."])
+        #expect(WorktreeUnroutedNotices(context: context, cardSessions: ["lead", "review"], foreground: .white) != nil)
+        #expect(WorktreeUnroutedNotices(context: SidebarWorktreeContext(worktree: WorktreePanes(path: "/wt", displayName: "wt",
+            repoDisplayName: "Project", displayBranch: "wt", state: .running, isMainCheckout: false, prBadge: nil, stats: nil,
+            attentionText: nil, layout: nil)), cardSessions: [], foreground: .white) == nil)
+    }
+
+    @Test func aFinishedAgentWithAResultToReviewKeepsItsCardInView() {
+        let split = AgentGalleryFinished.awaitingReview(["a", "b", "c"]) { $0 == "b" }
+        #expect(split.awaiting == ["b"])
+        #expect(split.folded == ["a", "c"])
+    }
+
     @Test func theWorktreeQuestionShowsInFullOnlyOnItsAgentsCard() {
         func leaf(_ name: String, asks: Bool) -> PaneLayoutNode {
             .leaf(sessionName: name, title: name, attentionText: asks ? "Ship now?" : nil, isBusy: false,

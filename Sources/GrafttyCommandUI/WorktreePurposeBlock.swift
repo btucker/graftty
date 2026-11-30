@@ -72,6 +72,10 @@ public struct WorktreePurposeBlock: View {
     private var insertionColor: Color { AgentMilestonePalette.green(isDark: isDark) }
     private var deletionColor: Color { AgentMilestonePalette.red(isDark: isDark) }
 
+    /// The lead's card carries the worktree's current status, so the panel repeats it only when
+    /// no unfinished lead has a card (LAYOUT-2.272).
+    public static func showsStatus(leadIsShown: Bool) -> Bool { !leadIsShown }
+
     /// What the "more" row offers, so a glance sees how much is folded away.
     static func moreLabel(in brief: WorktreeBrief) -> String? {
         var parts: [String] = []

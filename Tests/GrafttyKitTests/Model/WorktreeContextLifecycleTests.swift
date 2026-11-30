@@ -149,6 +149,10 @@ struct WorktreeContextLifecycleTests {
         #expect(state.repos[0].worktrees[0].brief?.title == "Header wash")
         #expect(state.repos[0].worktrees[0].isPrimaryAgent(replacement))
         #expect(!state.repos[0].worktrees[0].isPrimaryAgent(additional))
+        // Cards mark one lead: the replacement, not the failed primary it took over from.
+        let projected = WorktreePanes(entry: state.repos[0].worktrees[0], repo: state.repos[0],
+                                      inputs: WorktreeRowInputs(origin: nil, projectID: "/repo", displayName: "wt")).agents ?? []
+        #expect(projected.filter { $0.isPrimary == true }.map(\.name) == ["Replacement"])
 
         // A live primary keeps ownership.
         state.repos[0].worktrees[0].agents[0] = ManagedAgent(name: "Primary", provider: .codex, parent: nil, isPrimary: true)

@@ -17,6 +17,11 @@ struct WorktreePurposeBlockTests {
         return brief
     }
 
+    @Test func theStatusShowsOnlyWhileNoLeadCardCarriesIt() {
+        #expect(WorktreePurposeBlock.showsStatus(leadIsShown: false))
+        #expect(!WorktreePurposeBlock.showsStatus(leadIsShown: true))
+    }
+
     @Test func theMoreRowNamesWhatItHolds() {
         #expect(WorktreePurposeBlock.moreLabel(in: brief(titles: ["Design sprint"])) == "Why · 1 decision")
         #expect(WorktreePurposeBlock.moreLabel(in: brief(titles: ["Design sprint", "Stepper cards"], decisions: ["A", "B"])) == "Why · 2 decisions · 2 purposes")

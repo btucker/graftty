@@ -17,6 +17,11 @@ public enum AgentGalleryFinished {
         (tiles.filter { !status($0).isFinished }, tiles.filter { status($0).isFinished })
     }
 
+    /// A finished agent with a result still to review keeps its card in view; the rest fold away (LAYOUT-2.276).
+    public static func awaitingReview<Tile>(_ finished: [Tile], hasRequest: (Tile) -> Bool) -> (awaiting: [Tile], folded: [Tile]) {
+        (finished.filter(hasRequest), finished.filter { !hasRequest($0) })
+    }
+
     public static func title(count: Int) -> String { "Finished · \(count)" }
 }
 

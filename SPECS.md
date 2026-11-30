@@ -6190,6 +6190,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-103** When the user submits a prompt to an agent, the application shall dismiss that agent's unread notices from before the prompt and keep other agents' notices.
 
+### CONTEXT-104.x
+
+**CONTEXT-104** While a worktree has an unread result whose agent has no card, the sidebar shall show that result with its dismissal control between the worktree's panel and the agent cards.
+
 ## MEM — MEM
 
 ### MEM-1.x

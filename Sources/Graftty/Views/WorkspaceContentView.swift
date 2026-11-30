@@ -90,14 +90,16 @@ struct WorkspaceContentView: View {
 
     private var gallery: some View {
         let tiles = galleryAgents.map(tileModel)
-        let hasActiveStepper = tiles.contains { !$0.status.isFinished && !$0.milestones.isEmpty }
+        let leadIsShown = tiles.contains { $0.isPrimary && !$0.status.isFinished }
         return WorkspaceGallery(tiles: tiles, theme: theme,
             purpose: attentionContext?.brief.map {
                 AnyView(WorktreePurposeBlock(brief: $0, foreground: theme.foreground,
                                              stats: attentionContext?.worktree.stats,
                                              prBadge: attentionContext?.worktree.prBadge,
-                                             showsNowSummary: !hasActiveStepper))
+                                             showsNowSummary: WorktreePurposeBlock.showsStatus(leadIsShown: leadIsShown)))
             },
+            notices: WorktreeUnroutedNotices(context: attentionContext, cardSessions: Set(tiles.compactMap(\.session)),
+                                             foreground: theme.foreground).map { AnyView($0) },
             onStage: { id in slot(id).map(stageAgent) },
             onJumpMilestone: { id, milestone in
                 guard let slot = slot(id) else { return }
@@ -133,7 +135,7 @@ struct WorkspaceContentView: View {
             isCompleted: hasCompletedContentOrClosed(agent), isCached: false, question: question,
             result: agent?.completion?.result, statusLabel: agent.map(Self.statusLabel) ?? "Terminal",
             finishedAt: agent?.completion?.date)
-        let isPrimary = agent.map(worktree.isPrimaryAgent) ?? false
+        let isPrimary = agent.map(worktree.isLeadAgent) ?? false
         let scrollback = agentScrollbackMaps[slot]
         var model = WorkspaceGalleryTileModel(id: slot.id.uuidString,
             handle: { [terminalManager, done = hasCompletedContentOrClosed(agent)] in done ? nil : terminalManager.handle(for: slot) },
@@ -155,6 +157,7 @@ struct WorkspaceContentView: View {
         model.parentID = parent?.presentationSlotID.flatMap { galleryAgents.contains($0) ? $0.id.uuidString : nil }
         model.chatSwitch = chatSwitch(slot)
         model.request = AgentCardRequest(context: attentionContext, session: session, foreground: theme.foreground).map { AnyView($0) }
+        model.session = session
         return model
     }
 

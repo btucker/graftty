@@ -136,13 +136,15 @@ struct RemoteWorkspaceContentView: View {
 
     private var gallery: some View {
         let tiles = galleryAgents.map(tileModel)
-        let hasActiveStepper = tiles.contains { !$0.status.isFinished && !$0.milestones.isEmpty }
+        let leadIsShown = tiles.contains { $0.isPrimary && !$0.status.isFinished }
         return WorkspaceGallery(tiles: tiles, theme: terminalManager.theme,
             purpose: context.brief.map {
                 AnyView(WorktreePurposeBlock(brief: $0, foreground: terminalManager.theme.foreground,
                                              stats: worktree.stats, prBadge: worktree.prBadge,
-                                             showsNowSummary: !hasActiveStepper))
+                                             showsNowSummary: WorktreePurposeBlock.showsStatus(leadIsShown: leadIsShown)))
             },
+            notices: WorktreeUnroutedNotices(context: attentionContext, cardSessions: Set(tiles.compactMap(\.session)),
+                                             foreground: terminalManager.theme.foreground).map { AnyView($0) },
             onStage: stage,
             onJumpMilestone: { session, milestone in
                 stage(session)
@@ -192,6 +194,7 @@ struct RemoteWorkspaceContentView: View {
         model.parentID = parent.flatMap { galleryAgents.contains($0) ? $0 : nil }
         model.chatSwitch = chatSwitch(session)
         model.request = AgentCardRequest(context: attentionContext, session: session, foreground: terminalManager.theme.foreground).map { AnyView($0) }
+        model.session = session
         return model
     }
 

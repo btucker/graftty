@@ -129,6 +129,8 @@ struct WorkspaceGalleryTileModel: Identifiable {
     var chatSwitch: AnyView? = nil
     /// What the agent is asking, with its background and options.
     var request: AnyView? = nil
+    /// The terminal session whose requests this card shows.
+    var session: String? = nil
 }
 
 /// The worktree's purpose above every agent in it as a card, each under the
@@ -137,6 +139,8 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
     let tiles: [WorkspaceGalleryTileModel]
     let theme: GhosttyTheme
     var purpose: AnyView? = nil
+    /// Unread results that no card can show.
+    var notices: AnyView? = nil
     let onStage: (String) -> Void
     /// A card's id and clicked milestone (LAYOUT-2.301).
     var onJumpMilestone: ((String, AgentMilestone) -> Void)? = nil
@@ -163,19 +167,23 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
             ScrollView(.vertical) {
                 VStack(spacing: 10) {
                     let split = AgentGalleryFinished.split(tiles) { $0.status }
+                    let finished = AgentGalleryFinished.awaitingReview(split.finished) { $0.request != nil }
                     if let purpose { purpose }
-                    AgentsSectionHeader(agents: split.active.count, waiting: split.active.count { $0.request != nil },
+                    if let notices { notices }
+                    AgentsSectionHeader(agents: split.active.count,
+                                        waiting: split.active.count { $0.request != nil } + finished.awaiting.count + (notices == nil ? 0 : 1),
                                         foreground: theme.foreground)
                     let byID = Dictionary(split.active.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                     ForEach(AgentCardTree.ordered(split.active.map(\.id)) { byID[$0]?.parentID }, id: \.id) { entry in
                         if let tile = byID[entry.id] { card(tile, depth: entry.depth, finished: false) }
                     }
+                    ForEach(finished.awaiting) { card($0, depth: 0, finished: true) }
                     newAgent()
                         .frame(height: 44)
-                    if !split.finished.isEmpty {
-                        AgentGalleryFinishedHeader(count: split.finished.count, isExpanded: $showsFinished,
+                    if !finished.folded.isEmpty {
+                        AgentGalleryFinishedHeader(count: finished.folded.count, isExpanded: $showsFinished,
                                                    foreground: theme.foreground)
-                        if showsFinished { ForEach(split.finished) { card($0, depth: 0, finished: true) } }
+                        if showsFinished { ForEach(finished.folded) { card($0, depth: 0, finished: true) } }
                     }
                 }
                 .padding(.horizontal, 10).padding(.bottom, 10)
@@ -207,7 +215,7 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
                              else if hoveredMilestone?.card == tile.id { hoveredMilestone = nil }
                          },
                          accessory: finished ? nil : tile.chatSwitch,
-                         footer: finished ? nil : tile.request)
+                         footer: tile.request)
         // The card is a native click and drag source with no press of its own for VoiceOver.
         .contextMenu { tileMenu(tile.id) }
         .accessibilityAction { onStage(tile.id) }

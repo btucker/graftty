@@ -101,24 +101,31 @@ struct MobileAgentGalleryGrid: View {
         let split = AgentGalleryFinished.split(agents) { $0.status }
         let timeline = WorktreeTimeline(context)
         let byID = Dictionary(split.active.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let waiting = split.active.count { AgentCardRequest(context: context, session: $0.id, foreground: theme.foreground) != nil }
-        AgentsSectionHeader(agents: split.active.count, waiting: waiting, foreground: theme.foreground)
-            .frame(width: tileSize.width * CGFloat(columns) + 10 * CGFloat(columns - 1))
+        let hasRequest: (MobileGalleryAgent) -> Bool = { AgentCardRequest(context: context, session: $0.id, foreground: theme.foreground) != nil }
+        let finished = AgentGalleryFinished.awaitingReview(split.finished, hasRequest: hasRequest)
+        let unrouted = WorktreeUnroutedNotices(context: context, cardSessions: Set(agents.map(\.id)), foreground: theme.foreground)
+        let fullWidth = tileSize.width * CGFloat(columns) + 10 * CGFloat(columns - 1)
+        if let unrouted { unrouted.frame(width: fullWidth).dynamicTypeSize(.xSmall) }
+        AgentsSectionHeader(agents: split.active.count,
+                            waiting: split.active.count(where: hasRequest) + finished.awaiting.count + (unrouted == nil ? 0 : 1),
+                            foreground: theme.foreground)
+            .frame(width: fullWidth)
         LazyVGrid(columns: grid, spacing: 10) {
             ForEach(AgentCardTree.ordered(split.active.map(\.id)) { byID[$0]?.parentID }, id: \.id) { entry in
                 // A grid of several columns cannot indent: order and the starter's name show the nesting.
                 if let agent = byID[entry.id] { tile(agent, depth: columns == 1 ? entry.depth : 0, finished: false, timeline: timeline) }
             }
+            ForEach(finished.awaiting) { tile($0, depth: 0, finished: true, timeline: timeline) }
             MobileNewAgentMenu(host: host, worktree: worktree.path, onSelect: onNewAgent,
                                label: AnyView(AgentGalleryEmptyTile(worktreePath: worktree.path, foreground: theme.foreground)
                                    .frame(width: tileSize.width, height: newAgentHeight)))
                 .frame(width: tileSize.width, height: newAgentHeight)
                 .accessibilityIdentifier("workspace.gallery.newAgent")
-            if !split.finished.isEmpty {
+            if !finished.folded.isEmpty {
                 Section {
-                    if showsFinished { ForEach(split.finished) { tile($0, depth: 0, finished: true, timeline: timeline) } }
+                    if showsFinished { ForEach(finished.folded) { tile($0, depth: 0, finished: true, timeline: timeline) } }
                 } header: {
-                    AgentGalleryFinishedHeader(count: split.finished.count, isExpanded: $showsFinished,
+                    AgentGalleryFinishedHeader(count: finished.folded.count, isExpanded: $showsFinished,
                                                foreground: theme.foreground)
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("workspace.gallery.finished")
@@ -141,7 +148,7 @@ struct MobileAgentGalleryGrid: View {
         MobileGalleryTile(agent: agent, isOnStage: onStage.contains(agent.id),
             milestones: milestones, theme: theme, depth: depth,
             chatSwitch: finished || !agent.offersChat ? nil : chatSwitch(agent.id),
-            request: finished ? nil : AgentCardRequest(context: context, session: agent.id, foreground: theme.foreground).map { AnyView($0) },
+            request: AgentCardRequest(context: context, session: agent.id, foreground: theme.foreground).map { AnyView($0) },
             onSelect: { onSelect(agent.id) })
         .frame(width: tileSize.width)
         .accessibilityAction { onSelect(agent.id) }
@@ -200,7 +207,8 @@ struct MobileAgentGalleryColumn: View {
                     if let brief = context.brief {
                         WorktreePurposeBlock(brief: brief, foreground: theme.foreground,
                                              stats: worktree.stats, prBadge: worktree.prBadge,
-                                             showsNowSummary: !agents.contains(where: { !$0.status.isFinished }))
+                                             showsNowSummary: WorktreePurposeBlock.showsStatus(
+                                                 leadIsShown: agents.contains { $0.isPrimary && !$0.status.isFinished }))
                     }
                     MobileAgentGalleryGrid(host: host, worktree: worktree, context: context, agents: agents, onStage: onStage,
                         columns: 1, tileSize: CGSize(width: Self.width - 20, height: 150), theme: theme,
@@ -259,7 +267,8 @@ struct MobileAgentSidebar: View {
                         if let brief = context.brief {
                             WorktreePurposeBlock(brief: brief, foreground: theme.foreground,
                                                  stats: worktree.stats, prBadge: worktree.prBadge,
-                                                 showsNowSummary: !agents.contains(where: { !$0.status.isFinished }))
+                                                 showsNowSummary: WorktreePurposeBlock.showsStatus(
+                                                 leadIsShown: agents.contains { $0.isPrimary && !$0.status.isFinished }))
                         }
                         MobileAgentGalleryGrid(host: host, worktree: worktree, context: context,
                             agents: agents, onStage: [stagedSession],
