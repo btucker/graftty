@@ -281,7 +281,8 @@ struct ScrollbackMapScrubTests {
         window.orderFront(nil)
         defer { window.close() }
         await waitUntil { model.map?.marks.count == 5 }
-        #expect(model.map?.marks.map(\.row) == [100, 104, 108, 112, 116])
+        let map = try #require(model.map)
+        #expect(map.marks.map(\.row) == [100, 104, 108, 112, 116])
         host.layoutSubtreeIfNeeded()
         let pointer = try #require(host.hitTest(NSPoint(x: host.bounds.maxX - 6, y: host.bounds.midY)) as? ScrollbackMapPointerView)
         func event(_ type: NSEvent.EventType, at point: CGPoint) throws -> NSEvent {
@@ -289,22 +290,26 @@ struct ScrollbackMapScrubTests {
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
         }
-        let railPoint = CGPoint(x: 7, y: 120)
+        let inset = ScrollbackMapLayout.stripInset
+        let layout = ScrollbackMapLayout(height: pointer.bounds.height - inset.top - inset.bottom, map: map, viewport: model.viewport)
+        let railPoint = CGPoint(x: 7, y: inset.top + layout.y(forRow: 112))
         pointer.mouseMoved(with: try event(.mouseMoved, at: railPoint))
-        await waitUntil { pointer.previewArea != nil }
-        let area = try #require(pointer.previewArea)
-        let cardPoint = CGPoint(x: area.minX + 24, y: area.midY)
-        pointer.mouseMoved(with: try event(.mouseMoved, at: cardPoint))
-        let cardHit = try #require(host.hitTest(pointer.convert(cardPoint, to: host.superview)))
-        let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
-                                         wheel1: 1, wheel2: 0, wheel3: 0).flatMap(NSEvent.init(cgEvent:)))
-        cardHit.scrollWheel(with: wheel)
+        let destination = try #require(map.marks.last)
+        await waitUntil { pointer.previewRows[destination.eventID] != nil }
+        let initialRow = try #require(pointer.previewRows[destination.eventID])
+        let cardPoint = CGPoint(x: initialRow.midX, y: initialRow.midY)
+        let cardHit = try #require(host.hitTest(pointer.convert(cardPoint, to: host.superview)) as? ScrollbackPreviewButtonInput.InputView)
+        cardHit.scrollWheel(with: MapWheelEvent(point: pointer.convert(cardPoint, to: nil)))
         #expect(terminal.wheels == 0, "The wheel over a preview steps messages; the terminal stays put (CONTEXT-57.18)")
+        // Click after SwiftUI has applied the newly focused row to the native card.
+        await waitUntil { (pointer.previewRows[destination.eventID]?.height ?? 0) > initialRow.height }
+        let focusedRow = try #require(pointer.previewRows[destination.eventID])
+        #expect(focusedRow.height > initialRow.height)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            window.sendEvent(try event(type, at: cardPoint))
+            window.sendEvent(try event(type, at: CGPoint(x: focusedRow.midX, y: focusedRow.midY)))
         }
         await waitUntil { !transcript.scrolled.isEmpty }
-        #expect(transcript.scrolled == [100])
+        #expect(transcript.scrolled == [116])
         #expect(terminal.clicks == 0)
     }
 
