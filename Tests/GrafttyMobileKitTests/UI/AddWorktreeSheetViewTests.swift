@@ -4,7 +4,7 @@ import GrafttyProtocol
 import Testing
 @testable import GrafttyMobileKit
 
-@Suite("AddWorktreeSheetView submit policy")
+@Suite("AddWorktreeSheetView repository policy")
 struct AddWorktreeSheetViewTests {
     @Test("Mobile creation retains selected provider and exact optional initial task")
     func requestRetainsAgentConfiguration() {
@@ -31,26 +31,6 @@ struct AddWorktreeSheetViewTests {
         }
     }
 
-    @Test("""
-@spec IOS-9.10: While the mobile Add Worktree sheet is valid and not submitting, pressing Return in a single-line field shall submit Create; Return in the optional task description shall insert a newline, and invalid or already-submitting forms shall ignore submission.
-""")
-    func returnSubmitPolicy() {
-        #expect(AddWorktreeSheetView.shouldSubmitOnReturn(canSubmit: true, isSubmitting: false))
-        #expect(!AddWorktreeSheetView.shouldSubmitOnReturn(canSubmit: false, isSubmitting: false))
-        #expect(!AddWorktreeSheetView.shouldSubmitOnReturn(canSubmit: true, isSubmitting: true))
-        #expect(!AddWorktreeSheetView.shouldSubmitOnReturn(canSubmit: true, isSubmitting: false, editingTaskDescription: true))
-    }
-
-    @Test("A selected branch carries to the next host only if that host has it")
-    func carriedBranchClearsWhenMissing() {
-        let repository = RemoteRepositoryInfo(id: "r", displayName: "r", origin: nil, defaultBranchStatus: nil, branches: [
-            .init(name: "feature", source: .local, lastCommitDate: Date(timeIntervalSince1970: 1), mountedWorktreeID: nil, pullRequest: nil),
-        ])
-        #expect(AddWorktreeSheetView.carriedBranch("feature", existing: true, in: repository) == "feature")
-        #expect(AddWorktreeSheetView.carriedBranch("gone", existing: true, in: repository) == "")
-        #expect(AddWorktreeSheetView.carriedBranch("typed", existing: false, in: repository) == "typed")
-    }
-
     @Test("Relayed existing branches preserve their advertised source")
     func relayedExistingBranchPreservesSource() {
         let branches = [
@@ -69,31 +49,17 @@ struct AddWorktreeSheetViewTests {
                 pullRequest: nil
             ),
         ]
-        let repositories = [
-            RemoteRepositoryInfo(
-                id: "relay-repository-token",
-                displayName: "app",
-                origin: nil,
-                defaultBranchStatus: nil,
-                branches: branches
-            ),
-        ]
+        let repository = RemoteRepositoryInfo(
+            id: "relay-repository-token",
+            displayName: "app",
+            origin: nil,
+            defaultBranchStatus: nil,
+            branches: branches
+        )
 
-        #expect(AddWorktreeSheetView.existingBranchSource(
-            repositoryID: "relay-repository-token",
-            branchName: "remote-feature",
-            repositories: repositories
-        ) == .remoteOnly)
-        #expect(AddWorktreeSheetView.existingBranchSource(
-            repositoryID: "relay-repository-token",
-            branchName: "local-feature",
-            repositories: repositories
-        ) == .local)
-        #expect(AddWorktreeSheetView.existingBranchSource(
-            repositoryID: "relay-repository-token",
-            branchName: "not-yet-refreshed",
-            repositories: repositories
-        ) == .automatic)
+        #expect(AddWorktreeSheetView.existingBranchSource("remote-feature", in: repository) == .remoteOnly)
+        #expect(AddWorktreeSheetView.existingBranchSource("local-feature", in: repository) == .local)
+        #expect(AddWorktreeSheetView.existingBranchSource("not-yet-refreshed", in: repository) == .automatic)
     }
 }
 #endif

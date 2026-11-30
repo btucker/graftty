@@ -1,0 +1,106 @@
+#if GRAFTTY_BROWSER_CONTROL_FIXTURE
+import GrafttyProtocol
+import SwiftUI
+@testable import GrafttyMobileKit
+
+/// Exercises the production sheet with disposable repository responses and a local request receiver.
+@MainActor
+struct AddWorktreeFixture: View {
+    @State private var showingSheet = true
+    @State private var studioLoads = 0
+    @State private var lateStudioFailures = 0
+    @State private var pendingStudioLoad: CheckedContinuation<Void, Never>?
+    @State private var receipts: [Receipt] = []
+
+    static let project = "Fieldnotes"
+    static let lastHostKey = "addWorktree.lastHost.\(project)"
+    private static let desk = Host(label: "Desk Mac", baseURL: URL(string: "https://fixture.invalid")!)
+    private static let studio = Host(label: "Studio Mac", baseURL: URL(string: "https://fixture.invalid")!)
+    private let arguments = ProcessInfo.processInfo.arguments
+    private var routes: [AddWorktreeSheetView.Route] {
+        let hosts = arguments.contains("--studio-only") ? [Self.studio] : [Self.desk, Self.studio]
+        return hosts.map { host in
+            let repositoryID = host.id == Self.desk.id ? "/desk/fieldnotes" : "/studio/fieldnotes"
+            return .init(
+                choice: .init(id: host.label, host: host.label, path: repositoryID, availability: .reachable),
+                host: host,
+                provider: { nil },
+                repositoryID: repositoryID
+            )
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Button("Add Worktree") { showingSheet = true }
+                Text("Requests: \(receipts.count)")
+                ForEach(receipts.indices, id: \.self) { index in
+                    Text(receipts[index].summary)
+                }
+            }
+            .navigationTitle(Self.project)
+        }
+        .sheet(isPresented: $showingSheet, onDismiss: finishPendingStudioLoad) {
+            AddWorktreeSheetView(
+                targets: [.init(id: Self.project, name: Self.project, routes: routes)],
+                initialProjectID: Self.project,
+                repositoryLoader: repositories
+            ) { submission in
+                let lateFailures = arguments.contains("--studio-late-error") ? lateStudioFailures : nil
+                receipts.append(Receipt(submission, lateStudioFailures: lateFailures))
+            }
+        }
+    }
+
+    private func repositories(_ route: AddWorktreeSheetView.Route) async throws -> [RemoteRepositoryInfo] {
+        let studio = route.host.id == Self.studio.id
+        if studio {
+            studioLoads += 1
+            if arguments.contains("--studio-late-error") {
+                // Hold the response until Desk is selected, even if the task is cancelled.
+                await withCheckedContinuation { continuation in
+                    pendingStudioLoad = continuation
+                }
+                lateStudioFailures += 1
+                throw URLError(.cannotConnectToHost)
+            }
+            if arguments.contains("--studio-unavailable") || (arguments.contains("--studio-recovers") && studioLoads == 1) {
+                throw URLError(.cannotConnectToHost)
+            }
+        } else {
+            finishPendingStudioLoad()
+        }
+        let branches = (studio ? ["main"] : ["main", "receipt-format"]).map { name in
+            RemoteRepositoryInfo.Branch(
+                name: name, source: name == "main" ? .local : .remoteOnly, lastCommitDate: .distantPast,
+                mountedWorktreeID: nil, pullRequest: nil
+            )
+        }
+        return [.init(id: route.repositoryID, displayName: Self.project, origin: nil, defaultBranchStatus: nil, branches: branches)]
+    }
+
+    private func finishPendingStudioLoad() {
+        let continuation = pendingStudioLoad
+        pendingStudioLoad = nil
+        continuation?.resume()
+    }
+
+    private struct Receipt {
+        let summary: String
+
+        init(_ submission: AddWorktreeSheetView.Submission, lateStudioFailures: Int?) {
+            let request = submission.request
+            var fields = [
+                submission.route.id, request.repoPath, request.worktreeName, request.branchName,
+                request.existing ? "existing" : "new", submission.existingSource?.rawValue ?? "none",
+                request.agent.provider ?? "default", request.agent.taskDescription.isEmpty ? "none" : request.agent.taskDescription,
+            ]
+            if let lateStudioFailures {
+                fields.append("Late Studio failures at Create: \(lateStudioFailures)")
+            }
+            summary = fields.joined(separator: " | ")
+        }
+    }
+}
+#endif

@@ -2754,7 +2754,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-9.9** While rendering grouped worktrees in `WorktreePickerView`, the application shall preserve the order of `repoDisplayName` first-occurrences in the authenticated panes-state snapshot rather than sort the group keys alphabetically, so the mobile picker's repo order matches the user's Mac sidebar order.
 
-**IOS-9.10** While the mobile Add Worktree sheet is valid and not submitting, pressing Return in a single-line field shall submit Create; Return in the optional task description shall insert a newline, and invalid or already-submitting forms shall ignore submission.
+**IOS-9.10** When the user presses Return in a mobile Add Worktree name or branch field, the application shall finish editing and keep the draft open for Create. Return in the optional task description shall insert a newline.
 
 **IOS-9.11** While moving between mobile worktrees outside the worktree list, the application shall order pinned agents across projects before temporary worktrees, preserving host order within each region and retaining a flat list for hosts without pin metadata.
 
@@ -2771,6 +2771,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-9.18** When a paired client creates a worktree, the application shall request its host's default agent as the first session unless the request explicitly selects shell-only creation.
 
 **IOS-9.19** When mobile worktree creation selects an existing branch, the application shall preserve its local or remote-only source and resolve an automatic source on the owning host before starting the default agent.
+
+**IOS-9.20** When the selected host for a mobile Add Worktree project fails to load its repositories, the application shall offer Retry for that host and keep host selection available when the project has multiple hosts.
+
+**IOS-9.21** When the user switches hosts in mobile Add Worktree, the application shall preserve the draft, use the selected host's repository and branch source, and ignore superseded repository load results.
 
 ### IOS-10.x
 
