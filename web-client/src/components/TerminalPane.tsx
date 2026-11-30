@@ -19,12 +19,13 @@ type OwnershipSnapshot = {
 const WEB_CLIENT_KIND: DisplayClientKind = 'web';
 const MAX_PENDING_INPUT_BYTES = 1024 * 1024;
 const MAX_PENDING_INPUT_FRAMES = 1024;
+const MAX_PENDING_OUTPUT_BYTES = 1024 * 1024;
+const MAX_PENDING_OUTPUT_FRAMES = 1024;
 
 type PendingInputState = {
   frames: Uint8Array[];
   bytes: number;
   takeoverBaseEpoch: number | null;
-  takeoverRequested: boolean;
 };
 
 // Mirrors the daemon's `DisplayGrid.daemonFallback` (Sources/GrafttyProtocol/
@@ -47,6 +48,28 @@ function fitTerminal(term: Terminal, host: HTMLElement): void {
   if (cols !== term.cols || rows !== term.rows) term.resize(cols, rows);
 }
 
+function writeOutput(term: Terminal, data: Uint8Array): void {
+  // ghostty-web's write() calls scrollToBottom() whenever
+  // viewportY !== 0, yanking the user out of scrollback on
+  // every PTY chunk. When the user is scrolled up, save
+  // viewportY, let write() run, then restore shifted by
+  // scrollback growth so we pin the same absolute line rather
+  // than the same offset-from-bottom. Skip on the alt screen
+  // (vim/less): no scrollback, should stay at bottom.
+  const savedViewportY = term.viewportY;
+  if (savedViewportY === 0) {
+    term.write(data);
+    return;
+  }
+  const savedScrollbackLen = term.getScrollbackLength();
+  const wasNormal = term.buffer.active.type === 'normal';
+  term.write(data);
+  if (wasNormal && term.buffer.active.type === 'normal') {
+    const delta = term.getScrollbackLength() - savedScrollbackLen;
+    term.scrollToLine(savedViewportY + delta);
+  }
+}
+
 const textEncoder = new TextEncoder();
 
 function emptyPendingInputState(): PendingInputState {
@@ -54,7 +77,6 @@ function emptyPendingInputState(): PendingInputState {
     frames: [],
     bytes: 0,
     takeoverBaseEpoch: null,
-    takeoverRequested: false,
   };
 }
 
@@ -178,7 +200,15 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
     let currentWs: WebSocket | null = null;
     let attempt = 0;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let termReady = false;
+    let ended = false;
+    const pendingOutput: ArrayBuffer[] = [];
+    let pendingOutputBytes = 0;
+    let pendingOutputFull = false;
+    const clearPendingOutput = () => {
+      pendingOutput.length = 0;
+      pendingOutputBytes = 0;
+      pendingOutputFull = false;
+    };
 
     const wsUrl = (() => {
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -211,8 +241,11 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
     const clearActiveConnection = (ws: WebSocket) => {
       if (connectionRef.current.ws !== ws) return;
       connectionRef.current = { ws: null, clientID: null };
+      ownershipRef.current = null;
+      setOwnershipSnapshot(null);
       setActiveClientID(null);
       recomputeOwner();
+      clearPendingInput();
     };
 
     const sendHello = (ws: WebSocket, clientID: string) => {
@@ -249,10 +282,11 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
     };
 
     const requestTakeControlForPendingInput = () => {
-      if (pendingInputRef.current.takeoverRequested) return;
-      if (!sendTakeControlFrame()) return;
-      pendingInputRef.current.takeoverBaseEpoch = ownershipRef.current?.epoch ?? null;
-      pendingInputRef.current.takeoverRequested = true;
+      const pending = pendingInputRef.current;
+      const epoch = ownershipRef.current?.epoch;
+      if (pending.frames.length > 0 && pending.takeoverBaseEpoch == null && epoch != null && sendTakeControlFrame()) {
+        pending.takeoverBaseEpoch = epoch;
+      }
     };
 
     const flushPendingInput = () => {
@@ -276,7 +310,7 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
     // silently; the user sees "reconnecting…" in the status strip so
     // the drop is visible.
     const sendBytes = (data: string) => {
-      if (readOnly) return;
+      if (readOnly || ended) return;
       const encoded = textEncoder.encode(data);
       if (isOwnerRef.current && currentWs && currentWs.readyState === WebSocket.OPEN) {
         currentWs.send(encoded);
@@ -287,7 +321,7 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
     };
 
     const sendOwnerResize = (cols: number, rows: number) => {
-      if (readOnly) return;
+      if (readOnly || ended) return;
       const clientID = connectionRef.current.clientID;
       const epoch = ownershipRef.current?.epoch;
       if (isOwnerRef.current && clientID && epoch != null && currentWs && currentWs.readyState === WebSocket.OPEN) {
@@ -318,22 +352,26 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
       ownershipRef.current = snapshot;
       recomputeOwner();
       setOwnershipSnapshot(snapshot);
-      if (!wasOwner && isOwnerRef.current && termReady) {
+      if (!wasOwner && isOwnerRef.current && termRef.current) {
         sendCurrentGridAsOwnerResize();
       }
       if (isOwnerRef.current) {
         flushPendingInput();
-      } else if (
-        pendingInputRef.current.takeoverBaseEpoch != null
-        && snapshot.epoch > pendingInputRef.current.takeoverBaseEpoch
-      ) {
-        clearPendingInput();
+      } else {
+        const baseEpoch = pendingInputRef.current.takeoverBaseEpoch;
+        if (baseEpoch == null) {
+          requestTakeControlForPendingInput();
+        } else if (snapshot.epoch > baseEpoch) {
+          clearPendingInput();
+        }
       }
     };
 
     const connect = () => {
-      if (disposed) return;
+      if (disposed || ended) return;
       if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      // A fresh attach starts its own replay.
+      clearPendingOutput();
 
       const ws = new WebSocket(wsUrl);
       const clientID = generateWebClientID();
@@ -354,34 +392,29 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
         if (!isCurrentSocket()) return;
         if (ev.data instanceof ArrayBuffer) {
           const term = termRef.current;
-          if (!term) return;
-          const data = new Uint8Array(ev.data);
-          // ghostty-web's write() calls scrollToBottom() whenever
-          // viewportY !== 0, yanking the user out of scrollback on
-          // every PTY chunk. When the user is scrolled up, save
-          // viewportY, let write() run, then restore shifted by
-          // scrollback growth so we pin the same absolute line rather
-          // than the same offset-from-bottom. Skip on the alt screen
-          // (vim/less): no scrollback, should stay at bottom.
-          const savedViewportY = term.viewportY;
-          if (savedViewportY === 0) {
-            term.write(data);
-            return;
-          }
-          const savedScrollbackLen = term.getScrollbackLength();
-          const wasNormal = term.buffer.active.type === 'normal';
-          term.write(data);
-          if (wasNormal && term.buffer.active.type === 'normal') {
-            const delta = term.getScrollbackLength() - savedScrollbackLen;
-            term.scrollToLine(savedViewportY + delta);
+          if (term) {
+            writeOutput(term, new Uint8Array(ev.data));
+          } else if (!pendingOutputFull
+              && pendingOutput.length < MAX_PENDING_OUTPUT_FRAMES
+              && pendingOutputBytes + ev.data.byteLength <= MAX_PENDING_OUTPUT_BYTES) {
+            pendingOutput.push(ev.data);
+            pendingOutputBytes += ev.data.byteLength;
+          } else {
+            // Keep a contiguous prefix so we never replay fragments on either side of a dropped frame.
+            pendingOutputFull = true;
           }
         } else {
           try {
             const msg = JSON.parse(String(ev.data));
+            if (ended) return;
             if (msg?.type === 'ownership') {
               const snapshot = parseOwnershipSnapshot(msg.snapshot);
               if (snapshot) updateOwnership(snapshot);
-            } else if (msg?.type === 'error' || msg?.type === 'sessionEnded') {
+            } else if (msg?.type === 'sessionEnded') {
+              ended = true;
+              setOwnershipSnapshot(null);
+              setStatus(msg.message || msg.type);
+            } else if (msg?.type === 'error') {
               setStatus(msg.message || msg.type);
             }
           } catch {
@@ -401,7 +434,7 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
         if (!isCurrentSocket()) return;
         currentWs = null;
         clearActiveConnection(ws);
-        clearPendingInput();
+        if (ended) return;
         setStatus('reconnecting');
         const delay = nextBackoffMs(attempt);
         attempt += 1;
@@ -417,15 +450,19 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
     // while hidden; onclose hasn't fired yet" case — if currentWs is
     // not OPEN, we proactively close and re-open.
     const onVisibilityChange = () => {
-      if (disposed) return;
+      if (disposed || ended) return;
       if (document.visibilityState !== 'visible') return;
       if (currentWs && currentWs.readyState === WebSocket.OPEN) return;
       if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
-      // If there's a zombie socket in CONNECTING/CLOSING, kill it so
-      // onclose fires and the new connect below is the only live one.
-      if (currentWs && currentWs.readyState !== WebSocket.CLOSED) {
-        try { currentWs.close(); } catch { /* already dead */ }
+      // Invalidate the old socket before closing it so its callbacks cannot
+      // affect the replacement connection.
+      if (currentWs) {
+        const old = currentWs;
         currentWs = null;
+        clearActiveConnection(old);
+        if (old.readyState !== WebSocket.CLOSED) {
+          try { old.close(); } catch { /* already dead */ }
+        }
       }
       attempt = 0;
       connect();
@@ -543,8 +580,9 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
         term.onData((data) => sendBytes(data));
         term.onResize(({ cols, rows }) => sendOwnerResize(cols, rows));
 
-        termReady = true;
         termRef.current = term;
+        for (const frame of pendingOutput) writeOutput(term, new Uint8Array(frame));
+        clearPendingOutput();
         if (autoFocus) term.focus();
 
         // fitTerminal already called resize() above before onResize was
@@ -554,7 +592,9 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
         sendOwnerResize(term.cols, term.rows);
       })
       .catch((err) => {
-        if (!disposed) setStatus(`wasm init failed: ${err?.message ?? err}`);
+        clearPendingOutput();
+        pendingOutputFull = true;
+        if (!disposed && !ended) setStatus(`wasm init failed: ${err?.message ?? err}`);
       });
 
     // Kick off the first connection in parallel with wasm init —
@@ -564,6 +604,7 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
 
     return () => {
       disposed = true;
+      clearPendingOutput();
       if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
       // Removes every listener and observer registered with
       // `{ signal: abort.signal }` or wired through

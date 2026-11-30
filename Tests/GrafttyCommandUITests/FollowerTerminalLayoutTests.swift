@@ -4,6 +4,15 @@ import Testing
 
 @Suite("@spec OWN-2.7: While a terminal follows another display, the application shall calculate canvas placement, scroll extent, and history row height from one presentation scale, center unused horizontal space, and preserve the native grid when zooming.")
 struct FollowerTerminalLayoutTests {
+    @Test("@spec OWN-2.13: When the previous follower terminal frame has zero width, the application shall clamp its previous scroll offset to the new canvas bounds.")
+    func zeroWidthFramePreservesClampedOffset() {
+        let canvas = FollowerTerminalLayout.Layout(size: CGSize(width: 800, height: 400), scale: 1)
+        let presentation = canvas.presentation(viewport: CGSize(width: 400, height: 300),
+            nativeRowHeight: 20, historyRows: 10, maximumBaseScale: 1)
+        #expect(presentation.anchoredOffset(from: .zero, oldOffset: CGPoint(x: 25, y: 500),
+            to: presentation.screenFrame(at: 10), anchor: CGPoint(x: 100, y: 100)) == CGPoint(x: 25, y: 300))
+    }
+
     @Test func narrowCanvasIsCenteredAboveItsHistory() {
         let canvas = FollowerTerminalLayout.Layout(size: CGSize(width: 300, height: 200), scale: 2)
         let presentation = canvas.presentation(

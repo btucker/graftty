@@ -11,7 +11,7 @@ export interface SplitLayoutProps {
 export function SplitLayout({ node, renderLeaf }: SplitLayoutProps) {
   if (node.kind === 'leaf') {
     return (
-      <div className="pane-slot" data-testid="pane-slot" data-session={node.sessionName}
+      <div key={node.sessionName} className="pane-slot" data-testid="pane-slot" data-session={node.sessionName}
            style={{ width: '100%', height: '100%', position: 'relative' }}>
         {renderLeaf(node)}
       </div>

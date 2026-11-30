@@ -65,6 +65,8 @@ struct MainWindow: View {
     private var minimumSidebarWidth: Double {
         (showsProjectRail ? SidebarLayoutPolicy.railWidth(collapsed: projectRailCollapsed, expandedWidth: projectRailExpandedWidth) + 1 : 0) + 220
     }
+    /// @spec NOTIF-1.30
+    /// When the user navigates elsewhere or a connection for a remote notification fails, the Mac application shall discard that pending activation.
     @State private var pendingRemoteNotificationActivation:
         RemoteNotificationEvent?
     /// The remote worktree viewer: selection, projected split tree, and the
@@ -183,7 +185,12 @@ struct MainWindow: View {
                 onSelect: selectWorktree,
                 onOpenAttention: openAttentionTarget,
                 onSelectAgent: selectAgent,
-                onNavigationIntent: { attentionOpenGeneration &+= 1; routeSelector.cancel(); remoteViewer.cancelRouteRecovery() },
+                onNavigationIntent: {
+                    pendingRemoteNotificationActivation = nil
+                    attentionOpenGeneration &+= 1
+                    routeSelector.cancel()
+                    remoteViewer.cancelRouteRecovery()
+                },
                 onSelectRemoteMac: selectRemoteMac,
                 onSelectRemoteWorktree: selectRemoteWorktree,
                 onWakeRemoteWorktree: selectRemoteWorktree,
@@ -261,10 +268,13 @@ struct MainWindow: View {
                         } : nil,
                         onRetryAgent: retryFailedAgentLaunch(in: row))
                 } else if let worktree = selectedWorktreeBinding {
+                    let worktreeID = worktree.wrappedValue.id
                     WorkspaceContentView(
                         terminalManager: terminalManager,
                         worktree: worktree,
                         onFocusTerminal: { terminalID in
+                            guard selectedWorktree?.id == worktreeID,
+                                  worktree.wrappedValue.splitTree.containsLeaf(terminalID) else { return }
                             attentionOpenGeneration &+= 1
                             // A remote pane selection shows no connecting
                             // screen, so this terminal can be focused while
@@ -314,7 +324,7 @@ struct MainWindow: View {
                         agentScrollbackMaps: agentScrollbackMaps, attentionContext: selectedContext,
                         contextPanel: hasContextInspector ? AnyView(contextInspector(inColumn: true)) : nil,
                         contextActions: contextActions, showsSidebar: showsWorktreeContext
-                    )
+                    ).id(worktreeID)
                 } else {
                     ContentUnavailableView(
                         "No Worktree Selected",
@@ -592,7 +602,10 @@ struct MainWindow: View {
     private func showLocalWorktree(_ worktree: WorktreeEntry?) -> Bool {
         let previousPath = selectedLocalWorktreePath
         guard workspaceWindows.select(worktree?.id, in: workspaceWindow) else { return false }
-        if worktree != nil { remoteViewer.leaveForLocalSelection() }
+        if worktree != nil {
+            pendingRemoteNotificationActivation = nil
+            remoteViewer.leaveForLocalSelection()
+        }
         if let previousPath, previousPath != worktree?.path {
             setWorktreeSurfacesVisible(false, worktreePath: previousPath)
         }
@@ -1042,16 +1055,23 @@ struct MainWindow: View {
         }
     }
 
+    /// @spec LAYOUT-2.284
+    /// When the user switches local worktrees, the application shall mount workspace controls and keyboard focus state for the newly selected worktree.
     private var selectedWorktreeBinding: Binding<WorktreeEntry>? {
-        guard let path = selectedLocalWorktreePath else { return nil }
-        for repoIdx in appState.repos.indices {
-            for wtIdx in appState.repos[repoIdx].worktrees.indices {
-                if appState.repos[repoIdx].worktrees[wtIdx].path == path {
-                    return $appState.repos[repoIdx].worktrees[wtIdx]
-                }
+        selectedWorktree.map { Self.worktreeBinding(for: $0, in: $appState) }
+    }
+
+    static func worktreeBinding(for worktree: WorktreeEntry, in state: Binding<AppState>) -> Binding<WorktreeEntry> {
+        Binding {
+            state.wrappedValue.repos.lazy.flatMap(\.worktrees).first { $0.id == worktree.id } ?? worktree
+        } set: { updated in
+            for repo in state.wrappedValue.repos.indices {
+                guard let index = state.wrappedValue.repos[repo].worktrees.firstIndex(where: { $0.id == worktree.id })
+                else { continue }
+                state.wrappedValue.repos[repo].worktrees[index] = updated
+                return
             }
         }
-        return nil
     }
 
     private var isHomeCheckout: Bool {
@@ -1229,6 +1249,7 @@ struct MainWindow: View {
     @discardableResult
     private func selectWorktree(_ path: String, acknowledging: Bool, inspectingCreation: Bool = true,
                                 openingTerminal: Bool = false) -> Bool {
+        pendingRemoteNotificationActivation = nil
         guard workspaceWindow.window != nil,
               let worktree = appState.worktree(forPath: path) else { return false }
         routeSelector.cancel()
@@ -1390,6 +1411,11 @@ struct MainWindow: View {
     }
 
     private func selectRemoteMac(_ remoteMac: RemoteMac) {
+        pendingRemoteNotificationActivation = nil
+        showRemoteMac(remoteMac)
+    }
+
+    private func showRemoteMac(_ remoteMac: RemoteMac, pendingNotificationID: UUID? = nil) {
         routeSelector.cancel()
         remoteViewer.cancelRouteRecovery()
         attentionOpenGeneration &+= 1
@@ -1405,6 +1431,9 @@ struct MainWindow: View {
                     on: remoteMac
                 )
             } catch {
+                if let pendingNotificationID, pendingRemoteNotificationActivation?.id == pendingNotificationID {
+                    pendingRemoteNotificationActivation = nil
+                }
                 NSLog("[Graftty] failed to connect remote Mac %@: %@", remoteMac.label, String(describing: error))
             }
         }
@@ -1413,6 +1442,7 @@ struct MainWindow: View {
     /// Opens a remote worktree. A sleeping host takes a moment to wake and
     /// may not be on this network, so the wait and any failure show on screen.
     private func selectRemoteWorktree(_ remoteMac: RemoteMac, worktreePath: String) {
+        pendingRemoteNotificationActivation = nil
         attentionOpenGeneration &+= 1
         routeSelector.select(
             .init(remoteMac: remoteMac, worktreePath: worktreePath, target: .worktree),
@@ -1510,6 +1540,7 @@ struct MainWindow: View {
     }
 
     private func selectRemotePane(_ remoteMac: RemoteMac, worktreePath: String, sessionName: String) {
+        pendingRemoteNotificationActivation = nil
         attentionOpenGeneration &+= 1
         routeSelector.select(
             .init(remoteMac: remoteMac, worktreePath: worktreePath, target: .pane(sessionName: sessionName)),
@@ -1550,7 +1581,9 @@ struct MainWindow: View {
                 ) {
                 case .activated, .superseded:
                     return
-                case .waitingForSnapshot, .targetMissing:
+                case .waitingForSnapshot:
+                    showRemoteMac(remoteMac, pendingNotificationID: event.id)
+                case .targetMissing:
                     selectRemoteMac(remoteMac)
                 }
             } catch {
@@ -1874,49 +1907,44 @@ struct MainWindow: View {
 
 
     private func stopWorktreeWithConfirmation(_ worktreePath: String) {
-        for repoIdx in appState.repos.indices {
-            for wtIdx in appState.repos[repoIdx].worktrees.indices {
-                let wt = appState.repos[repoIdx].worktrees[wtIdx]
-                if wt.path == worktreePath && wt.state == .running {
-                    let terminalIDs = wt.splitTree.allLeaves
-                    if terminalManager.needsConfirmQuit(terminalIDs: terminalIDs) {
-                        // TERM-1.3: the dialog identifies the worktree
-                        // with its sidebar displayName, not the raw
-                        // `wt.branch`. For a detached HEAD that's
-                        // `(detached)` — awkward ("running processes in
-                        // (detached)") — whereas displayName gives the
-                        // directory basename users actually recognise.
-                        let siblingPaths = appState.repos[repoIdx].worktrees.map(\.path)
-                        let repo = appState.repos[repoIdx]
-                        let defaultBranch = remoteBranchStore.resolvedDefaultBranch(
-                            forRepoAt: repo.path,
-                            hint: repo.defaultBranchHint
-                        )
-                        let label = SidebarWorktreeLabel.text(
-                            for: wt,
-                            inRepoAtPath: repo.path,
-                            siblingPaths: siblingPaths,
-                            defaultBranch: defaultBranch
-                        )
-                        let alert = NSAlert()
-                        alert.messageText = "Stop Worktree?"
-                        alert.informativeText = "There are running processes in \(label). Stop all terminals?"
-                        alert.addButton(withTitle: "Stop")
-                        alert.addButton(withTitle: "Cancel")
-                        guard alert.runModal() == .alertFirstButtonReturn else { return }
-                    }
-                    terminalManager.destroySurfaces(terminalIDs: terminalIDs)
-                    // STATE-2.11: Stop clears pane-scoped attention. Stop
-                    // preserves splitTree so re-open recreates the same
-                    // layout at the same leaf IDs (TERM-1.2) — which
-                    // means stale `paneAttention[ID]` from before the
-                    // Stop would reappear on the fresh pane's row
-                    // without this clear.
-                    appState.repos[repoIdx].worktrees[wtIdx].prepareForStop()
-                    return
-                }
-            }
+        Self.stopWorktree(worktreePath, in: $appState, confirm: { repo, worktree in
+            guard terminalManager.needsConfirmQuit(terminalIDs: worktree.splitTree.allLeaves) else { return true }
+            // TERM-1.3: use the sidebar label, which also names detached worktrees.
+            let defaultBranch = remoteBranchStore.resolvedDefaultBranch(forRepoAt: repo.path, hint: repo.defaultBranchHint)
+            let label = SidebarWorktreeLabel.text(for: worktree, inRepoAtPath: repo.path,
+                siblingPaths: repo.worktrees.map(\.path), defaultBranch: defaultBranch)
+            let alert = NSAlert()
+            alert.messageText = "Stop Worktree?"
+            alert.informativeText = "There are running processes in \(label). Stop all terminals?"
+            alert.addButton(withTitle: "Stop")
+            alert.addButton(withTitle: "Cancel")
+            return alert.runModal() == .alertFirstButtonReturn
+        }, destroySurfaces: terminalManager.destroySurfaces)
+    }
+
+    static func stopWorktree(_ path: String, in state: Binding<AppState>,
+                             confirm: (RepoEntry, WorktreeEntry) -> Bool,
+                             destroySurfaces: ([PaneSlotID]) -> Void) {
+        let isRunningTarget: (WorktreeEntry) -> Bool = { $0.path == path && $0.state == .running }
+        guard let repo = state.wrappedValue.repos.first(where: { $0.worktrees.contains(where: isRunningTarget) }),
+              let worktree = repo.worktrees.first(where: isRunningTarget),
+              confirm(repo, worktree) else { return }
+
+        func currentIndices() -> (repo: Int, worktree: Int)? {
+            let repos = state.wrappedValue.repos
+            guard let repoIndex = repos.firstIndex(where: { $0.id == repo.id }),
+                  let worktreeIndex = repos[repoIndex].worktrees.firstIndex(where: {
+                      $0.id == worktree.id && isRunningTarget($0)
+                  }) else { return nil }
+            return (repoIndex, worktreeIndex)
         }
+
+        // Confirmation runs a modal event loop, so read the current leaf list.
+        guard let indices = currentIndices() else { return }
+        destroySurfaces(state.wrappedValue.repos[indices.repo].worktrees[indices.worktree].splitTree.allLeaves)
+        // Teardown can also call back into app state.
+        guard let indices = currentIndices() else { return }
+        state.wrappedValue.repos[indices.repo].worktrees[indices.worktree].prepareForStop()
     }
 
     /// PROJECT-1.3. Runs `GitInit.run` in the repo folder, flips
