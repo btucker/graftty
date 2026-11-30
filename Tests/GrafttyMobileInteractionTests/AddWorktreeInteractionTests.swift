@@ -179,7 +179,7 @@ final class AddWorktreeInteractionTests: XCTestCase {
 
     private func expectReceipt(_ summary: String, in app: XCUIApplication) {
         let count = app.staticTexts["Requests: 1"]
-        let received = app.staticTexts[summary]
+        let received = app.staticTexts.matching(NSPredicate(format: "label == %@", summary)).firstMatch
         XCTAssertTrue(count.waitForExistence(timeout: 5))
         XCTAssertTrue(received.exists, app.debugDescription)
         let receipt = XCTAttachment(string: count.label + "\n" + received.label)
