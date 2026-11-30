@@ -6128,6 +6128,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-98** While a worktree's branch has no remote branch and matches no pull request, the application shall record that the worktree has no pull request, so one opened along with the first push is recorded as opened.
 
+### CONTEXT-99.x
+
+**CONTEXT-99** If a worktree's saved history holds a pull request landmark or state of a kind this version does not know, then the application shall still decode the history, keeping the landmarks it knows and writing them back unchanged.
+
 ## MEM — MEM
 
 ### MEM-1.x

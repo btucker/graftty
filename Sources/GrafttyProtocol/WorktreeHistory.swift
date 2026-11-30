@@ -123,6 +123,12 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
         inputs = []
     }
 
+    /// An array element that decodes to nothing when this version cannot read it.
+    private struct Known<Value: Decodable>: Decodable {
+        let value: Value?
+        init(from decoder: Decoder) { value = try? Value(from: decoder) }
+    }
+
     private enum CodingKeys: String, CodingKey {
         case origin, inputs, responses, launchPromptDigest, launchRuntime, consumedLaunchInputID
         case forgeEvents, forgeBaseline, forgeSawNoPullRequest
@@ -136,8 +142,9 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
         launchPromptDigest = try values.decodeIfPresent(String.self, forKey: .launchPromptDigest)
         launchRuntime = try values.decodeIfPresent(String.self, forKey: .launchRuntime)
         consumedLaunchInputID = try values.decodeIfPresent(UUID.self, forKey: .consumedLaunchInputID)
-        forgeEvents = try values.decodeIfPresent([ForgeEvent].self, forKey: .forgeEvents)
-        forgeBaseline = try values.decodeIfPresent(ForgeBaseline.self, forKey: .forgeBaseline)
+        // CONTEXT-99: a newer host may send a landmark kind or state this version does not know.
+        forgeEvents = try values.decodeIfPresent([Known<ForgeEvent>].self, forKey: .forgeEvents)?.compactMap(\.value)
+        forgeBaseline = (try? values.decodeIfPresent(ForgeBaseline.self, forKey: .forgeBaseline)) ?? nil
         forgeSawNoPullRequest = try values.decodeIfPresent(Bool.self, forKey: .forgeSawNoPullRequest)
     }
 

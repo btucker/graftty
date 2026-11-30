@@ -146,6 +146,31 @@ struct WorktreeForgeEventTests {
         #expect(history.forgeEvents?.last?.commit == "80")
     }
 
+    @Test("@spec CONTEXT-99: If a worktree's saved history holds a pull request landmark or state of a kind this version does not know, then the application shall still decode the history, keeping the landmarks it knows and writing them back unchanged.")
+    func aLandmarkFromANewerHostDoesNotBreakTheHistory() throws {
+        var history = WorktreeHistory()
+        history.observeForge(pr("aaaaaaa1"), at: start)
+        history.observeForge(pr("bbbbbbb2"), at: start.addingTimeInterval(60))
+        let known = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(history)) as? [String: Any])
+        var newer = known
+        var events = try #require(known["forgeEvents"] as? [[String: Any]])
+        var reopened = events[0]
+        reopened["kind"] = "reopened"
+        reopened["id"] = UUID().uuidString
+        events.append(reopened)
+        newer["forgeEvents"] = events
+        var baseline = try #require(known["forgeBaseline"] as? [String: Any])
+        baseline["state"] = "draft"
+        newer["forgeBaseline"] = baseline
+
+        let decoded = try JSONDecoder().decode(WorktreeHistory.self, from: JSONSerialization.data(withJSONObject: newer))
+        #expect(decoded.forgeEvents == history.forgeEvents)
+        // What this version understands is written back as it was.
+        let roundTrip = try JSONDecoder().decode(WorktreeHistory.self,
+            from: JSONSerialization.data(withJSONObject: known))
+        #expect(roundTrip == history)
+    }
+
     @Test func historySavedBeforeForgeEventsStillDecodes() throws {
         let history = try JSONDecoder().decode(WorktreeHistory.self, from: Data(#"{"inputs":[]}"#.utf8))
         #expect(history.forgeEvents == nil)
