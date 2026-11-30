@@ -178,6 +178,21 @@ struct AgentNameSuggestionTests {
         }
     }
 
+    @Test func aNewTerminalTitleDoesNotRenameAnAgent() async {
+        let calls = Calls()
+        let provider = AgentNameProvider { prompt in
+            _ = await calls.next()
+            return prompt.contains("header") ? "Header tester" : "Something else"
+        }
+        #expect(await provider.name(for: "Terminal title: Fix the header tests", agent: "a1") == "Header tester")
+        #expect(await provider.name(for: "Terminal title: Run the linter", agent: "a1") == "Header tester")
+        #expect(await calls.count == 1)
+        // A role is steadier than a title, so it names the agent once more.
+        #expect(await provider.name(for: "Role: Lints each change", agent: "a1") == "Something else")
+        #expect(await provider.name(for: "Terminal title: Run the linter", agent: "a2") == "Something else")
+        #expect(await calls.count == 3)
+    }
+
     private actor Calls {
         var count = 0
         func next() -> Int { count += 1; return count }
@@ -199,6 +214,17 @@ struct AgentSidebarInkTests {
     @Test func aCardsOutlineIsStrongerOnALightTheme() {
         #expect(AgentSidebarInk.border(isOnStage: false, isDark: false) > AgentSidebarInk.border(isOnStage: false, isDark: true))
         #expect(AgentSidebarInk.border(isOnStage: true, isDark: false) > AgentSidebarInk.border(isOnStage: false, isDark: false))
+    }
+}
+
+@Suite("@spec LAYOUT-2.308: While the sidebar shows an agent's steps, the application shall colour them as the terminal's scrollback rail colours its marks: the rail's orange for the user's own prompts, the rail's teal for the agent's steps, red for failed checks, and green only for code changes.")
+struct AgentMilestonePaletteTests {
+    @Test(arguments: [true, false])
+    func stepsShareTheRailsColours(isDark: Bool) {
+        let rail = ScrollbackMapPalette(scheme: isDark ? .dark : .light)
+        #expect(AgentMilestonePalette.orange(isDark: isDark) == rail.input)
+        #expect(AgentMilestonePalette.teal(isDark: isDark) == rail.peer)
+        #expect(AgentMilestonePalette.green(isDark: isDark) != rail.peer)
     }
 }
 

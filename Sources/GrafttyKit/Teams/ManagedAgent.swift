@@ -81,6 +81,15 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
         roleReportedAt = date
     }
 
+    /// A name made for an agent that was never given one, kept so every device shows the same (LAYOUT-2.306).
+    public private(set) var suggestedName: String?
+
+    public mutating func recordSuggestedName(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 48, trimmed != suggestedName else { return }
+        suggestedName = trimmed
+    }
+
     public mutating func recordNow(_ text: String, at date: Date) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, date >= (nowUpdatedAt ?? .distantPast) else { return }

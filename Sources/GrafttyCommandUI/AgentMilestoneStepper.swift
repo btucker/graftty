@@ -19,7 +19,8 @@ public enum AgentSidebarInk {
     }
 }
 
-/// Shared light/dark color tokens for milestone steppers, popouts, and worktree diff pills.
+/// @spec LAYOUT-2.308
+/// While the sidebar shows an agent's steps, the application shall colour them as the terminal's scrollback rail colours its marks: the rail's orange for the user's own prompts, the rail's teal for the agent's steps, red for failed checks, and green only for code changes.
 enum AgentMilestonePalette {
     static func green(isDark: Bool) -> Color {
         isDark ? Color(red: 0.60, green: 0.76, blue: 0.47) : Color(red: 0.14, green: 0.50, blue: 0.22)
@@ -27,15 +28,10 @@ enum AgentMilestonePalette {
     static func red(isDark: Bool) -> Color {
         isDark ? Color(red: 0.88, green: 0.42, blue: 0.46) : Color(red: 0.74, green: 0.16, blue: 0.20)
     }
-    static func purple(isDark: Bool) -> Color {
-        isDark ? Color(red: 0.76, green: 0.59, blue: 0.85) : Color(red: 0.48, green: 0.24, blue: 0.62)
-    }
-    static func orange(isDark: Bool) -> Color {
-        isDark ? Color(red: 1.0, green: 0.67, blue: 0.31) : Color(red: 0.72, green: 0.36, blue: 0.0)
-    }
-    static func teal(isDark: Bool) -> Color {
-        isDark ? Color(red: 0.38, green: 0.89, blue: 0.99) : Color(red: 0.02, green: 0.42, blue: 0.52)
-    }
+    /// The user's side of the conversation, as on the rail.
+    static func orange(isDark: Bool) -> Color { ScrollbackMapPalette(scheme: isDark ? .dark : .light).input }
+    /// The agent's side of the conversation, as on the rail.
+    static func teal(isDark: Bool) -> Color { ScrollbackMapPalette(scheme: isDark ? .dark : .light).peer }
 }
 
 /// One milestone's line: its node, title, and age or code-change detail (LAYOUT-2.300).
@@ -57,14 +53,19 @@ public struct AgentMilestoneRow: View {
     private var isDark: Bool { colorScheme == .dark }
     private var green: Color { AgentMilestonePalette.green(isDark: isDark) }
     private var red: Color { AgentMilestonePalette.red(isDark: isDark) }
-    private var purple: Color { AgentMilestonePalette.purple(isDark: isDark) }
+    private var teal: Color { AgentMilestonePalette.teal(isDark: isDark) }
     private var orange: Color { AgentMilestonePalette.orange(isDark: isDark) }
     private var blue: Color { AgentStatusDot.working(isDark: isDark) }
     private func ink(_ opacity: Double) -> Double { AgentSidebarInk.opacity(opacity, isDark: colorScheme == .dark) }
 
     public var body: some View {
-        let loneAge = Self.loneAge(step)
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
+        // A step's age moves on by the minute even when nothing else redraws its row.
+        TimelineView(.periodic(from: .now, by: 60)) { timeline in row(at: timeline.date) }
+    }
+
+    private func row(at now: Date) -> some View {
+        let loneAge = Self.loneAge(step, at: now)
+        return HStack(alignment: .firstTextBaseline, spacing: 7) {
             node.alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + (isCurrent ? 4.5 : 4) }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -79,7 +80,7 @@ public struct AgentMilestoneRow: View {
                             .foregroundStyle(foreground.opacity(ink(0.42))).fixedSize()
                     }
                 }
-                if loneAge == nil { metaLine }
+                if loneAge == nil { metaLine(at: now) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -101,8 +102,8 @@ public struct AgentMilestoneRow: View {
         return step.timestamp.flatMap { ScrollbackMapEntry.relativeAge(since: $0, at: now) }
     }
 
-    @ViewBuilder private var metaLine: some View {
-        let age = step.timestamp.flatMap { ScrollbackMapEntry.relativeAge(since: $0, at: .now) }
+    @ViewBuilder private func metaLine(at now: Date) -> some View {
+        let age = step.timestamp.flatMap { ScrollbackMapEntry.relativeAge(since: $0, at: now) }
         let statusCue: (String, Color)? = switch step.kind {
         case .liveWorking: ("working", blue)
         case .liveAsking: ("asking you", orange)
@@ -163,12 +164,13 @@ public struct AgentMilestoneRow: View {
     @ViewBuilder private var node: some View {
         switch step.kind {
         case .code: ring(stroke: green, fill: green.opacity(0.24))
-        case .research: ring(stroke: purple, fill: background)
+        case .research: ring(stroke: teal, fill: background)
         case .prompt: ring(stroke: orange, fill: orange.opacity(0.22))
         case .forge(let failed, let pending):
             if failed { ring(stroke: red, fill: red.opacity(0.26)) }
             else if pending { ring(stroke: blue, fill: blue.opacity(0.24)) }
-            else { ring(stroke: green, fill: green.opacity(0.22)) }
+            // A landmark with nothing wrong is neutral, as on the rail; green is for code.
+            else { ring(stroke: foreground.opacity(ink(0.5)), fill: background) }
         case .liveWorking:
             ZStack {
                 AgentStatusPulse(reduceMotion: reduceMotion) { opacity in
@@ -354,7 +356,7 @@ public struct AgentMilestonePopout: View {
             let prefix = milestone.forgeLabel.map { "\($0) · " } ?? ""
             if failed { return ("\(prefix)Checks failed", red) }
             if pending { return ("\(prefix)CI running", AgentStatusDot.working(isDark: isDark)) }
-            return ("\(prefix)Pull request", green)
+            return ("\(prefix)Pull request", foreground.opacity(ink(0.65)))
         case .code: return (milestone.forgeLabel ?? "Code milestone", green)
         case .research: return ("Milestone · no diff", foreground.opacity(ink(0.65)))
         case .prompt: return ("Your prompt", AgentSidebarInk.attention(isDark: isDark))

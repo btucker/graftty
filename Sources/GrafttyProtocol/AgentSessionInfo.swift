@@ -64,6 +64,8 @@ public struct AgentSessionInfo: Codable, Sendable, Hashable, Identifiable {
     public var nowUpdatedAt: Double?
     /// Explicit milestones reported by this agent, oldest first (CONTEXT-102). Absent from older hosts.
     public var milestones: [WorktreeBrief.Checkpoint]?
+    /// A name the host made for an agent that was never given one. Absent from older hosts.
+    public var suggestedName: String?
     /// Whether this agent owns the worktree's context and edits its checkout. Absent from older hosts.
     public var isPrimary: Bool?
 

@@ -195,6 +195,8 @@ struct RemoteWorkspaceContentView: View {
         model.chatSwitch = chatSwitch(session)
         model.request = AgentCardRequest(context: attentionContext, session: session, foreground: terminalManager.theme.foreground).map { AnyView($0) }
         model.session = session
+        model.nameKey = info?.id
+        model.hostName = info?.suggestedName
         return model
     }
 

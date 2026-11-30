@@ -22,6 +22,8 @@ struct MobileGalleryAgent: Identifiable, Equatable {
     var nowSummary: String? = nil
     var nowUpdatedAt: Double? = nil
     var milestones: [WorktreeBrief.Checkpoint] = []
+    /// The name the host keeps for an agent that was never given one.
+    var hostName: String? = nil
 
     /// Agents with a terminal or a retained result, in the given order.
     static func agents(in worktree: WorktreePanes, context: SidebarWorktreeContext, order: [String]? = nil) -> [MobileGalleryAgent] {
@@ -41,7 +43,7 @@ struct MobileGalleryAgent: Identifiable, Equatable {
                 role: agent.role, parentID: parent?.presentationSessionName, startedBy: agent.startedBy,
                 offersChat: agent.chatAvailable == true,
                 nowSummary: agent.nowSummary, nowUpdatedAt: agent.nowUpdatedAt,
-                milestones: agent.milestones ?? [])
+                milestones: agent.milestones ?? [], hostName: agent.suggestedName)
         }
         guard let order else { return all }
         return order.compactMap { session in all.first { $0.id == session } }
@@ -69,7 +71,8 @@ struct MobileGalleryTile: View {
                   decorateBody: { body in AnyView(Button(action: onSelect) { body }.buttonStyle(.plain)) },
                   milestones: milestones,
                   onSelectMilestone: { _ in onSelect() },
-                  accessory: chatSwitch, footer: request)
+                  accessory: chatSwitch, footer: request,
+                  nameKey: agent.agentID, hostName: agent.hostName)
     }
 }
 

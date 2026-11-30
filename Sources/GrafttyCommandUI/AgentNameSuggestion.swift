@@ -58,13 +58,14 @@ public enum AgentNameSuggestion {
     }
 }
 
-/// Makes each agent's name at most once per process, so a card's name does not change as it redraws.
+/// Makes an agent's name once from its terminal title and at most once more from its role, so a
+/// card's name does not follow every change of title.
 public actor AgentNameProvider {
     public static let shared = AgentNameProvider(generate: AgentNameSuggestion.onDevice)
 
     private let generate: AgentNameSuggestion.Generator
     private let limit: Int
-    /// A nil result means no name could be made now, so the prompt is asked again later.
+    /// A nil result means no name could be made now, so the agent is asked about again later.
     private var cache: [String: Task<String?, Never>] = [:]
     private var order: [String] = []
 
@@ -72,28 +73,33 @@ public actor AgentNameProvider {
         self.limit = limit; self.generate = generate
     }
 
-    /// Nil also when the asking task was cancelled while it waited: its card has moved on to
-    /// another prompt, and the name made for this one stays cached for whoever asks next.
-    public func name(for prompt: String) async -> String? {
-        let name = await made(for: prompt)
-        return Task.isCancelled ? nil : name
+    /// What a name is remembered under: the agent, and whether its role or only its title made it.
+    public static func cacheKey(agent: String, prompt: String) -> String {
+        "\(agent)|\(prompt.hasPrefix("Role:") ? "role" : "title")"
     }
 
-    private func made(for prompt: String) async -> String? {
-        if let task = cache[prompt] { return await task.value }
-        let generate = generate
-        let task = Task<String?, Never> {
-            guard let reply = try? await generate(prompt) else { return nil }
-            return AgentNameSuggestion.normalized(reply)
+    /// `agent` identifies the agent across title changes; without it the prompt itself is the key.
+    public func name(for prompt: String, agent: String? = nil) async -> String? {
+        let key = agent.map { Self.cacheKey(agent: $0, prompt: prompt) } ?? prompt
+        let task: Task<String?, Never>
+        if let cached = cache[key] {
+            task = cached
+        } else {
+            let generate = generate
+            task = Task<String?, Never> {
+                guard let reply = try? await generate(prompt) else { return nil }
+                return AgentNameSuggestion.normalized(reply)
+            }
+            cache[key] = task
+            order.append(key)
+            if order.count > limit { cache[order.removeFirst()] = nil }
         }
-        cache[prompt] = task
-        order.append(prompt)
-        if order.count > limit { cache[order.removeFirst()] = nil }
         let name = await task.value
-        if name == nil, cache[prompt] == task {
-            cache[prompt] = nil
-            order.removeAll { $0 == prompt }
+        if name == nil, cache[key] == task {
+            cache[key] = nil
+            order.removeAll { $0 == key }
         }
-        return name
+        // An asker cancelled while it waited must not act on a name it no longer wants.
+        return Task.isCancelled ? nil : name
     }
 }

@@ -131,6 +131,10 @@ struct WorkspaceGalleryTileModel: Identifiable {
     var request: AnyView? = nil
     /// The terminal session whose requests this card shows.
     var session: String? = nil
+    /// The agent's id and the name its host keeps for it, and where this Mac's own generated name goes.
+    var nameKey: String? = nil
+    var hostName: String? = nil
+    var onSuggestName: ((String) -> Void)? = nil
 }
 
 /// The worktree's purpose above every agent in it as a card, each under the
@@ -215,7 +219,8 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
                              else if hoveredMilestone?.card == tile.id { hoveredMilestone = nil }
                          },
                          accessory: finished ? nil : tile.chatSwitch,
-                         footer: tile.request)
+                         footer: tile.request,
+                         nameKey: tile.nameKey, hostName: tile.hostName, onSuggestName: tile.onSuggestName)
         // The card is a native click and drag source with no press of its own for VoiceOver.
         .contextMenu { tileMenu(tile.id) }
         .accessibilityAction { onStage(tile.id) }

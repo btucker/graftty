@@ -158,6 +158,15 @@ struct WorkspaceContentView: View {
         model.chatSwitch = chatSwitch(slot)
         model.request = AgentCardRequest(context: attentionContext, session: session, foreground: theme.foreground).map { AnyView($0) }
         model.session = session
+        model.nameKey = agent?.id
+        model.hostName = agent?.suggestedName
+        // This Mac is the host: the name it makes is the one every device shows.
+        model.onSuggestName = agent.map { agent in
+            { name in
+                guard let index = worktree.agents.firstIndex(where: { $0.id == agent.id }) else { return }
+                worktree.agents[index].recordSuggestedName(name)
+            }
+        }
         return model
     }
 

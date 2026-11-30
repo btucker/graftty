@@ -25,6 +25,12 @@ public struct AgentCard: View {
     let onHoverMilestone: ((AgentMilestone?) -> Void)?
     let accessory: AnyView?
     let footer: AnyView?
+    /// The agent's id, under which a generated name is remembered.
+    let nameKey: String?
+    /// A name the host already keeps for this agent, which every device then shows (LAYOUT-2.306).
+    let hostName: String?
+    /// Called with a name this device generated, so the host can keep it.
+    let onSuggestName: ((String) -> Void)?
     /// A name Apple Intelligence made for an agent that has none of its own (LAYOUT-2.306).
     @State private var suggestedName: String?
     @Environment(\.colorScheme) private var colorScheme
@@ -39,7 +45,9 @@ public struct AgentCard: View {
                 milestones: [AgentMilestone] = [],
                 onSelectMilestone: ((AgentMilestone) -> Void)? = nil,
                 onHoverMilestone: ((AgentMilestone?) -> Void)? = nil,
-                accessory: AnyView? = nil, footer: AnyView? = nil) {
+                accessory: AnyView? = nil, footer: AnyView? = nil,
+                nameKey: String? = nil, hostName: String? = nil, onSuggestName: ((String) -> Void)? = nil) {
+        self.nameKey = nameKey; self.hostName = hostName; self.onSuggestName = onSuggestName
         self.title = title; self.agentName = agentName; self.provider = provider; self.isPrimary = isPrimary
         self.status = status; self.role = role; self.startedBy = startedBy
         self.isOnStage = isOnStage; self.depth = depth; self.foreground = foreground; self.background = background
@@ -108,7 +116,9 @@ public struct AgentCard: View {
     }
 
     private var displayName: String {
-        suggestedName ?? AgentCardIdentity.heading(title: title, agentName: agentName, provider: provider, isPrimary: isPrimary).primary
+        if AgentNameSuggestion.prompt(title: title, agentName: agentName, provider: provider, role: role) != nil,
+           let name = hostName ?? suggestedName { return name }
+        return AgentCardIdentity.heading(title: title, agentName: agentName, provider: provider, isPrimary: isPrimary).primary
     }
 
     private var lead: Lead { Self.lead(milestones: milestones, role: role, status: status) }
@@ -171,12 +181,12 @@ public struct AgentCard: View {
                 .padding(.trailing, Self.headerTrailingInset(hasAccessory: accessory != nil))
                 if runner != nil { name }
             }
-            .task(id: namePrompt) {
-                suggestedName = nil
-                // A prompt that changed while its name was being made must not name the card.
-                guard let namePrompt, let name = await AgentNameProvider.shared.name(for: namePrompt),
-                      !Task.isCancelled else { return }
+            // Keyed by the agent, so a new terminal title does not rename it.
+            .task(id: namePrompt.map { AgentNameProvider.cacheKey(agent: nameKey ?? title, prompt: $0) }) {
+                guard hostName == nil, let namePrompt else { suggestedName = nil; return }
+                guard let name = await AgentNameProvider.shared.name(for: namePrompt, agent: nameKey), !Task.isCancelled else { return }
                 suggestedName = name
+                onSuggestName?(name)
             }
             switch lead {
             case .step(let step):
