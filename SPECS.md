@@ -492,7 +492,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.269** While an agent is shown as a card in the sidebar, the application shall show its name, its state in a word and its role, show a finished agent's result where a role is missing, name what started a top-level agent, and draw the conversation map only for an unfinished agent that has one.
 
-**LAYOUT-2.270** While the sidebar lists a worktree's agents, the application shall place each agent's card after the card of the agent that started it, indented one level and at most two, keep the order of agents with the same starter, put an agent whose starter has no card at the top level, and let a card be moved only among agents with the same starter.
+**LAYOUT-2.270** While the sidebar lists a worktree's agents, the application shall place each agent's card after the card of the agent that started it, indented one level and at most two, keep the order of agents with the same starter, put an agent whose starter has no card at the top level, and let a card be moved only among cards at the same level under the same starter.
 
 **LAYOUT-2.271** While an agent has an unread result to review, the application shall show that result at the foot of that agent's card and on no other agent's card, finding the agent by the pane the result was reported from.
 

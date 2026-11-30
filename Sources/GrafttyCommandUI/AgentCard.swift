@@ -248,8 +248,10 @@ public enum AgentCardTree {
         return result
     }
 
-    /// Cards reorder among siblings only, so a card never leaves its starter.
-    public static func canMove<ID: Hashable>(_ source: ID, relativeTo target: ID, parent: (ID) -> ID?) -> Bool {
-        source != target && parent(source) == parent(target)
+    /// Cards reorder among siblings only, so a card never leaves its starter. A card
+    /// whose starter has no card among `ids` is a top-level card, as `ordered` shows it.
+    public static func canMove<ID: Hashable>(_ source: ID, relativeTo target: ID, among ids: [ID], parent: (ID) -> ID?) -> Bool {
+        func shown(_ id: ID) -> ID? { parent(id).flatMap { $0 != id && ids.contains($0) ? $0 : nil } }
+        return source != target && shown(source) == shown(target)
     }
 }

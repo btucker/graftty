@@ -183,7 +183,9 @@ struct MobileAgentGalleryGrid: View {
         .accessibilityIdentifier("workspace.gallery.tile.\(agent.id)")
         .modifier(MobileGalleryReorder(session: agent.id, onMove: onMove.map { move in
             { source, target, after in
-                guard AgentCardTree.canMove(source, relativeTo: target, parent: { id in agents.first { $0.id == id }?.parentID }) else { return }
+                let active = AgentGalleryFinished.split(agents) { $0.status }.active.map(\.id)
+                guard AgentCardTree.canMove(source, relativeTo: target, among: active,
+                                            parent: { id in agents.first { $0.id == id }?.parentID }) else { return }
                 move(source, target, after)
             }
         }))

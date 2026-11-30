@@ -266,7 +266,8 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
         // The card is a native click and drag source with no press of its own for VoiceOver.
         .accessibilityAction { onStage(tile.id) }
         .modifier(WorkspaceTabDropTarget(vertical: true) { source, after in
-            guard AgentCardTree.canMove(source, relativeTo: tile.id, parent: parent) else { return }
+            let active = AgentGalleryFinished.split(tiles) { $0.status }.active.map(\.id)
+            guard AgentCardTree.canMove(source, relativeTo: tile.id, among: active, parent: parent) else { return }
             onMove(source, tile.id, after)
         })
         .overlay(alignment: .topLeading) {

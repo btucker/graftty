@@ -3,12 +3,12 @@ import GrafttyProtocol
 import Testing
 @testable import GrafttyCommandUI
 
-@Suite("@spec LAYOUT-2.270: While the sidebar lists a worktree's agents, the application shall place each agent's card after the card of the agent that started it, indented one level and at most two, keep the order of agents with the same starter, put an agent whose starter has no card at the top level, and let a card be moved only among agents with the same starter.")
+@Suite("@spec LAYOUT-2.270: While the sidebar lists a worktree's agents, the application shall place each agent's card after the card of the agent that started it, indented one level and at most two, keep the order of agents with the same starter, put an agent whose starter has no card at the top level, and let a card be moved only among cards at the same level under the same starter.")
 struct AgentCardTreeTests {
     private let parents = ["reviewer": "claude", "spike": "claude", "helper": "reviewer", "deep": "helper", "orphan": "gone"]
 
     @Test func childrenFollowTheirStarter() {
-        let entries = AgentCardTree.ordered(["codex", "spike", "claude", "helper", "reviewer", "deep", "orphan"]) { parents[$0] }
+        let entries = AgentCardTree.ordered(all) { parents[$0] }
         #expect(entries.map(\.id) == ["codex", "claude", "spike", "reviewer", "helper", "deep", "orphan"])
         #expect(entries.map(\.depth) == [0, 0, 1, 1, 2, 2, 0])
         #expect(entries.last?.orphanedFrom == "gone")
@@ -20,11 +20,20 @@ struct AgentCardTreeTests {
         #expect(Set(entries.map(\.id)) == ["a", "b"])
     }
 
+    private let all = ["codex", "spike", "claude", "helper", "reviewer", "deep", "orphan"]
+
     @Test func cardsMoveOnlyAmongSiblings() {
-        #expect(AgentCardTree.canMove("spike", relativeTo: "reviewer") { parents[$0] })
-        #expect(AgentCardTree.canMove("codex", relativeTo: "claude") { parents[$0] })
-        #expect(!AgentCardTree.canMove("spike", relativeTo: "codex") { parents[$0] })
-        #expect(!AgentCardTree.canMove("spike", relativeTo: "spike") { parents[$0] })
+        #expect(AgentCardTree.canMove("spike", relativeTo: "reviewer", among: all) { parents[$0] })
+        #expect(AgentCardTree.canMove("codex", relativeTo: "claude", among: all) { parents[$0] })
+        #expect(!AgentCardTree.canMove("spike", relativeTo: "codex", among: all) { parents[$0] })
+        #expect(!AgentCardTree.canMove("spike", relativeTo: "spike", among: all) { parents[$0] })
+    }
+
+    @Test func aCardWhoseStarterHasNoCardMovesAmongTheTopLevelCards() {
+        let cards = ["codex", "claude", "orphan"]
+        #expect(AgentCardTree.canMove("orphan", relativeTo: "codex", among: cards) { parents[$0] })
+        #expect(AgentCardTree.canMove("claude", relativeTo: "orphan", among: cards) { parents[$0] })
+        #expect(!AgentCardTree.canMove("spike", relativeTo: "orphan", among: cards + ["spike"]) { parents[$0] })
     }
 }
 
