@@ -292,6 +292,8 @@ public enum AgentCardIdentity {
         if lower.hasPrefix("graftty agent") || lower.hasPrefix("this graftty agent")
             || lower == "terminal" || lower == "shell" { return true }
         if let provider = provider?.lowercased(), lower == provider { return true }
+        // A shell's own title, such as "graftty — zsh", says nothing about an agent.
+        if let last = lower.split(whereSeparator: { !$0.isLetter }).last, ["zsh", "bash", "fish", "sh"].contains(String(last)) { return true }
         return false
     }
 
@@ -332,7 +334,7 @@ public enum AgentCardIdentity {
             return ("Lead", providerLabel)
         }
         if let given, !given.isEmpty { return (given, providerLabel) }
-        return (providerLabel ?? "Agent", nil)
+        return (providerLabel ?? (cleanedTitle.isEmpty ? "Terminal" : cleanedTitle), nil)
     }
 }
 

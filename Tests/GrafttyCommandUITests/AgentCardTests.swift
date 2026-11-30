@@ -101,9 +101,50 @@ struct AgentsSectionHeaderTests {
     }
 }
 
+@Suite("@spec LAYOUT-2.288: While an agent has no name of its own, the application shall ask Apple Intelligence on the viewing device for a name of at most four words from the agent's role and terminal title, and shall show the terminal title or starting name until one arrives or when none can be made.")
+struct AgentNameSuggestionTests {
+    @Test func onlyAnUnnamedAgentWithSomethingToSayIsNamed() {
+        #expect(AgentNameSuggestion.prompt(title: "✳ Fix the phone header tests", agentName: "Agent 4", provider: "codex", role: nil)
+            == "Terminal title: Fix the phone header tests")
+        #expect(AgentNameSuggestion.prompt(title: "✳ Fix the phone header tests", agentName: "Agent 4", provider: "codex",
+                                           role: "Reviews each round before it is pushed") == "Role: Reviews each round before it is pushed")
+        #expect(AgentNameSuggestion.prompt(title: "Graftty agent session ready", agentName: "Agent 6", provider: "antigravity", role: nil) == nil)
+        #expect(AgentNameSuggestion.prompt(title: "✳ Anything", agentName: "Code reviewer", provider: "codex", role: "Reviews") == nil)
+        #expect(AgentNameSuggestion.prompt(title: "graftty — zsh", agentName: "Agent 4", provider: "codex", role: nil) == nil)
+        #expect(AgentNameSuggestion.prompt(title: "Fix the build", agentName: nil, provider: nil, role: nil) == nil)
+        #expect(AgentCardIdentity.heading(title: "Terminal", agentName: nil, provider: nil, isPrimary: false).primary == "Terminal")
+    }
+
+    @Test func aReplyThatIsNotAShortNameIsRefused() {
+        #expect(AgentNameSuggestion.normalized("\"Card layout reviewer.\"\nIt reviews cards.") == "Card layout reviewer")
+        #expect(AgentNameSuggestion.normalized("An agent that reviews every round of layout changes") == nil)
+        #expect(AgentNameSuggestion.normalized("  ") == nil)
+        #expect(AgentNameSuggestion.normalized("round reviewer") == "Round reviewer")
+    }
+
+    @Test func aNameIsMadeOnceAndAnUnavailableModelIsAskedAgain() async {
+        let calls = Calls()
+        let provider = AgentNameProvider { _ in
+            await calls.next() == 1 ? nil : "Round reviewer"
+        }
+        #expect(await provider.name(for: "Role: Reviews each round") == nil)
+        #expect(await provider.name(for: "Role: Reviews each round") == "Round reviewer")
+        #expect(await provider.name(for: "Role: Reviews each round") == "Round reviewer")
+        #expect(await calls.count == 2)
+    }
+
+    private actor Calls {
+        var count = 0
+        func next() -> Int { count += 1; return count }
+    }
+}
+
 struct AgentCardHeaderTests {
-    @Test("@spec LAYOUT-2.273: While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the agent's name and state, so neither is drawn under it.")
+    @Test("@spec LAYOUT-2.273: While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the card's first line, which names the agent's runner with its logo above the agent's name and carries the agent's state, so nothing is drawn under the switch.")
     func theNameAndStateStayClearOfTheSwitch() {
+        #expect(AgentCard.runnerLabel(provider: "claude", isPrimary: true) == "Claude · lead")
+        #expect(AgentCard.runnerLabel(provider: "codex", isPrimary: false) == "Codex")
+        #expect(AgentCard.runnerLabel(provider: nil, isPrimary: false) == nil)
         #expect(AgentCard.headerTrailingInset(hasAccessory: false) == 0)
         #expect(AgentCard.headerTrailingInset(hasAccessory: true) >= AgentCard.accessoryWidth)
     }

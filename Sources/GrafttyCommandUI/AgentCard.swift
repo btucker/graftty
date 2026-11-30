@@ -25,6 +25,8 @@ public struct AgentCard: View {
     let onHoverMilestone: ((AgentMilestone?) -> Void)?
     let accessory: AnyView?
     let footer: AnyView?
+    /// A name Apple Intelligence made for an agent that has none of its own (LAYOUT-2.288).
+    @State private var suggestedName: String?
 
     /// `decorateBody` wraps the header and body, not the accessory or footer, so
     /// their controls never compete with the card's click and drag.
@@ -97,6 +99,15 @@ public struct AgentCard: View {
     static func headerTrailingInset(hasAccessory: Bool) -> CGFloat { hasAccessory ? accessoryWidth + 6 : 0 }
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous) }
+    /// The runner's name as the card's first line: "Claude", or "Claude · lead" for the worktree's primary agent.
+    public static func runnerLabel(provider: String?, isPrimary: Bool) -> String? {
+        AgentCardIdentity.providerDisplayName(provider).map { isPrimary ? "\($0) · lead" : $0 }
+    }
+
+    private var displayName: String {
+        suggestedName ?? AgentCardIdentity.heading(title: title, agentName: agentName, provider: provider, isPrimary: isPrimary).primary
+    }
+
     private var lead: Lead { Self.lead(milestones: milestones, role: role, status: status) }
     private var showsEarlierSteps: Bool { Self.showsEarlierSteps(milestones: milestones, isOnStage: isOnStage, status: status) }
 
@@ -129,29 +140,38 @@ public struct AgentCard: View {
     /// The name, state and current line. Kept apart from the earlier steps and the footer, so
     /// the card's click and drag never swallow a step's click, hover or the footer's controls.
     private var cardHeader: some View {
-        let heading = AgentCardIdentity.heading(title: title, agentName: agentName, provider: provider, isPrimary: isPrimary)
+        let runner = Self.runnerLabel(provider: provider, isPrimary: isPrimary)
+        let namePrompt = AgentNameSuggestion.prompt(title: title, agentName: agentName, provider: provider, role: role)
+        let state = stateWord
+            .font(.system(size: 10.5, weight: status.dot == .asking ? .semibold : .regular))
+            .foregroundStyle(status.dot == .asking ? AgentStatusDot.asking : foreground.opacity(0.6))
+            .padding(.horizontal, 6).padding(.vertical, 1.5)
+            .background((status.dot == .asking ? AgentStatusDot.asking : foreground).opacity(status.dot == .asking ? 0.18 : 0.08), in: Capsule())
+            .fixedSize()
+        let name = Text(displayName)
+            .font(.system(size: 13, weight: .semibold))
+            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         return VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                AgentProviderIcon(provider: provider, size: 12).accessibilityHidden(true)
-                    .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1.5 }
-                Text(heading.primary)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                if accessory == nil, let secondary = heading.secondary {
-                    Text(secondary)
-                        .font(.system(size: 11))
-                        .foregroundStyle(foreground.opacity(0.42))
-                        .lineLimit(1).fixedSize()
+            // The runner sits above the name it runs, beside the state and the switch (LAYOUT-2.273).
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .center, spacing: 5) {
+                    if let runner {
+                        AgentProviderIcon(provider: provider, size: 11).accessibilityHidden(true)
+                        Text(runner).font(.system(size: 10.5, weight: .medium)).foregroundStyle(foreground.opacity(0.5)).lineLimit(1)
+                    } else {
+                        name
+                    }
+                    Spacer(minLength: 4)
+                    state
                 }
-                Spacer(minLength: 4)
-                stateWord
-                    .font(.system(size: 10.5, weight: status.dot == .asking ? .semibold : .regular))
-                    .foregroundStyle(status.dot == .asking ? AgentStatusDot.asking : foreground.opacity(0.6))
-                    .padding(.horizontal, 6).padding(.vertical, 1.5)
-                    .background((status.dot == .asking ? AgentStatusDot.asking : foreground).opacity(status.dot == .asking ? 0.18 : 0.08), in: Capsule())
-                    .fixedSize()
+                .padding(.trailing, Self.headerTrailingInset(hasAccessory: accessory != nil))
+                if runner != nil { name }
             }
-            .padding(.trailing, Self.headerTrailingInset(hasAccessory: accessory != nil))
+            .task(id: namePrompt) {
+                suggestedName = nil
+                guard let namePrompt else { return }
+                suggestedName = await AgentNameProvider.shared.name(for: namePrompt)
+            }
             switch lead {
             case .step(let step):
                 AgentMilestoneRow(step: step, maxChurn: milestones.map(\.totalChurn).max() ?? 0, isCurrent: true,
@@ -183,8 +203,7 @@ public struct AgentCard: View {
     }
 
     private var accessibilityText: String {
-        let heading = AgentCardIdentity.heading(title: title, agentName: agentName, provider: provider, isPrimary: isPrimary)
-        var parts = [heading.primary, status.word(at: status.finishedAt == nil ? nil : .now)]
+        var parts = [displayName, status.word(at: status.finishedAt == nil ? nil : .now)]
         switch lead {
         case .step(let step): parts.append(step.title)
         case .text(let text): parts.append(text)
