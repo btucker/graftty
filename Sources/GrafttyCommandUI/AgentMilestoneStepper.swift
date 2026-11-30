@@ -56,7 +56,7 @@ public struct AgentMilestoneStepper: View {
                     earlierButton(hidden: windowed.hidden, total: milestones.count)
                 }
                 ForEach(windowed.shown) { step in
-                    stepRow(step, maxChurn: maxChurn)
+                    stepRow(step, maxChurn: maxChurn, isCurrent: step.id == milestones.last?.id)
                 }
             }
             .padding(.leading, 16)
@@ -103,15 +103,23 @@ public struct AgentMilestoneStepper: View {
         .accessibilityLabel(expanded ? "Show fewer milestones" : "Show \(hidden) earlier milestones of \(total)")
     }
 
-    private func stepRow(_ step: AgentMilestone, maxChurn: Int) -> some View {
+    private func stepRow(_ step: AgentMilestone, maxChurn: Int, isCurrent: Bool) -> some View {
         let isHovered = hoveredID == step.id
+        let loneAge = Self.loneAge(step)
         let rowContent = VStack(alignment: .leading, spacing: 2) {
-            Text(step.title)
-                .font(.system(size: 11, weight: isEmphasized(step.kind) ? .medium : .regular))
-                .foregroundStyle(titleColor(for: step.kind))
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-            metaLine(step, maxChurn: maxChurn)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(step.title)
+                    .font(.system(size: isCurrent ? 12 : 11, weight: isCurrent ? .medium : .regular))
+                    .foregroundStyle(titleColor(for: step.kind, isCurrent: isCurrent))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let loneAge {
+                    Spacer(minLength: 0)
+                    Text(loneAge).font(.system(size: 9.5)).monospacedDigit()
+                        .foregroundStyle(foreground.opacity(0.42)).fixedSize()
+                }
+            }
+            if loneAge == nil { metaLine(step, maxChurn: maxChurn) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, isHovered ? 5 : 0)
@@ -248,19 +256,21 @@ public struct AgentMilestoneStepper: View {
             .frame(width: 10, height: 10)
     }
 
-    private func isEmphasized(_ kind: AgentMilestone.Kind) -> Bool {
-        switch kind {
-        case .liveWorking, .liveAsking: return true
-        default: return false
-        }
+    /// The current step is the one line a glance should land on; earlier steps recede.
+    private func titleColor(for kind: AgentMilestone.Kind, isCurrent: Bool) -> Color {
+        if case .forge(true, _) = kind { return red }
+        return isCurrent ? foreground : foreground.opacity(0.58)
     }
 
-    private func titleColor(for kind: AgentMilestone.Kind) -> Color {
-        switch kind {
-        case .liveWorking, .liveAsking: return foreground
-        case .forge(let failed, _) where failed: return red
-        default: return foreground.opacity(0.82)
+    /// A step whose only detail is its age shows that age beside its title.
+    static func loneAge(_ step: AgentMilestone, at now: Date = .now) -> String? {
+        switch step.kind {
+        case .liveWorking, .liveAsking, .forge: return nil
+        case .code, .research, .prompt, .idleComplete: break
         }
+        guard !step.hasDiff, step.forgeLabel == nil,
+              !(step.kind == .research && step.insertions == 0 && step.deletions == 0) else { return nil }
+        return step.timestamp.flatMap { ScrollbackMapEntry.relativeAge(since: $0, at: now) }
     }
 }
 

@@ -169,8 +169,9 @@ public enum AgentMilestoneBuilder {
             }
         }
 
-        // 3. Fallback when an agent has fewer than 2 explicit milestones yet.
-        if steps.count < 2, let timeline, isPrimary || steps.isEmpty {
+        // 3. Fallback when the primary agent has fewer than 2 explicit milestones yet. The
+        // timeline is the worktree's conversation, so it never stands in for another agent's.
+        if steps.count < 2, let timeline, isPrimary {
             let existingTimestamps = steps.compactMap(\.timestamp)
             let fallbackEvents = timeline.events.filter { event in
                 guard event.kind == .user || event.kind == .agentResponse else { return false }

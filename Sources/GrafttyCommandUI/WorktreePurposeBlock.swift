@@ -77,7 +77,7 @@ public struct WorktreePurposeBlock: View {
         let totalChurn = stats?.totalCodeChurn
         VStack(alignment: .leading, spacing: 5) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(brief.title).font(.system(size: 13.5, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+                Text(brief.title).font(.system(size: 15, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
                 if let why = Self.why(in: brief) {
                     Text(why).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(0.55))
                         .lineLimit(2).fixedSize(horizontal: false, vertical: true)
@@ -175,7 +175,7 @@ public struct WorktreePurposeBlock: View {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             Text(Self.day.string(from: Date(timeIntervalSinceReferenceDate: change.timestamp)))
                                 .font(.system(size: 10.5)).foregroundStyle(foreground.opacity(0.45)).fixedSize()
-                            Text(change.title).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(current ? 0.95 : 0.6))
+                            Text(change.title).font(.system(size: 11)).foregroundStyle(foreground.opacity(current ? 0.7 : 0.5))
                                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                         }
                         .accessibilityElement(children: .combine)

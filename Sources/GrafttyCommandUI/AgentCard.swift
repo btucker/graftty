@@ -147,7 +147,7 @@ public struct AgentCard: View {
                     }
                     HStack(spacing: 3) {
                         Text(heading.primary)
-                            .font(.system(size: 12, weight: isOnStage ? .semibold : .medium))
+                            .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1).truncationMode(.tail)
                         if let secondary = heading.secondary {
                             Text("· \(secondary)")
@@ -166,7 +166,7 @@ public struct AgentCard: View {
                 }
                 .padding(.trailing, Self.headerTrailingInset(hasAccessory: accessory != nil))
                 if let detail = Self.detail(role: role, status: status) {
-                    Text(detail).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(status.isFinished ? 0.62 : 0.85))
+                    Text(detail).font(.system(size: 11)).foregroundStyle(foreground.opacity(0.6))
                         .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
                 if let starter = Self.starterLabel(startedBy: startedBy, depth: depth) {

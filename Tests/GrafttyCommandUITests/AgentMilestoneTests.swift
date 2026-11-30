@@ -52,9 +52,14 @@ struct AgentMilestoneBuilderTests {
         let timeline = WorktreeTimeline(history: history, brief: nil)
 
         let steps = AgentMilestoneBuilder.build(
+            agentID: "lead", isPrimary: true, status: status(busy: true),
+            nowSummary: nil, timeline: timeline
+        )
+        let helper = AgentMilestoneBuilder.build(
             agentID: "helper", isPrimary: false, status: status(busy: true),
             nowSummary: nil, timeline: timeline
         )
+        #expect(helper.map(\.kind) == [.liveWorking], "Another agent's card must not show the worktree's conversation as its own")
         #expect(steps.count == 3)
         #expect(steps[0].kind == .prompt && steps[0].title.hasPrefix("You: "))
         #expect(steps[1].kind == .research)
