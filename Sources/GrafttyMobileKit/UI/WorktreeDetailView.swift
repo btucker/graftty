@@ -1,7 +1,20 @@
-#if canImport(UIKit)
-import GrafttyCommandUI
 import GrafttyProtocol
 import SwiftUI
+
+enum WorktreeDetailPolicy {
+    static func accepts(_ row: WorktreePanes, after displayed: WorktreePanes) -> Bool {
+        guard displayed.showsCreationProgress else { return true }
+        if row.state == .running, row.creationProgress == nil { return true }
+        return row.creationProgress?.operationID == displayed.creationProgress?.operationID
+    }
+
+    static func suspendsPreviews(scene: ScenePhase, gateUnlocked: Bool, hasLayout: Bool) -> Bool {
+        !gateUnlocked || !hasLayout || LiveSessionReadiness.shouldSuspendTransport(scene: scene)
+    }
+}
+
+#if canImport(UIKit)
+import GrafttyCommandUI
 import UIKit
 
 /// Second "inside a host" screen — shows the split-faithful tree of
@@ -198,21 +211,14 @@ public struct WorktreeDetailView: View {
     private func observeCreation() async {
         guard LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked),
               let updates = worktreeUpdates?(host) else { return }
-        let observesCreation = currentWorktree.showsCreationProgress
         for await update in updates {
             guard !Task.isCancelled else { return }
             guard case .frame(.snapshot(let rows, _)) = update,
                   let row = rows.first(where: { $0.path == worktree.path }) else { continue }
-            // IOS-4.55: agent cards follow live status after creation too.
-            guard observesCreation else {
-                liveCreation = CreationSnapshot(identity: creationIdentity, worktree: row)
-                continue
-            }
-            guard row.creationProgress?.operationID == worktree.creationProgress?.operationID else { continue }
-            // Publish readiness before navigating. A lifecycle restart or
-            // return to this destination must not consume a replay twice.
+            let displayed = currentWorktree
+            guard WorktreeDetailPolicy.accepts(row, after: displayed) else { continue }
             liveCreation = CreationSnapshot(identity: creationIdentity, worktree: row)
-            if !row.showsCreationProgress, row.state == .running,
+            if displayed.showsCreationProgress, !row.showsCreationProgress, row.state == .running,
                row.layout?.isLeaf == true, let pane = row.layout?.leaves.first {
                 onSelectPane(pane.sessionName)
                 return
@@ -235,7 +241,8 @@ public struct WorktreeDetailView: View {
 
     private func driveLifecycle() async {
         guard !Task.isCancelled else { return }
-        if LiveSessionReadiness.shouldSuspendTransport(scene: scenePhase) {
+        if WorktreeDetailPolicy.suspendsPreviews(scene: scenePhase, gateUnlocked: gate.isUnlocked,
+                                                hasLayout: !currentWorktree.showsCreationProgress && currentWorktree.layout != nil) {
             previews?.suspendAll()
             // RootView's coordinator access gate tears down the negotiated
             // connection on the same `.background` transition. Each preserved
