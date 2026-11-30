@@ -13,10 +13,10 @@ import Testing
 @Suite(.serialized)
 struct TerminalTransportProbeTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["GRAFTTY_TERMINAL_FLOW_PROBES"] != nil),
-          .timeLimit(.minutes(3)), arguments: [false, true])
-    func probeDirectAndWebRTC(direct: Bool) async throws {
+          .timeLimit(.minutes(3)))
+    func probeDirectSSH() async throws {
         let started = ContinuousClock.now
-        let connection = try await TerminalTransportProbeConnection.make(direct: direct)
+        let connection = try await TerminalTransportProbeConnection.make()
         let open = connection.open
         let close = connection.close
         let watchdog = Task {
@@ -45,7 +45,7 @@ struct TerminalTransportProbeTests {
                     try await Task.sleep(for: .milliseconds(2))
                 }
                 samples.sort()
-                print("[transport-probe] direct=\(direct) load=\(load) setupMs=\(setup) samples=\(samples.count) p50Ms=\(samples[49]) p95Ms=\(samples[94]) maxMs=\(samples[99])")
+                print("[transport-probe] direct=true load=\(load) setupMs=\(setup) samples=\(samples.count) p50Ms=\(samples[49]) p95Ms=\(samples[94]) maxMs=\(samples[99])")
             }
         } catch { await close(); throw error }
         await close()
@@ -61,7 +61,7 @@ struct TerminalTransportProbeConnection: Sendable {
     let open: @Sendable (String) async throws -> TerminalSessionClient
     let close: @Sendable () async -> Void
 
-    static func make(direct: Bool) async throws -> Self {
+    static func make() async throws -> Self {
         let hostKey = Curve25519.Signing.PrivateKey()
         let clientKey = Curve25519.Signing.PrivateKey()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -72,33 +72,18 @@ struct TerminalTransportProbeConnection: Sendable {
         try store.add(peer)
         let fingerprint = RemoteIdentityFingerprint(of: try .init(rawRepresentation: hostKey.publicKey.rawRepresentation))
         let factory: @Sendable (String, DisplayGrid?) async throws -> GrafttyKit.TerminalByteStream = { name, _ in TransportProbeStream(bulk: name == "bulk") }
-        let open: @Sendable (String) async throws -> TerminalSessionClient
-        let close: @Sendable () async -> Void
-        if direct {
-            let host = DirectSSHHostServer(hostKey: hostKey, trustedPeerStore: store,
-                streamFactory: factory, panesStateSubscribe: { _ in .init {} },
-                paneControlMutator: { _ in .ok }, displayOwnershipStore: SessionDisplayOwnershipStore())
-            let client = DirectSSHHostConnection(clientKey: clientKey, expectedHostFingerprint: fingerprint)
-            do {
-                let port = try await host.start(host: "127.0.0.1", port: 0)
-                try await client.connect(host: "127.0.0.1", port: port)
-            } catch { await client.close(); await host.close(); try? FileManager.default.removeItem(at: directory); throw error }
-            open = { try await client.openTerminalSession(sessionName: $0) }
-            close = { await client.close(); await host.close(); try? FileManager.default.removeItem(at: directory) }
-        } else {
-            let host = WebRTCHostAgent(hostKey: hostKey, trustedPeerStore: store,
-                streamFactory: factory, panesStateSubscribe: { _ in .init {} },
-                paneControlMutator: { _ in .ok }, displayOwnershipStore: SessionDisplayOwnershipStore())
-            let client = RemoteHostConnection(clientKey: clientKey, expectedHostFingerprint: fingerprint)
-            do {
-                let offer = try await client.createOffer()
-                let answer = try await host.acceptOffer(offer, clientDeviceID: peer.id)
-                try await client.applyAnswer(answer)
-            } catch { await client.close(); await host.close(); try? FileManager.default.removeItem(at: directory); throw error }
-            open = { try await client.openTerminalSession(sessionName: $0) }
-            close = { await client.close(); await host.close(); try? FileManager.default.removeItem(at: directory) }
-        }
-        return Self(open: open, close: close)
+        let host = DirectSSHHostServer(hostKey: hostKey, trustedPeerStore: store,
+            streamFactory: factory, panesStateSubscribe: { _ in .init {} },
+            paneControlMutator: { _ in .ok }, displayOwnershipStore: SessionDisplayOwnershipStore())
+        let client = DirectSSHHostConnection(clientKey: clientKey, expectedHostFingerprint: fingerprint)
+        do {
+            let port = try await host.start(host: "127.0.0.1", port: 0)
+            try await client.connect(host: "127.0.0.1", port: port)
+        } catch { await client.close(); await host.close(); try? FileManager.default.removeItem(at: directory); throw error }
+        return Self(
+            open: { try await client.openTerminalSession(sessionName: $0) },
+            close: { await client.close(); await host.close(); try? FileManager.default.removeItem(at: directory) }
+        )
     }
 }
 

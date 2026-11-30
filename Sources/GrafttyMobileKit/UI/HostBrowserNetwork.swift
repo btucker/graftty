@@ -250,15 +250,13 @@ private final class HostBrowserListeners {
             do {
                 try await connector.connect(socket, host, port, reply)
                 return
-            } catch RemoteHostConnection.ConnectionError.notConnected {
+            } catch DirectSSHHostConnection.ConnectionError.notConnected {
                 // A background scene can retain its browser lease after its
                 // coordinator closes. This error precedes any socket writes.
                 continue
-            } catch DirectSSHHostConnection.ConnectionError.notConnected {
-                continue
             }
         }
-        throw RemoteHostConnection.ConnectionError.notConnected
+        throw DirectSSHHostConnection.ConnectionError.notConnected
     }
 
     private func release(_ id: UUID, key: Key, entry: Entry) {

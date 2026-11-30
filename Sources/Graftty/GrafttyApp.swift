@@ -1150,8 +1150,9 @@ struct GrafttyApp: App {
         services.hostPairingCoordinator.setStartupError(
             "Paired access is still starting. Try again in a moment."
         )
-        let hostEndpoints = services.hostKey().map { hostKey in
-            Self.makeHostAgentPool(
+        let makeTailcatStreamServer: (@Sendable () async -> DirectSSHHostServer)?
+        if let hostKey = services.hostKey() {
+            makeTailcatStreamServer = Self.makeHostStreamServerFactory(
                 hostKey: hostKey,
                 appState: appStateBinding,
                 workspaceWindows: workspaceWindows,
@@ -1164,16 +1165,14 @@ struct GrafttyApp: App {
                 zmxBinary: zmxBinary,
                 zmxDir: zmxDir
             )
+        } else {
+            makeTailcatStreamServer = nil
         }
-        let hostAgentPool = hostEndpoints?.pool
-        let makeTailcatStreamServer = hostEndpoints?.makeStreamServer
-        services.hostAgentPool = hostAgentPool
         do { try services.parentMCPConnections.restore() }
         catch { NSLog("[Graftty] saved parent MCP connections could not be restored") }
         Task { @MainActor in
             do {
                 try await services.startRemoteMacAccessServices(
-                    hostAgentPool: hostAgentPool,
                     makeTailcatStreamServer: makeTailcatStreamServer
                 )
                 services.hostPairingCoordinator.setStartupError(nil)

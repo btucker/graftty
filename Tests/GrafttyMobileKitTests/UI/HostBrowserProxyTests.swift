@@ -765,7 +765,7 @@ struct HostBrowserProxyTests {
             try await Self.servePage("active-window", socket: socket, reply: reply)
         }
         _ = try await second.start(url: url, dataStoreIdentifier: hostID) { _, _, _, _ in
-            throw RemoteHostConnection.ConnectionError.notConnected
+            throw DirectSSHHostConnection.ConnectionError.notConnected
         }
         // A background scene can keep its browser view and lease while its
         // coordinator has closed. Do not stop the second browser here.

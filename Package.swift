@@ -93,17 +93,14 @@ let isLinux = true
 let containerProcessDependencies: [Target.Dependency] = [.product(name: "Subprocess", package: "swift-subprocess")]
 let appleDependencies: [Package.Dependency] = []
 let appleKitDependencies: [Target.Dependency] = []
-let webRTCDependencies: [Target.Dependency] = []
 #else
 let isLinux = false
 let containerProcessDependencies: [Target.Dependency] = []
 let appleDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/Lakr233/DisplayLink.git", from: "3.0.1"),
     .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
-    .package(url: "https://github.com/stasel/WebRTC.git", from: "137.0.0"),
 ]
 let appleKitDependencies: [Target.Dependency] = [.product(name: "Sparkle", package: "Sparkle")]
-let webRTCDependencies: [Target.Dependency] = [.product(name: "WebRTC", package: "WebRTC")]
 #endif
 let cryptoDependencies: [Target.Dependency] = [.product(name: "Crypto", package: "swift-crypto")]
 let linuxKitExclusions = ["Updater", "Editor", "Model/PNGThumbnail.swift",
@@ -245,11 +242,10 @@ let package = Package(
             name: "GrafttyTunnel",
             dependencies: [
                 .product(name: "NIOCore", package: "swift-nio"),
-                .product(name: "NIOEmbedded", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOExtras", package: "swift-nio-extras"),
                 .product(name: "NIOSSH", package: "swift-nio-ssh"),
-            ] + webRTCDependencies,
+            ],
             swiftSettings: strictWarnings
         ),
         .target(
@@ -262,7 +258,7 @@ let package = Package(
                 .product(name: "NIOConcurrencyHelpers", package: "swift-nio"),
                 .product(name: "NIOSSH", package: "swift-nio-ssh"),
                 .product(name: "NIOExtras", package: "swift-nio-extras"),
-            ] + webRTCDependencies + cryptoDependencies,
+            ] + cryptoDependencies,
             swiftSettings: strictWarnings
         ),
         .target(
@@ -275,7 +271,7 @@ let package = Package(
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOExtras", package: "swift-nio-extras"),
                 .product(name: "NIOSSH", package: "swift-nio-ssh"),
-            ] + webRTCDependencies + cryptoDependencies + tailcatDependencies,
+            ] + cryptoDependencies + tailcatDependencies,
             swiftSettings: strictWarnings
         ),
         .executableTarget(
@@ -320,11 +316,18 @@ let package = Package(
             path: "Tests/GrafttyTestSupport",
             swiftSettings: strictWarnings
         ),
-        // The loopback WebRTC peer shared by the GrafttyRemoteClient and
-        // GrafttyMobileKit test targets (#477).
+        // The loopback SSH server shared by the GrafttyRemoteClient,
+        // GrafttyMobileKit, and Graftty test targets (#477).
         .target(
             name: "GrafttyRemoteTestSupport",
-            dependencies: ["GrafttyRemoteClient", "GrafttyTunnel"] + webRTCDependencies,
+            dependencies: [
+                "GrafttyRemoteClient",
+                "GrafttyTunnel",
+                .product(name: "NIOConcurrencyHelpers", package: "swift-nio"),
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOSSH", package: "swift-nio-ssh"),
+            ] + cryptoDependencies,
             path: "Tests/GrafttyRemoteTestSupport",
             swiftSettings: strictWarnings
         ),
@@ -431,7 +434,7 @@ let package = Package(
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOEmbedded", package: "swift-nio"),
                 .product(name: "NIOSSH", package: "swift-nio-ssh"),
-            ] + webRTCDependencies + cryptoDependencies,
+            ] + cryptoDependencies,
             swiftSettings: strictWarnings
         ),
         .testTarget(

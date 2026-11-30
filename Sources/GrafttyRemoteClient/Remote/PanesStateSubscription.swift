@@ -155,19 +155,6 @@ extension DirectSSHHostConnection: PanesStateDriverMaking {
     }
 }
 
-#if canImport(WebRTC)
-extension RemoteHostConnection: PanesStateDriverMaking {
-    public func makePanesStateDriver(
-        originAware: Bool
-    ) async throws -> any PanesStateSubscriptionDriver {
-        try await makePanesStateClient(
-            onSnapshot: { _ in }, onClosed: { _ in },
-            originAware: originAware, requestReply: true
-        )
-    }
-}
-#endif
-
 /// Renewal does not infer health from incremental traffic: idle hosts deduplicate it.
 struct PanesStateHealthPolicy: Sendable {
     var renewal: ReplyDeadline = .after(.seconds(60))

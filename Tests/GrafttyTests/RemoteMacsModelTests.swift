@@ -2415,27 +2415,27 @@ private actor RemoteMacsModelConnectGate {
 
 @MainActor
 private final class RemoteMacsModelConnectionSequence {
-    private var connections: [any WebRTCHostLink]
+    private var connections: [any DirectHostLink]
     private(set) var issuedCount = 0
 
-    init(_ connections: [any WebRTCHostLink]) {
+    init(_ connections: [any DirectHostLink]) {
         self.connections = connections
     }
 
-    func next() -> any WebRTCHostLink {
+    func next() -> any DirectHostLink {
         issuedCount += 1
         return connections.removeFirst()
     }
 }
 
 private actor RemoteMacsModelConnectionStates {
-    private var states: [RemoteHostConnection.State]
+    private var states: [RemoteHostConnectionState]
 
-    init(_ states: [RemoteHostConnection.State]) {
+    init(_ states: [RemoteHostConnectionState]) {
         self.states = states
     }
 
-    func next() -> RemoteHostConnection.State {
+    func next() -> RemoteHostConnectionState {
         states.removeFirst()
     }
 }
@@ -2455,9 +2455,9 @@ private struct RemoteMacsModelTestConnection: RemoteHostLinkFake {
         self.states = states
     }
 
-    func setOnStateChange(_ handler: (@Sendable (RemoteHostConnection.State) -> Void)?) {}
+    func setOnStateChange(_ handler: (@Sendable (RemoteHostConnectionState) -> Void)?) {}
 
-    var state: RemoteHostConnection.State {
+    var state: RemoteHostConnectionState {
         get async {
             await stateGate?.waitAfterFirstCall()
             return await states?.next() ?? .connected
@@ -2484,8 +2484,8 @@ private struct RemoteMacsModelTestConnection: RemoteHostLinkFake {
 private struct RemoteMacsModelRecordingConnection: RemoteHostLinkFake {
     let managementRecorder: RemoteMacsModelManagementRecorder
 
-    var state: RemoteHostConnection.State { .connected }
-    func setOnStateChange(_ handler: (@Sendable (RemoteHostConnection.State) -> Void)?) {}
+    var state: RemoteHostConnectionState { .connected }
+    func setOnStateChange(_ handler: (@Sendable (RemoteHostConnectionState) -> Void)?) {}
 
     func makePanesStateDriver(originAware _: Bool) -> any PanesStateSubscriptionDriver {
         RemoteMacsModelTestPanesStateDriver()
@@ -2671,8 +2671,8 @@ private struct HostPairingCoordinatorTestFixture {
 private struct ModelRecoveryConnection: RemoteHostLinkFake {
     let driver: ModelRecoveryPanesDriver
     let didClose: @Sendable () -> Void
-    var state: RemoteHostConnection.State { .connected }
-    func setOnStateChange(_ handler: (@Sendable (RemoteHostConnection.State) -> Void)?) {}
+    var state: RemoteHostConnectionState { .connected }
+    func setOnStateChange(_ handler: (@Sendable (RemoteHostConnectionState) -> Void)?) {}
     func makePanesStateDriver(originAware: Bool) -> any PanesStateSubscriptionDriver { driver }
     func makePaneControlDriver() async throws -> any PaneControlChannelDriver { RemoteMacsModelTestPaneControlDriver() }
     func openTerminalClient(sessionName: String, preferPaged: Bool) async throws -> any WebSocketClient & Sendable { RemoteMacsModelTestWebSocketClient() }

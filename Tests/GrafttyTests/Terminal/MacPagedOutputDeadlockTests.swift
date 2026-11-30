@@ -218,12 +218,9 @@ final class MacPagedOutputDeadlockChild: XCTestCase {
         try Data("completed".utf8).write(to: directory.appendingPathComponent("completed"))
     }
 
-    func testDirectTransportLatency() async throws { try await transportLatency(direct: true) }
-    func testWebRTCTransportLatency() async throws { try await transportLatency(direct: false) }
-
-    private func transportLatency(direct: Bool) async throws {
+    func testDirectTransportLatency() async throws {
         let directory = try probeDirectory()
-        let connection = try await TerminalTransportProbeConnection.make(direct: direct)
+        let connection = try await TerminalTransportProbeConnection.make()
         do {
             let canvas = try PagedOutputCanvas(loadUserConfig: false)
             let parseTiming = ProbeParseTiming()
@@ -293,7 +290,7 @@ final class MacPagedOutputDeadlockChild: XCTestCase {
                     let value = try XCTUnwrap(TransportLatencySummary(milliseconds: samples))
                     return try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
                 }
-                reports.append(["direct": direct, "load": load, "samples": total.count,
+                reports.append(["direct": true, "load": load, "samples": total.count,
                     "transport": try summary(transport), "parse": try summary(parse),
                     "renderedPixel": try summary(render), "total": try summary(total),
                     "boundary": "Offscreen forced draw: contents-change timestamp with a matching GPU-rendered IOSurface pixel; excludes normal app frame scheduling and display scanout."])

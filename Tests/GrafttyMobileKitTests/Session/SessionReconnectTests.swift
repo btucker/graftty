@@ -348,12 +348,12 @@ struct SessionReconnectTests {
     /// exactly what a connection looks like once
     /// `RemoteConnectionCoordinator.invalidate(host:)` has torn it down
     /// out from under a still-dialing `SessionClient`.
-    private nonisolated static func makeDeadConnection() -> RemoteHostConnection {
+    private nonisolated static func makeDeadConnection() -> DirectSSHHostConnection {
         let key = Curve25519.Signing.PrivateKey()
         let fingerprint = RemoteIdentityFingerprint(
             of: try! RemoteIdentityPublicKey(rawRepresentation: key.publicKey.rawRepresentation)
         )
-        return RemoteHostConnection(clientKey: key, expectedHostFingerprint: fingerprint)
+        return DirectSSHHostConnection(clientKey: key, expectedHostFingerprint: fingerprint)
     }
 
     /// Thread-safe counter recording how many times
@@ -368,7 +368,7 @@ struct SessionReconnectTests {
         private var _invocationCount = 0
         var invocationCount: Int { lock.withLock { _invocationCount } }
 
-        func provide() async -> RemoteHostConnection? {
+        func provide() async -> DirectSSHHostConnection? {
             lock.withLock { _invocationCount += 1 }
             return makeDeadConnection()
         }

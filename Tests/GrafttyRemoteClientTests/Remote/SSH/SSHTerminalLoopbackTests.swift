@@ -3,10 +3,10 @@ import CryptoKit
 import Foundation
 import GrafttyProtocol
 import NIOCore
+import NIOPosix
 import NIOSSH
 import Testing
 import GrafttyRemoteTestSupport
-import WebRTC
 @testable import GrafttyRemoteClient
 import GrafttyTunnel
 
@@ -29,7 +29,7 @@ struct SSHTerminalLoopbackTests {
     // Measurement probe, not a timing assertion: simulator scheduling and
     // network conditions vary. Keep byte-integrity assertions deterministic.
     enum LatencyScenario: String, CaseIterable {
-        case idle, sharedConnection, separateDataChannel, separateConnection
+        case idle, sharedConnection, separateConnection
     }
 
     @Test("@spec SSH-1.5: While bulk terminal output is active, the application shall deliver interactive terminal bytes and the complete bulk stream over shared or isolated SSH connections.",
@@ -54,10 +54,8 @@ struct SSHTerminalLoopbackTests {
         }
         let separateConnection: LoopbackConnection?
         do {
-            separateConnection = scenario == .separateConnection || scenario == .separateDataChannel
-                ? try await makeLoopbackConnection(
-                    reusing: scenario == .separateDataChannel ? connection : nil
-                ) { channel, type in
+            separateConnection = scenario == .separateConnection
+                ? try await makeLoopbackConnection { channel, type in
                     guard case .session = type else {
                         return channel.eventLoop.makeFailedFuture(LoopbackError.unexpectedChannelType)
                     }
@@ -73,11 +71,11 @@ struct SSHTerminalLoopbackTests {
         }
         let bulkConnection = separateConnection ?? connection
         let interactive = TerminalSessionClient(
-            parentChannel: connection.clientTransport.channel,
+            parentChannel: connection.clientChannel,
             parentHandler: connection.sshHandler, sessionName: "interactive"
         )
         let bulk = TerminalSessionClient(
-            parentChannel: bulkConnection.clientTransport.channel,
+            parentChannel: bulkConnection.clientChannel,
             parentHandler: bulkConnection.sshHandler, sessionName: "bulk"
         )
         let timeout = Task {
@@ -108,11 +106,8 @@ struct SSHTerminalLoopbackTests {
                     #expect(received == bulkBytes)
                 }
                 if bulkBytes > 0 {
-                    let before = await bulkConnection.serverTransport.sendDiagnostics().submittedBytes
                     try await bulkStream.send(Data(repeating: 120, count: bulkBytes))
-                    // Wait for actual submission rather than assuming one
-                    // Task.yield started the sibling's forwarding task.
-                    while await bulkConnection.serverTransport.sendDiagnostics().submittedBytes == before {
+                    while progress.received == 0 {
                         guard ContinuousClock.now < deadline else { throw LoopbackError.timedOut }
                         try await Task.sleep(for: .milliseconds(1))
                     }
@@ -131,14 +126,8 @@ struct SSHTerminalLoopbackTests {
                 scenario: scenario.rawValue,
                 environment: ProcessInfo.processInfo.environment["SIMULATOR_UDID"] == nil ? "ios-device-loopback" : "ios-simulator-loopback",
                 siblingBytesPerSample: bulkBytes, probesDuringBulk: probesDuringBulk,
-                echo: try #require(TransportLatencySummary(milliseconds: samples)),
-                primaryClientSend: await connection.clientTransport.sendDiagnostics(),
-                primaryServerSend: await connection.serverTransport.sendDiagnostics(),
-                siblingServerSend: await separateConnection?.serverTransport.sendDiagnostics()
+                echo: try #require(TransportLatencySummary(milliseconds: samples))
             )
-            #expect(report.primaryClientSend.failedWrites == 0)
-            #expect(report.primaryServerSend.failedWrites == 0)
-            #expect(report.siblingServerSend?.failedWrites ?? 0 == 0)
             let json = try JSONEncoder().encode(report)
             print("[terminal-latency] \(String(decoding: json, as: UTF8.self))")
         } catch {
@@ -171,9 +160,9 @@ struct SSHTerminalLoopbackTests {
                 ))
             }
         }
-        let interactive = TerminalSessionClient(parentChannel: connection.clientTransport.channel,
+        let interactive = TerminalSessionClient(parentChannel: connection.clientChannel,
             parentHandler: connection.sshHandler, sessionName: "interactive")
-        let bulk = TerminalSessionClient(parentChannel: connection.clientTransport.channel,
+        let bulk = TerminalSessionClient(parentChannel: connection.clientChannel,
             parentHandler: connection.sshHandler, sessionName: "bulk")
         defer { interactive.close(); bulk.close() }
         do {
@@ -200,7 +189,6 @@ struct SSHTerminalLoopbackTests {
                 try await Task.sleep(for: .milliseconds(20))
             }
             let buffered = bulk.bufferedByteCountForTesting
-            let server = await connection.serverTransport.sendDiagnostics()
             var resumed = 0
             while resumed < total {
                 guard case .binary(let data) = try await bulk.receive() else { continue }
@@ -209,7 +197,7 @@ struct SSHTerminalLoopbackTests {
             }
             #expect(resumed == total)
             echoes.sort()
-            print("[terminal-flow] {\"scenario\":\"webrtcSlowConsumer\",\"activeDrainMilliseconds\":\(drainMilliseconds),\"activeBytes\":\(total),\"pausedReceiveBufferBytes\":\(buffered),\"siblingEchoP95Milliseconds\":\(echoes[min(echoes.count - 1, echoes.count * 95 / 100)]),\"siblingEchoSamples\":\(echoes.count),\"serverPeakPendingBytes\":\(server.peakPendingBytes),\"serverPeakBufferedBytes\":\(server.peakBufferedBytes),\"resumedBytes\":\(resumed)}")
+            print("[terminal-flow] {\"scenario\":\"slowConsumer\",\"activeDrainMilliseconds\":\(drainMilliseconds),\"activeBytes\":\(total),\"pausedReceiveBufferBytes\":\(buffered),\"siblingEchoP95Milliseconds\":\(echoes[min(echoes.count - 1, echoes.count * 95 / 100)]),\"siblingEchoSamples\":\(echoes.count),\"resumedBytes\":\(resumed)}")
         } catch {
             interactive.close(); bulk.close()
             await connection.close()
@@ -248,12 +236,12 @@ struct SSHTerminalLoopbackTests {
             }
         }
         let pagedClient = TerminalSessionClient(
-            parentChannel: connection.clientTransport.channel,
+            parentChannel: connection.clientChannel,
             parentHandler: connection.sshHandler,
             sessionName: "fallback"
         )
         let legacyClient = TerminalSessionClient(
-            parentChannel: connection.clientTransport.channel,
+            parentChannel: connection.clientChannel,
             parentHandler: connection.sshHandler,
             sessionName: "fallback"
         )
@@ -324,7 +312,7 @@ struct SSHTerminalLoopbackTests {
             }
         }
         let client = TerminalSessionClient(
-            parentChannel: connection.clientTransport.channel,
+            parentChannel: connection.clientChannel,
             parentHandler: connection.sshHandler,
             sessionName: "clean-exit"
         )
@@ -644,7 +632,6 @@ struct SSHTerminalLoopbackTests {
     /// store are generated internally: no caller needed the concrete keys
     /// themselves, only a connection whose handshake succeeds.
     private func makeLoopbackConnection(
-        reusing existing: LoopbackConnection? = nil,
         inboundChildChannelInitializer: @escaping @Sendable (Channel, SSHChannelType) -> EventLoopFuture<Void>
     ) async throws -> LoopbackConnection {
         let serverKey = Curve25519.Signing.PrivateKey()
@@ -652,64 +639,36 @@ struct SSHTerminalLoopbackTests {
         let peerStore = InMemoryTrustedPeerSet()
         peerStore.add(fingerprint: Self.fingerprint(of: clientKey))
 
-        let offerer = existing?.offerer ?? LoopbackPeer(role: .offerer)
-        let answerer = existing?.answerer ?? LoopbackPeer(role: .answerer)
-        let label: String
-        if existing != nil {
-            label = "graftty-bulk"
-            try await offerer.createDataChannel(label: label)
-        } else {
-            label = "graftty-ssh"
-            let offer = try await offerer.createOffer()
-            let answer = try await answerer.accept(offer: offer)
-            await offerer.bindIceCandidates(to: answerer)
-            await answerer.bindIceCandidates(to: offerer)
-            try await offerer.applyAnswer(answer)
-        }
-        let offererDC = try await offerer.openedDataChannel(label: label)
-        let answererDC = try await answerer.openedDataChannel(label: label)
-
-        let clientTransport = SSHNIOTransport(dataChannel: offererDC)
-        let serverTransport = SSHNIOTransport(dataChannel: answererDC)
-
-        try await serverTransport.eventLoop.submit {
-            let serverConfig = SSHServerConfiguration(
-                hostKeys: [NIOSSHPrivateKey(ed25519Key: serverKey)],
-                userAuthDelegate: TrustSetServerUserAuthDelegate(store: peerStore)
-            )
-            let sshHandler = NIOSSHHandler(
-                role: .server(serverConfig),
-                allocator: serverTransport.channel.allocator,
-                inboundChildChannelInitializer: inboundChildChannelInitializer
-            )
-            try serverTransport.channel.pipeline.syncOperations.addHandler(sshHandler)
-        }.get()
-
-        // Client: real SSHClientSetup. Capture the handler for the caller's
-        // channel client(s) to use.
-        let handlerPromise = clientTransport.eventLoop.makePromise(of: NIOSSHHandler.self)
-        try await clientTransport.eventLoop.submit {
-            let h = SSHClientSetup.makeHandler(
-                clientKey: clientKey,
-                expectedHostFingerprint: Self.fingerprint(of: serverKey),
-                allocator: clientTransport.channel.allocator
-            )
-            try clientTransport.channel.pipeline.syncOperations.addHandler(h)
-            handlerPromise.succeed(h)
-        }.get()
-        let sshHandler = try await handlerPromise.futureResult.get()
-
-        try await serverTransport.start()
-        try await clientTransport.start()
-
-        return LoopbackConnection(
-            clientTransport: clientTransport,
-            serverTransport: serverTransport,
-            sshHandler: sshHandler,
-            offerer: offerer,
-            answerer: answerer,
-            ownsPeers: existing == nil
+        let handlerPromise = MultiThreadedEventLoopGroup.singleton.next().makePromise(of: UnsafeSendable<NIOSSHHandler>.self)
+        let pair = try await LoopbackTCPChannelPair.start(
+            configureServer: { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    let serverConfig = SSHServerConfiguration(
+                        hostKeys: [NIOSSHPrivateKey(ed25519Key: serverKey)],
+                        userAuthDelegate: TrustSetServerUserAuthDelegate(store: peerStore)
+                    )
+                    let sshHandler = NIOSSHHandler(
+                        role: .server(serverConfig),
+                        allocator: channel.allocator,
+                        inboundChildChannelInitializer: inboundChildChannelInitializer
+                    )
+                    try channel.pipeline.syncOperations.addHandler(sshHandler)
+                }
+            },
+            configureClient: { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    let h = SSHClientSetup.makeHandler(
+                        clientKey: clientKey,
+                        expectedHostFingerprint: Self.fingerprint(of: serverKey),
+                        allocator: channel.allocator
+                    )
+                    handlerPromise.succeed(UnsafeSendable(h))
+                    try channel.pipeline.syncOperations.addHandler(h)
+                }
+            }
         )
+        let sshHandler = try await handlerPromise.futureResult.get().value
+        return LoopbackConnection(pair: pair, sshHandler: sshHandler)
     }
 
     private func runTerminalLoopback(
@@ -730,7 +689,7 @@ struct SSHTerminalLoopbackTests {
 
         // Open the terminal session channel via TerminalSessionClient.
         let client = TerminalSessionClient(
-            parentChannel: connection.clientTransport.channel,
+            parentChannel: connection.clientChannel,
             parentHandler: connection.sshHandler,
             sessionName: sessionName
         )
@@ -801,7 +760,7 @@ struct SSHTerminalLoopbackTests {
         // Client: open a bare session channel directly through the parent
         // handler (bypassing TerminalSessionClient, which only ever writes
         // `.channel`-typed data) and record inbound frames the same way.
-        let clientChildPromise = connection.clientTransport.eventLoop.makePromise(of: Channel.self)
+        let clientChildPromise = connection.eventLoop.makePromise(of: Channel.self)
         connection.sshHandler.createChannel(clientChildPromise, channelType: .session) { child, _ in
             child.eventLoop.makeCompletedFuture {
                 try child.pipeline.syncOperations.addHandler(
@@ -902,12 +861,12 @@ struct SSHTerminalLoopbackTests {
         }
 
         let clientA = TerminalSessionClient(
-            parentChannel: connection.clientTransport.channel,
+            parentChannel: connection.clientChannel,
             parentHandler: connection.sshHandler,
             sessionName: sessionName
         )
         let clientB = TerminalSessionClient(
-            parentChannel: connection.clientTransport.channel,
+            parentChannel: connection.clientChannel,
             parentHandler: connection.sshHandler,
             sessionName: sessionName
         )
@@ -973,7 +932,7 @@ struct SSHTerminalLoopbackTests {
         }
 
         let client = TerminalSessionClient(
-            parentChannel: connection.clientTransport.channel,
+            parentChannel: connection.clientChannel,
             parentHandler: connection.sshHandler,
             sessionName: "poison-test"
         )
@@ -1053,9 +1012,6 @@ private struct LatencyProbeReport: Encodable {
     let siblingBytesPerSample: Int
     let probesDuringBulk: Int
     let echo: TransportLatencySummary
-    let primaryClientSend: WebRTCSendDiagnostics
-    let primaryServerSend: WebRTCSendDiagnostics
-    let siblingServerSend: WebRTCSendDiagnostics?
 }
 
 private final class BulkProgress: @unchecked Sendable {
@@ -1073,20 +1029,13 @@ private final class BulkProgress: @unchecked Sendable {
 /// that tears the whole stack down in the order every driver used to repeat
 /// by hand (transports, then the WebRTC peers underneath them).
 private struct LoopbackConnection {
-    let clientTransport: SSHNIOTransport
-    let serverTransport: SSHNIOTransport
+    let pair: LoopbackTCPChannelPair
     let sshHandler: NIOSSHHandler
-    let offerer: LoopbackPeer
-    let answerer: LoopbackPeer
-    let ownsPeers: Bool
+    var clientChannel: any Channel { pair.clientChannel }
+    var eventLoop: any EventLoop { pair.clientChannel.eventLoop }
 
     func close() async {
-        await clientTransport.close()
-        await serverTransport.close()
-        if ownsPeers {
-            await offerer.close()
-            await answerer.close()
-        }
+        await pair.close()
     }
 }
 

@@ -53,7 +53,7 @@ struct PinnedHostStoreTests {
 
         #expect(throws: CocoaError.self) { try store.refreshConnectionMetadata(host) }
         var reportedError: (any Error)?
-        try RemoteHostDialer.persistRefreshedPin(host, using: store.refreshConnectionMetadata) {
+        try TailcatHostDialer.persistRefreshedPin(host, using: store.refreshConnectionMetadata) {
             reportedError = $0
         }
         #expect(reportedError is CocoaError)
@@ -114,7 +114,7 @@ struct PinnedHostStoreTests {
             signingKey: Curve25519.Signing.PrivateKey()
         )
 
-        try RemoteHostDialer.persistRefreshedPin(refreshed, using: store.refreshConnectionMetadata) { _ in Issue.record("unexpected write failure") }
+        try TailcatHostDialer.persistRefreshedPin(refreshed, using: store.refreshConnectionMetadata) { _ in Issue.record("unexpected write failure") }
 
         var expected = repaired
         expected.routes = refreshed.routes
@@ -138,12 +138,12 @@ struct PinnedHostStoreTests {
         try store.add(original)
         try store.upsertAfterPairing(repaired)
         #expect(throws: PinnedHostStore.Error.identityChanged) {
-            try RemoteHostDialer.persistRefreshedPin(original, using: store.refreshConnectionMetadata) { _ in Issue.record("trust change must fail the dial") }
+            try TailcatHostDialer.persistRefreshedPin(original, using: store.refreshConnectionMetadata) { _ in Issue.record("trust change must fail the dial") }
         }
         #expect(try store.get(id: original.id) == repaired)
         try store.remove(id: original.id)
         #expect(throws: PinnedHostStore.Error.notFound) {
-            try RemoteHostDialer.persistRefreshedPin(original, using: store.refreshConnectionMetadata) { _ in Issue.record("revocation must fail the dial") }
+            try TailcatHostDialer.persistRefreshedPin(original, using: store.refreshConnectionMetadata) { _ in Issue.record("revocation must fail the dial") }
         }
         #expect(try store.get(id: original.id) == nil)
     }

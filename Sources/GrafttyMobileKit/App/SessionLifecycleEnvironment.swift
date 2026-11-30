@@ -128,7 +128,7 @@ extension SessionClient {
     static func live(
         sessionName: String,
         role: Role = .fullscreen,
-        remoteConnectionProvider: (@Sendable () async -> RemoteHostConnection?)? = nil,
+        remoteConnectionProvider: (@Sendable () async -> DirectSSHHostConnection?)? = nil,
         clock: any Clock = SessionClient.productionClock(),
         backoffSchedule: [TimeInterval] = SessionClient.productionBackoffSchedule()
     ) -> SessionClient {
@@ -153,7 +153,7 @@ extension SessionClient {
     nonisolated static func dialTransport(
         sessionName: String,
         role: Role,
-        remoteHost: RemoteHostConnection?,
+        remoteHost: DirectSSHHostConnection?,
         initialGrid: DisplayGrid? = nil
     ) async throws -> WebSocketClient {
         guard let remoteHost else {
@@ -163,7 +163,7 @@ extension SessionClient {
         }
         return try await remoteHost.openTerminalSession(
             sessionName: sessionName, preferPaged: MobilePagedTerminalRenderer.isSupported,
-            background: role == .preview, initialGrid: initialGrid
+            initialGrid: initialGrid
         )
     }
 }
@@ -212,7 +212,7 @@ func makeRemoteConnectionProvider(
     host: Host,
     sessionName: String,
     wake: RemoteConnectionCoordinator.WakePolicy = .whileDialing
-) -> @Sendable () async -> RemoteHostConnection? {
+) -> @Sendable () async -> DirectSSHHostConnection? {
     { [weak coordinator] in
         guard let coordinator else {
             remoteWiringLogger.error(
@@ -338,7 +338,7 @@ public struct PaneEnvironment: Sendable {
 /// `RemoteHostConnection`. Returns `.empty` when `remoteHost` is nil
 /// (host unpaired, or negotiation failed — either size class) or when
 /// pane-control subsystem fails to open.
-public func buildPaneEnvironment(remoteHost: RemoteHostConnection?) async -> PaneEnvironment {
+public func buildPaneEnvironment(remoteHost: DirectSSHHostConnection?) async -> PaneEnvironment {
     guard let remoteHost else { return .empty }
     var openedPaneControlClient: PaneControlClient?
     do {

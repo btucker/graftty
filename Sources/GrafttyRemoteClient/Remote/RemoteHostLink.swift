@@ -1,13 +1,9 @@
 import Foundation
 import GrafttyProtocol
-#if canImport(WebRTC)
-import WebRTC
-#endif
 
-/// The authenticated SSH surface both host transports expose once connected.
-/// `RemoteHostConnection` (WebRTC) and `DirectSSHHostConnection` (TCP)
-/// conform directly; the Mac-to-Mac registry and its tests depend only on
-/// this protocol and the two dialing refinements below.
+/// The authenticated SSH surface host transports expose once connected.
+/// `DirectSSHHostConnection` (Tailcat / TCP) conforms directly; the Mac-to-Mac
+/// registry and its tests depend on this protocol and `DirectHostLink`.
 public protocol RemoteHostLink: PanesStateDriverMaking {
     var state: RemoteHostConnectionState { get async }
     func setOnStateChange(
@@ -39,9 +35,6 @@ public protocol MCPHostLink: RemoteHostLink {
 }
 
 extension DirectSSHHostConnection: MCPHostLink {}
-#if canImport(WebRTC)
-extension RemoteHostConnection: MCPHostLink {}
-#endif
 
 /// A link that can open the host's Chat channel for an agent tab.
 public protocol AgentChatHostLink: RemoteHostLink {
@@ -49,17 +42,8 @@ public protocol AgentChatHostLink: RemoteHostLink {
 }
 
 extension DirectSSHHostConnection: AgentChatHostLink {}
-#if canImport(WebRTC)
-extension RemoteHostConnection: AgentChatHostLink {}
-#endif
 
-/// A link dialed by exchanging a signed SDP offer and answer.
-public protocol WebRTCHostLink: RemoteHostLink {
-    func createOfferSDP() async throws -> String
-    func applyAnswerSDP(_ sdp: String) async throws
-}
-
-/// A link dialed over a direct TCP endpoint.
+/// A link dialed over a direct TCP or Tailcat endpoint.
 public protocol DirectHostLink: RemoteHostLink {
     func connect(host: String, port: Int) async throws
 }
@@ -113,35 +97,3 @@ extension DirectSSHHostConnection: DirectHostLink {
         try await openTerminalSession(sessionName: sessionName, preferPaged: preferPaged, initialGrid: initialGrid)
     }
 }
-
-#if canImport(WebRTC)
-extension RemoteHostConnection: WebRTCHostLink {
-    public func createOfferSDP() async throws -> String {
-        try await createOffer().sdp
-    }
-
-    public func applyAnswerSDP(_ sdp: String) async throws {
-        try await applyAnswer(RTCSessionDescription(type: .answer, sdp: sdp))
-    }
-
-    public func makePaneControlDriver() throws -> any PaneControlChannelDriver {
-        try makePaneControlClient()
-    }
-
-    public func makeWorktreeManagementDriver() throws -> any WorktreeManagementChannelDriver {
-        try makeWorktreeManagementClient()
-    }
-
-    public func openTerminalClient(sessionName: String, preferPaged: Bool) async throws -> any WebSocketClient & Sendable {
-        try await openTerminalSession(sessionName: sessionName, preferPaged: preferPaged)
-    }
-
-    public func openTerminalClient(
-        sessionName: String,
-        preferPaged: Bool,
-        initialGrid: DisplayGrid?
-    ) async throws -> any WebSocketClient & Sendable {
-        try await openTerminalSession(sessionName: sessionName, preferPaged: preferPaged, initialGrid: initialGrid)
-    }
-}
-#endif

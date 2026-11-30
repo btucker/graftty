@@ -11,7 +11,7 @@ struct GrafttyRemoteClientExportsTests {
         let _: ClientPairingSession.Type = ClientPairingSession.self
         let _: LocalPairingClient.Type = LocalPairingClient.self
         let _: SignalingClient.Type = SignalingClient.self
-        let _: RemoteHostConnection.Type = RemoteHostConnection.self
+        let _: DirectSSHHostConnection.Type = DirectSSHHostConnection.self
     }
 
     @Test("API path helper is exported for client modules")

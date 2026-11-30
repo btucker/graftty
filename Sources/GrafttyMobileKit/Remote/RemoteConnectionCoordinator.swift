@@ -96,12 +96,14 @@ public final class RemoteConnectionCoordinator {
                                      canPresent: canPresent)
     }
     private let pinnedHostStore: PinnedHostStore
-    private let signaling: SignalingClient
-    private let connectionFactory: (Curve25519.Signing.PrivateKey, RemoteIdentityFingerprint) -> RemoteHostConnection
+    private let connectionFactory: @Sendable (Curve25519.Signing.PrivateKey, RemoteIdentityFingerprint) -> DirectSSHHostConnection
+    private let tailcatEndpoint: TailcatHostDialer.EndpointLookup
+    private let dialEndpoint: @Sendable (DirectSSHHostConnection, TailcatEndpoint) async throws -> Void
+    private let wake: TailcatHostDialer.Wake
+    private let wakeRetryDelay: @Sendable () async throws -> Void
     private let now: @Sendable () -> Date
-    private let preferTailcat: @Sendable () -> Bool
     /// Internal seam for controlling the final actor hop in connection tests.
-    var stateAfterRegistration: (RemoteHostConnection) async -> RemoteHostConnection.State = { await $0.state }
+    var stateAfterRegistration: (DirectSSHHostConnection) async -> DirectSSHHostConnection.State = { await $0.state }
     /// Internal seam for holding a completed dial before registration.
     var beforeRegistration: (() async -> Void)?
     /// Internal seam for clearing a host's cached Tailcat endpoint on forget.
@@ -112,7 +114,7 @@ public final class RemoteConnectionCoordinator {
     }
 
     /// Successfully negotiated, still-live connections, keyed by `Host.id`.
-    private var liveConnections: [UUID: RemoteHostConnection] = [:]
+    private var liveConnections: [UUID: DirectSSHHostConnection] = [:]
     /// Long-lived authenticated panes-state subscriptions. Keeping these
     /// alongside the connection replaces HTTP polling without repeatedly
     /// opening a new SSH child channel.
@@ -146,7 +148,7 @@ public final class RemoteConnectionCoordinator {
     private struct Attempt {
         let id: UUID
         let wake: WakePolicy
-        let task: Task<RemoteHostConnection?, Never>
+        let task: Task<DirectSSHHostConnection?, Never>
     }
 
     /// At most one in-flight negotiation `Task` per host. Concurrent
@@ -215,39 +217,33 @@ public final class RemoteConnectionCoordinator {
     /// stable device ID, and the pinned-host records all live as sibling
     /// files under the same directory.
     ///
-    /// `connectionFactory` is a test seam — tests substitute a closure
-    /// that records invocations (to assert negotiate-once dedup) while
-    /// still returning a real `RemoteHostConnection` (there's no
-    /// protocol to mock: the type is a concrete `actor` wrapping the
-    /// WebRTC SDK). `nil` (production default) builds the connection
-    /// directly.
-    ///
-    /// `now` is a test seam for the failure-cooldown clock — production
-    /// uses wall-clock `Date()`; tests inject a controllable clock so
-    /// cooldown-expiry behavior doesn't need a real 30s wait.
-    ///
-    /// `preferTailcat` is a test seam for Tailcat preference — production
-    /// reads `TailcatPreference.isEnabled()`; WebRTC-only tests inject
-    /// `{ false }` so they stay isolated from `UserDefaults.standard` and
-    /// do not probe an absent SSH server for a Tailcat endpoint.
+    /// `connectionFactory`, `tailcatEndpoint`, `dialEndpoint`, `wake`, and
+    /// `now` are test seams. Production dials `DirectSSHHostConnection` over
+    /// Tailcat using Keychain endpoints and Wake-on-LAN.
     public init(
         directory: URL = ClientIdentityStore.defaultDirectory,
-        signaling: SignalingClient = SignalingClient(),
-        connectionFactory: ((Curve25519.Signing.PrivateKey, RemoteIdentityFingerprint) -> RemoteHostConnection)? = nil,
+        connectionFactory: (@Sendable (Curve25519.Signing.PrivateKey, RemoteIdentityFingerprint) -> DirectSSHHostConnection)? = nil,
+        tailcatEndpoint: @escaping TailcatHostDialer.EndpointLookup = { try TailcatHostDialer.keychainTailcatEndpoint(for: $0) },
+        dialEndpoint: @escaping @Sendable (DirectSSHHostConnection, TailcatEndpoint) async throws -> Void = {
+            try await $0.connect(tailcat: $1)
+        },
+        wake: @escaping TailcatHostDialer.Wake = TailcatHostDialer.defaultWake,
+        wakeRetryDelay: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) },
         now: @escaping @Sendable () -> Date = { Date() },
-        connectionsAllowedInitially: Bool = true,
-        preferTailcat: @escaping @Sendable () -> Bool = { TailcatPreference.isEnabled() }
+        connectionsAllowedInitially: Bool = true
     ) {
         let stores = ClientRemoteStores(directory: directory)
         self.identityStore = stores.identityStore
         self.deviceIDStore = stores.deviceIDStore
         self.pinnedHostStore = stores.pinnedHostStore
-        self.signaling = signaling
         self.connectionFactory = connectionFactory ?? { clientKey, expectedHostFingerprint in
-            RemoteHostConnection(clientKey: clientKey, expectedHostFingerprint: expectedHostFingerprint)
+            DirectSSHHostConnection(clientKey: clientKey, expectedHostFingerprint: expectedHostFingerprint)
         }
+        self.tailcatEndpoint = tailcatEndpoint
+        self.dialEndpoint = dialEndpoint
+        self.wake = wake
+        self.wakeRetryDelay = wakeRetryDelay
         self.now = now
-        self.preferTailcat = preferTailcat
         self.desiredConnectionsAllowed = connectionsAllowedInitially
         self.connectionsAllowed = connectionsAllowedInitially
     }
@@ -298,7 +294,7 @@ public final class RemoteConnectionCoordinator {
         for host: Host,
         replacingExistingConnection: Bool = false,
         wake: WakePolicy = .whileDialing
-    ) async -> RemoteHostConnection? {
+    ) async -> DirectSSHHostConnection? {
         guard desiredConnectionsAllowed else { return nil }
         let generation = connectionGeneration
         if replacingExistingConnection {
@@ -321,8 +317,7 @@ public final class RemoteConnectionCoordinator {
         if let live = liveConnections[host.id] {
             return live
         }
-        let routes = routingRoutes(for: host, pinnedHost: pinnedHost)
-        let route = routes.first?.baseURL ?? host.baseURL
+        let route = host.baseURL
         if let cooldown = failureCooldowns[host.id] {
             if wake != .now, cooldown.route == route, now() < cooldown.until {
                 return nil
@@ -330,14 +325,12 @@ public final class RemoteConnectionCoordinator {
             failureCooldowns[host.id] = nil
         }
         let attemptID = UUID()
-        let task = Task<RemoteHostConnection?, Never> { [weak self] in
+        let task = Task<DirectSSHHostConnection?, Never> { [weak self] in
             await self?.negotiate(
                 host: host,
                 pinnedHost: pinnedHost,
-                routes: routes,
                 attemptID: attemptID,
                 generation: generation,
-                replacingExistingConnection: replacingExistingConnection,
                 allowsWake: wake != .never
             )
         }
@@ -417,7 +410,7 @@ public final class RemoteConnectionCoordinator {
 
     private struct DetachedConnections {
         let stores: [WorktreePanesStore]
-        let connections: [RemoteHostConnection]
+        let connections: [DirectSSHHostConnection]
     }
 
     /// Remove capabilities before the first actor hop. Async cleanup owns only
@@ -677,7 +670,7 @@ public final class RemoteConnectionCoordinator {
 
     private func panesStore(
         for host: Host,
-        connection: RemoteHostConnection
+        connection: DirectSSHHostConnection
     ) async throws -> WorktreePanesStore {
         let connectionIdentity = ObjectIdentifier(connection)
         guard let current = liveConnections[host.id],
@@ -737,85 +730,67 @@ public final class RemoteConnectionCoordinator {
     }
 
     private nonisolated static func makePanesStore(
-        connection: RemoteHostConnection, hostID: UUID
+        connection: DirectSSHHostConnection, hostID: UUID
     ) async -> WorktreePanesStore? {
         try? await PanesStateSubscription.open(on: connection, onSnapshot: { snapshot in
             await MobileAgentNotifications.shared.receive(snapshot, hostID: hostID)
         })
     }
 
-    /// Full negotiation body: build the connection, wire the terminal-state
-    /// observer BEFORE `RemoteHostDialer.negotiate` creates the offer (so
-    /// no drop between construction and observation), exchange SDP via
-    /// `signaling`, register, then
-    /// re-verify the connection is still alive post-registration. Any
-    /// failure — including a `503`/busy signaling response, or the
-    /// connection having died in the gap between registering and
-    /// re-verifying — closes the connection, starts this host's failure
-    /// cooldown, and returns `nil` without leaving anything in the
-    /// registry, so the host is free to retry once the cooldown expires.
     private func negotiate(
         host: Host,
         pinnedHost: PinnedHost,
-        routes: [RemoteConnectionRoute],
         attemptID: UUID,
         generation: UUID,
-        replacingExistingConnection: Bool,
         allowsWake: Bool
-    ) async -> RemoteHostConnection? {
-        let failureRoute = routes.first?.baseURL ?? host.baseURL
-        // One-shot per attempt: cleared here regardless of outcome so a
-        // FUTURE attempt for this host starts with a clean flag.
+    ) async -> DirectSSHHostConnection? {
+        let failureRoute = host.baseURL
         defer { invalidatedAttempts.remove(attemptID) }
         guard permitsConnections(in: generation), !invalidatedAttempts.contains(attemptID) else { return nil }
         guard let clientKey = try? identityStore.loadOrGenerateAndPersist() else {
-            Self.logger.warning("no client identity available; cannot negotiate with host \(host.id, privacy: .public)")
+            Self.logger.warning("no client identity available; cannot dial host \(host.id, privacy: .public)")
             return fail(host: host, route: failureRoute)
         }
         guard let clientDeviceID = try? deviceIDStore.loadOrGenerateAndPersist() else {
-            Self.logger.warning("no client device id available; cannot negotiate with host \(host.id, privacy: .public)")
+            Self.logger.warning("no client device id available; cannot dial host \(host.id, privacy: .public)")
             return fail(host: host, route: failureRoute)
         }
 
         localDeviceID = clientDeviceID
-        let connection = connectionFactory(clientKey, pinnedHost.fingerprint)
+        let connection: DirectSSHHostConnection
+        let refreshedPin: PinnedHost
+        do {
+            let dialed = try await TailcatHostDialer.dial(
+                makeConnection: { self.connectionFactory(clientKey, pinnedHost.fingerprint) },
+                pinnedHost: pinnedHost,
+                allowsWake: allowsWake,
+                savedTailcatEndpoint: tailcatEndpoint,
+                dialEndpoint: dialEndpoint,
+                wake: wake,
+                wakeRetryDelay: wakeRetryDelay,
+                connectedAt: now,
+                checkpoint: {
+                    guard self.permitsConnections(in: generation), !self.invalidatedAttempts.contains(attemptID) else {
+                        throw CancellationError()
+                    }
+                }
+            )
+            connection = dialed.connection
+            refreshedPin = dialed.refreshedPin
+        } catch {
+            guard permitsConnections(in: generation), !invalidatedAttempts.contains(attemptID) else {
+                return nil
+            }
+            Self.logger.warning("dialing host \(host.id, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+            return fail(host: host, route: failureRoute)
+        }
+
         let connectionIdentity = ObjectIdentifier(connection)
         await connection.observeTerminalState { [weak self] _ in
             Task { await self?.evict(hostID: host.id, connectionIdentity: connectionIdentity) }
         }
 
-        let refreshedPin: PinnedHost
-        do {
-            refreshedPin = try await RemoteHostDialer.negotiate(
-                connection,
-                signaling: signaling,
-                pinnedHost: pinnedHost,
-                routes: routes,
-                clientKey: clientKey,
-                clientDeviceID: clientDeviceID,
-                replacingExistingConnection: replacingExistingConnection,
-                allowsWake: allowsWake,
-                preferTailcat: preferTailcat(),
-                connectedAt: now
-            )
-        } catch {
-            await connection.close()
-            guard permitsConnections(in: generation), !invalidatedAttempts.contains(attemptID) else {
-                return nil
-            }
-            // A 503 (host busy) surfaces here as `SignalingClient.Error.http`
-            // like any other non-2xx response — logged, cooled down, and
-            // retried once the cooldown expires; never cached as a
-            // PERMANENT failure.
-            Self.logger.warning("negotiation with host \(host.id, privacy: .public) failed: \(String(describing: error), privacy: .public)")
-            return fail(host: host, route: failureRoute)
-        }
-
         await beforeRegistration?()
-        // No `await` between this check and registration below — see
-        // `invalidatedAttempts`' doc comment for why that makes this
-        // check race-free against a concurrent `invalidate(host:)`. This
-        // is an intentional teardown, not a failure, so no cooldown.
         guard permitsConnections(in: generation), !invalidatedAttempts.contains(attemptID) else {
             await connection.close()
             return nil
@@ -823,9 +798,6 @@ public final class RemoteConnectionCoordinator {
 
         liveConnections[host.id] = connection
 
-        // Registration stays provisional while reading connection state.
-        // Invalidation or a terminal observer can evict it during this
-        // actor hop; check both state and registration before saving.
         let state = await stateAfterRegistration(connection)
         if state.isTerminal {
             evict(hostID: host.id, connectionIdentity: connectionIdentity)
@@ -845,45 +817,39 @@ public final class RemoteConnectionCoordinator {
             return nil
         }
         do {
-            try RemoteHostDialer.persistRefreshedPin(refreshedPin, using: pinnedHostStore.refreshConnectionMetadata) { error in
+            try TailcatHostDialer.persistRefreshedPin(refreshedPin, using: pinnedHostStore.refreshConnectionMetadata) { error in
                 Self.logger.warning(
-                    "connected to host \(host.id, privacy: .public), but could not persist route metadata: \(String(describing: error), privacy: .public)"
+                    "connected to host \(host.id, privacy: .public), but could not persist metadata: \(String(describing: error), privacy: .public)"
                 )
             }
         } catch {
             evict(hostID: host.id, connectionIdentity: connectionIdentity)
             await connection.close()
             guard permitsConnections(in: generation), !invalidatedAttempts.contains(attemptID) else { return nil }
-            Self.logger.warning("negotiation with host \(host.id, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+            Self.logger.warning("dialing host \(host.id, privacy: .public) failed: \(String(describing: error), privacy: .public)")
             return fail(host: host, route: failureRoute)
+        }
+
+        if refreshedPin.kind == .mac {
+            let store = pinnedHostStore
+            Task {
+                if let advertisement = await TailcatHostDialer.queryWakeOnLAN(on: connection, pinnedHost: refreshedPin) {
+                    var updated = refreshedPin
+                    updated.wakeOnLAN = advertisement
+                    try? store.refreshConnectionMetadata(updated)
+                }
+            }
         }
 
         return connection
     }
 
-    /// Starts (or refreshes) `host`'s failure cooldown and returns `nil`
-    /// — the common tail of every FAILURE exit from `negotiate`. Not
-    /// called for the "invalidated mid-flight" exit, which is an
-    /// intentional teardown rather than a failure (see call site).
-    private func fail(host: Host, route: URL) -> RemoteHostConnection? {
+    private func fail(host: Host, route: URL) -> DirectSSHHostConnection? {
         failureCooldowns[host.id] = FailureCooldown(
             route: route,
             until: now().addingTimeInterval(Self.failureCooldown)
         )
         return nil
-    }
-
-    private func routingRoutes(
-        for host: Host,
-        pinnedHost: PinnedHost
-    ) -> [RemoteConnectionRoute] {
-        let discovered = host.remoteDeviceID.flatMap { discoveredBaseURLs[$0] }
-        return RemoteHostDialer.routingRoutes(
-            pinnedHost: pinnedHost,
-            hostRoutes: host.routes,
-            discoveredBaseURLs: discovered.map { [$0] } ?? [],
-            fallbackBaseURL: host.baseURL
-        )
     }
 
     private func discardPanesStore(
@@ -935,7 +901,7 @@ public final class RemoteConnectionCoordinator {
     /// KNOWN "newer" connection before exercising `evict` with a stale
     /// identity — `internal` so it's reachable via `@testable import`
     /// without being part of the public API.
-    func registerLiveConnectionForTesting(_ connection: RemoteHostConnection, hostID: UUID) {
+    func registerLiveConnectionForTesting(_ connection: DirectSSHHostConnection, hostID: UUID) {
         liveConnections[hostID] = connection
     }
 
@@ -943,7 +909,7 @@ public final class RemoteConnectionCoordinator {
         panesStores[hostID] = store
     }
 
-    func registeredConnectionForTesting(hostID: UUID) -> RemoteHostConnection? {
+    func registeredConnectionForTesting(hostID: UUID) -> DirectSSHHostConnection? {
         liveConnections[hostID]
     }
 

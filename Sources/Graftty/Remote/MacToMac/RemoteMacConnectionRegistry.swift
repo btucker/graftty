@@ -96,16 +96,8 @@ final class RemoteMacConnectionRegistry {
         Bool
     ) async throws -> Entry
     typealias IdentityProvider = @MainActor @Sendable () throws -> Curve25519.Signing.PrivateKey
-    /// REMOTE-1.15: read once per WebRTC connection attempt, never cached, so
-    /// an unreadable device-ID store fails that attempt and a later attempt
-    /// presents the persisted ID. Direct SSH never sends it (REMOTE-20.18).
-    typealias ClientDeviceIDProvider = @MainActor @Sendable () throws -> RemoteDeviceID
     typealias PinnedHostProvider = @Sendable (RemoteDeviceID) -> PinnedHost?
     typealias PinnedHostUpdater = @Sendable (PinnedHost) throws -> Void
-    typealias HostConnectionFactory = @MainActor @Sendable (
-        Curve25519.Signing.PrivateKey,
-        RemoteIdentityFingerprint
-    ) -> any WebRTCHostLink
     typealias DirectHostConnectionFactory = @MainActor @Sendable (
         Curve25519.Signing.PrivateKey,
         RemoteIdentityFingerprint
@@ -118,10 +110,10 @@ final class RemoteMacConnectionRegistry {
     typealias PaneSnapshotHandler = @MainActor @Sendable (RemoteMacIdentity, [WorktreePanes]) -> Void
     typealias ConnectionStateHandler = @MainActor @Sendable (
         RemoteMacIdentity,
-        RemoteHostConnection.State
+        RemoteHostConnectionState
     ) -> Void
 
-    /// How runners are reached over Tailcat; injectable for tests. Endpoints
+    /// How hosts are reached over Tailcat; injectable for tests. Endpoints
     /// are secrets and stay in Keychain, never in the saved host list.
     struct TailcatRunnerAccess: Sendable {
         var endpoint: @Sendable (RemoteIdentityFingerprint) -> TailcatEndpoint?
@@ -129,6 +121,8 @@ final class RemoteMacConnectionRegistry {
         var dial: @MainActor @Sendable (any DirectHostLink, TailcatEndpoint) async throws -> Void
         /// Asks a connected runner for its Tailcat endpoint; nil when it has none.
         var query: @MainActor @Sendable (any RemoteHostLink) async -> TailcatEndpoint?
+        var wake: TailcatHostDialer.Wake = TailcatHostDialer.defaultWake
+        var wakeRetryDelay: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) }
 
         static let live = TailcatRunnerAccess(
             endpoint: { try? TailcatCredentials.endpoint(for: $0) },
@@ -144,8 +138,7 @@ final class RemoteMacConnectionRegistry {
     }
 
     enum ConnectionError: Error, Equatable, Sendable {
-        case missingBaseURL(RemoteMacIdentity)
-        /// A Tailcat runner with no saved endpoint, or one that could not be dialed.
+        /// A Tailcat host with no saved endpoint, or one that could not be dialed.
         case runnerUnreachable(RemoteMacIdentity)
         case missingDirectEndpoint(RemoteMacIdentity)
         case notConnected(RemoteMacIdentity)
@@ -175,11 +168,8 @@ final class RemoteMacConnectionRegistry {
     private var inFlight: [RemoteMacIdentity: InFlightAttempt] = [:]
     private var legacyFactory: WakeAwareConnectionFactory?
     private let identityProvider: IdentityProvider
-    private let clientDeviceIDProvider: ClientDeviceIDProvider
     private let pinnedHostProvider: PinnedHostProvider
     private let pinnedHostUpdater: PinnedHostUpdater?
-    private let signalingClient: SignalingClient
-    private let connectionFactory: HostConnectionFactory
     private let directConnectionFactory: DirectHostConnectionFactory
     private let paneEnvironmentBuilder: PaneEnvironmentBuilder
     var onPaneSnapshot: PaneSnapshotHandler
@@ -208,15 +198,8 @@ final class RemoteMacConnectionRegistry {
         self.identityProvider = {
             try identityStore.loadOrGenerateAndPersist()
         }
-        self.clientDeviceIDProvider = {
-            try AppServices.localRemoteDeviceID()
-        }
         self.pinnedHostProvider = { try? pinnedHostStore.get(id: $0) }
         self.pinnedHostUpdater = { try pinnedHostStore.refreshConnectionMetadata($0) }
-        self.signalingClient = SignalingClient()
-        self.connectionFactory = { clientKey, expectedHostFingerprint in
-            RemoteHostConnection(clientKey: clientKey, expectedHostFingerprint: expectedHostFingerprint)
-        }
         self.directConnectionFactory = { clientKey, expectedHostFingerprint in
             DirectSSHHostConnection(clientKey: clientKey, expectedHostFingerprint: expectedHostFingerprint)
         }
@@ -249,11 +232,8 @@ final class RemoteMacConnectionRegistry {
 
     init(
         identityProvider: @escaping IdentityProvider,
-        clientDeviceIDProvider: @escaping ClientDeviceIDProvider,
         pinnedHostProvider: @escaping PinnedHostProvider,
         pinnedHostUpdater: PinnedHostUpdater? = nil,
-        signalingClient: SignalingClient,
-        connectionFactory: @escaping HostConnectionFactory,
         directConnectionFactory: @escaping DirectHostConnectionFactory = { key, fingerprint in
             DirectSSHHostConnection(clientKey: key, expectedHostFingerprint: fingerprint)
         },
@@ -264,11 +244,8 @@ final class RemoteMacConnectionRegistry {
     ) {
         self.legacyFactory = nil
         self.identityProvider = identityProvider
-        self.clientDeviceIDProvider = clientDeviceIDProvider
         self.pinnedHostProvider = pinnedHostProvider
         self.pinnedHostUpdater = pinnedHostUpdater
-        self.signalingClient = signalingClient
-        self.connectionFactory = connectionFactory
         self.directConnectionFactory = directConnectionFactory
         self.paneEnvironmentBuilder = paneEnvironmentBuilder
         self.onPaneSnapshot = onPaneSnapshot
@@ -503,51 +480,30 @@ final class RemoteMacConnectionRegistry {
         replacingExistingHostConnection: Bool,
         allowsWake: Bool
     ) async throws -> Entry {
-        if remoteMac.transport == .webRTC, remoteMac.lastKnownBaseURL == nil {
-            throw ConnectionError.missingBaseURL(identity)
-        }
         if remoteMac.transport == .directSSH, remoteMac.directEndpoint == nil {
             throw ConnectionError.missingDirectEndpoint(identity)
         }
         let clientKey = try identityProvider()
-        let dialLink: DialLink
-        switch remoteMac.transport {
-        case .directSSH: dialLink = .direct(directConnectionFactory(clientKey, identity.fingerprint))
-        case .tailcat:
-            guard let endpoint = tailcat.endpoint(identity.fingerprint) else { throw ConnectionError.runnerUnreachable(identity) }
-            dialLink = .tailcat(directConnectionFactory(clientKey, identity.fingerprint), endpoint)
-        case .webRTC:
-            // Read before allocating the transport so a failed read leaves nothing to close.
-            let clientDeviceID = try clientDeviceIDProvider()
-            dialLink = .webRTC(connectionFactory(clientKey, identity.fingerprint), clientDeviceID: clientDeviceID)
+        guard let pinnedHost = pinnedHostProvider(remoteMac.id) else { throw ConnectionError.notConnected(identity) }
+        guard pinnedHost.fingerprint == identity.fingerprint else {
+            throw PinnedHostKeyError.hostKeyMismatch(
+                expected: identity.fingerprint,
+                offered: pinnedHost.fingerprint
+            )
         }
-        let connection = dialLink.connection
-        await observe(
-            connection: connection,
-            identity: identity,
-            entryID: attemptID
-        )
 
-        var paneEnvironment: RemoteMacPaneEnvironment?
-        do {
-            guard let pinnedHost = pinnedHostProvider(remoteMac.id) else { throw ConnectionError.notConnected(identity) }
-            guard pinnedHost.fingerprint == identity.fingerprint else {
-                throw PinnedHostKeyError.hostKeyMismatch(
-                    expected: identity.fingerprint,
-                    offered: pinnedHost.fingerprint
-                )
-            }
-            let refreshedPinnedHost: PinnedHost
-            switch dialLink {
-            case .direct(let direct):
-                guard let endpoint = remoteMac.directEndpoint else { throw ConnectionError.missingDirectEndpoint(identity) }
+        let connection: any DirectHostLink
+        let refreshedPinnedHost: PinnedHost
+        switch remoteMac.transport {
+        case .directSSH:
+            guard let endpoint = remoteMac.directEndpoint else { throw ConnectionError.missingDirectEndpoint(identity) }
+            let direct = directConnectionFactory(clientKey, identity.fingerprint)
+            do {
                 try await direct.connect(host: endpoint.host, port: endpoint.port)
                 try ensureCurrentAttempt(attemptID, identity: identity)
                 // An updated runner also listens on Tailcat; move to it from now on.
                 if pinnedHost.kind == .linux, let learned = await tailcat.query(direct) {
                     try ensureCurrentAttempt(attemptID, identity: identity)
-                    // Switch only once the endpoint is saved: a Tailcat runner
-                    // without one has no route at all.
                     do {
                         try tailcat.saveEndpoint(learned, identity.fingerprint)
                         onTailcatEndpointLearned(identity)
@@ -557,37 +513,44 @@ final class RemoteMacConnectionRegistry {
                 }
                 var refreshed = pinnedHost
                 refreshed.lastConnectedAt = now()
+                connection = direct
                 refreshedPinnedHost = refreshed
-            case .tailcat(let direct, let endpoint):
-                do { try await tailcat.dial(direct, endpoint) }
-                catch is CancellationError { throw CancellationError() }
-                // A changed runner key needs pairing again, not a network check.
-                catch let error as PinnedHostKeyError { throw error }
-                catch { throw ConnectionError.runnerUnreachable(identity) }
-                try ensureCurrentAttempt(attemptID, identity: identity)
-                var refreshed = pinnedHost
-                refreshed.lastConnectedAt = now()
-                refreshedPinnedHost = refreshed
-            case .webRTC(let webRTC, let clientDeviceID):
-                let routes = RemoteHostDialer.routingRoutes(
-                    pinnedHost: pinnedHost,
-                    hostRoutes: remoteMac.routes,
-                    fallbackBaseURL: try requiredBaseURL(remoteMac, identity: identity)
-                )
-                refreshedPinnedHost = try await RemoteHostDialer.negotiate(
-                    webRTC,
-                    signaling: signalingClient,
-                    pinnedHost: pinnedHost,
-                    routes: routes,
-                    clientKey: clientKey,
-                    clientDeviceID: clientDeviceID,
-                    replacingExistingConnection: replacingExistingHostConnection,
-                    allowsWake: allowsWake,
-                    connectedAt: now
-                ) {
-                    try ensureCurrentAttempt(attemptID, identity: identity)
-                }
+            } catch {
+                await direct.close()
+                throw error
             }
+        case .tailcat:
+            do {
+                let dialed = try await TailcatHostDialer.dial(
+                    makeConnection: { self.directConnectionFactory(clientKey, identity.fingerprint) },
+                    pinnedHost: pinnedHost,
+                    allowsWake: allowsWake,
+                    savedTailcatEndpoint: { self.tailcat.endpoint($0) },
+                    dialEndpoint: { link, endpoint in try await self.tailcat.dial(link, endpoint) },
+                    wake: tailcat.wake,
+                    wakeRetryDelay: tailcat.wakeRetryDelay,
+                    connectedAt: now,
+                    checkpoint: { try self.ensureCurrentAttempt(attemptID, identity: identity) }
+                )
+                connection = dialed.connection
+                refreshedPinnedHost = dialed.refreshedPin
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as PinnedHostKeyError {
+                throw error
+            } catch {
+                throw ConnectionError.runnerUnreachable(identity)
+            }
+        }
+
+        await observe(
+            connection: connection,
+            identity: identity,
+            entryID: attemptID
+        )
+
+        var paneEnvironment: RemoteMacPaneEnvironment?
+        do {
             paneFeedTokens[attemptID] = attemptID
             let environment = await paneEnvironmentBuilder(
                 connection,
@@ -614,11 +577,22 @@ final class RemoteMacConnectionRegistry {
                 throw ConnectionError.paneEnvironmentUnavailable(identity)
             }
             if let pinnedHostUpdater {
-                try RemoteHostDialer.persistRefreshedPin(refreshedPinnedHost, using: pinnedHostUpdater) { error in
+                try TailcatHostDialer.persistRefreshedPin(refreshedPinnedHost, using: pinnedHostUpdater) { error in
                     NSLog(
-                        "[Graftty] connected to remote Mac, but could not persist route metadata: %@",
+                        "[Graftty] connected to remote host, but could not persist metadata: %@",
                         String(describing: error)
                     )
+                }
+                if refreshedPinnedHost.kind == .mac {
+                    let updater = pinnedHostUpdater
+                    let pin = refreshedPinnedHost
+                    Task {
+                        if let advertisement = await TailcatHostDialer.queryWakeOnLAN(on: connection, pinnedHost: pin) {
+                            var updated = pin
+                            updated.wakeOnLAN = advertisement
+                            try? updater(updated)
+                        }
+                    }
                 }
             }
 
@@ -637,11 +611,6 @@ final class RemoteMacConnectionRegistry {
             await connection.close()
             throw error
         }
-    }
-
-    private func requiredBaseURL(_ remoteMac: RemoteMac, identity: RemoteMacIdentity) throws -> URL {
-        guard let url = remoteMac.lastKnownBaseURL else { throw ConnectionError.missingBaseURL(identity) }
-        return url
     }
 
     private func ensureCurrentAttempt(
@@ -671,7 +640,7 @@ final class RemoteMacConnectionRegistry {
     }
 
     private func handleTerminalState(
-        _ state: RemoteHostConnection.State,
+        _ state: RemoteHostConnectionState,
         identity: RemoteMacIdentity,
         entryID: UUID
     ) {
@@ -886,20 +855,6 @@ final class RemoteMacConnectionRegistry {
         }
         if let entry = work.entry {
             await close(entry)
-        }
-    }
-}
-
-/// The transport a dial attempt negotiates before it has a pane environment.
-private enum DialLink {
-    case webRTC(any WebRTCHostLink, clientDeviceID: RemoteDeviceID)
-    case direct(any DirectHostLink)
-    case tailcat(any DirectHostLink, TailcatEndpoint)
-
-    var connection: any RemoteHostLink {
-        switch self {
-        case .webRTC(let link, _): return link
-        case .direct(let link), .tailcat(let link, _): return link
         }
     }
 }

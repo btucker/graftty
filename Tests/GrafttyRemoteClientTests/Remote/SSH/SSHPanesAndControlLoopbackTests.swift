@@ -3,10 +3,10 @@ import CryptoKit
 import Foundation
 import GrafttyProtocol
 import NIOCore
+import NIOPosix
 import NIOSSH
 import Testing
 import GrafttyRemoteTestSupport
-import WebRTC
 @testable import GrafttyRemoteClient
 import GrafttyTunnel
 
@@ -175,64 +175,50 @@ struct SSHPanesAndControlLoopbackTests {
         subsystemName: String = SSHChannelTypeNames.panesState,
         requestReply: Bool = false
     ) async throws -> [WorktreePanes] {
-        let offerer = LoopbackPeer(role: .offerer)
-        let answerer = LoopbackPeer(role: .answerer)
-        let offer = try await offerer.createOffer()
-        let answer = try await answerer.accept(offer: offer)
-        await offerer.bindIceCandidates(to: answerer)
-        await answerer.bindIceCandidates(to: offerer)
-        try await offerer.applyAnswer(answer)
-        let offererDC = try await offerer.openedDataChannel()
-        let answererDC = try await answerer.openedDataChannel()
-
-        let clientTransport = SSHNIOTransport(dataChannel: offererDC)
-        let serverTransport = SSHNIOTransport(dataChannel: answererDC)
-
-        // Server: NIOSSHHandler with inline SubsystemRouter
-        try await serverTransport.eventLoop.submit {
-            let serverConfig = SSHServerConfiguration(
-                hostKeys: [NIOSSHPrivateKey(ed25519Key: serverKey)],
-                userAuthDelegate: TrustSetServerUserAuthDelegate(store: trustedPeers)
-            )
-            let sshHandler = NIOSSHHandler(
-                role: .server(serverConfig),
-                allocator: serverTransport.channel.allocator,
-                inboundChildChannelInitializer: { childChannel, channelType in
-                    guard case .session = channelType else {
-                        return childChannel.eventLoop.makeFailedFuture(LoopbackError.unexpectedChannelType)
-                    }
-                    return childChannel.eventLoop.makeCompletedFuture {
-                        let router = TestSubsystemRouter(
-                            subscribe: subscribe,
-                            mutator: mutator
-                        )
-                        try childChannel.pipeline.syncOperations.addHandler(router)
-                    }
+        let handlerPromise = MultiThreadedEventLoopGroup.singleton.next().makePromise(of: UnsafeSendable<NIOSSHHandler>.self)
+        let pair = try await LoopbackTCPChannelPair.start(
+            configureServer: { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    let serverConfig = SSHServerConfiguration(
+                        hostKeys: [NIOSSHPrivateKey(ed25519Key: serverKey)],
+                        userAuthDelegate: TrustSetServerUserAuthDelegate(store: trustedPeers)
+                    )
+                    let sshHandler = NIOSSHHandler(
+                        role: .server(serverConfig),
+                        allocator: channel.allocator,
+                        inboundChildChannelInitializer: { childChannel, channelType in
+                            guard case .session = channelType else {
+                                return childChannel.eventLoop.makeFailedFuture(LoopbackError.unexpectedChannelType)
+                            }
+                            return childChannel.eventLoop.makeCompletedFuture {
+                                let router = TestSubsystemRouter(
+                                    subscribe: subscribe,
+                                    mutator: mutator
+                                )
+                                try childChannel.pipeline.syncOperations.addHandler(router)
+                            }
+                        }
+                    )
+                    try channel.pipeline.syncOperations.addHandler(sshHandler)
                 }
-            )
-            try serverTransport.channel.pipeline.syncOperations.addHandler(sshHandler)
-        }.get()
+            },
+            configureClient: { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    let h = SSHClientSetup.makeHandler(
+                        clientKey: clientKey,
+                        expectedHostFingerprint: expectedHostFingerprint,
+                        allocator: channel.allocator
+                    )
+                    handlerPromise.succeed(UnsafeSendable(h))
+                    try channel.pipeline.syncOperations.addHandler(h)
+                }
+            }
+        )
+        let sshHandler = try await handlerPromise.futureResult.get().value
 
-        // Client: real SSHClientSetup
-        let handlerPromise = clientTransport.eventLoop.makePromise(of: NIOSSHHandler.self)
-        try await clientTransport.eventLoop.submit {
-            let h = SSHClientSetup.makeHandler(
-                clientKey: clientKey,
-                expectedHostFingerprint: expectedHostFingerprint,
-                allocator: clientTransport.channel.allocator
-            )
-            try clientTransport.channel.pipeline.syncOperations.addHandler(h)
-            handlerPromise.succeed(h)
-        }.get()
-        let sshHandler = try await handlerPromise.futureResult.get()
-
-        try await serverTransport.start()
-        try await clientTransport.start()
-
-        // Open panes-state channel via PanesStateChannelClient
         let snapshotBox = SnapshotBox()
         let client = PanesStateChannelClient(
-            parentChannel: clientTransport.channel,
+            parentChannel: pair.clientChannel,
             parentHandler: sshHandler,
             subsystemName: subsystemName,
             requestReply: requestReply,
@@ -242,14 +228,9 @@ struct SSHPanesAndControlLoopbackTests {
 
         let deadlineTask = Task { [snapshotBox] in
             try? await Task.sleep(for: responseDeadline)
-            // Fail the snapshot box so snapshotBox.wait() unblocks, then
-            // close the transport so any pending client.open() future
-            // fails (NIOSSH won't close the transport automatically when
-            // auth fails — client has no more methods but the channel
-            // doesn't fast-fail per SSHAuthLoopbackTests precedent).
             await snapshotBox.fail(LoopbackError.timedOut)
             client.close()
-            await clientTransport.close()
+            await pair.close()
         }
         defer { deadlineTask.cancel() }
 
@@ -257,31 +238,21 @@ struct SSHPanesAndControlLoopbackTests {
             try await client.open()
         } catch {
             deadlineTask.cancel()
-            await clientTransport.close()
-            await serverTransport.close()
-            await offerer.close()
-            await answerer.close()
+            await pair.close()
             throw error
         }
 
-        // Poll for the snapshot to arrive (the server fires it on handlerAdded/channelActive).
         let received: [WorktreePanes]
         do {
             received = try await snapshotBox.wait()
         } catch {
             client.close()
-            await clientTransport.close()
-            await serverTransport.close()
-            await offerer.close()
-            await answerer.close()
+            await pair.close()
             throw error
         }
 
         client.close()
-        await clientTransport.close()
-        await serverTransport.close()
-        await offerer.close()
-        await answerer.close()
+        await pair.close()
         return received
     }
 
@@ -297,63 +268,49 @@ struct SSHPanesAndControlLoopbackTests {
         request: PaneControlRequest,
         responseDeadline: Duration = .seconds(180)
     ) async throws -> PaneControlResponse {
-        let offerer = LoopbackPeer(role: .offerer)
-        let answerer = LoopbackPeer(role: .answerer)
-        let offer = try await offerer.createOffer()
-        let answer = try await answerer.accept(offer: offer)
-        await offerer.bindIceCandidates(to: answerer)
-        await answerer.bindIceCandidates(to: offerer)
-        try await offerer.applyAnswer(answer)
-        let offererDC = try await offerer.openedDataChannel()
-        let answererDC = try await answerer.openedDataChannel()
-
-        let clientTransport = SSHNIOTransport(dataChannel: offererDC)
-        let serverTransport = SSHNIOTransport(dataChannel: answererDC)
-
-        // Server: NIOSSHHandler with inline SubsystemRouter
-        try await serverTransport.eventLoop.submit {
-            let serverConfig = SSHServerConfiguration(
-                hostKeys: [NIOSSHPrivateKey(ed25519Key: serverKey)],
-                userAuthDelegate: TrustSetServerUserAuthDelegate(store: trustedPeers)
-            )
-            let sshHandler = NIOSSHHandler(
-                role: .server(serverConfig),
-                allocator: serverTransport.channel.allocator,
-                inboundChildChannelInitializer: { childChannel, channelType in
-                    guard case .session = channelType else {
-                        return childChannel.eventLoop.makeFailedFuture(LoopbackError.unexpectedChannelType)
-                    }
-                    return childChannel.eventLoop.makeCompletedFuture {
-                        let router = TestSubsystemRouter(
-                            subscribe: subscribe,
-                            mutator: mutator
-                        )
-                        try childChannel.pipeline.syncOperations.addHandler(router)
-                    }
+        let handlerPromise = MultiThreadedEventLoopGroup.singleton.next().makePromise(of: UnsafeSendable<NIOSSHHandler>.self)
+        let pair = try await LoopbackTCPChannelPair.start(
+            configureServer: { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    let serverConfig = SSHServerConfiguration(
+                        hostKeys: [NIOSSHPrivateKey(ed25519Key: serverKey)],
+                        userAuthDelegate: TrustSetServerUserAuthDelegate(store: trustedPeers)
+                    )
+                    let sshHandler = NIOSSHHandler(
+                        role: .server(serverConfig),
+                        allocator: channel.allocator,
+                        inboundChildChannelInitializer: { childChannel, channelType in
+                            guard case .session = channelType else {
+                                return childChannel.eventLoop.makeFailedFuture(LoopbackError.unexpectedChannelType)
+                            }
+                            return childChannel.eventLoop.makeCompletedFuture {
+                                let router = TestSubsystemRouter(
+                                    subscribe: subscribe,
+                                    mutator: mutator
+                                )
+                                try childChannel.pipeline.syncOperations.addHandler(router)
+                            }
+                        }
+                    )
+                    try channel.pipeline.syncOperations.addHandler(sshHandler)
                 }
-            )
-            try serverTransport.channel.pipeline.syncOperations.addHandler(sshHandler)
-        }.get()
+            },
+            configureClient: { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    let h = SSHClientSetup.makeHandler(
+                        clientKey: clientKey,
+                        expectedHostFingerprint: expectedHostFingerprint,
+                        allocator: channel.allocator
+                    )
+                    handlerPromise.succeed(UnsafeSendable(h))
+                    try channel.pipeline.syncOperations.addHandler(h)
+                }
+            }
+        )
+        let sshHandler = try await handlerPromise.futureResult.get().value
 
-        // Client: real SSHClientSetup
-        let handlerPromise = clientTransport.eventLoop.makePromise(of: NIOSSHHandler.self)
-        try await clientTransport.eventLoop.submit {
-            let h = SSHClientSetup.makeHandler(
-                clientKey: clientKey,
-                expectedHostFingerprint: expectedHostFingerprint,
-                allocator: clientTransport.channel.allocator
-            )
-            try clientTransport.channel.pipeline.syncOperations.addHandler(h)
-            handlerPromise.succeed(h)
-        }.get()
-        let sshHandler = try await handlerPromise.futureResult.get()
-
-        try await serverTransport.start()
-        try await clientTransport.start()
-
-        // Open pane-control channel via PaneControlChannelClient
         let client = PaneControlChannelClient(
-            parentChannel: clientTransport.channel,
+            parentChannel: pair.clientChannel,
             parentHandler: sshHandler
         )
 
@@ -368,18 +325,12 @@ struct SSHPanesAndControlLoopbackTests {
             try await client.open()
             response = try await client.send(request)
         } catch {
-            await clientTransport.close()
-            await serverTransport.close()
-            await offerer.close()
-            await answerer.close()
+            await pair.close()
             throw error
         }
 
         client.close()
-        await clientTransport.close()
-        await serverTransport.close()
-        await offerer.close()
-        await answerer.close()
+        await pair.close()
         return response
     }
 

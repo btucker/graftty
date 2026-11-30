@@ -39,8 +39,6 @@ struct SSHHostSessionConfiguration: Sendable {
         expectedDeviceID: RemoteDeviceID? = nil,
         activeRemotePeers: ActiveRemotePeerRegistry,
         peerBox: AuthenticatedPeerBox,
-        bulkChannels: BulkTerminalChannels? = nil,
-        isBulkTransport: Bool = false,
         closeTransport: @escaping @Sendable () async -> Void,
         onAuthenticatedPeer: @escaping @Sendable (TrustedPeer) -> Void
     ) -> NIOSSHHandler {
@@ -167,9 +165,7 @@ struct SSHHostSessionConfiguration: Sendable {
                         teamHandler: teamHandler,
                         teamOnConnect: teamOnConnect,
                         teamOnDisconnect: teamOnDisconnect,
-                        teamAllowed: { peerBox.teamAllowed },
-                        bulkChannels: bulkChannels,
-                        isBulkTransport: isBulkTransport
+                        teamAllowed: { peerBox.teamAllowed }
                     ))
                 }
             }

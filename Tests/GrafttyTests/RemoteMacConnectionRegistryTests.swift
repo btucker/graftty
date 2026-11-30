@@ -10,7 +10,7 @@ import Testing
 @Suite("RemoteMacConnectionRegistry")
 @MainActor
 struct RemoteMacConnectionRegistryTests {
-    @Test("@spec REMOTE-12.21: If a saved Mac's fingerprint differs from its current pin, then the application shall report a host-key mismatch that requires pairing before any WebRTC offer, signaling request, or direct SSH connect.", .timeLimit(.minutes(1)), arguments: [RemoteHostTransport.webRTC, .directSSH])
+    @Test("@spec REMOTE-12.21: If a saved Mac's fingerprint differs from its current pin, then the application shall report a host-key mismatch that requires pairing before any Tailcat or direct SSH connect.", .timeLimit(.minutes(1)), arguments: [RemoteHostTransport.tailcat, .directSSH])
     func rotatedPinFailsBeforeDialing(transport: RemoteHostTransport) async throws {
         var remote = try makeRemoteMac()
         remote.transport = transport
@@ -25,17 +25,12 @@ struct RemoteMacConnectionRegistryTests {
             id: remote.id, kind: .mac,
             publicKey: try RemoteIdentityPublicKey(rawRepresentation: key.publicKey.rawRepresentation),
             displayName: remote.label, pinnedAt: remote.addedAt,
-            pairingURL: try #require(remote.lastKnownBaseURL)
+            pairingURL: URL(string: "tailcat:")!
         )
         try pins.add(pin)
-        let connection = FakeRemoteMacHostConnection(offerSDP: "v=0\noffer\n")
+        let connection = FakeRemoteMacHostConnection()
         let registry = makeRegistry(
-            signalingTransport: { _, _ in
-                Issue.record("Mismatched pin must fail before signaling")
-                throw URLError(.unsupportedURL)
-            },
             pinnedHostProvider: { try? pins.get(id: $0) },
-            connectionFactory: { _, _ in connection },
             directConnectionFactory: { _, _ in connection }
         )
         let store = RemoteMacStore(storeURL: directory.appendingPathComponent("remote-macs.json"))
@@ -48,120 +43,27 @@ struct RemoteMacConnectionRegistryTests {
         await #expect(throws: PinnedHostKeyError.hostKeyMismatch(expected: remote.fingerprint, offered: pin.fingerprint)) {
             _ = try await model.connect(to: remote)
         }
-        #expect(await connection.createOfferCallCount == 0)
+        #expect(await connection.dialCallCount == 0)
         #expect(await connection.directEndpoints.isEmpty)
-        #expect(await connection.closeCount == 1)
         #expect(registry.activeConnectionCount == 0)
         #expect(model.connectionState(for: RemoteMacIdentity(remote)) == .needsPairing)
     }
 
-    @Test("@spec REMOTE-12.20: When a saved Mac's pin has a last successful route absent from its saved routes, the application shall include that refreshed route in the next authenticated dial.")
-    func dialIncludesPinsLastSuccessfulRoute() async throws {
-        let key = Curve25519.Signing.PrivateKey()
-        let publicKey = try RemoteIdentityPublicKey(rawRepresentation: key.publicKey.rawRepresentation)
-        let stale = RemoteConnectionRoute(kind: .lan, baseURL: URL(string: "http://stale.local:8800")!)
-        let current = RemoteConnectionRoute(kind: .tailscaleDNS, baseURL: URL(string: "http://current.tailnet.ts.net:8800")!)
-        let remote = RemoteMac(
-            id: RemoteDeviceID(value: "studio-mac"), label: "Studio",
-            fingerprint: RemoteIdentityFingerprint(of: publicKey),
-            lastKnownBaseURL: stale.baseURL, routes: [stale], lastSuccessfulRoute: stale
-        )
-        let pin = PinnedHost(
-            id: remote.id, kind: .mac, publicKey: publicKey, displayName: remote.label,
-            pinnedAt: Date(timeIntervalSince1970: 1_700_000_000), pairingURL: stale.baseURL,
-            routes: [], lastSuccessfulRoute: current
-        )
-        let registry = makeRegistry(signalingTransport: { request, body in
-            guard request.url?.host == current.baseURL.host else { throw URLError(.cannotConnectToHost) }
-            if request.url?.path == "/v2/rtc/challenge" {
-                let probe = try JSONDecoder.iso8601().decode(SignalingChallengeRequest.self, from: body)
-                return try authenticatedSignalingResponse(url: request.url!, value: SignalingChallengeResponse(
-                    hostDeviceID: remote.id, clientDeviceID: probe.clientDeviceID, clientNonce: probe.clientNonce,
-                    hostNonce: Data(repeating: 0x72, count: 32),
-                    expiresAt: Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) + 30),
-                    routes: [current], signingKey: key
-                ))
-            }
-            let offer = try JSONDecoder.iso8601().decode(AuthenticatedSignalingOffer.self, from: body)
-            return try authenticatedSignalingResponse(url: request.url!, value: AuthenticatedSignalingAnswer(
-                offer: offer, sdp: "v=0\nanswer\n", routes: [current], signingKey: key
-            ))
-        }, pinnedHostProvider: { _ in pin })
-        _ = try await registry.connect(to: remote)
-        #expect(registry.activeConnectionCount == 1)
-        await registry.disconnectAndWait(identity: RemoteMacIdentity(remote))
-    }
-
-    @Test("missing base URL fails closed")
-    func missingBaseURLFailsClosed() async throws {
-        let registry = makeRegistry(signalingTransport: { request, _ in
-            Issue.record("Signaling should not be called for \(request)")
-            throw URLError(.badURL)
-        })
-        let remote = try makeRemoteMac(baseURL: nil)
-
-        await #expect(throws: RemoteMacConnectionRegistry.ConnectionError.missingBaseURL(RemoteMacIdentity(remote))) {
-            _ = try await registry.connect(to: remote)
-        }
-        #expect(registry.activeConnectionCount == 0)
-    }
-
-    @Test("@spec REMOTE-1.15: When a Remote Mac WebRTC connection attempt starts, the application shall read the client device ID from the device-ID store for that attempt, so an attempt made while the store is unreadable fails before any signaling offer and a later attempt presents the persisted ID.", .timeLimit(.minutes(1)))
-    func clientDeviceIDIsReadPerAttempt() async throws {
-        let directory = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let persisted = RemoteDeviceID(value: "persisted-mac")
-        let store = try flakyHostDeviceIDStore(in: directory, persisted: persisted, failures: 1)
-        let captured = CapturedSignalingRequest()
-        let registry = makeRegistry(
-            clientDeviceIDProvider: { try store.loadOrGenerateAndPersist() },
-            signalingTransport: { request, body in
-                captured.record(request: request, body: body)
-                return try signalingResponse(url: request.url!, answer: TestSignalingAnswer(sdp: "v=0\nanswer\n"))
-            }
-        )
-        let remote = try makeRemoteMac()
-
-        await #expect(throws: CocoaError(.fileReadNoPermission)) {
-            _ = try await registry.connect(to: remote)
-        }
-        #expect(captured.body == nil)
-        #expect(registry.activeConnectionCount == 0)
-
-        _ = try await registry.connect(to: remote)
-        let offer = try JSONDecoder.iso8601().decode(
-            AuthenticatedSignalingOffer.self,
-            from: try #require(captured.body)
-        )
-        #expect(offer.clientDeviceID == persisted)
-        await registry.disconnectAndWait(identity: RemoteMacIdentity(remote))
-    }
-
     @Test("""
     @spec REMOTE-12.5: When the user connects to a saved Remote Mac, the \
-    application shall complete the authenticated route race and signed WebRTC \
-    offer/answer exchange, apply the answer, and open the remote pane-state and \
-    pane-control environment.
+    application shall dial its saved Tailcat endpoint, refresh its pin \
+    metadata, and open the remote pane-state and pane-control environment.
     """)
-    func successfulConnectPostsOfferAndAppliesAnswer() async throws {
+    func successfulConnectDialsTailcatAndOpensPaneEnvironment() async throws {
         let hostKey = Curve25519.Signing.PrivateKey()
         let hostPublicKey = try RemoteIdentityPublicKey(
             rawRepresentation: hostKey.publicKey.rawRepresentation
-        )
-        let route = RemoteConnectionRoute(
-            kind: .lan,
-            baseURL: URL(string: "http://studio.local:8800")!
-        )
-        let refreshedRoute = RemoteConnectionRoute(
-            kind: .tailscaleDNS,
-            baseURL: URL(string: "http://studio.tailnet.ts.net:8800")!
         )
         let remote = RemoteMac(
             id: RemoteDeviceID(value: "studio-mac"),
             label: "Studio Mac",
             fingerprint: RemoteIdentityFingerprint(of: hostPublicKey),
-            lastKnownBaseURL: route.baseURL,
-            routes: [route]
+            transport: .tailcat
         )
         let pinned = PinnedHost(
             id: remote.id,
@@ -169,77 +71,23 @@ struct RemoteMacConnectionRegistryTests {
             publicKey: hostPublicKey,
             displayName: remote.label,
             pinnedAt: Date(timeIntervalSince1970: 1_700_000_000),
-            pairingURL: route.baseURL.appendingPathComponent("v2/pairing"),
-            routes: [route]
+            pairingURL: URL(string: "tailcat:")!
         )
-        let connection = FakeRemoteMacHostConnection(offerSDP: "v=0\noffer\n")
-        let captured = CapturedSignalingRequest()
+        let connection = FakeRemoteMacHostConnection()
         let updatedPin = CapturedPinnedHost()
         let registry = makeRegistry(
-            signalingTransport: { request, body in
-                captured.record(request: request, body: body)
-                switch request.url?.path {
-                case "/v2/rtc/challenge":
-                    let probe = try JSONDecoder.iso8601().decode(
-                        SignalingChallengeRequest.self,
-                        from: body
-                    )
-                    let challenge = try SignalingChallengeResponse(
-                        hostDeviceID: remote.id,
-                        clientDeviceID: probe.clientDeviceID,
-                        clientNonce: probe.clientNonce,
-                        hostNonce: Data(repeating: 0x72, count: 32),
-                        expiresAt: Date(
-                            timeIntervalSince1970:
-                                floor(Date().timeIntervalSince1970) + 30
-                        ),
-                        routes: [route, refreshedRoute],
-                        signingKey: hostKey
-                    )
-                    return try authenticatedSignalingResponse(
-                        url: request.url!,
-                        value: challenge
-                    )
-                case "/v2/rtc/offer":
-                    let offer = try JSONDecoder.iso8601().decode(
-                        AuthenticatedSignalingOffer.self,
-                        from: body
-                    )
-                    let answer = try AuthenticatedSignalingAnswer(
-                        offer: offer,
-                        sdp: "v=0\nanswer\n",
-                        routes: [route, refreshedRoute],
-                        signingKey: hostKey
-                    )
-                    return try authenticatedSignalingResponse(
-                        url: request.url!,
-                        value: answer
-                    )
-                default:
-                    throw URLError(.unsupportedURL)
-                }
-            },
             pinnedHostProvider: { _ in pinned },
             pinnedHostUpdater: { updatedPin.record($0) },
-            connectionFactory: { _, _ in connection }
+            directConnectionFactory: { _, _ in connection }
         )
 
         let entry = try await registry.connect(to: remote)
 
         #expect(entry.identity == RemoteMacIdentity(remote))
-        #expect(captured.url == URL(string: "http://studio.local:8800/v2/rtc/offer"))
-        let offerBody = try #require(captured.body)
-        let offer = try JSONDecoder.iso8601().decode(
-            AuthenticatedSignalingOffer.self,
-            from: offerBody
-        )
-        #expect(offer.clientDeviceID == RemoteDeviceID(value: "client-mac"))
-        #expect(offer.sdp == "v=0\noffer\n")
-        #expect(await connection.appliedAnswers == ["v=0\nanswer\n"])
+        #expect(await connection.dialCallCount == 1)
         #expect(entry.paneEnvironment.worktreePanesStore != nil)
         #expect(entry.paneEnvironment.paneControlClient != nil)
-        #expect(updatedPin.value?.routes == [route, refreshedRoute])
-        #expect(updatedPin.value?.lastSuccessfulRoute == route)
+        #expect(updatedPin.value?.lastConnectedAt != nil)
     }
 
     @Test("""
@@ -248,30 +96,25 @@ struct RemoteMacConnectionRegistryTests {
     that one connection rather than dial another transport.
     """)
     func connectReusesInflightAndActiveConnection() async throws {
-        let gate = OfferGate()
-        let connection = FakeRemoteMacHostConnection(offerSDP: "v=0\noffer\n", offerGate: gate)
-        let registry = makeRegistry(
-            signalingTransport: { request, _ in
-                try signalingResponse(url: request.url!, answer: TestSignalingAnswer(sdp: "v=0\nanswer\n"))
-            },
-            connectionFactory: { _, _ in connection }
-        )
+        let gate = DialGate()
+        let connection = FakeRemoteMacHostConnection(dialGate: gate)
+        let registry = makeRegistry(directConnectionFactory: { _, _ in connection })
         let remote = try makeRemoteMac()
 
         let first = Task { try await registry.connect(to: remote) }
-        await gate.waitUntilOfferStarted()
+        await gate.waitUntilDialStarted()
         let second = Task { try await registry.connect(to: remote) }
         await Task.yield()
-        #expect(await connection.createOfferCallCount == 1)
+        #expect(await connection.dialCallCount == 1)
 
-        await gate.releaseOffer()
+        await gate.releaseDial()
         let firstEntry = try await first.value
         let secondEntry = try await second.value
         let activeEntry = try await registry.connect(to: remote)
 
         #expect(firstEntry.id == secondEntry.id)
         #expect(activeEntry.id == firstEntry.id)
-        #expect(await connection.createOfferCallCount == 1)
+        #expect(await connection.dialCallCount == 1)
         #expect(registry.activeConnectionCount == 1)
     }
 
@@ -279,17 +122,12 @@ struct RemoteMacConnectionRegistryTests {
     @spec REMOTE-22.37: When a caller cancels while sharing another caller's connection attempt, the application shall reject the cancelled caller without cancelling the shared connection.
     """)
     func cancelledSharedWaiterPreservesOwner() async throws {
-        let gate = OfferGate()
-        let connection = FakeRemoteMacHostConnection(offerSDP: "v=0\noffer\n", offerGate: gate)
-        let registry = makeRegistry(
-            signalingTransport: { request, _ in
-                try signalingResponse(url: request.url!, answer: TestSignalingAnswer(sdp: "v=0\nanswer\n"))
-            },
-            connectionFactory: { _, _ in connection }
-        )
+        let gate = DialGate()
+        let connection = FakeRemoteMacHostConnection(dialGate: gate)
+        let registry = makeRegistry(directConnectionFactory: { _, _ in connection })
         let remote = try makeRemoteMac()
         let owner = Task { try await registry.connect(to: remote) }
-        await gate.waitUntilOfferStarted()
+        await gate.waitUntilDialStarted()
         var waiterEntered = false
         let waiter = Task {
             waiterEntered = true
@@ -297,7 +135,7 @@ struct RemoteMacConnectionRegistryTests {
         }
         while !waiterEntered { await Task.yield() }
         waiter.cancel()
-        await gate.releaseOffer()
+        await gate.releaseDial()
         let entry = try await owner.value
         await #expect(throws: CancellationError.self) { try await waiter.value }
         #expect(registry.activeConnectionCount == 1)
@@ -305,94 +143,40 @@ struct RemoteMacConnectionRegistryTests {
         #expect(await connection.closeCount == 0)
     }
 
-    @Test("explicit reconnect signs replacement intent into its signaling offer")
-    func explicitReconnectSignsReplacementIntent() async throws {
-        let captured = CapturedSignalingRequest()
-        let registry = makeRegistry(
-            signalingTransport: { request, body in
-                captured.record(request: request, body: body)
-                return try signalingResponse(
-                    url: request.url!,
-                    answer: TestSignalingAnswer(sdp: "v=0\nanswer\n")
-                )
-            }
-        )
-
-        _ = try await registry.connect(
-            to: makeRemoteMac(),
-            replacingExistingHostConnection: true
-        )
-
-        let body = try #require(captured.body)
-        let offer = try JSONDecoder.iso8601().decode(
-            AuthenticatedSignalingOffer.self,
-            from: body
-        )
-        #expect(offer.replacesExistingConnection == true)
-    }
-
     @Test("a replacement request upgrades an ordinary in-flight connection attempt")
     func replacementUpgradesOrdinaryInflightAttempt() async throws {
-        let gate = OfferGate()
-        let firstConnection = FakeRemoteMacHostConnection(
-            offerSDP: "v=0\nordinary\n",
-            offerGate: gate
-        )
-        let replacementConnection = FakeRemoteMacHostConnection(
-            offerSDP: "v=0\nreplacement\n"
-        )
+        let gate = DialGate()
+        let firstConnection = FakeRemoteMacHostConnection(dialGate: gate)
+        let replacementConnection = FakeRemoteMacHostConnection()
         let connections = RemoteMacConnectionSequence([
             firstConnection,
             replacementConnection,
         ])
-        let captured = CapturedSignalingRequest()
-        let registry = makeRegistry(
-            signalingTransport: { request, body in
-                captured.record(request: request, body: body)
-                return try signalingResponse(
-                    url: request.url!,
-                    answer: TestSignalingAnswer(sdp: "v=0\nanswer\n")
-                )
-            },
-            connectionFactory: { _, _ in connections.next() }
-        )
+        let registry = makeRegistry(directConnectionFactory: { _, _ in connections.next() })
         let remote = try makeRemoteMac()
 
         let ordinary = Task { try await registry.connect(to: remote) }
-        await gate.waitUntilOfferStarted()
+        await gate.waitUntilDialStarted()
         let replacement = Task {
             try await registry.connect(
                 to: remote,
                 replacingExistingHostConnection: true
             )
         }
-        await gate.releaseOffer()
+        await gate.releaseDial()
 
         await #expect(throws: CancellationError.self) {
             _ = try await ordinary.value
         }
         _ = try await replacement.value
-        let body = try #require(captured.body)
-        let offer = try JSONDecoder.iso8601().decode(
-            AuthenticatedSignalingOffer.self,
-            from: body
-        )
-        #expect(offer.sdp.hasPrefix("v=0\nreplacement\n"))
-        #expect(offer.hasSignedReplacementIntentMarker)
-        #expect(offer.replacesExistingConnection == true)
         #expect(await firstConnection.closeCount == 1)
-        #expect(await replacementConnection.createOfferCallCount == 1)
+        #expect(await replacementConnection.dialCallCount == 1)
     }
 
     @Test("entry opens terminal sessions on demand")
     func entryOpensTerminalSessionsOnDemand() async throws {
-        let connection = FakeRemoteMacHostConnection(offerSDP: "v=0\noffer\n")
-        let registry = makeRegistry(
-            signalingTransport: { request, _ in
-                try signalingResponse(url: request.url!, answer: TestSignalingAnswer(sdp: "v=0\nanswer\n"))
-            },
-            connectionFactory: { _, _ in connection }
-        )
+        let connection = FakeRemoteMacHostConnection()
+        let registry = makeRegistry(directConnectionFactory: { _, _ in connection })
         let entry = try await registry.connect(to: try makeRemoteMac())
 
         _ = try await registry.openTerminalSession(identity: entry.identity, sessionName: "main")
@@ -402,13 +186,10 @@ struct RemoteMacConnectionRegistryTests {
 
     @Test("empty pane environment fails connection and closes transport")
     func emptyPaneEnvironmentFailsConnectionAndClosesTransport() async throws {
-        let connection = FakeRemoteMacHostConnection(offerSDP: "v=0\noffer\n")
+        let connection = FakeRemoteMacHostConnection()
         let remote = try makeRemoteMac()
         let registry = makeRegistry(
-            signalingTransport: { request, _ in
-                try signalingResponse(url: request.url!, answer: TestSignalingAnswer(sdp: "v=0\nanswer\n"))
-            },
-            connectionFactory: { _, _ in connection },
+            directConnectionFactory: { _, _ in connection },
             paneEnvironmentBuilder: { _, _, _ in .empty }
         )
 
@@ -420,14 +201,17 @@ struct RemoteMacConnectionRegistryTests {
         #expect(registry.activeConnectionCount == 0)
     }
 
-    @Test("signaling failure closes the allocated transport")
-    func signalingFailureClosesAllocatedTransport() async throws {
-        let connection = FakeRemoteMacHostConnection(offerSDP: "v=0\noffer\n")
+    @Test("dial failure closes the allocated transport")
+    func dialFailureClosesAllocatedTransport() async throws {
+        let connection = FakeRemoteMacHostConnection()
         let registry = makeRegistry(
-            signalingTransport: { _, _ in
-                throw URLError(.cannotConnectToHost)
-            },
-            connectionFactory: { _, _ in connection }
+            directConnectionFactory: { _, _ in connection },
+            tailcat: .init(
+                endpoint: { _ in TailcatEndpoint(address: "studio-tailcat", port: 8801) },
+                saveEndpoint: { _, _ in },
+                dial: { _, _ in throw URLError(.cannotConnectToHost) },
+                query: { _ in nil }
+            )
         )
 
         await #expect(throws: (any Error).self) {
@@ -440,26 +224,15 @@ struct RemoteMacConnectionRegistryTests {
 
     @Test("disconnect rejects and closes a cancellation-insensitive late success")
     func disconnectRejectsLateSuccess() async throws {
-        let gate = OfferGate()
-        let connection = FakeRemoteMacHostConnection(
-            offerSDP: "v=0\noffer\n",
-            offerGate: gate
-        )
+        let gate = DialGate()
+        let connection = FakeRemoteMacHostConnection(dialGate: gate)
         let remote = try makeRemoteMac()
-        let registry = makeRegistry(
-            signalingTransport: { request, _ in
-                try signalingResponse(
-                    url: request.url!,
-                    answer: TestSignalingAnswer(sdp: "v=0\nanswer\n")
-                )
-            },
-            connectionFactory: { _, _ in connection }
-        )
+        let registry = makeRegistry(directConnectionFactory: { _, _ in connection })
 
         let connectTask = Task { try await registry.connect(to: remote) }
-        await gate.waitUntilOfferStarted()
+        await gate.waitUntilDialStarted()
         registry.disconnect(identity: RemoteMacIdentity(remote))
-        await gate.releaseOffer()
+        await gate.releaseDial()
 
         await #expect(throws: CancellationError.self) {
             _ = try await connectTask.value
@@ -470,21 +243,13 @@ struct RemoteMacConnectionRegistryTests {
 
     @Test("terminal connection state evicts only the matching live entry")
     func terminalStateEvictsLiveEntry() async throws {
-        let connection = FakeRemoteMacHostConnection(offerSDP: "v=0\noffer\n")
-        let registry = makeRegistry(
-            signalingTransport: { request, _ in
-                try signalingResponse(
-                    url: request.url!,
-                    answer: TestSignalingAnswer(sdp: "v=0\nanswer\n")
-                )
-            },
-            connectionFactory: { _, _ in connection }
-        )
+        let connection = FakeRemoteMacHostConnection()
+        let registry = makeRegistry(directConnectionFactory: { _, _ in connection })
         let remote = try makeRemoteMac()
         _ = try await registry.connect(to: remote)
         #expect(registry.activeConnectionCount == 1)
 
-        await connection.transition(to: .failed(reason: "ICE failed"))
+        await connection.transition(to: .failed(reason: "Tailcat closed"))
         for _ in 0..<20 where registry.activeConnectionCount != 0 {
             await Task.yield()
         }
@@ -502,19 +267,15 @@ struct RemoteMacConnectionRegistryTests {
     func panesStateRecoveryPreservesLiveEntryAndFencesOldCallbacks() async throws {
         let snapshots = RemoteMacSnapshotEmitter()
         let closes = RemoteMacPaneCloseEmitter()
-        // Retain the registry-facing callbacks too. Replaying these bypasses
-        // the shared store's fence and exercises the registry's generation.
         let ownerSnapshots = RemoteMacSnapshotEmitter()
         let ownerCloses = RemoteMacPaneCloseEmitter()
         let recorder = RemoteMacSnapshotRecorder()
         let connection = FakeRemoteMacHostConnection(
-            offerSDP: "v=0\noffer\n", snapshotEmitter: snapshots, paneCloseEmitter: closes)
+            snapshotEmitter: snapshots, paneCloseEmitter: closes
+        )
         let stateRecorder = RemoteMacConnectionStateRecorder()
         let registry = makeRegistry(
-            signalingTransport: { request, _ in
-                try signalingResponse(url: request.url!, answer: TestSignalingAnswer(sdp: "v=0\nanswer\n"))
-            },
-            connectionFactory: { _, _ in connection },
+            directConnectionFactory: { _, _ in connection },
             paneEnvironmentBuilder: { host, onSnapshot, onClosed in
                 ownerSnapshots.install(onSnapshot)
                 ownerCloses.install(onClosed)
@@ -568,7 +329,7 @@ struct RemoteMacConnectionRegistryTests {
         #expect(recovered.paneEnvironment.paneControlClient === control)
         #expect(await registry.panesSnapshot(for: identity) == .snapshot(freshRows))
         #expect(await originalStore.connectionState == .closed(reason: "panes-state channel closed"))
-        #expect(await connection.createOfferCallCount == 1)
+        #expect(await connection.dialCallCount == 1)
         #expect(await connection.closeCount == 0)
         #expect(await connection.openedTerminalSessions == ["retained"])
         #expect(!terminal.isClosed)
@@ -595,15 +356,11 @@ struct RemoteMacConnectionRegistryTests {
         let snapshots = RemoteMacSnapshotEmitter()
         let closes = RemoteMacPaneCloseEmitter()
         let connection = FakeRemoteMacHostConnection(
-            offerSDP: "v=0\noriginal\n", snapshotEmitter: snapshots, paneCloseEmitter: closes)
-        let replacement = FakeRemoteMacHostConnection(offerSDP: "v=0\nreplacement\n")
-        let sequence = RemoteMacConnectionSequence([connection, replacement])
-        let registry = makeRegistry(
-            signalingTransport: { request, _ in
-                try signalingResponse(url: request.url!, answer: TestSignalingAnswer(sdp: "v=0\nanswer\n"))
-            },
-            connectionFactory: { _, _ in sequence.next() }
+            snapshotEmitter: snapshots, paneCloseEmitter: closes
         )
+        let replacement = FakeRemoteMacHostConnection()
+        let sequence = RemoteMacConnectionSequence([connection, replacement])
+        let registry = makeRegistry(directConnectionFactory: { _, _ in sequence.next() })
         let remote = try makeRemoteMac()
         let identity = RemoteMacIdentity(remote)
         defer { registry.disconnect(identity: identity) }
@@ -619,8 +376,6 @@ struct RemoteMacConnectionRegistryTests {
         let cachedConnect = Task { try await registry.connect(to: remote) }
         await stateRead.waitUntilStarted()
 
-        // The cached connect holds a copy of the old entry across its actor
-        // hop. Install a new store before allowing that read to finish.
         let recovery = Task { try await registry.renewPaneFeed(identity: identity) }
         await snapshots.waitUntilInstalled(2)
         await closes.waitUntilInstalled(2)
@@ -654,12 +409,10 @@ struct RemoteMacConnectionRegistryTests {
         let closes = RemoteMacPaneCloseEmitter()
         let recorder = RemoteMacSnapshotRecorder()
         let connection = FakeRemoteMacHostConnection(
-            offerSDP: "v=0\noffer\n", snapshotEmitter: snapshots, paneCloseEmitter: closes)
+            snapshotEmitter: snapshots, paneCloseEmitter: closes
+        )
         let registry = makeRegistry(
-            signalingTransport: { request, _ in
-                try signalingResponse(url: request.url!, answer: TestSignalingAnswer(sdp: "v=0\nanswer\n"))
-            },
-            connectionFactory: { _, _ in connection },
+            directConnectionFactory: { _, _ in connection },
             onPaneSnapshot: { identity, rows in recorder.record(identity: identity, snapshot: rows) }
         )
         let remote = try makeRemoteMac()
@@ -679,9 +432,6 @@ struct RemoteMacConnectionRegistryTests {
         await closes.waitUntilInstalled(2)
         let pendingDriver = try #require(await connection.panesDrivers.last)
         await pendingDriver.waitUntilOpened()
-        // The replacement has opened but has never received its first frame.
-        // Disconnect must clean it up whether it has reached the pending-store
-        // map or is still returning from the shared subscription's open.
         await registry.disconnectAndWait(identity: identity)
         await #expect(throws: (any Error).self) { try await recovery.value }
         await pendingDriver.waitUntilClosed()
@@ -693,24 +443,13 @@ struct RemoteMacConnectionRegistryTests {
         #expect(recorder.snapshots == [originalRows])
         #expect(registry.activeConnectionCount == 0)
         #expect(await registry.panesSnapshot(for: identity) == nil)
-        #expect(await connection.createOfferCallCount == 1)
+        #expect(await connection.dialCallCount == 1)
     }
 
     @Test("panes-state closure during setup cannot activate an entry")
     func panesStateClosureDuringSetupFailsConnection() async throws {
-        let connection = FakeRemoteMacHostConnection(
-            offerSDP: "v=0\noffer\n",
-            closePanesDuringOpenReason: "closed-during-open"
-        )
-        let registry = makeRegistry(
-            signalingTransport: { request, _ in
-                try signalingResponse(
-                    url: request.url!,
-                    answer: TestSignalingAnswer(sdp: "v=0\nanswer\n")
-                )
-            },
-            connectionFactory: { _, _ in connection }
-        )
+        let connection = FakeRemoteMacHostConnection(closePanesDuringOpenReason: "closed-during-open")
+        let registry = makeRegistry(directConnectionFactory: { _, _ in connection })
         let remote = try makeRemoteMac()
 
         await #expect(throws: (any Error).self) {
@@ -727,18 +466,10 @@ struct RemoteMacConnectionRegistryTests {
     close it before dialing a fresh transport.
     """)
     func cachedTerminalConnectionIsRedialed() async throws {
-        let first = FakeRemoteMacHostConnection(offerSDP: "v=0\nfirst\n")
-        let second = FakeRemoteMacHostConnection(offerSDP: "v=0\nsecond\n")
+        let first = FakeRemoteMacHostConnection()
+        let second = FakeRemoteMacHostConnection()
         let sequence = RemoteMacConnectionSequence([first, second])
-        let registry = makeRegistry(
-            signalingTransport: { request, _ in
-                try signalingResponse(
-                    url: request.url!,
-                    answer: TestSignalingAnswer(sdp: "v=0\nanswer\n")
-                )
-            },
-            connectionFactory: { _, _ in sequence.next() }
-        )
+        let registry = makeRegistry(directConnectionFactory: { _, _ in sequence.next() })
         let remote = try makeRemoteMac()
 
         let firstEntry = try await registry.connect(to: remote)
@@ -747,7 +478,7 @@ struct RemoteMacConnectionRegistryTests {
 
         #expect(secondEntry.id != firstEntry.id)
         #expect(await first.closeCount == 1)
-        #expect(await second.createOfferCallCount == 1)
+        #expect(await second.dialCallCount == 1)
     }
 
     @Test("""
@@ -758,18 +489,9 @@ struct RemoteMacConnectionRegistryTests {
     func stalePaneSnapshotAfterDisconnectIsDiscarded() async throws {
         let emitter = RemoteMacSnapshotEmitter()
         let recorder = RemoteMacSnapshotRecorder()
-        let connection = FakeRemoteMacHostConnection(
-            offerSDP: "v=0\noffer\n",
-            snapshotEmitter: emitter
-        )
+        let connection = FakeRemoteMacHostConnection(snapshotEmitter: emitter)
         let registry = makeRegistry(
-            signalingTransport: { request, _ in
-                try signalingResponse(
-                    url: request.url!,
-                    answer: TestSignalingAnswer(sdp: "v=0\nanswer\n")
-                )
-            },
-            connectionFactory: { _, _ in connection },
+            directConnectionFactory: { _, _ in connection },
             onPaneSnapshot: { identity, snapshot in
                 recorder.record(identity: identity, snapshot: snapshot)
             }
@@ -791,50 +513,29 @@ struct RemoteMacConnectionRegistryTests {
     func directConnectionRequiresEndpoint() async throws {
         var remote = try makeRemoteMac(baseURL: nil)
         remote.transport = .directSSH
-        let registry = makeRegistry(signalingTransport: { _, _ in throw URLError(.unsupportedURL) })
+        let registry = makeRegistry()
         await #expect(throws: RemoteMacConnectionRegistry.ConnectionError.missingDirectEndpoint(RemoteMacIdentity(remote))) {
             _ = try await registry.connect(to: remote)
         }
     }
 
-    @Test("@spec REMOTE-20.9: When a saved direct SSH host connects or reconnects, the application shall dial its explicit endpoint and build the pane environment without a WebRTC signaling exchange.")
-    func directConnectionBypassesSignalingAndReconnects() async throws {
+    @Test("@spec REMOTE-20.9: When a saved direct SSH host connects or reconnects, the application shall dial its explicit endpoint and build the pane environment.")
+    func directConnectionDialsExplicitEndpointAndReconnects() async throws {
         var remote = try makeRemoteMac(baseURL: nil)
         let key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x62, count: 32))
         remote.fingerprint = RemoteIdentityFingerprint(of: try RemoteIdentityPublicKey(rawRepresentation: key.publicKey.rawRepresentation))
         remote.transport = .directSSH
         remote.directEndpoint = try DirectSSHEndpoint(host: "linux.example", port: 8801)
-        let connection = FakeRemoteMacHostConnection(offerSDP: "unused")
-        let registry = makeRegistry(
-            signalingTransport: { _, _ in Issue.record("Direct SSH used signaling"); throw URLError(.unsupportedURL) },
-            connectionFactory: { _, _ in Issue.record("Direct SSH allocated WebRTC"); return connection },
-            directConnectionFactory: { _, _ in connection }
-        )
+        let connection = FakeRemoteMacHostConnection()
+        let registry = makeRegistry(directConnectionFactory: { _, _ in connection })
         let first = try await registry.connect(to: remote)
         #expect(await connection.directEndpoints == [remote.directEndpoint!])
-        #expect(await connection.createOfferCallCount == 0)
+        #expect(await connection.dialCallCount == 0)
         #expect(registry.activeConnectionCount == 1)
         await registry.disconnectAndWait(identity: RemoteMacIdentity(remote))
         let second = try await registry.connect(to: remote, replacingExistingHostConnection: true)
         #expect(first.id != second.id)
         #expect(await connection.directEndpoints.count == 2)
-        await registry.disconnectAndWait(identity: RemoteMacIdentity(remote))
-    }
-
-    @Test("@spec REMOTE-20.18: When a saved direct SSH host connects, the application shall not read the local device ID, so an unreadable device-ID store does not fail a connection that never sends it.", .timeLimit(.minutes(1)))
-    func directConnectionDoesNotReadClientDeviceID() async throws {
-        var remote = try makeRemoteMac(baseURL: nil)
-        remote.transport = .directSSH
-        remote.directEndpoint = try DirectSSHEndpoint(host: "linux.example", port: 8801)
-        let connection = FakeRemoteMacHostConnection(offerSDP: "unused")
-        let registry = makeRegistry(
-            clientDeviceIDProvider: { throw CocoaError(.fileReadNoPermission) },
-            signalingTransport: { _, _ in Issue.record("Direct SSH used signaling"); throw URLError(.unsupportedURL) },
-            directConnectionFactory: { _, _ in connection }
-        )
-
-        _ = try await registry.connect(to: remote)
-        #expect(registry.activeConnectionCount == 1)
         await registry.disconnectAndWait(identity: RemoteMacIdentity(remote))
     }
 
@@ -857,10 +558,13 @@ struct RemoteMacConnectionRegistryTests {
                 if saveFails { throw URLError(.cannotCreateFile) }
                 calls.save(endpoint)
             },
-            dial: { _, endpoint in
+            dial: { link, endpoint in
                 calls.dial(endpoint)
                 if let dialError { throw dialError }
                 if dialFails { throw URLError(.cannotConnectToHost) }
+                if let fake = link as? FakeRemoteMacHostConnection {
+                    await fake.dialTailcat(endpoint)
+                }
             },
             query: { _ in reported })
     }
@@ -871,7 +575,7 @@ struct RemoteMacConnectionRegistryTests {
         return { id in
             PinnedHost(id: id, kind: .linux, publicKey: publicKey, displayName: "Runner",
                        pinnedAt: Date(timeIntervalSince1970: 1_700_000_000),
-                       pairingURL: URL(string: "http://127.0.0.1:8800/v2/pairing")!, routes: [])
+                       pairingURL: URL(string: "tailcat:")!, routes: [])
         }
     }
 
@@ -889,11 +593,9 @@ struct RemoteMacConnectionRegistryTests {
         let remote = try runnerRemote(transport: .tailcat)
         let endpoint = TailcatEndpoint(address: "fixture", port: 8801)
         let calls = TailcatCalls()
-        let connection = FakeRemoteMacHostConnection(offerSDP: "unused")
+        let connection = FakeRemoteMacHostConnection()
         let registry = makeRegistry(
-            signalingTransport: { _, _ in Issue.record("Tailcat used signaling"); throw URLError(.unsupportedURL) },
             pinnedHostProvider: linuxPin(remote),
-            connectionFactory: { _, _ in Issue.record("Tailcat allocated WebRTC"); return connection },
             directConnectionFactory: { _, _ in connection },
             tailcat: tailcatAccess(saved: endpoint, calls: calls))
         _ = try await registry.connect(to: remote)
@@ -907,17 +609,14 @@ struct RemoteMacConnectionRegistryTests {
     func tailcatRunnerDoesNotFallBack() async throws {
         let remote = try runnerRemote(transport: .tailcat)
         let calls = TailcatCalls()
-        let connection = FakeRemoteMacHostConnection(offerSDP: "unused")
+        let connection = FakeRemoteMacHostConnection()
         let failing = makeRegistry(
-            signalingTransport: { _, _ in Issue.record("Tailcat used signaling"); throw URLError(.unsupportedURL) },
             pinnedHostProvider: linuxPin(remote),
             directConnectionFactory: { _, _ in connection },
             tailcat: tailcatAccess(saved: TailcatEndpoint(address: "fixture", port: 8801), dialFails: true, calls: calls))
         await #expect(throws: (any Error).self) { _ = try await failing.connect(to: remote) }
         #expect(await connection.directEndpoints.isEmpty)
-        #expect(await connection.createOfferCallCount == 0)
         let unsaved = makeRegistry(
-            signalingTransport: { _, _ in throw URLError(.unsupportedURL) },
             pinnedHostProvider: linuxPin(remote),
             directConnectionFactory: { _, _ in connection },
             tailcat: tailcatAccess(saved: nil, calls: calls))
@@ -932,9 +631,8 @@ struct RemoteMacConnectionRegistryTests {
         let remote = try runnerRemote(transport: .directSSH)
         let endpoint = TailcatEndpoint(address: "fixture", port: 8801)
         let calls = TailcatCalls()
-        let connection = FakeRemoteMacHostConnection(offerSDP: "unused")
+        let connection = FakeRemoteMacHostConnection()
         let registry = makeRegistry(
-            signalingTransport: { _, _ in throw URLError(.unsupportedURL) },
             pinnedHostProvider: linuxPin(remote),
             directConnectionFactory: { _, _ in connection },
             tailcat: tailcatAccess(saved: nil, reported: endpoint, calls: calls))
@@ -950,9 +648,8 @@ struct RemoteMacConnectionRegistryTests {
     func tailcatRunnerReportsKeyMismatch() async throws {
         let remote = try runnerRemote(transport: .tailcat)
         let mismatch = PinnedHostKeyError.hostKeyMismatch(expected: remote.fingerprint, offered: remote.fingerprint)
-        let connection = FakeRemoteMacHostConnection(offerSDP: "unused")
+        let connection = FakeRemoteMacHostConnection()
         let registry = makeRegistry(
-            signalingTransport: { _, _ in throw URLError(.unsupportedURL) },
             pinnedHostProvider: linuxPin(remote),
             directConnectionFactory: { _, _ in connection },
             tailcat: tailcatAccess(saved: TailcatEndpoint(address: "fixture", port: 8801), dialError: mismatch, calls: TailcatCalls()))
@@ -962,9 +659,8 @@ struct RemoteMacConnectionRegistryTests {
     @Test("@spec REMOTE-33.23: If the application cannot save the Tailcat endpoint a direct-SSH runner reports, then it shall keep using direct SSH for that runner.", .timeLimit(.minutes(1)))
     func directRunnerStaysDirectWhenEndpointSaveFails() async throws {
         let remote = try runnerRemote(transport: .directSSH)
-        let connection = FakeRemoteMacHostConnection(offerSDP: "unused")
+        let connection = FakeRemoteMacHostConnection()
         let registry = makeRegistry(
-            signalingTransport: { _, _ in throw URLError(.unsupportedURL) },
             pinnedHostProvider: linuxPin(remote),
             directConnectionFactory: { _, _ in connection },
             tailcat: tailcatAccess(saved: nil, reported: TailcatEndpoint(address: "fixture", port: 8801), saveFails: true,
@@ -982,17 +678,10 @@ struct RemoteMacConnectionRegistryTests {
     }
 
     private func makeRegistry(
-        clientDeviceIDProvider: @escaping RemoteMacConnectionRegistry.ClientDeviceIDProvider = {
-            RemoteDeviceID(value: "client-mac")
-        },
-        signalingTransport: @escaping SignalingClient.Transport,
         pinnedHostProvider: RemoteMacConnectionRegistry.PinnedHostProvider? = nil,
         pinnedHostUpdater: RemoteMacConnectionRegistry.PinnedHostUpdater? = nil,
-        connectionFactory: @escaping RemoteMacConnectionRegistry.HostConnectionFactory = { _, _ in
-            FakeRemoteMacHostConnection(offerSDP: "v=0\noffer\n")
-        },
         directConnectionFactory: @escaping RemoteMacConnectionRegistry.DirectHostConnectionFactory = { _, _ in
-            FakeRemoteMacHostConnection(offerSDP: "unused")
+            FakeRemoteMacHostConnection()
         },
         paneEnvironmentBuilder: @escaping RemoteMacConnectionRegistry.PaneEnvironmentBuilder = { remoteHost, onSnapshot, onClosed in
             await RemoteMacPaneEnvironment.build(
@@ -1010,10 +699,6 @@ struct RemoteMacConnectionRegistryTests {
         let defaultHostPublicKey = try! RemoteIdentityPublicKey(
             rawRepresentation: defaultHostKey.publicKey.rawRepresentation
         )
-        let defaultRoute = RemoteConnectionRoute(
-            kind: .lan,
-            baseURL: URL(string: "http://studio.local:9443")!
-        )
         let effectivePinnedHostProvider = pinnedHostProvider ?? { id in
             PinnedHost(
                 id: id,
@@ -1021,76 +706,29 @@ struct RemoteMacConnectionRegistryTests {
                 publicKey: defaultHostPublicKey,
                 displayName: "Studio Mac",
                 pinnedAt: Date(timeIntervalSince1970: 1_700_000_000),
-                pairingURL: defaultRoute.baseURL.appendingPathComponent("v2/pairing"),
-                routes: [defaultRoute]
+                pairingURL: URL(string: "tailcat:")!
             )
         }
-        let effectiveTransport: SignalingClient.Transport
-        if pinnedHostProvider != nil {
-            effectiveTransport = signalingTransport
-        } else {
-            effectiveTransport = { request, body in
-                switch request.url?.path {
-                case "/v2/rtc/challenge":
-                    let probe = try JSONDecoder.iso8601().decode(
-                        SignalingChallengeRequest.self,
-                        from: body
-                    )
-                    let challenge = try SignalingChallengeResponse(
-                        hostDeviceID: RemoteDeviceID(value: "studio-mac"),
-                        clientDeviceID: probe.clientDeviceID,
-                        clientNonce: probe.clientNonce,
-                        hostNonce: Data(repeating: 0x63, count: 32),
-                        expiresAt: Date(
-                            timeIntervalSince1970:
-                                floor(Date().timeIntervalSince1970) + 30
-                        ),
-                        routes: [defaultRoute],
-                        signingKey: defaultHostKey
-                    )
-                    return try authenticatedSignalingResponse(
-                        url: request.url!,
-                        value: challenge
-                    )
-                case "/v2/rtc/offer":
-                    let legacyResponse = try await signalingTransport(request, body)
-                    let legacyAnswer = try JSONDecoder().decode(
-                        TestSignalingAnswer.self,
-                        from: legacyResponse.0
-                    )
-                    let offer = try JSONDecoder.iso8601().decode(
-                        AuthenticatedSignalingOffer.self,
-                        from: body
-                    )
-                    let answer = try AuthenticatedSignalingAnswer(
-                        offer: offer,
-                        sdp: legacyAnswer.sdp,
-                        routes: [defaultRoute],
-                        signingKey: defaultHostKey
-                    )
-                    return try authenticatedSignalingResponse(
-                        url: request.url!,
-                        value: answer
-                    )
-                default:
-                    throw URLError(.unsupportedURL)
+        let defaultTailcat = RemoteMacConnectionRegistry.TailcatRunnerAccess(
+            endpoint: { _ in TailcatEndpoint(address: "studio-tailcat", port: 8801) },
+            saveEndpoint: { _, _ in },
+            dial: { link, endpoint in
+                if let fake = link as? FakeRemoteMacHostConnection {
+                    await fake.dialTailcat(endpoint)
                 }
-            }
-        }
+            },
+            query: { _ in nil }
+        )
         return RemoteMacConnectionRegistry(
             identityProvider: {
                 try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x41, count: 32))
             },
-            clientDeviceIDProvider: clientDeviceIDProvider,
             pinnedHostProvider: effectivePinnedHostProvider,
             pinnedHostUpdater: pinnedHostUpdater,
-            signalingClient: SignalingClient(transport: effectiveTransport),
-            connectionFactory: connectionFactory,
             directConnectionFactory: directConnectionFactory,
             paneEnvironmentBuilder: paneEnvironmentBuilder,
             onPaneSnapshot: onPaneSnapshot,
-            tailcat: tailcat ?? .init(endpoint: { _ in nil }, saveEndpoint: { _, _ in },
-                                      dial: { _, _ in throw URLError(.unsupportedURL) }, query: { _ in nil })
+            tailcat: tailcat ?? defaultTailcat
         )
     }
 }
@@ -1110,41 +748,10 @@ private func makeWorktreeSnapshot(path: String) -> WorktreePanes {
     )
 }
 
-private struct TestSignalingAnswer: Codable {
-    let sdp: String
-}
-
-private func signalingResponse(url: URL, answer: TestSignalingAnswer) throws -> (Data, HTTPURLResponse) {
-    (
-        try JSONEncoder().encode(answer),
-        HTTPURLResponse(
-            url: url,
-            statusCode: 200,
-            httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
-        )!
-    )
-}
-
-private func authenticatedSignalingResponse<Value: Encodable>(
-    url: URL,
-    value: Value
-) throws -> (Data, HTTPURLResponse) {
-    (
-        try JSONEncoder.iso8601().encode(value),
-        HTTPURLResponse(
-            url: url,
-            statusCode: 200,
-            httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
-        )!
-    )
-}
-
 private func makeRemoteMac(
     id: RemoteDeviceID = RemoteDeviceID(value: "studio-mac"),
     label: String = "Studio Mac",
-    baseURL: URL? = URL(string: "http://studio.local:9443"),
+    baseURL: URL? = URL(string: "tailcat:"),
     addedAt: Date = Date(timeIntervalSince1970: 1_700_000_000)
 ) throws -> RemoteMac {
     let key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x62, count: 32))
@@ -1154,40 +761,19 @@ private func makeRemoteMac(
         label: label,
         fingerprint: RemoteIdentityFingerprint(of: publicKey),
         lastKnownBaseURL: baseURL,
+        transport: .tailcat,
         addedAt: addedAt
     )
-}
-
-private final class CapturedSignalingRequest: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: (url: URL?, body: Data?) = (nil, nil)
-
-    var url: URL? { lock.withLock { storage.url } }
-    var body: Data? { lock.withLock { storage.body } }
-
-    func record(request: URLRequest, body: Data) {
-        lock.withLock {
-            storage = (request.url, body)
-        }
-    }
 }
 
 private final class CapturedPinnedHost: @unchecked Sendable {
     private let lock = NSLock()
     private var storage: PinnedHost?
-
-    var value: PinnedHost? {
-        lock.withLock { storage }
-    }
-
-    func record(_ host: PinnedHost) {
-        lock.withLock {
-            storage = host
-        }
-    }
+    var value: PinnedHost? { lock.withLock { storage } }
+    func record(_ host: PinnedHost) { lock.withLock { storage = host } }
 }
 
-private actor OfferGate {
+private actor DialGate {
     private var started = false
     private var released = false
     private var startedWaiters: [CheckedContinuation<Void, Never>] = []
@@ -1195,63 +781,63 @@ private actor OfferGate {
 
     func markStartedAndWaitForRelease() async {
         started = true
-        startedWaiters.forEach { $0.resume() }
+        for waiter in startedWaiters { waiter.resume() }
         startedWaiters.removeAll()
-        if released { return }
-        await withCheckedContinuation { continuation in
-            releaseWaiters.append(continuation)
-        }
+        guard !released else { return }
+        await withCheckedContinuation { releaseWaiters.append($0) }
     }
 
-    func waitUntilOfferStarted() async {
-        if started { return }
-        await withCheckedContinuation { continuation in
-            startedWaiters.append(continuation)
-        }
+    func waitUntilDialStarted() async {
+        guard !started else { return }
+        await withCheckedContinuation { startedWaiters.append($0) }
     }
 
-    func releaseOffer() {
+    func releaseDial() {
         released = true
-        releaseWaiters.forEach { $0.resume() }
+        for waiter in releaseWaiters { waiter.resume() }
         releaseWaiters.removeAll()
     }
 }
 
 private final class RemoteMacConnectionSequence: @unchecked Sendable {
     private let lock = NSLock()
-    private var connections: [FakeRemoteMacHostConnection]
+    private var items: [FakeRemoteMacHostConnection]
+    private var index = 0
 
-    init(_ connections: [FakeRemoteMacHostConnection]) {
-        self.connections = connections
-    }
+    init(_ items: [FakeRemoteMacHostConnection]) { self.items = items }
 
     func next() -> FakeRemoteMacHostConnection {
-        lock.withLock { connections.removeFirst() }
+        lock.withLock {
+            let item = items[min(index, items.count - 1)]
+            index += 1
+            return item
+        }
     }
 }
 
-private final class RemoteMacTestEvents<Value: Sendable>: Sendable {
+private final class RemoteMacTestEvents<Value: Sendable>: @unchecked Sendable {
     private let stream: AsyncStream<Value>
     private let continuation: AsyncStream<Value>.Continuation
+    private var iterator: AsyncStream<Value>.AsyncIterator
 
-    init() { (stream, continuation) = AsyncStream<Value>.makeStream() }
-    deinit { continuation.finish() }
-    func send(_ value: Value) { continuation.yield(value) }
-    func next() async -> Value? {
-        var iterator = stream.makeAsyncIterator()
-        return await iterator.next()
+    init() {
+        let pair = AsyncStream<Value>.makeStream()
+        self.stream = pair.stream
+        self.continuation = pair.continuation
+        self.iterator = pair.stream.makeAsyncIterator()
     }
+
+    func send(_ value: Value) { continuation.yield(value) }
+    func next() async -> Value? { await iterator.next() }
 }
 
-private final class RemoteMacStateReadGate: Sendable {
+private final class RemoteMacStateReadGate: @unchecked Sendable {
     private let started = RemoteMacTestEvents<Void>()
     private let released = RemoteMacTestEvents<Void>()
-
     func wait() async {
         started.send(())
         _ = await released.next()
     }
-
     func waitUntilStarted() async { _ = await started.next() }
     func release() { released.send(()) }
 }
@@ -1286,10 +872,7 @@ private final class RemoteMacSnapshotRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var storage: [[WorktreePanes]] = []
     private let changes = RemoteMacTestEvents<Int>()
-
-    var snapshots: [[WorktreePanes]] {
-        lock.withLock { storage }
-    }
+    var snapshots: [[WorktreePanes]] { lock.withLock { storage } }
 
     func record(identity _: RemoteMacIdentity, snapshot: [WorktreePanes]) {
         let count = lock.withLock { storage.append(snapshot); return storage.count }
@@ -1331,64 +914,49 @@ private final class RemoteMacPaneCloseEmitter: @unchecked Sendable {
 
 private final class RemoteMacConnectionStateRecorder: @unchecked Sendable {
     private let lock = NSLock()
-    private var storage:
-        [(RemoteMacIdentity, RemoteHostConnection.State)] = []
-
-    var states: [(RemoteMacIdentity, RemoteHostConnection.State)] {
-        lock.withLock { storage }
-    }
-
-    func record(
-        identity: RemoteMacIdentity,
-        state: RemoteHostConnection.State
-    ) {
+    private var storage: [(RemoteMacIdentity, RemoteHostConnectionState)] = []
+    var states: [(RemoteMacIdentity, RemoteHostConnectionState)] { lock.withLock { storage } }
+    func record(identity: RemoteMacIdentity, state: RemoteHostConnectionState) {
         lock.withLock { storage.append((identity, state)) }
     }
 }
 
 private actor FakeRemoteMacHostConnection: RemoteHostLinkFake, DirectHostLink {
-    private let offerSDP: String
-    private let offerGate: OfferGate?
+    private let dialGate: DialGate?
     private let snapshotEmitter: RemoteMacSnapshotEmitter?
     private let paneCloseEmitter: RemoteMacPaneCloseEmitter?
     private let closePanesDuringOpenReason: String?
-    private var createOfferCalls = 0
+    private var dialCalls = 0
     private(set) var directEndpoints: [DirectSSHEndpoint] = []
-    private var appliedAnswerStorage: [String] = []
     private var openedTerminalSessionStorage: [String] = []
     private var terminalClients: [FakeWebSocketClient] = []
     private(set) var panesDrivers: [FakePanesStateDriver] = []
     private var closeCallCount = 0
-    private var currentState: RemoteHostConnection.State = .connected
-    private var stateHandler: (@Sendable (RemoteHostConnection.State) -> Void)?
+    private var currentState: RemoteHostConnectionState = .connected
+    private var stateHandler: (@Sendable (RemoteHostConnectionState) -> Void)?
     private var nextStateReadGate: RemoteMacStateReadGate?
 
     init(
-        offerSDP: String,
-        offerGate: OfferGate? = nil,
+        dialGate: DialGate? = nil,
         snapshotEmitter: RemoteMacSnapshotEmitter? = nil,
         paneCloseEmitter: RemoteMacPaneCloseEmitter? = nil,
         closePanesDuringOpenReason: String? = nil
     ) {
-        self.offerSDP = offerSDP
-        self.offerGate = offerGate
+        self.dialGate = dialGate
         self.snapshotEmitter = snapshotEmitter
         self.paneCloseEmitter = paneCloseEmitter
         self.closePanesDuringOpenReason = closePanesDuringOpenReason
     }
 
-    var createOfferCallCount: Int { createOfferCalls }
-    var appliedAnswers: [String] { appliedAnswerStorage }
+    var dialCallCount: Int { dialCalls }
     var openedTerminalSessions: [String] { openedTerminalSessionStorage }
     var closeCount: Int { closeCallCount }
 
-    func setOnStateChange(
-        _ handler: (@Sendable (RemoteHostConnection.State) -> Void)?
-    ) {
+    func setOnStateChange(_ handler: (@Sendable (RemoteHostConnectionState) -> Void)?) {
         stateHandler = handler
     }
 
-    var state: RemoteHostConnection.State {
+    var state: RemoteHostConnectionState {
         get async {
             let gate = nextStateReadGate
             nextStateReadGate = nil
@@ -1397,32 +965,19 @@ private actor FakeRemoteMacHostConnection: RemoteHostLinkFake, DirectHostLink {
         }
     }
 
-    func blockNextStateRead(on gate: RemoteMacStateReadGate) {
-        nextStateReadGate = gate
-    }
-
-    func transition(to newState: RemoteHostConnection.State) {
-        currentState = newState
-        stateHandler?(newState)
-    }
-
-    func setStateWithoutNotification(_ newState: RemoteHostConnection.State) {
-        currentState = newState
-    }
+    func blockNextStateRead(on gate: RemoteMacStateReadGate) { nextStateReadGate = gate }
+    func transition(to newState: RemoteHostConnectionState) { currentState = newState; stateHandler?(newState) }
+    func setStateWithoutNotification(_ newState: RemoteHostConnectionState) { currentState = newState }
 
     func connect(host: String, port: Int) throws {
         directEndpoints.append(try DirectSSHEndpoint(host: host, port: port))
         currentState = .connected
     }
 
-    func createOfferSDP() async throws -> String {
-        createOfferCalls += 1
-        await offerGate?.markStartedAndWaitForRelease()
-        return offerSDP
-    }
-
-    func applyAnswerSDP(_ sdp: String) async throws {
-        appliedAnswerStorage.append(sdp)
+    func dialTailcat(_ endpoint: TailcatEndpoint) async {
+        dialCalls += 1
+        await dialGate?.markStartedAndWaitForRelease()
+        currentState = .connected
     }
 
     func makePanesStateDriver(originAware _: Bool) -> any PanesStateSubscriptionDriver {
@@ -1502,9 +1057,7 @@ private final class FakePanesStateDriver: PanesStateSubscriptionDriver, @uncheck
 private final class FakePaneControlDriver: PaneControlChannelDriver, @unchecked Sendable {
     func open() async throws {}
     func close() {}
-    func send(_ request: PaneControlRequest) async throws -> PaneControlResponse {
-        .ok
-    }
+    func send(_ request: PaneControlRequest) async throws -> PaneControlResponse { .ok }
 }
 
 private final class FakeWebSocketClient: WebSocketClient, @unchecked Sendable {

@@ -104,28 +104,6 @@ struct TerminalSessionClientBufferingTests {
         }
     }
 
-    @Test("@spec REMOTE-9.22: When an auxiliary history channel closes before the terminal channel, the application shall preserve terminal output and apply the terminal channel's eventual exit status.", arguments: [false, true])
-    func historyCloseCannotDiscardFinalOutput(historyClosesFirst: Bool) async throws {
-        let (client, channel) = try await makeClient()
-        defer { client.close(); channel.close(promise: nil) }
-        client.deliverInboundBinary(Data([1, 2]))
-        client.deliverInboundText("control")
-        if historyClosesFirst { client.handleHistoryClose() }
-        client.handleSessionEnded(exitStatus: 7)
-        if !historyClosesFirst { client.handleHistoryClose() }
-        client.deliverInboundBinary(Data([3]))
-        client.handleChildClose()
-        #expect(try await client.receive() == .binary(Data([1, 2])))
-        #expect(try await client.receive() == .text("control"))
-        #expect(try await client.receive() == .binary(Data([3])))
-        do {
-            _ = try await client.receive()
-            Issue.record("Expected the primary terminal's exit status")
-        } catch TerminalSessionClient.ClientError.sessionEnded(let status) {
-            #expect(status == 7)
-        }
-    }
-
     @Test func canceledWaiterDoesNotConsumeSubsequentOutput() async throws {
         let (client, channel) = try await makeClient()
         defer { client.close(); channel.close(promise: nil) }

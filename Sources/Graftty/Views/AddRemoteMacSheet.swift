@@ -104,7 +104,7 @@ struct AddRemoteMacFormController: Equatable {
         }
     }
 
-    var transport: RemoteHostTransport = .webRTC
+    var transport: RemoteHostTransport = .tailcat
     var directHostString = ""
     var directPortString = "8801"
     var manualURLString: String = ""
@@ -288,7 +288,7 @@ struct AddRemoteMacSheet: View {
             }
 
             Picker("Connection", selection: $flow.form.transport) {
-                Text("WebRTC").tag(RemoteHostTransport.webRTC)
+                Text("Tailcat").tag(RemoteHostTransport.tailcat)
                 Text("Direct SSH").tag(RemoteHostTransport.directSSH)
             }
             .pickerStyle(.segmented)

@@ -8,9 +8,11 @@ struct RemoteHostLinkChannelUnavailable: Error {}
 /// a test drives; each fake still declares its own `state`. The defaults hang off this test-only refinement rather than
 /// `RemoteHostLink` itself: an async default there would outrank a production
 /// actor's synchronous method at every `await` call site in this module.
-protocol RemoteHostLinkFake: WebRTCHostLink {}
+protocol RemoteHostLinkFake: DirectHostLink {}
 
 extension RemoteHostLinkFake {
+    func connect(host: String, port: Int) async throws {}
+
     func makeWorktreeManagementDriver() async throws -> any WorktreeManagementChannelDriver {
         throw RemoteHostLinkChannelUnavailable()
     }
@@ -25,7 +27,4 @@ extension RemoteHostLinkFake {
     func forwardLocalPort(host: String, port: Int) async throws -> LocalPortForward {
         throw RemoteHostLinkChannelUnavailable()
     }
-
-    func createOfferSDP() async throws -> String { "v=0\n" }
-    func applyAnswerSDP(_ sdp: String) async throws {}
 }

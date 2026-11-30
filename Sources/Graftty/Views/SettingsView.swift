@@ -15,7 +15,6 @@ struct SettingsView: View {
         case cli
     }
 
-    @AppStorage(TailcatPreference.key) private var usesTailcat = true
     @AppStorage(SettingsKeys.worktreeAutoSleep) private var worktreeAutoSleep = false
     @AppStorage(SettingsKeys.worktreeAutoSleepMinutes) private var worktreeAutoSleepMinutes = 15
     @AppStorage(SettingsKeys.editorKind) private var editorKind: String = ""
@@ -54,10 +53,6 @@ struct SettingsView: View {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
             Divider().padding(.vertical, 4)
-
-            Toggle("Use Tailcat for paired connections (beta)", isOn: $usesTailcat)
-            Text("Connect to paired devices over Tailcat first. This Mac always accepts Tailcat connections.")
-                .font(.caption).foregroundStyle(.secondary)
 
             Toggle("Show project rail", isOn: $showsProjectRail)
             Text("Turn off to group all projects and worktrees in one sidebar.")

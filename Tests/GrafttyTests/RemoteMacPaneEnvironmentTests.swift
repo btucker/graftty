@@ -52,8 +52,8 @@ struct RemoteMacPaneEnvironmentTests {
 }
 
 private actor PaneEnvironmentHost: RemoteHostLinkFake {
-    var state: RemoteHostConnection.State { .connected }
-    func setOnStateChange(_ handler: (@Sendable (RemoteHostConnection.State) -> Void)?) {}
+    var state: RemoteHostConnectionState { .connected }
+    func setOnStateChange(_ handler: (@Sendable (RemoteHostConnectionState) -> Void)?) {}
     private let panesDriver: any PanesStateSubscriptionDriver
     private let controlDriver: any PaneControlChannelDriver
 

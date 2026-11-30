@@ -6,7 +6,6 @@ import GrafttyHostAgent
 import GrafttyKit
 import GrafttyProtocol
 import GrafttyRemoteClient
-import WebRTC
 
 /// Holds long-lived non-SwiftUI services for the app. Retained for the lifetime of
 /// `GrafttyApp` so weak delegates (e.g. `WorktreeMonitor.delegate`) stay alive.
@@ -96,12 +95,6 @@ final class AppServices {
     /// sources are never installed.
     var inboxObservers: [TeamInboxObserver] = []
 
-    // MARK: - WebRTC (R4)
-
-    /// Mac-side connection pool. Each paired device gets an independent
-    /// WebRTC agent and SSH transport.
-    /// Retained here so it outlives the SwiftUI init cycle.
-    var hostAgentPool: WebRTCHostAgentPool?
     /// Deletes only the prompt files found at startup after their grace
     /// period. Capturing that snapshot avoids pruning prompts owned by
     /// worktree operations created during this app process.
@@ -312,14 +305,13 @@ final class AppServices {
     }()
 
     func startRemoteMacAccessServices(
-        hostAgentPool: WebRTCHostAgentPool?,
-        makeTailcatStreamServer: (@Sendable () async -> DirectSSHHostServer)? = nil
+        makeTailcatStreamServer: (@Sendable () async -> DirectSSHHostServer)?
     ) async throws {
         guard remoteMacAccessEnabled else {
             throw RemoteMacAccessServiceError.disabled
         }
         guard lanRemoteAccessServer == nil else { return }
-        guard let hostAgentPool else {
+        guard let makeTailcatStreamServer else {
             throw RemoteMacAccessServiceError.hostAgentUnavailable
         }
         let hostDeviceID: RemoteDeviceID
@@ -331,11 +323,10 @@ final class AppServices {
         let localHostFingerprint = try localHostFingerprint()
         let hostPublicKeyBase64 = hostKey()?.publicKey.rawRepresentation.base64EncodedString()
         let hostDisplayName = Self.localHostDisplayName()
-        let streamServerFactory = makeTailcatStreamServer ?? { await hostAgentPool.makeStreamServer() }
         // Start Tailcat unconditionally ahead of LAN binding so Mac hosts stay
-        // reachable and warm even if the legacy LAN listener fails.
+        // reachable and warm.
         tailcatHost.start(
-            makeServer: streamServerFactory,
+            makeServer: makeTailcatStreamServer,
             fingerprint: localHostFingerprint,
             identityProvider: {
                 guard let hostPublicKeyBase64 else { return nil }
@@ -358,60 +349,14 @@ final class AppServices {
                 lanBaseURL: endpoint.baseURL()
             )
         )
-        let signalingServer = AuthenticatedSignalingServer(
-            identityStore: hostIdentityStore,
-            peerStore: trustedPeerStore,
-            hostDeviceID: hostDeviceID,
-            routesProvider: { endpoint.routes() }
-        )
         let routeHandler = RemoteMacAccessServices.makeLANRouteHandler(
             lanBaseURLProvider: { endpoint.baseURL() },
             hostPairingCoordinator: hostPairingCoordinator,
-            acceptSignalingChallenge: { request in
-                await signalingServer.issueChallenge(request)
+            acceptSignalingChallenge: { _ in
+                .failure(.init(code: .unsupportedVersion, error: "WebRTC signaling has been replaced by Tailcat"))
             },
-            acceptSignalingOffer: { offer in
-                let verified: AuthenticatedSignalingServer.VerifiedOffer
-                switch await signalingServer.authenticateOffer(offer) {
-                case .success(.new(let value)):
-                    verified = value
-                case .success(.pending):
-                    switch await signalingServer.awaitAnswer(for: offer) {
-                    case .success(let answer):
-                        return .authenticatedSuccess(answer)
-                    case .failure(let error):
-                        return .unavailable(error.error)
-                    }
-                case .success(.cached(let answer)):
-                    return .authenticatedSuccess(answer)
-                case .failure(let error):
-                    return .invalid(error.error)
-                }
-                let rtcOffer = RTCSessionDescription(type: .offer, sdp: offer.sdp)
-                do {
-                    let answer = try await hostAgentPool.acceptOffer(
-                        rtcOffer,
-                        clientDeviceID: verified.offer.clientDeviceID,
-                        replacingExistingConnection:
-                            verified.authorizesReplacement
-                    )
-                    switch await signalingServer.makeAnswer(
-                        sdp: answer.sdp,
-                        for: verified
-                    ) {
-                    case .success(let signedAnswer):
-                        return .authenticatedSuccess(signedAnswer)
-                    case .failure(let error):
-                        return .internalFailure(error.error)
-                    }
-                } catch WebRTCHostAgent.HostError.busy {
-                    await signalingServer.releaseOffer(verified)
-                    return .hostBusy("device connection is busy or host connection limit reached")
-                } catch {
-                    await signalingServer.releaseOffer(verified)
-                    NSLog("[Graftty] LAN WebRTCHostAgent.acceptOffer failed: %@", String(describing: error))
-                    return .internalFailure("acceptOffer failed: \(error)")
-                }
+            acceptSignalingOffer: { _ in
+                .unavailable("WebRTC signaling has been replaced by Tailcat")
             }
         )
         let server = LANRemoteAccessServer(

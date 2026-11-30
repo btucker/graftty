@@ -59,7 +59,7 @@ struct IpadTodo {
     func ipad_4_4() async throws { }
 
     @Test("""
-@spec IPAD-5.1: When the application enters the background, the application shall close all `terminal` channels, close the `panes_state` channel, close the DataChannel, and tear down the `RemoteHostConnection`.
+@spec IPAD-5.1: When the application enters the background, the application shall close all `terminal` channels, close the `panes_state` channel, and tear down the `DirectSSHHostConnection`.
 """, .disabled("not yet implemented"))
     func ipad_5_1() async throws { }
 

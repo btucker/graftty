@@ -1200,7 +1200,7 @@ final class RemoteMacsModel: ObservableObject {
             }
             return response
 
-        case .agentCompletions, .tailcatEndpoint, .hostPresentation, .listRemoteMacConnections, .moveProject,
+        case .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRemoteMacConnections, .moveProject,
              .connectRemoteMac:
             return nil
 
@@ -1773,7 +1773,7 @@ final class RemoteMacsModel: ObservableObject {
         savedRemoteMacs = store.remoteMacs
     }
 
-    func recordPairingResult(_ result: RemoteMacPairingSaveResult, transport: RemoteHostTransport = .webRTC, directEndpoint: DirectSSHEndpoint? = nil, maintenanceDestination: LinuxHostDestination? = nil) throws {
+    func recordPairingResult(_ result: RemoteMacPairingSaveResult, transport: RemoteHostTransport = .tailcat, directEndpoint: DirectSSHEndpoint? = nil, maintenanceDestination: LinuxHostDestination? = nil) throws {
         guard case .paired(let pinnedHost) = result else { return }
 
         let remoteMac = RemoteMac(
