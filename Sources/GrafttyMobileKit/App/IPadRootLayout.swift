@@ -33,55 +33,13 @@ public struct IPadRootLayout: View {
     @State private var paneEnvironment: PaneEnvironment = .empty
     @State private var mobilePaneCommandError: String?
     @State private var explicitSelectionGeneration: UInt64 = 0
-    @State private var pendingMobileSplits: [PendingMobileSplit] = []
-    @State private var pendingMobileMutationOrder: [UUID] = []
-    @State private var mobileMutationInFlight: UUID?
-    @State private var pendingMobileCloses: [PendingMobileClose] = []
-    @State private var pendingMobileCreatedFocus: PendingMobileCreatedFocus?
-    @State private var pendingMobileCloseProjections:
-        [MobileWorktreeKey: PendingMobileCloseProjection] = [:]
+    @State private var paneMutations = RemotePaneMutationQueue<UUID>(replyTimeout: nil)
+    @State private var pendingAgentSelection: (key: RemotePaneMutationQueue<UUID>.Key, session: String)?
+    @State private var paneEnvironmentHostID: UUID?
     @State private var keybindingSet = MobileGhosttyKeybindingSet.loading
 
-    private struct PendingMobileSplit {
-        let id: UUID
-        var target: String
-        let direction: PaneControlRequest.SplitDirection
-        let client: PaneControlClient
-        let hostID: UUID?
-        let worktreePath: String?
-        let selectionGeneration: UInt64
-        var existingSessionNames: Set<String>
-        var existingSessionOrder: [String]
-        var legacySucceeded = false
-    }
-
-    private struct PendingMobileClose {
-        let id: UUID
-        var target: String
-        let client: PaneControlClient
-        var closeProjection: PaneCloseProjection
-        let selectionGeneration: UInt64
-        let hostID: UUID?
-        let worktreePath: String?
-    }
-
-    private struct PendingMobileCreatedFocus {
-        let sessionName: String?
-        let hostID: UUID?
-        let worktreePath: String?
-        let selectionGeneration: UInt64
-        let projectedSessionOrder: [String]
-        let removedSessionName: String?
-    }
-
-    private struct MobileWorktreeKey: Hashable {
-        let hostID: UUID?
-        let worktreePath: String?
-    }
-
-    private struct PendingMobileCloseProjection {
-        var removedSessionNames: Set<String>
-        var projectedSessionOrder: [String]
+    private var selectedPaneEnvironment: PaneEnvironment {
+        paneEnvironmentHostID == appState.selectedHostId ? paneEnvironment : .empty
     }
 
     public init(
@@ -175,7 +133,7 @@ public struct IPadRootLayout: View {
                 IPadDetailColumn(
                     host: selectedHost,
                     appState: appState,
-                    paneEnvironment: paneEnvironment,
+                    paneEnvironment: selectedPaneEnvironment,
                     ghosttyCommandContext: ghosttyCommandContext,
                     onSelectPane: { sessionName in
                         guard selectionGeneration == explicitSelectionGeneration,
@@ -187,7 +145,13 @@ public struct IPadRootLayout: View {
                         showWorktreeList()
                     },
                     onNewTerminal: createDrawerTerminal,
-                    onNavigateHistory: navigateHistory
+                    onNavigateHistory: navigateHistory,
+                    canSelectPane: { session in
+                        selectionGeneration == explicitSelectionGeneration
+                            && appState.selectedHostId == displayedHostID
+                            && appState.selectedWorktreePath == displayedWorktreePath
+                            && canSelectWorkspacePane(session)
+                    }
                 )
                 .background(appState.theme.background)
             }
@@ -223,9 +187,10 @@ public struct IPadRootLayout: View {
         // Outside the split view, so the shared rows stay current whether
         // or not the sidebar list is on screen (IPAD-1.24).
         .modifier(IPadWorktreeFeed(hostID: appState.selectedHostId, feed: feed, appState: appState) { list in
-            reconcileMobileCloseProjections(in: list)
-            resolveLegacyMobileSplit(in: list)
-            applyPendingMobileCreatedFocus(in: list)
+            guard let hostID = displayedHostID, hostID == appState.selectedHostId else { return }
+            paneMutations.reconcile(hostID: hostID, worktrees: list)
+            applySelectedMobileCloseProjection()
+            applyPendingAgentSelection(in: list)
         })
         .task(id: PaneEnvironmentRefreshKey(
             hostID: selectedHost?.id,
@@ -241,21 +206,17 @@ public struct IPadRootLayout: View {
             get: { mobilePaneCommandError != nil }, set: { if !$0 { mobilePaneCommandError = nil } }
         )) { Button("OK") { mobilePaneCommandError = nil } } message: { Text(mobilePaneCommandError ?? "") }
         .onDisappear {
-            Task {
-                await paneEnvironment.close()
-            }
+            paneMutations.reset()
+            let previous = detachPaneEnvironment()
+            Task { await previous.close() }
         }
         .onChange(of: appState.selectedWorktreePath, initial: true) { _, path in
             appState.worktreeHistory.record(path)
         }
-        .onChange(of: appState.selectedHostId) { _, _ in
+        .onChange(of: appState.selectedHostId) { previous, current in
             appState.worktreeHistory = .init()
-            explicitSelectionGeneration &+= 1
-            pendingMobileSplits.removeAll()
-            pendingMobileCloses.removeAll()
-            pendingMobileMutationOrder.removeAll()
-            mobileMutationInFlight = nil
-            pendingMobileCreatedFocus = nil
+            if let previous { paneMutations.reset(for: previous) }
+            if pendingAgentSelection?.key.hostID != current { pendingAgentSelection = nil }
         }
     }
 
@@ -277,6 +238,7 @@ public struct IPadRootLayout: View {
     /// A row on another host moves the selection there, with that host's rows.
     private func adoptHost(_ host: Host) {
         guard appState.selectedHostId != host.id else { return }
+        resetPaneMutations(for: appState.selectedHostId)
         appState.selectedHostId = host.id
         appState.latestWorktrees = feed?.state.rawRows(of: host.id) ?? []
     }
@@ -367,58 +329,6 @@ public struct IPadRootLayout: View {
         return [.right, .down, .left, .up]
     }
 
-    static func shouldApplySplitCreatedFocus(
-        capturedHostID: UUID?,
-        capturedWorktreePath: String?,
-        capturedSelectionGeneration: UInt64,
-        currentHostID: UUID?,
-        currentWorktreePath: String?,
-        currentSelectionGeneration: UInt64
-    ) -> Bool {
-        capturedHostID == currentHostID
-            && capturedWorktreePath == currentWorktreePath
-            && capturedSelectionGeneration == currentSelectionGeneration
-    }
-
-    static func rebasedSplitTarget(
-        _ target: String,
-        completedTarget: String,
-        createdSessionName: String
-    ) -> String {
-        target == completedTarget ? createdSessionName : target
-    }
-
-    static func resolvedCreatedFocus(
-        sessionName: String,
-        worktreePath: String?,
-        in worktrees: [WorktreePanes]
-    ) -> String? {
-        guard let worktree = worktrees.first(where: {
-            $0.path == worktreePath
-        }),
-        worktree.layout?.leaves.contains(where: {
-            $0.sessionName == sessionName
-        }) == true else {
-            return nil
-        }
-        return sessionName
-    }
-
-    static func legacyCreatedSessionName(
-        existingSessionNames: Set<String>,
-        worktreePath: String?,
-        in worktrees: [WorktreePanes]
-    ) -> String? {
-        guard let worktree = worktrees.first(where: {
-            $0.path == worktreePath
-        }) else {
-            return nil
-        }
-        return worktree.layout?.leaves.lazy.map(\.sessionName).first {
-            !existingSessionNames.contains($0)
-        }
-    }
-
     public static func commandKind(for action: GhosttyAction) -> GhosttyCommandKind? {
         guard let entry = GhosttyCommandRegistry[action],
               entry.isSupportedOniPad,
@@ -443,39 +353,54 @@ public struct IPadRootLayout: View {
     // MARK: - Side-effecting selection (callbacks from WorktreeListContent)
 
     private func selectWorktree(_ wt: WorktreePanes) {
-        explicitSelectionGeneration &+= 1
+        recordExplicitSelection()
         Self.applyWorktreeSelection(appState: appState, worktree: wt)
         applySelectedMobileCloseProjection()
     }
 
     private func selectPane(_ leaf: PaneLayoutNode.Leaf) {
-        explicitSelectionGeneration &+= 1
+        recordExplicitSelection()
         Self.applyPaneSelection(appState: appState, leaf: leaf)
         applySelectedMobileCloseProjection()
     }
 
     private func selectPane(sessionName: String) {
-        let worktree = Self.resolveSelectedWorktree(from: appState.latestWorktrees, selectedPath: appState.selectedWorktreePath)
-        guard let leaf = selectedWorkspaceNavigationLayout?.leaves.first(where: { $0.sessionName == sessionName })
-            ?? worktree?.layout?.leaves.first(where: { $0.sessionName == sessionName }) else {
-            // Agent launch can return before its first host snapshot arrives.
-            // Reuse the split-created focus path, scoped to this navigation intent.
-            explicitSelectionGeneration &+= 1
-            pendingMobileCreatedFocus = PendingMobileCreatedFocus(sessionName: sessionName,
-                hostID: appState.selectedHostId, worktreePath: appState.selectedWorktreePath,
-                selectionGeneration: explicitSelectionGeneration,
-                projectedSessionOrder: [], removedSessionName: nil)
-            applyPendingMobileCreatedFocus(in: appState.latestWorktrees)
-            return
+        guard let key = selectedMutationKey, let worktree = selectedWorktree,
+              canSelectWorkspacePane(sessionName) else { return }
+        recordExplicitSelection()
+        if !Self.applyWorkspaceSelection(sessionName, hostID: key.hostID, worktree: worktree, appState: appState) {
+            // Agent launch can return before its session appears in the feed.
+            pendingAgentSelection = (key, sessionName)
         }
-        if let hostID = appState.selectedHostId, let worktree {
-            appState.workspaceStore.synchronize(hostID: hostID, worktree: worktree, focused: sessionName)
-        }
-        selectPane(leaf)
+    }
+
+    @discardableResult
+    static func applyWorkspaceSelection(_ session: String, hostID: UUID, worktree: WorktreePanes, appState: IPadAppState) -> Bool {
+        guard let needsTerminal = appState.workspaceStore.select(session, hostID: hostID, worktree: worktree) else { return false }
+        appState.select(hostID: hostID, worktreePath: worktree.path, paneID: session, requestsTerminalFocus: needsTerminal)
+        return true
+    }
+
+    private func applyPendingAgentSelection(in worktrees: [WorktreePanes]) {
+        guard let pending = pendingAgentSelection, pending.key == selectedMutationKey,
+              let worktree = Self.resolveSelectedWorktree(from: worktrees, selectedPath: pending.key.worktreePath),
+              Self.applyWorkspaceSelection(pending.session, hostID: pending.key.hostID, worktree: worktree, appState: appState) else { return }
+        pendingAgentSelection = nil
+    }
+
+    private func recordExplicitSelection() {
+        explicitSelectionGeneration &+= 1
+        pendingAgentSelection = nil
+        paneMutations.invalidateFocus()
+    }
+
+    private func resetPaneMutations(for hostID: UUID?) {
+        recordExplicitSelection()
+        if let hostID { paneMutations.reset(for: hostID) }
     }
 
     private func showWorktreeList() {
-        explicitSelectionGeneration &+= 1
+        recordExplicitSelection()
         Self.applyBackToWorktrees(appState: appState)
     }
 
@@ -525,35 +450,38 @@ public struct IPadRootLayout: View {
         }
     }
 
-    private var selectedWorktreeLayout: PaneLayoutNode? {
-        Self.resolveSelectedWorktree(
-            from: appState.latestWorktrees,
-            selectedPath: appState.selectedWorktreePath
-        )?.layout
+    private var selectedWorktree: WorktreePanes? {
+        Self.resolveSelectedWorktree(from: appState.latestWorktrees, selectedPath: appState.selectedWorktreePath)
+    }
+
+    private var selectedMutationKey: RemotePaneMutationQueue<UUID>.Key? {
+        guard let hostID = appState.selectedHostId, let path = appState.selectedWorktreePath else { return nil }
+        return .init(hostID: hostID, worktreePath: path)
     }
 
     private var selectedWorkspaceNavigationLayout: PaneLayoutNode? {
-        guard let hostID = appState.selectedHostId,
-              let worktree = Self.resolveSelectedWorktree(from: appState.latestWorktrees, selectedPath: appState.selectedWorktreePath) else { return nil }
-        return appState.workspaceStore.navigationLayout(hostID: hostID, worktree: worktree)
+        guard let key = selectedMutationKey, let worktree = selectedWorktree else { return nil }
+        return appState.workspaceStore.navigationLayout(hostID: key.hostID, worktree: worktree)
     }
 
     private var selectedCompletedAgent: AgentSessionInfo? {
-        guard let worktree = Self.resolveSelectedWorktree(from: appState.latestWorktrees, selectedPath: appState.selectedWorktreePath) else { return nil }
-        return worktree.agents?.first { $0.presentationSessionName == appState.focusedPaneId && $0.isCompleted }
+        guard let session = appState.focusedPaneId else { return nil }
+        return selectedWorktree?.agents?.first { $0.presentationSessionName == session && $0.isCompleted }
+    }
+
+    private func canSelectWorkspacePane(_ session: String) -> Bool {
+        !selectedMobileRemovedSessionNames.contains(session)
+            || selectedWorktree?.agents?.contains { $0.presentationSessionName == session && $0.isCompleted } == true
+    }
+
+    private var selectedMobileRemovedSessionNames: Set<String> {
+        selectedMutationKey.map { paneMutations.removedSessions(for: $0) } ?? []
     }
 
     private func applySelectedMobileCloseProjection() {
-        guard selectedCompletedAgent == nil else { return }
-        guard let closeProjection = selectedMobileCloseProjection else {
-            return
-        }
-        if appState.focusedPaneId.flatMap({
-            closeProjection.projectedSessionOrder.contains($0) ? $0 : nil
-        }) == nil {
-            appState.focusedPaneId =
-                closeProjection.projectedSessionOrder.first
-        }
+        guard let selected = appState.focusedPaneId, selectedMobileRemovedSessionNames.contains(selected) else { return }
+        let remaining = selectedWorktree?.layout?.leaves.first { !selectedMobileRemovedSessionNames.contains($0.sessionName) }
+        appState.focusedPaneId = remaining?.sessionName
     }
 
     private func performGhosttyCommand(_ action: GhosttyAction) {
@@ -578,9 +506,9 @@ public struct IPadRootLayout: View {
         guard let kind = Self.commandKind(for: action) else { return false }
         switch kind {
         case .split:
-            return selectedCompletedAgent == nil && appState.focusedPaneId != nil && paneEnvironment.paneControlClient != nil
+            return selectedCompletedAgent == nil && appState.focusedPaneId != nil && selectedPaneEnvironment.paneControlClient != nil
         case .closePane:
-            return selectedCompletedAgent != nil || (appState.focusedPaneId != nil && paneEnvironment.paneControlClient != nil)
+            return selectedCompletedAgent != nil || (appState.focusedPaneId != nil && selectedPaneEnvironment.paneControlClient != nil)
         case let .focusPane(direction):
             guard let layout = selectedWorkspaceNavigationLayout,
                   let pane = appState.focusedPaneId else {
@@ -593,16 +521,7 @@ public struct IPadRootLayout: View {
                 excluding: selectedMobileRemovedSessionNames
             ) != nil
         case let .focusPaneByOrder(forward):
-            guard let layout = selectedWorktreeLayout,
-                  let pane = appState.focusedPaneId else {
-                return false
-            }
-            return PaneLayoutNavigation.nextInOrder(
-                in: layout,
-                from: pane,
-                forward: forward,
-                excluding: selectedMobileRemovedSessionNames
-            ) != nil
+            return nextWorkspacePane(forward: forward) != nil
         case .unsupported:
             return false
         }
@@ -619,29 +538,24 @@ public struct IPadRootLayout: View {
               ) else {
             return
         }
-        appState.focusedPaneId = next
-        explicitSelectionGeneration &+= 1
-        appState.requestActiveTerminal()
+        selectPane(sessionName: next)
+    }
+
+    private func nextWorkspacePane(forward: Bool) -> String? {
+        guard let key = selectedMutationKey, let worktree = selectedWorktree,
+              let session = appState.focusedPaneId else { return nil }
+        return appState.workspaceStore.nextPane(hostID: key.hostID, worktree: worktree,
+                                                from: session, forward: forward, excluding: selectedMobileRemovedSessionNames)
     }
 
     private func focusPaneInOrder(forward: Bool) {
-        guard let layout = selectedWorktreeLayout,
-              let pane = appState.focusedPaneId,
-              let next = PaneLayoutNavigation.nextInOrder(
-                in: layout,
-                from: pane,
-                forward: forward,
-                excluding: selectedMobileRemovedSessionNames
-              ) else {
-            return
-        }
-        appState.focusedPaneId = next
-        explicitSelectionGeneration &+= 1
-        appState.requestActiveTerminal()
+        if let next = nextWorkspacePane(forward: forward) { selectPane(sessionName: next) }
     }
 
     private func createDrawerTerminal() {
-        if let target = selectedWorktreeLayout?.leaves.first?.sessionName {
+        if let target = selectedWorktree?.layout?.leaves.first(where: {
+            !selectedMobileRemovedSessionNames.contains($0.sessionName)
+        })?.sessionName {
             queueSplitFocusedPane(.down, target: target)
         } else if let host = selectedHost, let path = appState.selectedWorktreePath, let coordinator {
             Task { @MainActor in
@@ -656,556 +570,61 @@ public struct IPadRootLayout: View {
     private func queueSplitFocusedPane(
         _ direction: PaneControlRequest.SplitDirection, target explicitTarget: String? = nil
     ) {
-        guard let target = explicitTarget ?? effectiveMobilePaneControlTarget,
-              let client = paneEnvironment.paneControlClient else {
-            return
-        }
-        let sessionOrder = effectiveMobileSessionOrder
-        let id = UUID()
-        pendingMobileSplits.append(PendingMobileSplit(
-            id: id,
-            target: target,
-            direction: direction,
-            client: client,
-            hostID: appState.selectedHostId,
-            worktreePath: appState.selectedWorktreePath,
-            selectionGeneration: explicitSelectionGeneration,
-            existingSessionNames: Set(sessionOrder),
-            existingSessionOrder: sessionOrder
-        ))
-        pendingMobileMutationOrder.append(id)
-        dispatchNextMobileMutation()
-    }
-
-    private func dispatchNextMobileMutation() {
-        guard mobileMutationInFlight == nil,
-              let id = pendingMobileMutationOrder.first else {
-            return
-        }
-        if let pending = pendingMobileSplits.first(where: { $0.id == id }) {
-            dispatchMobileSplit(pending)
-        } else if let pending = pendingMobileCloses.first(where: {
-            $0.id == id
-        }) {
-            dispatchMobileClose(pending)
-        } else {
-            pendingMobileMutationOrder.removeFirst()
-            dispatchNextMobileMutation()
-        }
-    }
-
-    private func dispatchMobileSplit(_ pending: PendingMobileSplit) {
-        mobileMutationInFlight = pending.id
-        Task { @MainActor in
-            let response: PaneControlResponse?
-            do {
-                response = try await pending.client.split(
-                    target: pending.target,
-                    direction: pending.direction
-                )
-            } catch {
-                response = nil
-            }
-            guard let index = pendingMobileSplits.firstIndex(
-                where: { $0.id == pending.id }
-            ) else {
-                if mobileMutationInFlight == pending.id {
-                    mobileMutationInFlight = nil
-                    dispatchNextMobileMutation()
-                }
-                return
-            }
-            switch response {
-            case .splitCreated(let sessionName):
-                let completed = pendingMobileSplits.remove(at: index)
-                pendingMobileMutationOrder.removeAll { $0 == pending.id }
-                mobileMutationInFlight = nil
-                completeMobileSplit(
-                    completed,
-                    createdSessionName: sessionName,
-                    worktrees: appState.latestWorktrees
-                )
-                dispatchNextMobileMutation()
-            case .ok:
-                // Released hosts cannot return the created session. Keep
-                // this split as the sole in-flight mutation until a panes
-                // snapshot identifies its new leaf.
-                pendingMobileSplits[index].legacySucceeded = true
-                Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(10))
-                    guard mobileMutationInFlight == pending.id,
-                          pendingMobileSplits.contains(where: {
-                              $0.id == pending.id && $0.legacySucceeded
-                          }) else {
-                        return
-                    }
-                    // A host switch, failed panes connection, or a peer
-                    // that never publishes the mutation must not block all
-                    // later pane controls forever. Only this worktree's
-                    // batch is unsafe to rebase; commands for another
-                    // worktree on the same host remain valid.
-                    let doomedIDs = Set(
-                        pendingMobileSplits.filter {
-                            $0.hostID == pending.hostID
-                                && $0.worktreePath == pending.worktreePath
-                        }.map(\.id)
-                        + pendingMobileCloses.filter {
-                            $0.hostID == pending.hostID
-                                && $0.worktreePath == pending.worktreePath
-                        }.map(\.id)
-                    )
-                    pendingMobileSplits.removeAll {
-                        doomedIDs.contains($0.id)
-                    }
-                    pendingMobileCloses.removeAll {
-                        doomedIDs.contains($0.id)
-                    }
-                    pendingMobileMutationOrder.removeAll {
-                        doomedIDs.contains($0)
-                    }
-                    if pendingMobileCreatedFocus?.hostID == pending.hostID,
-                       pendingMobileCreatedFocus?.worktreePath
-                        == pending.worktreePath {
-                        pendingMobileCreatedFocus = nil
-                    }
-                    mobileMutationInFlight = nil
-                    dispatchNextMobileMutation()
-                }
-            case .error, nil:
-                pendingMobileSplits.remove(at: index)
-                pendingMobileMutationOrder.removeAll { $0 == pending.id }
-                mobileMutationInFlight = nil
-                dispatchNextMobileMutation()
-            }
-        }
-    }
-
-    private func resolveLegacyMobileSplit(in worktrees: [WorktreePanes]) {
-        guard let inFlightID = mobileMutationInFlight,
-              let index = pendingMobileSplits.firstIndex(where: {
-                  $0.id == inFlightID && $0.legacySucceeded
-              }),
-              pendingMobileSplits[index].hostID == appState.selectedHostId,
-              let worktree = worktrees.first(where: {
-                  $0.path == pendingMobileSplits[index].worktreePath
-              }),
-              (pendingMobileCloseProjections[MobileWorktreeKey(
-                  hostID: pendingMobileSplits[index].hostID,
-                  worktreePath: pendingMobileSplits[index].worktreePath
-              )]?.removedSessionNames.isDisjoint(
-                  with: Set(
-                      worktree.layout?.leaves.map(\.sessionName) ?? []
-                  )
-              ) ?? true),
-              let createdSessionName = Self.legacyCreatedSessionName(
-                existingSessionNames:
-                    pendingMobileSplits[index].existingSessionNames,
-                worktreePath: pendingMobileSplits[index].worktreePath,
-                in: worktrees
-              ) else {
-            return
-        }
-        let completed = pendingMobileSplits.remove(at: index)
-        pendingMobileMutationOrder.removeAll { $0 == inFlightID }
-        mobileMutationInFlight = nil
-        completeMobileSplit(
-            completed,
-            createdSessionName: createdSessionName,
-            worktrees: worktrees
-        )
-        dispatchNextMobileMutation()
-    }
-
-    private func completeMobileSplit(
-        _ completed: PendingMobileSplit,
-        createdSessionName: String,
-        worktrees: [WorktreePanes]
-    ) {
-        for index in pendingMobileSplits.indices
-        where pendingMobileSplits[index].hostID == completed.hostID
-            && pendingMobileSplits[index].worktreePath
-                == completed.worktreePath {
-            if pendingMobileSplits[index].selectionGeneration
-                == completed.selectionGeneration {
-                pendingMobileSplits[index].target = Self.rebasedSplitTarget(
-                    pendingMobileSplits[index].target,
-                    completedTarget: completed.target,
-                    createdSessionName: createdSessionName
-                )
-            }
-            pendingMobileSplits[index].existingSessionNames.insert(
-                createdSessionName
-            )
-            pendingMobileSplits[index].existingSessionOrder =
-                PaneCloseProjection.sessionOrder(
-                    pendingMobileSplits[index].existingSessionOrder,
-                    afterSplitting: completed.target,
-                    created: createdSessionName,
-                    direction: completed.direction
-                )
-        }
-        for index in pendingMobileCloses.indices
-        where pendingMobileCloses[index].hostID == completed.hostID
-            && pendingMobileCloses[index].worktreePath
-                == completed.worktreePath {
-            pendingMobileCloses[index].closeProjection.projectSplit(
-                from: completed.target,
-                to: createdSessionName,
-                direction: completed.direction,
-                inheritsFocus:
-                    pendingMobileCloses[index].selectionGeneration
-                        == completed.selectionGeneration
-            )
-            pendingMobileCloses[index].target =
-                pendingMobileCloses[index].closeProjection.target
-        }
-        let projectedSessionOrder = PaneCloseProjection.sessionOrder(
-            completed.existingSessionOrder,
-            afterSplitting: completed.target,
-            created: createdSessionName,
-            direction: completed.direction
-        )
-        let completedWorktreeKey = MobileWorktreeKey(
-            hostID: completed.hostID,
-            worktreePath: completed.worktreePath
-        )
-        if var closeProjection =
-            pendingMobileCloseProjections[completedWorktreeKey] {
-            closeProjection.projectedSessionOrder =
-                PaneCloseProjection.sessionOrder(
-                    closeProjection.projectedSessionOrder,
-                    afterSplitting: completed.target,
-                    created: createdSessionName,
-                    direction: completed.direction
-                ).filter {
-                    !closeProjection.removedSessionNames.contains($0)
-                }
-            pendingMobileCloseProjections[completedWorktreeKey] =
-                closeProjection
-        }
-        if Self.shouldApplySplitCreatedFocus(
-            capturedHostID: completed.hostID,
-            capturedWorktreePath: completed.worktreePath,
-            capturedSelectionGeneration: completed.selectionGeneration,
-            currentHostID: appState.selectedHostId,
-            currentWorktreePath: appState.selectedWorktreePath,
-            currentSelectionGeneration: explicitSelectionGeneration
-        ) {
-            pendingMobileCreatedFocus = PendingMobileCreatedFocus(
-                sessionName: createdSessionName,
-                hostID: completed.hostID,
-                worktreePath: completed.worktreePath,
-                selectionGeneration: completed.selectionGeneration,
-                projectedSessionOrder: projectedSessionOrder,
-                removedSessionName: nil
-            )
-            applyPendingMobileCreatedFocus(in: worktrees)
-        }
-    }
-
-    private func applyPendingMobileCreatedFocus(
-        in worktrees: [WorktreePanes]
-    ) {
-        guard let pending = pendingMobileCreatedFocus else { return }
-        guard Self.shouldApplySplitCreatedFocus(
-            capturedHostID: pending.hostID,
-            capturedWorktreePath: pending.worktreePath,
-            capturedSelectionGeneration: pending.selectionGeneration,
-            currentHostID: appState.selectedHostId,
-            currentWorktreePath: appState.selectedWorktreePath,
-            currentSelectionGeneration: explicitSelectionGeneration
-        ) else {
-            pendingMobileCreatedFocus = nil
-            return
-        }
-        guard let worktree = worktrees.first(where: {
-            $0.path == pending.worktreePath
-        }) else {
-            return
-        }
-        let sessionNames = worktree.layout?.leaves.map(\.sessionName) ?? []
-        if let removedSessionName = pending.removedSessionName,
-           sessionNames.contains(removedSessionName) {
-            // A replacement can already exist in a stale snapshot. Keep
-            // the projected focus/order until the closed pane is actually
-            // absent so a repeated close cannot select that dead pane.
-            return
-        }
-        let resolvedSessionName: String?
-        if let sessionName = pending.sessionName,
-           sessionNames.contains(sessionName) {
-            resolvedSessionName = sessionName
-        } else if pending.removedSessionName != nil {
-            // A concurrent host-side close can remove the projected
-            // replacement too. Once the original removal is authoritative,
-            // fall back to the first live pane instead of retaining a
-            // speculative target forever.
-            resolvedSessionName = sessionNames.first
-        } else {
-            return
-        }
-        if let hostID = pending.hostID, let resolvedSessionName {
-            appState.workspaceStore.synchronize(hostID: hostID, worktree: worktree, focused: resolvedSessionName)
-        }
-        appState.focusedPaneId = resolvedSessionName
-        pendingMobileCreatedFocus = nil
-        if resolvedSessionName != nil {
-            appState.requestActiveTerminal()
-        }
-    }
-
-    private var effectiveMobilePaneControlTarget: String? {
-        if let closeProjection = selectedMobileCloseProjection {
-            if let pending = pendingMobileCreatedFocus,
-               pendingMobileFocusIsCurrent(pending),
-               let sessionName = pending.sessionName,
-               closeProjection.projectedSessionOrder.contains(sessionName) {
-                return sessionName
-            }
-            if let focusedPaneID = appState.focusedPaneId,
-               closeProjection.projectedSessionOrder.contains(
-                   focusedPaneID
-               ) {
-                return focusedPaneID
-            }
-            return closeProjection.projectedSessionOrder.first
-        }
-        if let pending = pendingMobileCreatedFocus,
-           pendingMobileFocusIsCurrent(pending) {
-            return pending.sessionName
-        }
-        return appState.focusedPaneId
-    }
-
-    private var effectiveMobileSessionOrder: [String] {
-        if let closeProjection = selectedMobileCloseProjection {
-            return closeProjection.projectedSessionOrder
-        }
-        if let pending = pendingMobileCreatedFocus,
-           pendingMobileFocusIsCurrent(pending) {
-            return pending.projectedSessionOrder
-        }
-        return selectedWorktreeLayout?.leaves.map(\.sessionName) ?? []
-    }
-
-    private var selectedMobileCloseProjection:
-        PendingMobileCloseProjection? {
-        pendingMobileCloseProjections[MobileWorktreeKey(
-            hostID: appState.selectedHostId,
-            worktreePath: appState.selectedWorktreePath
-        )]
-    }
-
-    private var selectedMobileRemovedSessionNames: Set<String> {
-        selectedMobileCloseProjection?.removedSessionNames ?? []
-    }
-
-    private func pendingMobileFocusIsCurrent(
-        _ pending: PendingMobileCreatedFocus
-    ) -> Bool {
-        Self.shouldApplySplitCreatedFocus(
-            capturedHostID: pending.hostID,
-            capturedWorktreePath: pending.worktreePath,
-            capturedSelectionGeneration: pending.selectionGeneration,
-            currentHostID: appState.selectedHostId,
-            currentWorktreePath: appState.selectedWorktreePath,
-            currentSelectionGeneration: explicitSelectionGeneration
-        )
-    }
-
-    private func reconcileMobileCloseProjections(
-        in worktrees: [WorktreePanes]
-    ) {
-        let hostID = appState.selectedHostId
-        let matchingKeys = pendingMobileCloseProjections.keys.filter {
-            $0.hostID == hostID
-        }
-        for key in matchingKeys {
-            guard let projection = pendingMobileCloseProjections[key] else {
-                continue
-            }
-            let sessionNames = Set(
-                worktrees.first(where: {
-                    $0.path == key.worktreePath
-                })?.layout?.leaves.map(\.sessionName) ?? []
-            )
-            if projection.removedSessionNames.isDisjoint(
-                with: sessionNames
-            ) {
-                pendingMobileCloseProjections[key] = nil
-                continue
-            }
-            guard key.worktreePath == appState.selectedWorktreePath else {
-                continue
-            }
-            if appState.focusedPaneId.flatMap({
-                projection.projectedSessionOrder.contains($0) ? $0 : nil
-            }) == nil {
-                appState.focusedPaneId =
-                    projection.projectedSessionOrder.first
-            }
-        }
+        guard let target = explicitTarget ?? appState.focusedPaneId else { return }
+        queuePaneMutation(.split(direction), target: target, followingFocus: explicitTarget == nil)
     }
 
     private func queueCloseFocusedPane() {
         if let agent = selectedCompletedAgent, let session = agent.presentationSessionName,
-           let hostID = appState.selectedHostId,
-           let worktree = Self.resolveSelectedWorktree(from: appState.latestWorktrees, selectedPath: appState.selectedWorktreePath) {
-            appState.workspaceStore.update(hostID: hostID, worktree: worktree) { $0.remove(session) }
-            appState.focusedPaneId = appState.workspaceStore.layout(hostID: hostID, worktree: worktree).focusedSession
-            return
+           let key = selectedMutationKey, let worktree = selectedWorktree {
+            recordExplicitSelection()
+            appState.workspaceStore.update(hostID: key.hostID, worktree: worktree) { $0.remove(session) }
+            appState.focusedPaneId = appState.workspaceStore.layout(hostID: key.hostID, worktree: worktree).focusedSession
+        } else if let target = appState.focusedPaneId {
+            queuePaneMutation(.close, target: target)
         }
-        guard let target = effectiveMobilePaneControlTarget,
-              let client = paneEnvironment.paneControlClient else {
-            return
-        }
-        let id = UUID()
-        let closeProjection = PaneCloseProjection(
-            target: target,
-            sessionOrder: effectiveMobileSessionOrder
-        )
-        pendingMobileCloses.append(PendingMobileClose(
-            id: id,
-            target: target,
-            client: client,
-            closeProjection: closeProjection,
-            selectionGeneration: explicitSelectionGeneration,
-            hostID: appState.selectedHostId,
-            worktreePath: appState.selectedWorktreePath
-        ))
-        pendingMobileMutationOrder.append(id)
-        dispatchNextMobileMutation()
     }
 
-    private func dispatchMobileClose(_ pending: PendingMobileClose) {
-        mobileMutationInFlight = pending.id
-        Task { @MainActor in
-            let response: PaneControlResponse?
+    private func queuePaneMutation(
+        _ mutation: RemotePaneMutationQueue<UUID>.Mutation, target: String, followingFocus: Bool = true
+    ) {
+        guard let key = selectedMutationKey, let worktree = selectedWorktree,
+              let client = selectedPaneEnvironment.paneControlClient else { return }
+        var awaitsCloseReplacement = false
+        paneMutations.enqueue(mutation, for: key, target: target,
+                              sessions: worktree.layout?.leaves.map(\.sessionName) ?? [],
+                              followingFocus: followingFocus) { request in
             do {
-                response = try await pending.client.close(
-                    target: pending.target
-                )
+                switch request {
+                case let .split(target, direction): return try await client.split(target: target, direction: direction)
+                case .close(let target): return try await client.close(target: target)
+                default: preconditionFailure("The pane mutation queue sends only split and close requests.")
+                }
             } catch {
-                response = nil
+                return .error(code: error is CancellationError ? "cancelled" : "unavailable", message: error.localizedDescription)
             }
-            guard let index = pendingMobileCloses.firstIndex(where: {
-                $0.id == pending.id
-            }) else {
-                if mobileMutationInFlight == pending.id {
-                    mobileMutationInFlight = nil
-                    dispatchNextMobileMutation()
+        } receive: { [weak appState] event in
+            guard let appState, appState.selectedHostId == key.hostID, appState.selectedWorktreePath == key.worktreePath,
+                  let row = Self.resolveSelectedWorktree(from: appState.latestWorktrees, selectedPath: key.worktreePath) else { return }
+            switch event {
+            case .focusCreatedPane(let session):
+                Self.applyWorkspaceSelection(session, hostID: key.hostID, worktree: row, appState: appState)
+            case .closed(let session, let remaining):
+                guard appState.focusedPaneId == session else { return }
+                let live = Set(row.layout?.leaves.map(\.sessionName) ?? [])
+                if let replacement = remaining.first(where: { live.contains($0) }) {
+                    Self.applyWorkspaceSelection(replacement, hostID: key.hostID, worktree: row, appState: appState)
+                } else {
+                    awaitsCloseReplacement = true
+                    appState.focusedPaneId = nil
                 }
-                return
+            case .focusCloseReplacement(let session):
+                if awaitsCloseReplacement, appState.focusedPaneId == nil {
+                    Self.applyWorkspaceSelection(session, hostID: key.hostID, worktree: row, appState: appState)
+                }
+            case .error, .timedOut:
+                break
             }
-            pendingMobileCloses.remove(at: index)
-            pendingMobileMutationOrder.removeAll { $0 == pending.id }
-            mobileMutationInFlight = nil
-            if response?.isSuccess == true {
-                let replacement = pending.closeProjection.replacementTarget
-                let worktreeKey = MobileWorktreeKey(
-                    hostID: pending.hostID,
-                    worktreePath: pending.worktreePath
-                )
-                var closeProjection = pendingMobileCloseProjections[
-                    worktreeKey
-                ] ?? PendingMobileCloseProjection(
-                    removedSessionNames: [],
-                    projectedSessionOrder:
-                        pending.closeProjection.sessionOrder
-                )
-                closeProjection.removedSessionNames.insert(pending.target)
-                closeProjection.projectedSessionOrder =
-                    pending.closeProjection.sessionOrder.filter {
-                        !closeProjection.removedSessionNames.contains($0)
-                    }
-                pendingMobileCloseProjections[worktreeKey] = closeProjection
-                if pending.hostID == appState.selectedHostId,
-                   pending.worktreePath == appState.selectedWorktreePath {
-                    let currentGeneration = explicitSelectionGeneration
-                    let currentTarget = effectiveMobilePaneControlTarget
-                    let projectedSessionOrder =
-                        closeProjection.projectedSessionOrder
-                    let projectedTarget: String?
-                    if currentTarget == pending.target {
-                        projectedTarget = projectedSessionOrder.first
-                    } else if let currentTarget,
-                              projectedSessionOrder.contains(currentTarget) {
-                        projectedTarget = currentTarget
-                    } else {
-                        projectedTarget = nil
-                    }
-                    pendingMobileCreatedFocus = PendingMobileCreatedFocus(
-                        sessionName: projectedTarget,
-                        hostID: pending.hostID,
-                        worktreePath: pending.worktreePath,
-                        selectionGeneration: currentGeneration,
-                        projectedSessionOrder: projectedSessionOrder,
-                        removedSessionName: pending.target
-                    )
-                    // Match local focus immediately, including disabling
-                    // controls when the final pane closed. The token stays
-                    // alive until a pushed snapshot proves the closed pane is absent.
-                    appState.focusedPaneId = projectedTarget
-                    applyPendingMobileCreatedFocus(
-                        in: appState.latestWorktrees
-                    )
-                }
-                if let replacement {
-                    for index in pendingMobileSplits.indices
-                    where pendingMobileSplits[index].hostID
-                        == pending.hostID
-                        && pendingMobileSplits[index].worktreePath
-                            == pending.worktreePath {
-                        pendingMobileSplits[index].target =
-                            Self.rebasedSplitTarget(
-                                pendingMobileSplits[index].target,
-                                completedTarget: pending.target,
-                                createdSessionName: replacement
-                            )
-                        pendingMobileSplits[index].existingSessionOrder
-                            .removeAll { $0 == pending.target }
-                    }
-                }
-                for index in pendingMobileCloses.indices
-                where pendingMobileCloses[index].hostID == pending.hostID
-                    && pendingMobileCloses[index].worktreePath
-                        == pending.worktreePath {
-                    pendingMobileCloses[index].closeProjection
-                        .projectClose(
-                            from: pending.target,
-                            to: replacement,
-                            inheritsFocus: true
-                        )
-                    pendingMobileCloses[index].target =
-                        pendingMobileCloses[index].closeProjection.target
-                }
-                if replacement == nil {
-                    let doomedIDs = Set(
-                        pendingMobileSplits.filter {
-                            $0.hostID == pending.hostID
-                                && $0.worktreePath
-                                    == pending.worktreePath
-                                && $0.target == pending.target
-                        }.map(\.id)
-                        + pendingMobileCloses.filter {
-                            $0.hostID == pending.hostID
-                                && $0.worktreePath
-                                    == pending.worktreePath
-                                && $0.target == pending.target
-                        }.map(\.id)
-                    )
-                    pendingMobileSplits.removeAll {
-                        doomedIDs.contains($0.id)
-                    }
-                    pendingMobileCloses.removeAll {
-                        doomedIDs.contains($0.id)
-                    }
-                    pendingMobileMutationOrder.removeAll {
-                        doomedIDs.contains($0)
-                    }
-                }
-            }
-            dispatchNextMobileMutation()
         }
     }
 
@@ -1301,18 +720,20 @@ public struct IPadRootLayout: View {
         }
         let previous = paneEnvironment
         paneEnvironment = environment
+        paneEnvironmentHostID = capturedHostID
         await previous.close()
     }
 
-    /// Detaches the current environment synchronously (no suspension between
-    /// reading and clearing the state) and only then awaits its close, so a
-    /// stale task parked inside `close()` can never clobber a successor's
-    /// freshly-installed environment when it resumes.
-    @MainActor
     private func closeAndClearPaneEnvironment() async {
+        await detachPaneEnvironment().close()
+    }
+
+    /// Detach before any suspension so a close cannot clear a newer environment.
+    private func detachPaneEnvironment() -> PaneEnvironment {
         let current = paneEnvironment
         paneEnvironment = .empty
-        await current.close()
+        paneEnvironmentHostID = nil
+        return current
     }
 }
 
@@ -1354,6 +775,7 @@ struct IPadDetailColumn: View {
     let onBackToWorktrees: () -> Void
     var onNewTerminal: () -> Void = {}
     var onNavigateHistory: (Bool) -> Void = { _ in }
+    var canSelectPane: (String) -> Bool = { _ in true }
     @State private var identityHeight: CGFloat = 0
     @State private var detailWidth: CGFloat = 0
     @State private var drawerToggleRequests = 0
@@ -1454,9 +876,10 @@ struct IPadDetailColumn: View {
                 appState.sidebarNavigation.worktreeContext($0)
             }, theme: appState.theme, showsStandaloneControl: !hasFocusedTerminal, onShowAgent: { id in
                 guard let host, let worktree = selectedWorktree,
-                      let session = worktree.agents?.first(where: { $0.id == id })?.presentationSessionName else { return }
+                      let session = worktree.agents?.first(where: { $0.id == id })?.presentationSessionName,
+                      canSelectPane(session) else { return }
                 appState.workspaceStore.stage(session, hostID: host.id, worktree: worktree)
-                appState.focusedPaneId = session
+                onSelectPane(session)
             }))
             .modifier(IPadTerminalDetailChrome())
     }
@@ -1507,14 +930,16 @@ struct IPadDetailColumn: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarTitleMenu {
                 let overview = MobileWorktreeOverview(worktree: worktree, context: appState.sidebarNavigation.worktreeContext(worktree))
-                ForEach(overview.agents) { agent in
+                ForEach(overview.agents.filter { canSelectPane($0.session) }) { agent in
                     Button {
+                        guard canSelectPane(agent.session) else { return }
                         appState.workspaceStore.stage(agent.session, hostID: host.id, worktree: worktree)
                         onSelectPane(agent.session)
                     } label: { Label(agent.title, systemImage: "sparkles") }
                 }
-                if !overview.terminals.isEmpty { Divider() }
-                ForEach(overview.terminals) { terminal in
+                let terminals = overview.terminals.filter { canSelectPane($0.session) }
+                if !terminals.isEmpty { Divider() }
+                ForEach(terminals) { terminal in
                     Button { onSelectPane(terminal.session) } label: { Label(terminal.title, systemImage: "apple.terminal") }
                 }
             }

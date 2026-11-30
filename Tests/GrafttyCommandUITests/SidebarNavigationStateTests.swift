@@ -9,7 +9,7 @@ import GrafttyProtocol
 
 @MainActor
 struct SidebarNavigationStateTests {
-    @Test("@spec LAYOUT-2.279: While a pane request, worktree request, or notice is opening, the sidebar shall preserve the visit across snapshots that still contain its worktree.",
+    @Test("@spec LAYOUT-2.287: While a pane request, worktree request, or notice is opening, the sidebar shall preserve the visit across snapshots that still contain its worktree.",
           arguments: ["stable:pane", "stable", "stable:notice:1"])
     func reconcilePreservesInFlightActivity(id: String) throws {
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))

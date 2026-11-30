@@ -1,4 +1,3 @@
-#if canImport(UIKit)
 import GrafttyProtocol
 
 public enum PaneLayoutNavigation {
@@ -159,4 +158,3 @@ private extension PaneLayoutNode {
         }
     }
 }
-#endif

@@ -33,8 +33,12 @@ struct RemoteWorkspaceContentView: View {
     @State private var chatModels = AgentChatModelStore<String>()
     @State private var zoomed: PaneSlotID?
     @State private var workspace: WorkspaceLayout<String>?
-    @State private var drawerResizeStart: Double?
+    @State private var drawerResize = WorkspaceDrawerResize()
     @State private var pendingAgentSession: String?
+
+    private var worktreeKey: RemoteWorktreeViewerController.WorktreeKey {
+        .init(identity: identity, worktreePath: worktree.path)
+    }
 
     private var layout: WorkspaceLayout<String> { workspace ?? .initial(for: worktree) }
     private var paneCommandTarget: PaneSlotID? {
@@ -69,9 +73,12 @@ struct RemoteWorkspaceContentView: View {
             .foregroundStyle(terminalManager.theme.foreground).tint(terminalManager.theme.foreground).background(terminalManager.theme.background))
     }
     private func select(_ session: String) {
+        guard viewer.isSelected(worktreeKey) else { return }
         zoomed = nil
         workspace?.select(session)
+        publishVisibility()
         if showsNonTerminalContent(session) {
+            viewer.focusWorkspaceContent(session, for: worktreeKey)
             onFocus(nil)
         } else if let id = slot(session) { onFocus(id) }
     }
@@ -85,22 +92,29 @@ struct RemoteWorkspaceContentView: View {
         .onAppear {
             workspace = viewer.workspaceLayout(identity: identity, worktree: worktree)
             reconcile()
-            showRequestedAgent()
             revealFocused()
+            showRequestedAgent()
             publishVisibility()
-            viewer.workspaceCommandHandler = handleCommand
+            viewer.setWorkspaceCommandHandler(for: worktreeKey, handleCommand)
         }
         .onDisappear {
-            viewer.workspaceCommandHandler = nil
+            drawerResize = WorkspaceDrawerResize()
+            viewer.clearWorkspaceCommandHandler(for: worktreeKey)
             viewer.clearWorkspaceVisibility(identity: identity, worktreePath: worktree.path)
         }
         .onChange(of: requestedAgent) { _, _ in showRequestedAgent() }
         .onChange(of: paneCommandTarget, initial: true) { _, pane in
             onPaneCommandTargetChange(pane)
         }
-        .onChange(of: worktree) { _, _ in reconcile(); showNewAgent(); viewer.workspaceCommandHandler = handleCommand }
-        .onChange(of: focused) { _, id in
+        .onChange(of: worktree) { _, _ in
+            reconcile()
             revealFocused()
+            showNewAgent()
+            viewer.setWorkspaceCommandHandler(for: worktreeKey, handleCommand)
+        }
+        .onChange(of: focused) { _, _ in revealFocused() }
+        .onChange(of: layout.drawerVisible) { _, visible in
+            if !visible { drawerResize = WorkspaceDrawerResize() }
         }
         .onChange(of: workspace) { _, value in
             reconcileZoom()
@@ -210,9 +224,10 @@ struct RemoteWorkspaceContentView: View {
                 }
                 if layout.drawerVisible {
                     HorizontalResizeDivider(label: "Terminal drawer height", onResize: { translation in
-                        if drawerResizeStart == nil { drawerResizeStart = drawerHeight(layout.drawerHeight, available: geometry.size.height) }
-                        workspace?.drawerHeight = drawerHeight((drawerResizeStart ?? 240) - translation, available: geometry.size.height)
-                    }, onResizeEnd: { drawerResizeStart = nil })
+                        drawerResize.update(translation: translation, savedHeight: layout.drawerHeight, available: geometry.size.height)
+                    }, onResizeEnd: {
+                        if let height = drawerResize.end() { workspace?.drawerHeight = height }
+                    })
                 }
                 HStack {
                     Button(action: toggleDrawer) { Label("Terminal", systemImage: "terminal").labelStyle(.iconOnly) }
@@ -242,7 +257,7 @@ struct RemoteWorkspaceContentView: View {
                    let leaf = worktree.layout?.leaves.first(where: { $0.sessionName == session }) {
                     surface(.leaf(sessionName: session, title: leaf.title, attentionText: leaf.attentionText,
                         isBusy: leaf.isBusy, attentionSource: leaf.attentionSource, attentionTimestamp: leaf.attentionTimestamp), headers: false)
-                        .frame(height: drawerHeight(layout.drawerHeight, available: geometry.size.height))
+                        .frame(height: drawerResize.previewHeight ?? drawerHeight(layout.drawerHeight, available: geometry.size.height))
                 }
             }
         }
@@ -288,14 +303,13 @@ struct RemoteWorkspaceContentView: View {
     }
 
     private func revealFocused() {
-        if let selected = layout.focusedSession,
-           worktree.agents?.contains(where: { $0.presentationSessionName == selected && $0.isCompleted }) == true {
-            onFocus(nil)
-            zoomed = nil
-            return
-        }
+        guard viewer.isSelected(worktreeKey) else { return }
         if zoomed != focused { zoomed = nil }
         if let focused, let session = layout.sessions.first(where: { slot($0) == focused }) { workspace?.select(session) }
+        if let selected = layout.focusedSession, showsNonTerminalContent(selected) {
+            onFocus(nil)
+            zoomed = nil
+        }
         reconcileZoom()
     }
 
@@ -307,7 +321,7 @@ struct RemoteWorkspaceContentView: View {
         let canvas = layout.groups.map(\.selected)
         var sessions = Set(canvasZoom.flatMap { id in canvas.first { slot($0) == id } }.map { [$0] } ?? canvas)
         if layout.drawerVisible, let terminal = layout.selectedTerminal { sessions.insert(terminal) }
-        viewer.setWorkspaceVisibleSessions(sessions, identity: identity, worktreePath: worktree.path)
+        viewer.setWorkspaceVisibleSessions(sessions.filter { !showsNonTerminalContent($0) }, identity: identity, worktreePath: worktree.path)
     }
 
     private func availableNode(_ node: PaneLayoutNode) -> SplitTree.Node? {
@@ -351,11 +365,26 @@ struct RemoteWorkspaceContentView: View {
     }
 
     private func updateGeometry(_ tree: SplitTree) {
-        func update(_ old: WorkspaceLayout<String>.Node, _ new: SplitTree.Node) -> WorkspaceLayout<String>.Node {
-            guard case .split(let vertical, _, let first, let second) = old, case .split(let split) = new else { return old }
-            return .split(vertical: vertical, ratio: split.ratio, first: update(first, split.left), second: update(second, split.right))
+        guard let old = workspace?.root, let new = tree.root else { return }
+        let slots = Dictionary(uniqueKeysWithValues: layout.groups.compactMap { group in
+            slot(group.selected).map { (group.id, $0) }
+        })
+        if let resized = Self.resizedNode(old, matching: new, slots: slots) { workspace?.root = resized }
+    }
+
+    static func resizedNode(_ old: WorkspaceLayout<String>.Node, matching new: SplitTree.Node,
+                            slots: [UUID: PaneSlotID]) -> WorkspaceLayout<String>.Node? {
+        switch (old, new) {
+        case let (.group(group), .leaf(id)):
+            return slots[group] == id ? old : nil
+        case let (.split(vertical, _, first, second), .split(split)):
+            guard vertical == (split.direction == .vertical),
+                  let left = resizedNode(first, matching: split.left, slots: slots),
+                  let right = resizedNode(second, matching: split.right, slots: slots) else { return nil }
+            return .split(vertical: vertical, ratio: split.ratio, first: left, second: right)
+        default:
+            return nil
         }
-        if let old = workspace?.root, let new = tree.root { workspace?.root = update(old, new) }
     }
 
     private func handleCommand(_ command: HostManagedPaneCommand, _ source: PaneSlotID) -> Bool {
@@ -437,6 +466,6 @@ struct RemoteWorkspaceContentView: View {
         workspace?.reconcile(with: worktree, preservingSelection: true)
         chatModels.prune(keeping: Set(layout.sessions))
         reconcileZoom()
-        if let selected = layout.focusedSession, showsNonTerminalContent(selected) { onFocus(nil) }
+        if viewer.isSelected(worktreeKey), let selected = layout.focusedSession, showsNonTerminalContent(selected) { onFocus(nil) }
     }
 }

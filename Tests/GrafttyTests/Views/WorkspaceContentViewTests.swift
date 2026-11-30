@@ -46,7 +46,7 @@ struct WorkspaceContentViewTests {
         #expect(creations == (startsEmpty ? 1 : 0))
     }
 
-    @Test("@spec LAYOUT-2.280: When the user hides the terminal drawer, the application shall give the returning live agent terminal keyboard focus or clear terminal focus if the agent shows Chat or Completed content.",
+    @Test("@spec LAYOUT-2.288: When the user hides the terminal drawer, the application shall give the returning live agent terminal keyboard focus or clear terminal focus if the agent shows Chat or Completed content.",
           arguments: ["terminal", "chat", "completed"])
     func hidingDrawerReturnsFocusToStage(content: String) throws {
         var (entry, first, _) = twoAgentEntry()

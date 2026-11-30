@@ -44,7 +44,7 @@ struct SidebarWidthPreferenceTests {
     }
 
     #if os(macOS)
-    @Test("@spec LAYOUT-2.281: When the sidebar width observer disappears, the application shall cancel any pending width write and retain the saved positive width.")
+    @Test("@spec LAYOUT-2.289: When the sidebar width observer disappears, the application shall cancel any pending width write and retain the saved positive width.")
     @MainActor
     func disappearingSidebarCancelsPendingWrite() async throws {
         _ = NSApplication.shared
