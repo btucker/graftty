@@ -338,9 +338,10 @@ public enum ControlRequestCore {
             if event == .sessionStart || event == .userPromptSubmit {
                 platform.attentionRecaps.beginTurn(worktree: callerPath, agentID: callerAgentID)
             }
+            // The hook carries no prompt text, so it cannot tell the user's prompt from a teammate's
+            // delivered message: the staged progress event dismisses notices instead (CONTEXT-103).
             platform.state.clearAgentAttention(callerPath: callerPath, callerAgentID: callerAgentID,
-                                                  runtime: runtime, sessionID: sessionID,
-                                                  userPrompted: event == .userPromptSubmit)
+                                                  runtime: runtime, sessionID: sessionID)
         case .none:
             break
         }

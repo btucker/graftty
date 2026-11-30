@@ -131,7 +131,7 @@ public extension HeadlessHostRuntime {
             agentLiveness.recordFileActivity(event, in: state)
             switch event {
             case .recap(let report):
-                let churn = worktreeStats[report.worktree]?.totalCodeChurn
+                let churn = worktreeStats[report.worktree]?.measuredCodeChurn
                 state.recordAgentRecap(report.recap, callerPath: report.worktree, reportedAt: report.reportedAt,
                                        callerAgentID: report.agentID, codeChurn: churn)
             case .response(let response):
@@ -149,7 +149,8 @@ public extension HeadlessHostRuntime {
                 }
                 if progress.clearsAttention {
                     state.clearAgentAttention(callerPath: progress.worktree, callerAgentID: progress.agentID,
-                        runtime: progress.runtime, sessionID: progress.sessionID, progressedAt: progress.progressedAt)
+                        runtime: progress.runtime, sessionID: progress.sessionID,
+                        userPrompted: progress.userInput?.isFromUser == true, progressedAt: progress.progressedAt)
                 }
             }
             try save()

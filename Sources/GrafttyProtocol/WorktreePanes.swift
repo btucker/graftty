@@ -95,6 +95,13 @@ public struct WorktreeWireStats: Codable, Sendable, Hashable {
         return WorktreeBrief.CodeChurn(insertions: ins, deletions: del)
     }
 
+    /// The churn a milestone's line counts are measured from (CONTEXT-102): zero for a measured
+    /// branch with no diff, so it still sets a baseline, and nil only when no lines were counted.
+    public var measuredCodeChurn: WorktreeBrief.CodeChurn? {
+        guard (branchInsertions ?? insertions ?? uncommittedInsertions) != nil else { return nil }
+        return totalCodeChurn ?? WorktreeBrief.CodeChurn(insertions: 0, deletions: 0)
+    }
+
     /// Live uncommitted diff when non-zero.
     public var uncommittedCodeChurn: WorktreeBrief.CodeChurn? {
         let ins = uncommittedInsertions ?? 0

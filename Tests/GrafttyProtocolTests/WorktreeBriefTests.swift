@@ -250,6 +250,29 @@ struct WorktreeBriefMilestoneAttributionTests {
         #expect(brief.history.last?.deletions == 1)
     }
 
+    @Test func aBranchWithNoDiffStillSetsTheBaselineLaterMilestonesAreMeasuredFrom() {
+        func stats(_ insertions: Int, _ deletions: Int) -> WorktreeWireStats {
+            WorktreeWireStats(ahead: 0, behind: 0, hasUncommittedChanges: false, baseRef: "origin/main",
+                              insertions: insertions, deletions: deletions)
+        }
+        func entry(_ headline: String) -> AttentionRecap { .init(update: .init(historyEntry: .init(headline: headline, detail: "Detail."))) }
+        var brief = WorktreeBrief(recap: AttentionRecap(update: .init(
+            purpose: .init(title: "New work", context: "Started on a clean branch."), now: .init(summary: "Reading."),
+            historyEntry: .init(headline: "Traced the stall", detail: "No edits yet."))), at: start,
+            codeChurn: stats(0, 0).measuredCodeChurn)
+        #expect(brief.history.last?.insertions == 0)
+        brief.update(entry("Fixed the stall"), at: start.addingTimeInterval(60), codeChurn: stats(500, 20).measuredCodeChurn)
+        #expect(brief.history.last?.insertions == 500)
+        #expect(brief.history.last?.deletions == 20)
+        // A branch back at its base, as after a merge, must not charge the next milestone with the lines that left.
+        brief.update(entry("Merged"), at: start.addingTimeInterval(120), codeChurn: stats(0, 0).measuredCodeChurn)
+        brief.update(entry("Follow-up"), at: start.addingTimeInterval(180), codeChurn: stats(30, 5).measuredCodeChurn)
+        #expect(brief.history.last?.insertions == 30)
+        #expect(brief.history.last?.deletions == 5)
+        // Stats that never measured lines set no baseline.
+        #expect(WorktreeWireStats(ahead: 0, behind: 0, hasUncommittedChanges: false, baseRef: nil).measuredCodeChurn == nil)
+    }
+
     @Test func decodesLegacyCheckpointWithoutAttributionOrDiffFields() throws {
         let legacyJSON = #"{"id":"00000000-0000-0000-0000-000000000001","timestamp":1000,"title":"Legacy","completed":"Detail","decisions":[]}"#
         let checkpoint = try JSONDecoder().decode(WorktreeBrief.Checkpoint.self, from: Data(legacyJSON.utf8))

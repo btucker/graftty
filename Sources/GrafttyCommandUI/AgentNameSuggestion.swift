@@ -72,7 +72,14 @@ public actor AgentNameProvider {
         self.limit = limit; self.generate = generate
     }
 
+    /// Nil also when the asking task was cancelled while it waited: its card has moved on to
+    /// another prompt, and the name made for this one stays cached for whoever asks next.
     public func name(for prompt: String) async -> String? {
+        let name = await made(for: prompt)
+        return Task.isCancelled ? nil : name
+    }
+
+    private func made(for prompt: String) async -> String? {
         if let task = cache[prompt] { return await task.value }
         let generate = generate
         let task = Task<String?, Never> {

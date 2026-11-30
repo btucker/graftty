@@ -125,7 +125,7 @@ struct GitAutoTrackingTests {
         #expect(fixture.repo.worktrees[1].autoTrackLastAttempt?.commit == "local")
     }
 
-    @Test("@spec DIVERGE-3.2: When computing insertion and deletion line counts, the application shall run `git diff --shortstat <ref>...HEAD` where `<ref>` is `origin/<worktree-branch>` when that tracking ref exists, otherwise the local default branch for pinned agents with auto-tracking enabled or `origin/<defaultBranch>` for other worktrees. The diff shall use a single ref rather than the full union.")
+    @Test("@spec DIVERGE-3.2: When computing insertion and deletion line counts, the application shall run `git diff --shortstat <ref>...HEAD` where `<ref>` is `origin/<worktree-branch>` when that tracking ref exists, otherwise the local default branch for pinned agents with auto-tracking enabled or `origin/<defaultBranch>` for other worktrees. The diff shall use a single ref rather than the full union, and when the tracking ref exists the application shall separately diff the default ref the same way for the whole branch's line counts.")
     func lineCountsUseOwnRemoteOrSelectedDefault() async throws {
         for (local, hasOwnRemote, branch) in [(true, false, "role"), (true, true, "role"), (false, false, "role"), (false, true, "role"), (true, true, "main")] {
             let executor = FakeCLIExecutor()
@@ -146,6 +146,10 @@ struct GitAutoTrackingTests {
             let diffRef = hasOwnRemote ? "origin/\(branch)" : defaultRef
             executor.stub(command: "git", args: ["diff", "--shortstat", "\(diffRef)...HEAD"],
                           output: .init(stdout: "1 file changed, 7 insertions(+), 3 deletions(-)\n", stderr: "", exitCode: 0))
+            if hasOwnRemote {
+                executor.stub(command: "git", args: ["diff", "--shortstat", "\(defaultRef)...HEAD"],
+                              output: .init(stdout: "2 files changed, 20 insertions(+), 5 deletions(-)\n", stderr: "", exitCode: 0))
+            }
             executor.stub(command: "git", args: ["status", "--porcelain"], output: .init(stdout: "", stderr: "", exitCode: 0))
             let compute = WorktreeStatsStore.makeDefaultCompute(executor: executor, useLocalDefault: local,
                                                                fallbackDefaultBranch: "feature-at-add-time")
@@ -154,7 +158,10 @@ struct GitAutoTrackingTests {
             #expect(result.stats?.insertions == 7)
             #expect(result.stats?.deletions == 3)
             #expect(result.stats?.upstreamRefs?.branchRef == (hasOwnRemote ? "origin/\(branch)" : nil))
-            #expect(executor.invocations.filter { $0.args.first == "diff" }.map(\.args) == [["diff", "--shortstat", "\(diffRef)...HEAD"]])
+            // A branch with its own upstream is also measured against the default, so pushed work still counts (CONTEXT-102).
+            let branchTotal = hasOwnRemote ? [["diff", "--shortstat", "\(defaultRef)...HEAD"]] : []
+            #expect(result.stats?.branchInsertions == (hasOwnRemote ? 20 : 7))
+            #expect(executor.invocations.filter { $0.args.first == "diff" }.map(\.args) == [["diff", "--shortstat", "\(diffRef)...HEAD"]] + branchTotal)
         }
     }
 

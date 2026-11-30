@@ -36,7 +36,7 @@ struct MainWindow: View {
     @Environment(\.agentWorkspaceRequest) private var agentWorkspaceRequest
     @Environment(\.localAttentionAnswer) private var localAttentionAnswer
 
-    /// One right-hand column, agents above Context, for every worktree (LAYOUT-2.266).
+    /// One right-hand column, the worktree's panel above its agents, for every worktree (LAYOUT-2.266).
     @AppStorage("workspaceSidebar.visible") private var showsWorktreeContext = true
     @State private var requestedRemoteAgent: String?
     @State private var sidebarNavigation: SidebarNavigationState

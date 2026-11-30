@@ -37,7 +37,7 @@ struct AgentCardTreeTests {
     }
 }
 
-@Suite("@spec LAYOUT-2.269: While an agent is shown as a card in the sidebar, the application shall show its clean handle, its state in a word and its role, show a finished agent's result where a role is missing, name what started a top-level agent, and show the milestone stepper or conversation map only for an unfinished agent.")
+@Suite("@spec LAYOUT-2.269: While an agent is shown as a card in the sidebar, the application shall show its clean handle, its state in a word and its role, show a finished agent's result where a role is missing, name what started a top-level agent, and show the milestone stepper only for an unfinished agent.")
 struct AgentCardTextTests {
     private func status(asking: Bool = false, busy: Bool = false, done: Bool = false, result: String? = nil) -> AgentTileStatus {
         AgentTileStatus(needsInput: asking, isBusy: busy, isCompleted: done, isCached: false, question: "Which one?",
@@ -81,6 +81,12 @@ struct AgentCardLeadTests {
     @Test func aFinishedAgentLeadsWithItsOutcome() {
         #expect(AgentCard.lead(milestones: [current], role: "Reviews each round", status: status(done: true, result: "Proved the rail works"))
             == .text("Proved the rail works"))
+    }
+
+    @Test func aFinishedAgentThatLeftNoResultLeadsWithItsRole() {
+        // The state word already says it finished: its status label must not stand in for an outcome.
+        #expect(AgentCard.lead(milestones: [], role: "Reviews each round", status: status(done: true)) == .text("Reviews each round"))
+        #expect(AgentCard.lead(milestones: [], role: nil, status: status(done: true)) == .text("Running"))
     }
 
     @Test func earlierStepsShowOnlyOnTheStagedCard() {
@@ -131,6 +137,45 @@ struct AgentNameSuggestionTests {
         #expect(await provider.name(for: "Role: Reviews each round") == "Round reviewer")
         #expect(await provider.name(for: "Role: Reviews each round") == "Round reviewer")
         #expect(await calls.count == 2)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aCardThatMovedOnWhileWaitingIsNotGivenTheOldPromptsName() async {
+        let gate = Gate()
+        let provider = AgentNameProvider { _ in
+            await gate.wait()
+            return "Round reviewer"
+        }
+        let asked = Task { await provider.name(for: "Role: Reviews each round") }
+        await gate.entered()
+        // The card's prompt changed: SwiftUI cancels the task that asked for the old one.
+        asked.cancel()
+        await gate.open()
+        #expect(await asked.value == nil)
+        #expect(await provider.name(for: "Role: Reviews each round") == "Round reviewer")
+    }
+
+    private actor Gate {
+        private var isOpen = false
+        private var hasEntered = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        private var watching: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            hasEntered = true
+            watching.forEach { $0.resume() }
+            watching = []
+            if !isOpen { await withCheckedContinuation { waiting.append($0) } }
+        }
+
+        func entered() async {
+            if !hasEntered { await withCheckedContinuation { watching.append($0) } }
+        }
+
+        func open() {
+            isOpen = true
+            waiting.forEach { $0.resume() }
+            waiting = []
+        }
     }
 
     private actor Calls {

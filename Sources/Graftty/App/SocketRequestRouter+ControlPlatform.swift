@@ -19,7 +19,7 @@ extension SocketRequestRouter: ControlPlatform {
     func stateDidChange() { GrafttyApp.persistAppState(appState.wrappedValue) }
 
     func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn? {
-        statsStore.stats[path]?.toWire().totalCodeChurn
+        statsStore.stats[path]?.toWire().measuredCodeChurn
     }
 
     func providerActivity(path: String, paneSessionName: String?, sessionID: String?,

@@ -273,6 +273,12 @@ public struct AgentMilestoneStepper: View {
                 onHover?(nil)
             }
         }
+        // A row removed under the pointer gets no hover exit, so it clears its own detail.
+        .onDisappear {
+            guard hoveredID == step.id else { return }
+            hoveredID = nil
+            onHover?(nil)
+        }
         #endif
     }
 }

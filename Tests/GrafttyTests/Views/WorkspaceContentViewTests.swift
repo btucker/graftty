@@ -196,7 +196,7 @@ struct WorkspaceContentViewTests {
             worktree: entry, onFocusTerminal: { entry.wrappedValue.focusedPaneSlotID = $0 }, onNewTerminal: {}, onCloseTerminal: { _ in })
     }
 
-    @Test("@spec LAYOUT-2.266: When the user clicks the sidebar button in the Mac worktree header, the application shall show or hide one right-hand column that holds the worktree's agents above its Context, however many agents the worktree has, and shall offer no separate control that opens or hides either part.")
+    @Test("@spec LAYOUT-2.266: When the user clicks the sidebar button in the Mac worktree header, the application shall show or hide one right-hand column that holds the worktree's panel above its agents, however many agents the worktree has, and shall offer no separate control that opens or hides either part.")
     func oneButtonOwnsTheWholeColumn() {
         var (entry, _, second) = twoAgentEntry()
         let binding = Binding(get: { entry }, set: { entry = $0 })

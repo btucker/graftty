@@ -779,7 +779,7 @@ struct GrafttyApp: App {
                 services.claudeSessionRegistry.recordFileActivity(activity, in: binding.wrappedValue)
                 switch activity {
                 case .recap(let event):
-                    let churn = services.statsStore.stats[event.worktree]?.toWire().totalCodeChurn
+                    let churn = services.statsStore.stats[event.worktree]?.toWire().measuredCodeChurn
                     binding.wrappedValue.recordAgentRecap(event.recap, callerPath: event.worktree, reportedAt: event.reportedAt,
                                                           callerAgentID: event.agentID, codeChurn: churn)
                 case .response(let event):
@@ -796,6 +796,7 @@ struct GrafttyApp: App {
                             callerAgentID: event.agentID,
                             runtime: event.runtime,
                             sessionID: event.sessionID,
+                            userPrompted: event.userInput?.isFromUser == true,
                             progressedAt: event.progressedAt,
                             appState: binding
                         )

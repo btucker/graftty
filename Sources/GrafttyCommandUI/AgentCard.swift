@@ -2,7 +2,7 @@ import SwiftUI
 import GrafttyProtocol
 
 /// @spec LAYOUT-2.269
-/// One agent in the worktree sidebar: its name and state above the one line that says what it is doing now, with requests at its foot.
+/// While an agent is shown as a card in the sidebar, the application shall show its clean handle, its state in a word and its role, show a finished agent's result where a role is missing, name what started a top-level agent, and show the milestone stepper only for an unfinished agent.
 public struct AgentCard: View {
     public static var cornerRadius: CGFloat { 7 }
     public static var indent: CGFloat { 12 }
@@ -70,8 +70,9 @@ public struct AgentCard: View {
 
     public static func lead(milestones: [AgentMilestone], role: String?, status: AgentTileStatus) -> Lead {
         if status.isFinished {
-            // What a finished agent left says more than what it was for.
-            if !status.caption.isEmpty { return .text(status.caption) }
+            // What a finished agent left says more than what it was for. One that left nothing
+            // falls back to its role: the state word already says it finished.
+            if let result = status.result { return .text(result) }
         } else if let current = milestones.last { return .step(current) }
         if let detail = detail(role: role, status: status) { return .text(detail) }
         return .nothing
@@ -172,8 +173,10 @@ public struct AgentCard: View {
             }
             .task(id: namePrompt) {
                 suggestedName = nil
-                guard let namePrompt else { return }
-                suggestedName = await AgentNameProvider.shared.name(for: namePrompt)
+                // A prompt that changed while its name was being made must not name the card.
+                guard let namePrompt, let name = await AgentNameProvider.shared.name(for: namePrompt),
+                      !Task.isCancelled else { return }
+                suggestedName = name
             }
             switch lead {
             case .step(let step):
@@ -317,7 +320,7 @@ public enum AgentCardTree {
 }
 
 /// @spec LAYOUT-2.304
-/// The line between the worktree's panel and its agent cards: how many agents, and how many wait on the user.
+/// While the sidebar shows agent cards, the application shall head them with the number of unfinished agents and, when any of them asks or has a result to review, how many wait on the user.
 public struct AgentsSectionHeader: View {
     let agents: Int
     let waiting: Int

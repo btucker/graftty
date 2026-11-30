@@ -29,7 +29,6 @@ BASELINE_FILES = (
     'Sources/GrafttyMobileKit/UI/WorktreeListContent.swift',
     'Sources/GrafttyMobileKit/Terminal/MobilePagedTerminalRenderer.swift',
     'Sources/GrafttyMobileKit/UI/RemoteOpenButton.swift',
-    'Sources/GrafttyMobileKit/UI/MobileWorktreeContextDrawer.swift',
 ) + SPLIT_FILES
 TESTS = (
     'GrafttyMobileBrowserTests/WorktreeRowAlignmentTests',
@@ -38,17 +37,14 @@ TESTS = (
 )
 RED_CASES = (
     ('WorktreeRowAlignmentTests', 'progressAlignsWithTitle'),
-    ('RemoteBrowserButtonTests', 'drawerPreservesMountedTerminal'),
     ('PagedSourceGridTests', 'sourceGridAcknowledgementKeepsOwnerViewportStable'),
 )
 RED_ASSERTIONS = {
     'progressAlignsWithTitle': ('Spinner center',),
-    'drawerPreservesMountedTerminal': ('Context must occupy a glyph target', 'open.accessibilityFrame'),
     'sourceGridAcknowledgementKeepsOwnerViewportStable': ('authoritativeGrid', 'preparedGrids',
                                                         'Source-grid acknowledgements'),
 }
 GREEN_CASES = RED_CASES + (
-    ('RemoteBrowserButtonTests', 'contextRemainsAccessibleAfterLastPaneCloses'),
     ('PagedSourceGridTests', 'sourceParserGridSurvivesPhysicalResizeAndFontChanges'),
     ('PagedSourceGridTests', 'sourceGridWaitsForFirstSurfaceMount'),
 )
@@ -260,14 +256,10 @@ def main():
                     source = '' if absent else execute(['git', 'show', summary['baselineCommit'] + ':' + name])[1]
                     if name.endswith('/WorktreeListContent.swift'):
                         source = source.replace('private struct WorktreeRowContent: View', 'struct WorktreeRowContent: View')
-                    if name.endswith('/MobileWorktreeContextDrawer.swift'):
-                        source = source.replace('    let context: SidebarWorktreeContext?',
-                            '    let context: SidebarWorktreeContext?\n    var showsStandaloneControl = false')
                     (REPO / name).write_text(source)
                 summary['baselineSourceHashes'] = {name: hashlib.sha256((REPO / name).read_bytes()).hexdigest()
                                                    for name in BASELINE_FILES}
-                summary['baselineAdjustments'] = ['WorktreeRowContent remains internal for current test access',
-                    'Old drawer accepts the new standalone-control argument without changing baseline rendering']
+                summary['baselineAdjustments'] = ['WorktreeRowContent remains internal for current test access']
                 summary['red'] = run_phase('red', options, simulator)
             except Exception as error:
                 summary['red'] = {'passed': False, 'reason': str(error)}

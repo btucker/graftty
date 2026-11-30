@@ -103,10 +103,32 @@ struct AgentMilestoneBuilderTests {
         let steps = AgentMilestoneBuilder.build(agentID: "a", isPrimary: true, status: status(done: true), nowSummary: "Done")
         #expect(steps.isEmpty)
     }
+
+    @Test func aLaterPassingPushClearsAnEarlierFailureOnTheSameMilestone() {
+        let cp = WorktreeBrief.Checkpoint(id: UUID(), timestamp: 300, title: "Review fixes pushed", completed: "", decisions: [],
+                                          isExplicitEntry: true, agentID: "lead", insertions: 84, deletions: 42)
+        let failed = ForgeEvent(id: UUID(), kind: .pushed, timestamp: 310, number: 905, title: "Sidebar", commit: "9a1e3c0123", checks: "failure")
+        let passed = ForgeEvent(id: UUID(), kind: .pushed, timestamp: 340, number: 905, title: "Sidebar", commit: "5b2d7f9456", checks: "success")
+        let steps = AgentMilestoneBuilder.build(agentID: "lead", isPrimary: true, status: status(busy: true),
+                                                nowSummary: "Waiting on review", agentMilestones: [cp], forge: [failed, passed])
+        #expect(steps.first?.kind == .code, "The newest push passed, so the milestone no longer reads as failed")
+        #expect(steps.first?.forgeLabel == "↑ 5b2d7f9")
+    }
 }
 
 @Suite("@spec LAYOUT-2.301: While an agent card renders its header and milestones, the application shall replace raw bootstrap terminal titles with a clean agent handle and provider label, and clicking a milestone shall resolve to its direct or nearest timestamped scrollback anchor.")
 struct AgentCardIdentityAndJumpTests {
+    @Test func aTitleOrNameThatOnlyEndsInAShellsNameIsNotAShellsTitle() {
+        let titled = AgentCardIdentity.heading(title: "✳ Fix scripts/bundle.sh", agentName: "Agent 4", provider: "codex", isPrimary: false)
+        #expect(titled.primary == "Fix scripts/bundle.sh")
+        let named = AgentCardIdentity.heading(title: "Graftty agent session ready", agentName: "Port hooks to fish", provider: "claude", isPrimary: true)
+        #expect(named.primary == "Port hooks to fish")
+        for shellTitle in ["graftty — zsh", "zsh", "-bash", "~/projects/graftty - fish"] {
+            let shell = AgentCardIdentity.heading(title: shellTitle, agentName: "Agent 4", provider: "codex", isPrimary: false)
+            #expect(shell.primary == "Agent 4", "\(shellTitle) is a shell's own title")
+        }
+    }
+
     @Test func filtersBootstrapTerminalTitlesAndFormatsProviderLabels() {
         let bootstrap = AgentCardIdentity.heading(title: "Graftty agent session ready", agentName: "claude-921a769d5393",
                                                   provider: "claude", isPrimary: true)

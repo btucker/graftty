@@ -86,8 +86,7 @@ public enum AgentMilestoneWindow {
 }
 
 /// @spec LAYOUT-2.300
-/// Builds an agent card's chronological milestone stepper from explicit checkpoints,
-/// pull request landmarks, timeline fallbacks, and the agent's live state.
+/// While an active agent is shown as a card in the sidebar, the application shall build a chronological milestone stepper of up to three visible steps with an inline count for earlier milestones, encode code-change magnitude logarithmically on milestones with line diffs, weave pull request landmarks without duplicating nearby checkpoints, fall back to prompt and response gists when no explicit milestones exist, and append the agent's live working, asking, or idle state.
 public enum AgentMilestoneBuilder {
     /// A forge push within this window of a checkpoint enriches that checkpoint instead of duplicating it.
     static let forgeMergeWindow: TimeInterval = 90
@@ -145,9 +144,11 @@ public enum AgentMilestoneBuilder {
                     abs((steps[$0].timestamp ?? -.infinity) - event.timestamp) < abs((steps[$1].timestamp ?? -.infinity) - event.timestamp)
                 }), let ts = steps[matchIndex].timestamp, abs(ts - event.timestamp) <= forgeMergeWindow {
                     let existing = steps[matchIndex]
+                    // The newest event decides: a later passing push clears an earlier failure.
+                    let settled: AgentMilestone.Kind = existing.hasDiff ? .code : .research
                     let kind: AgentMilestone.Kind = event.checksFailed
                         ? .forge(failed: true, pending: false)
-                        : (event.checks == "pending" ? .forge(failed: false, pending: true) : existing.kind)
+                        : (event.checks == "pending" ? .forge(failed: false, pending: true) : settled)
                     let mergedDetail = [existing.detail, ConversationMapPreview.forgeHeading(event)].compactMap { $0 }.joined(separator: "\n")
                     steps[matchIndex] = AgentMilestone(
                         id: existing.id, kind: kind, title: existing.title,
@@ -292,9 +293,11 @@ public enum AgentCardIdentity {
         if lower.hasPrefix("graftty agent") || lower.hasPrefix("this graftty agent")
             || lower == "terminal" || lower == "shell" { return true }
         if let provider = provider?.lowercased(), lower == provider { return true }
-        // A shell's own title, such as "graftty — zsh", says nothing about an agent.
-        if let last = lower.split(whereSeparator: { !$0.isLetter }).last, ["zsh", "bash", "fish", "sh"].contains(String(last)) { return true }
-        return false
+        // A shell's own title, such as "graftty — zsh" or "-bash", says nothing about an agent.
+        // A title that only ends in a shell's name, such as "Fix scripts/bundle.sh", does.
+        let shells = ["zsh", "bash", "fish", "sh"]
+        if shells.contains(lower.hasPrefix("-") ? String(lower.dropFirst()) : lower) { return true }
+        return shells.contains { shell in [" — ", " – ", " - "].contains { lower.hasSuffix($0 + shell) } }
     }
 
     static func isGeneratedAgentHandle(_ name: String, provider: String?) -> Bool {
