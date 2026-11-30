@@ -49,7 +49,8 @@ struct RemoteBrowserButtonTests {
             container.layoutIfNeeded()
             return client.session.readViewportText()?.contains("Ready >") == true && container.snapshotScrollView.topContentInset == 0
         }
-        #expect(container.convert(container.bounds, to: window).minY >= host.view.safeAreaInsets.top + 68)
+        // IOS-4.56: an agent terminal runs up behind the floating controls.
+        #expect(abs(container.convert(container.bounds, to: window).minY - host.view.safeAreaInsets.top) < 1)
         #expect(!accessibilityObjects(in: host.view).contains { $0.accessibilityLabel == "Terminal" },
                 "Terminal belongs in the agent dropdown, rather than the resource capsule")
         let point = container.convert(CGPoint(x: 100, y: 10), to: host.view)
@@ -64,16 +65,16 @@ struct RemoteBrowserButtonTests {
         print("Hosted header render: \(url.path)")
     }
 
-    @Test("@spec IOS-4.58: While an iPhone agent terminal shows resource controls, the application shall order Preview, Browser, and Context from left to right in one top-right capsule, use the right-sidebar glyph for Context, retain at least 44-point targets, and keep the group stable when no latest pane preview exists.", arguments: [true, false])
+    @Test("@spec IOS-4.58: While an iPhone agent terminal shows resource controls, the application shall order Preview, Browser, and Agents and context from left to right in one top-right capsule, use the right-sidebar glyph for Agents and context, retain at least 44-point targets, and keep the group stable when no latest pane preview exists.", arguments: [true, false])
     func previewLibrarySharesResourceCapsule(hasLatest: Bool) async throws {
         let fixture = try makeButtonFixture(owner: true, image: hasLatest, previewLibrary: true)
         defer { close(fixture) }
         try await waitUntil("compact resource group") {
             fixture.host.view.layoutIfNeeded()
             let labels = accessibilityObjects(in: fixture.host.view).compactMap(\.accessibilityLabel)
-            return ["Preview", "Browser", "Worktree context"].allSatisfy(labels.contains)
+            return ["Preview", "Browser", "Agents and context"].allSatisfy(labels.contains)
         }
-        let controls = try ["Preview", "Browser", "Worktree context"].map { label in
+        let controls = try ["Preview", "Browser", "Agents and context"].map { label in
             try #require(accessibilityObjects(in: fixture.host.view).first { $0.accessibilityLabel == label })
         }
         #expect(accessibilityObjects(in: fixture.host.view).filter { $0.accessibilityLabel == "Preview" }.count == 1)
