@@ -25,7 +25,7 @@ struct RemoteConnectionCoordinatorTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let destination = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
         let gateway = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
-        let coordinator = RemoteConnectionCoordinator(directory: dir)
+        let coordinator = Self.makeCoordinator(directory: dir)
         let owner = try #require(destination.remoteDeviceID)
         let peer = try #require(coordinator.pairedPeerIdentity(for: destination))
         let direct = WorktreePanes(path: "/repo/feature", displayName: "feature", repoDisplayName: "Project", displayBranch: "feature", state: .running,
@@ -56,7 +56,7 @@ struct RemoteConnectionCoordinatorTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let destination = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
         let gateway = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
-        let coordinator = RemoteConnectionCoordinator(directory: dir)
+        let coordinator = Self.makeCoordinator(directory: dir)
         let owner = try #require(destination.remoteDeviceID)
         let peer = try #require(coordinator.pairedPeerIdentity(for: destination))
         let direct = WorktreePanes(path: "/repo/feature", displayName: "feature", repoDisplayName: "Project", displayBranch: "feature", state: .running,
@@ -133,7 +133,7 @@ struct RemoteConnectionCoordinatorTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let destination = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
         let gateway = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
-        let coordinator = RemoteConnectionCoordinator(directory: dir)
+        let coordinator = Self.makeCoordinator(directory: dir)
         let owner = try #require(destination.remoteDeviceID)
         var requests = 0
         let operations = HostRouteResolver<UUID>.Operations(connect: { host in
@@ -152,7 +152,7 @@ struct RemoteConnectionCoordinatorTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let destination = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
         let gateway = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
-        let coordinator = RemoteConnectionCoordinator(directory: dir)
+        let coordinator = Self.makeCoordinator(directory: dir)
         let peer = try #require(coordinator.pairedPeerIdentity(for: destination))
         let relayed = WorktreePanes(path: "relay-worktree-feature", displayName: "feature", repoDisplayName: "Project", displayBranch: "feature", state: .running,
             isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
@@ -180,7 +180,7 @@ struct RemoteConnectionCoordinatorTests {
         let hostKey = Curve25519.Signing.PrivateKey()
         let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir, serverKey: hostKey)
         let offers = CallCounter()
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { request, body in
                 if request.url?.path.hasSuffix(RemoteAccessProtocol.challengePath) == true {
@@ -219,7 +219,7 @@ struct RemoteConnectionCoordinatorTests {
         let dir = try RemoteConnectionTestSupport.makeTempDirectory()
         let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir, serverKey: Curve25519.Signing.PrivateKey())
         let dials = CallCounter()
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { _, _ in dials.increment(); throw URLError(.cannotConnectToHost) }),
             now: { Date(timeIntervalSince1970: 1_800_000_000) }
@@ -238,7 +238,7 @@ struct RemoteConnectionCoordinatorTests {
         let dir = try RemoteConnectionTestSupport.makeTempDirectory()
         let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir, serverKey: Curve25519.Signing.PrivateKey())
         let dials = CallCounter()
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { _, _ in dials.increment(); throw URLError(.cannotConnectToHost) }),
             now: { Date(timeIntervalSince1970: 1_800_000_000) }
@@ -259,7 +259,7 @@ struct RemoteConnectionCoordinatorTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir, serverKey: Curve25519.Signing.PrivateKey())
         let dials = CallCounter()
-        let coordinator = RemoteConnectionCoordinator(directory: dir,
+        let coordinator = Self.makeCoordinator(directory: dir,
             signaling: SignalingClient(transport: { _, _ in dials.increment(); throw URLError(.cannotConnectToHost) }),
             now: { Date(timeIntervalSince1970: 1_800_000_000) })
         #expect(await coordinator.connection(for: host, wake: .never) == nil)
@@ -281,7 +281,7 @@ struct RemoteConnectionCoordinatorTests {
         let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir, serverKey: Curve25519.Signing.PrivateKey())
         let gate = Gate()
         let dials = CallCounter()
-        let coordinator = RemoteConnectionCoordinator(directory: dir,
+        let coordinator = Self.makeCoordinator(directory: dir,
             signaling: SignalingClient(transport: { _, _ in
                 dials.increment()
                 await gate.wait()
@@ -315,7 +315,7 @@ struct RemoteConnectionCoordinatorTests {
     func hostWithNoRemoteDeviceIDReturnsNilWithoutNegotiating() async throws {
         let dir = try RemoteConnectionTestSupport.makeTempDirectory()
         let counter = CallCounter()
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { _, _ in Issue.record("transport should not be called"); throw Self.unreachable }),
             connectionFactory: { key, fp in counter.increment(); return RemoteHostConnection(clientKey: key, expectedHostFingerprint: fp) }
@@ -332,7 +332,7 @@ struct RemoteConnectionCoordinatorTests {
     func hostWithRemoteDeviceIDButNoPinnedEntryReturnsNilWithoutNegotiating() async throws {
         let dir = try RemoteConnectionTestSupport.makeTempDirectory()
         let counter = CallCounter()
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { _, _ in Issue.record("transport should not be called"); throw Self.unreachable }),
             connectionFactory: { key, fp in counter.increment(); return RemoteHostConnection(clientKey: key, expectedHostFingerprint: fp) }
@@ -358,7 +358,7 @@ struct RemoteConnectionCoordinatorTests {
         let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
         let counter = CallCounter()
         let gate = Gate()
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { request, _ in
                 await gate.wait()
@@ -399,7 +399,7 @@ struct RemoteConnectionCoordinatorTests {
         let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
         let counter = CallCounter()
         let clock = MutableClock()
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { request, _ in
                 Self.httpResponse(for: request, statusCode: 503, body: "host is busy")
@@ -432,7 +432,7 @@ struct RemoteConnectionCoordinatorTests {
         let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
         let counter = CallCounter()
         let clock = MutableClock()
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { request, _ in
                 Self.httpResponse(for: request, statusCode: 503, body: "host is busy")
@@ -459,7 +459,7 @@ struct RemoteConnectionCoordinatorTests {
         )
         let counter = CallCounter()
         let requestedURLs = URLRecorder()
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { request, _ in
                 requestedURLs.append(request.url)
@@ -510,7 +510,7 @@ struct RemoteConnectionCoordinatorTests {
             directory: dir
         )
         let counter = CallCounter()
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { request, _ in
                 Self.httpResponse(
@@ -549,7 +549,7 @@ struct RemoteConnectionCoordinatorTests {
         )
         let counter = CallCounter()
         let gate = Gate()
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { request, _ in
                 await gate.wait()
@@ -608,7 +608,7 @@ struct RemoteConnectionCoordinatorTests {
             let teardownGate = Gate()
             let counter = CallCounter()
             var registrations = 0
-            let coordinator = RemoteConnectionCoordinator(
+            let coordinator = Self.makeCoordinator(
                 directory: dir,
                 signaling: SignalingClient(transport: Self.successTransport(box: box, host: hostB, hostKey: hostKey)),
                 connectionFactory: { key, fingerprint in
@@ -704,7 +704,7 @@ struct RemoteConnectionCoordinatorTests {
         let retryGate = Gate()
         let suspensionGate = Gate()
         let counter = CallCounter()
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { request, _ in
                 Self.httpResponse(for: request, statusCode: 503, body: "host is busy")
@@ -765,7 +765,7 @@ struct RemoteConnectionCoordinatorTests {
         let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
         let counter = CallCounter()
         let clock = MutableClock()
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { request, _ in
                 Self.httpResponse(for: request, statusCode: 503, body: "host is busy")
@@ -830,7 +830,7 @@ struct RemoteConnectionCoordinatorTests {
                 host: host,
                 hostKey: hostKey
             )
-            let coordinator = RemoteConnectionCoordinator(
+            let coordinator = Self.makeCoordinator(
                 directory: dir,
                 signaling: SignalingClient(transport: { request, body in
                     if request.url?.path.hasSuffix(
@@ -887,7 +887,7 @@ struct RemoteConnectionCoordinatorTests {
         )
         let counter = CallCounter()
         try await ConnectionBox.withFixture { box in
-            let coordinator = RemoteConnectionCoordinator(
+            let coordinator = Self.makeCoordinator(
                 directory: dir,
                 signaling: SignalingClient(
                     transport: Self.successTransport(
@@ -938,7 +938,7 @@ struct RemoteConnectionCoordinatorTests {
         let stored = try store.get(id: deviceID)
         let before = try #require(stored)
         try await ConnectionBox.withFixture { box in
-            let coordinator = RemoteConnectionCoordinator(
+            let coordinator = Self.makeCoordinator(
                 directory: dir,
                 signaling: SignalingClient(transport: Self.successTransport(box: box, host: host, hostKey: hostKey)),
                 connectionFactory: { key, fingerprint in
@@ -976,7 +976,7 @@ struct RemoteConnectionCoordinatorTests {
         let original = try #require(stored)
         try await ConnectionBox.withFixture { box in
             let gate = Gate()
-            let coordinator = RemoteConnectionCoordinator(
+            let coordinator = Self.makeCoordinator(
                 directory: dir,
                 signaling: SignalingClient(transport: Self.successTransport(box: box, host: host, hostKey: hostKey)),
                 connectionFactory: { key, fingerprint in
@@ -1045,7 +1045,7 @@ struct RemoteConnectionCoordinatorTests {
             serverKey: hostKey
         )
         try await ConnectionBox.withFixture { box in
-            let coordinator = RemoteConnectionCoordinator(
+            let coordinator = Self.makeCoordinator(
                 directory: dir,
                 signaling: SignalingClient(
                     transport: Self.successTransport(
@@ -1127,7 +1127,7 @@ struct RemoteConnectionCoordinatorTests {
         )
         let counter = CallCounter()
         try await ConnectionBox.withFixture { box in
-            let coordinator = RemoteConnectionCoordinator(
+            let coordinator = Self.makeCoordinator(
                 directory: dir,
                 signaling: SignalingClient(
                     transport: Self.successTransport(
@@ -1187,7 +1187,7 @@ struct RemoteConnectionCoordinatorTests {
                 host: hostB,
                 hostKey: hostKeyB
             )
-            let coordinator = RemoteConnectionCoordinator(
+            let coordinator = Self.makeCoordinator(
                 directory: dir,
                 signaling: SignalingClient(transport: { request, body in
                     if request.url?.host == hostA.baseURL.host {
@@ -1243,7 +1243,7 @@ struct RemoteConnectionCoordinatorTests {
                 host: host,
                 hostKey: hostKey
             )
-            let coordinator = RemoteConnectionCoordinator(
+            let coordinator = Self.makeCoordinator(
                 directory: dir,
                 signaling: SignalingClient(transport: { request, body in
                     await gate.wait()
@@ -1292,7 +1292,7 @@ struct RemoteConnectionCoordinatorTests {
         let dir = try RemoteConnectionTestSupport.makeTempDirectory()
         let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
         let counter = CallCounter()
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { request, _ in
                 Self.httpResponse(for: request, statusCode: 503, body: "host is busy")
@@ -1321,7 +1321,7 @@ struct RemoteConnectionCoordinatorTests {
     @Test(.timeLimit(.minutes(1)))
     func isPairedFalseForHostWithNoRemoteDeviceID() async throws {
         let dir = try RemoteConnectionTestSupport.makeTempDirectory()
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { _, _ in throw Self.unreachable })
         )
@@ -1333,7 +1333,7 @@ struct RemoteConnectionCoordinatorTests {
     @Test(.timeLimit(.minutes(1)))
     func isPairedFalseForRemoteDeviceIDWithNoPinnedEntry() async throws {
         let dir = try RemoteConnectionTestSupport.makeTempDirectory()
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { _, _ in throw Self.unreachable })
         )
@@ -1353,7 +1353,7 @@ struct RemoteConnectionCoordinatorTests {
     func isPairedTrueForHostWithMatchingPinnedEntry() async throws {
         let dir = try RemoteConnectionTestSupport.makeTempDirectory()
         let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { _, _ in throw Self.unreachable })
         )
@@ -1391,7 +1391,7 @@ struct RemoteConnectionCoordinatorTests {
                 host: host,
                 hostKey: hostKey
             )
-            let coordinator = RemoteConnectionCoordinator(
+            let coordinator = Self.makeCoordinator(
                 directory: dir,
                 signaling: SignalingClient(transport: { request, body in
                     await gate.wait()
@@ -1452,7 +1452,7 @@ struct RemoteConnectionCoordinatorTests {
     func staleTerminalNotificationDoesNotEvictANewerConnection() async throws {
         let dir = try RemoteConnectionTestSupport.makeTempDirectory()
         let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
-        let coordinator = RemoteConnectionCoordinator(
+        let coordinator = Self.makeCoordinator(
             directory: dir,
             signaling: SignalingClient(transport: { _, _ in throw Self.unreachable })
         )
@@ -1481,6 +1481,27 @@ struct RemoteConnectionCoordinatorTests {
     // MARK: - Helpers
 
     private nonisolated static let unreachable = NSError(domain: "RemoteConnectionCoordinatorTests", code: -1)
+
+    /// WebRTC-only `TestAnswerer` has no SSH server, so this suite defaults
+    /// `preferTailcat` to `{ false }` to avoid 30s `.tailcatEndpoint`
+    /// subsystem timeouts and keep tests isolated from `UserDefaults.standard`.
+    private static func makeCoordinator(
+        directory: URL,
+        signaling: SignalingClient = SignalingClient(),
+        connectionFactory: ((Curve25519.Signing.PrivateKey, RemoteIdentityFingerprint) -> RemoteHostConnection)? = nil,
+        now: @escaping @Sendable () -> Date = { Date() },
+        connectionsAllowedInitially: Bool = true,
+        preferTailcat: @escaping @Sendable () -> Bool = { false }
+    ) -> RemoteConnectionCoordinator {
+        RemoteConnectionCoordinator(
+            directory: directory,
+            signaling: signaling,
+            connectionFactory: connectionFactory,
+            now: now,
+            connectionsAllowedInitially: connectionsAllowedInitially,
+            preferTailcat: preferTailcat
+        )
+    }
 
     private nonisolated static func httpResponse(for request: URLRequest, statusCode: Int, body: String) -> (Data, HTTPURLResponse) {
         let data = Data("{\"error\":\"\(body)\"}".utf8)

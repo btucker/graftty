@@ -99,6 +99,7 @@ public final class RemoteConnectionCoordinator {
     private let signaling: SignalingClient
     private let connectionFactory: (Curve25519.Signing.PrivateKey, RemoteIdentityFingerprint) -> RemoteHostConnection
     private let now: @Sendable () -> Date
+    private let preferTailcat: @Sendable () -> Bool
     /// Internal seam for controlling the final actor hop in connection tests.
     var stateAfterRegistration: (RemoteHostConnection) async -> RemoteHostConnection.State = { await $0.state }
     /// Internal seam for holding a completed dial before registration.
@@ -224,12 +225,18 @@ public final class RemoteConnectionCoordinator {
     /// `now` is a test seam for the failure-cooldown clock — production
     /// uses wall-clock `Date()`; tests inject a controllable clock so
     /// cooldown-expiry behavior doesn't need a real 30s wait.
+    ///
+    /// `preferTailcat` is a test seam for Tailcat preference — production
+    /// reads `TailcatPreference.isEnabled()`; WebRTC-only tests inject
+    /// `{ false }` so they stay isolated from `UserDefaults.standard` and
+    /// do not probe an absent SSH server for a Tailcat endpoint.
     public init(
         directory: URL = ClientIdentityStore.defaultDirectory,
         signaling: SignalingClient = SignalingClient(),
         connectionFactory: ((Curve25519.Signing.PrivateKey, RemoteIdentityFingerprint) -> RemoteHostConnection)? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
-        connectionsAllowedInitially: Bool = true
+        connectionsAllowedInitially: Bool = true,
+        preferTailcat: @escaping @Sendable () -> Bool = { TailcatPreference.isEnabled() }
     ) {
         let stores = ClientRemoteStores(directory: directory)
         self.identityStore = stores.identityStore
@@ -240,6 +247,7 @@ public final class RemoteConnectionCoordinator {
             RemoteHostConnection(clientKey: clientKey, expectedHostFingerprint: expectedHostFingerprint)
         }
         self.now = now
+        self.preferTailcat = preferTailcat
         self.desiredConnectionsAllowed = connectionsAllowedInitially
         self.connectionsAllowed = connectionsAllowedInitially
     }
@@ -787,6 +795,7 @@ public final class RemoteConnectionCoordinator {
                 clientDeviceID: clientDeviceID,
                 replacingExistingConnection: replacingExistingConnection,
                 allowsWake: allowsWake,
+                preferTailcat: preferTailcat(),
                 connectedAt: now
             )
         } catch {
