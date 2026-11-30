@@ -26,7 +26,7 @@ struct MultiPaneDetailView: View {
     private var context: SidebarWorktreeContext { attentionContext ?? SidebarWorktreeContext(worktree: worktree) }
 
     @Environment(\.retainedMobilePanes) private var retainedPanes
-    @State private var drawerResizeStart: Double?
+    @State private var drawerResize = WorkspaceDrawerResize()
     /// One Chat model per tab, so a draft survives a tab change.
     @State private var chatModels = AgentChatModelStore<String>()
     @State private var retentionOwner = UUID()
@@ -89,11 +89,11 @@ struct MultiPaneDetailView: View {
                        let leaf = worktree.layout?.leaves.first(where: { $0.sessionName == session }) {
                         render(.leaf(sessionName: session, title: leaf.title, attentionText: leaf.attentionText,
                             isBusy: leaf.isBusy, attentionSource: leaf.attentionSource, attentionTimestamp: leaf.attentionTimestamp), at: .root)
-                            .frame(height: MobileWorkspaceStore.drawerHeight(currentWorkspace.drawerHeight, available: geometry.size.height))
+                            .frame(height: drawerResize.previewHeight ?? MobileWorkspaceStore.drawerHeight(currentWorkspace.drawerHeight, available: geometry.size.height))
                     } else if currentWorkspace.drawerVisible {
                         Button("New terminal") { onNewTerminal() }
                             .frame(maxWidth: .infinity)
-                            .frame(height: MobileWorkspaceStore.drawerHeight(currentWorkspace.drawerHeight, available: geometry.size.height))
+                            .frame(height: drawerResize.previewHeight ?? MobileWorkspaceStore.drawerHeight(currentWorkspace.drawerHeight, available: geometry.size.height))
                     }
                 }
             } else {
@@ -101,9 +101,15 @@ struct MultiPaneDetailView: View {
             }
         }
         .onAppear { reconcileWorkspace(revealFocused: true) }
-        .onDisappear { retainedPanes?.retainWorkspace([], owner: retentionOwner) }
+        .onDisappear {
+            drawerResize = WorkspaceDrawerResize()
+            retainedPanes?.retainWorkspace([], owner: retentionOwner)
+        }
         .onChange(of: worktree) { _, _ in reconcileWorkspace(revealFocused: false) }
         .onChange(of: drawerToggleRequests) { _, _ in toggleDrawer() }
+        .onChange(of: currentWorkspace.drawerVisible) { _, visible in
+            if !visible { drawerResize = WorkspaceDrawerResize() }
+        }
         .onChange(of: sidebarToggleRequests) { _, _ in mutate { $0.toggleGallery(agentCount: galleryAgents.count) } }
         .onChange(of: focusedPaneId) { _, selected in
             if let selected { mutate { $0.select(selected) } }
@@ -336,13 +342,12 @@ struct MultiPaneDetailView: View {
     private func drawerResizeHandle(available: Double) -> some View {
         Rectangle().fill(theme.foreground.opacity(0.12)).frame(height: 8)
             .contentShape(Rectangle())
-            .gesture(DragGesture().onChanged { value in
-                if drawerResizeStart == nil {
-                    drawerResizeStart = MobileWorkspaceStore.drawerHeight(currentWorkspace.drawerHeight, available: available)
-                }
-                mutate { $0.drawerHeight = MobileWorkspaceStore.drawerHeight(
-                    (drawerResizeStart ?? 240) - value.translation.height, available: available) }
-            }.onEnded { _ in drawerResizeStart = nil })
+            .gesture(DragGesture(coordinateSpace: .global).onChanged { value in
+                drawerResize.update(translation: value.translation.height, savedHeight: currentWorkspace.drawerHeight, available: available)
+            }.onEnded { value in
+                drawerResize.update(translation: value.translation.height, savedHeight: currentWorkspace.drawerHeight, available: available)
+                if let height = drawerResize.end() { mutate { $0.drawerHeight = height } }
+            })
             .accessibilityLabel("Terminal drawer height")
             .accessibilityAdjustableAction { direction in
                 mutate { $0.drawerHeight = MobileWorkspaceStore.drawerHeight(

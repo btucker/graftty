@@ -11,6 +11,141 @@ import Testing
 @Suite("Remote worktree viewer mutation queue")
 @MainActor
 struct RemoteWorktreeViewerControllerTests {
+    @Test("@spec REMOTE-24.17: If a remote terminal surface cannot be created, then the viewer shall close the newly opened socket before scheduling a retry.")
+    func rejectedSurfaceClosesItsSocket() async throws {
+        let viewer = try await ViewerHarness.opened(layout: .leaf("a"), failingCreates: 1)
+        let socket = try #require(viewer.model.sockets.first)
+        #expect(socket.didClose)
+        #expect(viewer.clock.requested.contains(.milliseconds(750)))
+        viewer.clock.fire(.milliseconds(750))
+        await viewer.settle()
+        #expect(viewer.surfaces.liveTerminal(forSession: "a") != nil)
+    }
+
+    @Test("@spec REMOTE-24.18: While a legacy split waits for a pane snapshot, the viewer shall continue sending pane mutations for other worktrees.")
+    func legacySplitDoesNotBlockAnotherWorktree() async throws {
+        let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
+        let row = try #require(viewer.model.worktreePanesByRemote[viewer.identity]?.first)
+        let other = row.with(path: "/repo/other", layout: Layout.leaf("b").node)
+        viewer.model.worktreePanesByRemote = [viewer.identity: [row, other]]
+        viewer.surfaces.send(.split(.right), from: try viewer.terminal("a"))
+        try await viewer.answer(0, .ok)
+        viewer.controller.selectRemoteWorktree(viewer.mac, worktreePath: other.path, acknowledging: false)
+        await viewer.settle()
+        viewer.surfaces.send(.close, from: try viewer.terminal("b"))
+        await viewer.settle()
+        #expect(viewer.model.requests == [.split(target: "a", direction: .right), .close(target: "b")])
+        if viewer.model.requests.count == 2 { try await viewer.answer(1, .ok) }
+        viewer.clock.fire(.seconds(10))
+        await viewer.settle()
+    }
+
+    @Test("@spec REMOTE-24.19: When a remote workspace disappears after another worktree registers its pane commands, the viewer shall retain the newer worktree's command handler.")
+    func lateDisappearanceKeepsTheNewWorkspaceHandler() async throws {
+        let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
+        let row = try #require(viewer.model.worktreePanesByRemote[viewer.identity]?.first)
+        let other = row.with(path: "/repo/other", layout: Layout.leaf("b").node)
+        viewer.model.worktreePanesByRemote = [viewer.identity: [row, other]]
+        let originalKey = RemoteWorktreeViewerController.WorktreeKey(identity: viewer.identity, worktreePath: row.path)
+        let otherKey = RemoteWorktreeViewerController.WorktreeKey(identity: viewer.identity, worktreePath: other.path)
+        viewer.controller.setWorkspaceCommandHandler(for: originalKey) { _, _ in false }
+        viewer.controller.selectRemoteWorktree(viewer.mac, worktreePath: other.path, acknowledging: false)
+        await viewer.settle()
+        var handled = false
+        viewer.controller.setWorkspaceCommandHandler(for: otherKey) { _, _ in handled = true; return true }
+        viewer.controller.clearWorkspaceCommandHandler(for: originalKey)
+        viewer.surfaces.send(.equalize, from: try viewer.terminal("b"))
+        #expect(handled)
+    }
+
+    @Test("@spec REMOTE-24.20: When the Mac viewer tears down its surfaces, the application shall cancel outstanding pane RPCs and their deadlines.")
+    func tearingDownCancelsPaneRequests() async throws {
+        let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
+        viewer.surfaces.send(.split(.right), from: try viewer.terminal("a"))
+        try await viewer.until("pane-control request is sent") { viewer.model.requests.count == 1 }
+        viewer.controller.destroyAllRemoteSurfaces()
+        viewer.clock.fire(.seconds(30))
+        await viewer.settle()
+        #expect(viewer.model.operationTasks[0].isCancelled)
+        #expect(viewer.errors.messages.isEmpty)
+        try await viewer.answer(0, .error(code: "conflict", message: "stale"))
+        #expect(viewer.errors.messages.isEmpty)
+    }
+
+    @Test("@spec LAYOUT-2.280: If a remote resize update describes different pane leaves or positions, then the viewer shall retain the device-local geometry.")
+    func resizeRequiresMatchingPanePositions() {
+        let first = UUID(), second = UUID(), a = PaneSlotID(), b = PaneSlotID()
+        let old = WorkspaceLayout<String>.Node.split(vertical: false, ratio: 0.5, first: .group(first), second: .group(second))
+        let slots = [first: a, second: b]
+        let matching = SplitTree.Node.split(.init(direction: .horizontal, ratio: 0.65, left: .leaf(a), right: .leaf(b)))
+        let swapped = SplitTree.Node.split(.init(direction: .horizontal, ratio: 0.65, left: .leaf(b), right: .leaf(a)))
+        let replaced = SplitTree.Node.split(.init(direction: .horizontal, ratio: 0.65, left: .leaf(a), right: .leaf(PaneSlotID())))
+        #expect(RemoteWorkspaceContentView.resizedNode(old, matching: matching, slots: slots)
+            == .split(vertical: false, ratio: 0.65, first: .group(first), second: .group(second)))
+        #expect(RemoteWorkspaceContentView.resizedNode(old, matching: swapped, slots: slots) == nil)
+        #expect(RemoteWorkspaceContentView.resizedNode(old, matching: replaced, slots: slots) == nil)
+    }
+
+    @Test("@spec LAYOUT-2.281: When a remote Mac restores focus to a tab showing Chat, the viewer shall keep terminal input away from that tab and shall focus a different terminal when it becomes visible and selected.")
+    func focusesOnlyTheSelectedVisibleTerminal() async throws {
+        let viewer = try await ViewerHarness.opened(layout: .split(.leaf("a"), .leaf("b")))
+        let a = try viewer.terminal("a"), b = try viewer.terminal("b")
+        let key = RemoteWorktreeViewerController.WorktreeKey(identity: viewer.identity, worktreePath: ViewerHarness.path)
+        viewer.controller.focusWorkspaceContent("a", for: key)
+        viewer.controller.setWorkspaceVisibleSessions([], identity: key.identity, worktreePath: key.worktreePath)
+        viewer.surfaces.focused = nil
+        viewer.publish(.split(.leaf("a"), .leaf("b")))
+        await viewer.settle()
+        #expect(viewer.controller.selectedRemotePaneSessionName == "a")
+        #expect(viewer.surfaces.focused == nil)
+
+        viewer.controller.focusTerminal(b)
+        #expect(viewer.surfaces.focused == nil)
+        viewer.controller.setWorkspaceVisibleSessions(["b"], identity: key.identity, worktreePath: key.worktreePath)
+        await viewer.settle()
+        #expect(viewer.surfaces.focused == b)
+        #expect(viewer.surfaces.visibility[a] == false)
+    }
+
+    @Test("@spec REMOTE-24.24: If a terminal open finishes after its viewer is released, then the application shall close the socket without retaining the viewer or creating a surface.")
+    func terminalOpenDoesNotKeepTheViewerAlive() async throws {
+        var harness: ViewerHarness? = try await ViewerHarness.opened(layout: .leaf("a"))
+        let model = try #require(harness?.model)
+        let surfaces = try #require(harness?.surfaces)
+        weak var released = harness?.controller
+        model.holdNextTerminalOpen = true
+        harness?.controller.destroyAllRemoteSurfaces()
+        harness?.publish(.leaf("a"))
+        try await harness?.until("terminal open is suspended") { model.heldTerminalOpen != nil }
+        harness = nil
+        #expect(released == nil)
+        model.heldTerminalOpen?.resume()
+        model.heldTerminalOpen = nil
+        for _ in 0..<2_000 where model.sockets.last?.didClose != true { await Task.yield() }
+        #expect(model.sockets.count == 2)
+        #expect(model.sockets.last?.didClose == true)
+        #expect(surfaces.live.isEmpty)
+    }
+
+    @Test("@spec REMOTE-24.25: If a cancelled route recovery reports that its worktree is unavailable, then the viewer shall preserve the newer selection.")
+    func unavailableOldRouteDoesNotClearNewSelection() async throws {
+        let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
+        let original = try #require(viewer.model.worktreePanesByRemote[viewer.identity]?.first)
+        let next = original.with(path: "/repo/next", layout: Layout.leaf("b").node)
+        viewer.model.worktreePanesByRemote = [viewer.identity: [original, next]]
+        viewer.controller.resolveWorktreeRoute = { _, _, _ in
+            viewer.controller.selectRemoteWorktree(viewer.mac, worktreePath: next.path, acknowledging: false)
+            throw HostRouteResolver<RemoteMacIdentity>.Failure.worktreeUnavailable
+        }
+        viewer.surfaces.closeUnexpectedly(try viewer.terminal("a"))
+        await viewer.settle()
+        viewer.clock.fire(.milliseconds(750))
+        await viewer.settle()
+        #expect(viewer.controller.selectedRemoteWorktreePath == next.path)
+        #expect(viewer.surfaces.liveTerminal(forSession: "b") != nil)
+        viewer.controller.resolveWorktreeRoute = nil
+    }
+
     @Test("A Mac viewer forwards the controlling source grid before opening the remote terminal")
     func forwardsStartupGridBeforeCreatingRemoteSurface() async throws {
         let surfaces = FakeViewerSurfaces()
@@ -59,15 +194,20 @@ struct RemoteWorktreeViewerControllerTests {
         viewer.controller.endRouteSelection(try #require(intent))
     }
 
-    @Test("Focusing another pane during recovery retains reconnect and the newer focus")
-    func focusDuringRouteRecoveryRetainsReconnect() async throws {
+    @Test("Focusing another pane during recovery retains reconnect and the newer focus", arguments: [false, true])
+    func focusDuringRouteRecoveryRetainsReconnect(nonTerminal: Bool) async throws {
         let viewer = try await ViewerHarness.opened(layout: .split(.leaf("a"), .leaf("b")))
         let row = try #require(viewer.model.worktreePanesByRemote[viewer.identity]?.first)
         var recoveries = 0
         viewer.controller.resolveWorktreeRoute = { _, _, _ in recoveries += 1; return (viewer.mac, row) }
         viewer.surfaces.closeUnexpectedly(try viewer.terminal("a"))
         await viewer.settle()
-        viewer.controller.focusTerminal(try viewer.terminal("b"))
+        if nonTerminal {
+            let key = RemoteWorktreeViewerController.WorktreeKey(identity: viewer.identity, worktreePath: row.path)
+            viewer.controller.focusWorkspaceContent("b", for: key)
+        } else {
+            viewer.controller.focusTerminal(try viewer.terminal("b"))
+        }
         await viewer.settle()
         viewer.clock.fire(.milliseconds(750))
         await viewer.settle()
@@ -145,9 +285,9 @@ struct RemoteWorktreeViewerControllerTests {
         let viewer = try await ViewerHarness.opened(layout: .leaf("relayed-pane"), origin: downstream)
         #expect(viewer.controller.selectedWorktreeSnapshot?.origin == downstream)
         let terminal = try viewer.terminal("relayed-pane")
-        viewer.surfaces.send(.resize(direction: .right, amount: 5), from: terminal)
+        viewer.surfaces.send(.close, from: terminal)
         await viewer.settle()
-        #expect(viewer.model.requests == [.resize(target: "relayed-pane", direction: .right, amount: 5, viewportExtent: 1000)])
+        #expect(viewer.model.requests == [.close(target: "relayed-pane")])
         try await viewer.answer(0, .ok)
     }
 
@@ -258,7 +398,7 @@ struct RemoteWorktreeViewerControllerTests {
             state: phase == .git ? .creating : .closed, creationProgress: progress)
         #expect(viewer.controller.selectedRemoteWorktreePath == ViewerHarness.path)
         #expect(viewer.controller.selectedWorktreeSnapshot?.showsCreationProgress == true)
-        #expect(viewer.controller.splitTree.root == nil)
+        #expect(viewer.surfaces.live.isEmpty)
         #expect(viewer.model.openedWorktrees.isEmpty)
         if phase != .git {
             viewer.controller.selectRemoteWorktree(viewer.mac, worktreePath: ViewerHarness.path,
@@ -268,101 +408,46 @@ struct RemoteWorktreeViewerControllerTests {
         }
         viewer.publish(.leaf("created"))
         await viewer.settle()
-        #expect(viewer.controller.splitTree.root != nil)
         _ = try viewer.terminal("created")
     }
 
-    @Test("@spec REMOTE-24.1: While a split request for a remote worktree is in flight, the viewer shall hold every later split, close, equalize, and resize for that worktree in one ordered queue and send the next request only after the host answers the previous one.")
+    @Test("@spec REMOTE-24.1: While a split request for a remote worktree is in flight, the application shall send later split and close requests for that worktree in order after the first split resolves.")
     func splitInFlightSerializesLaterMutations() async throws {
         let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
         let a = try viewer.terminal("a")
-
         viewer.surfaces.send(.split(.right), from: a)
         viewer.surfaces.send(.split(.down), from: a)
-        viewer.surfaces.send(.equalize, from: a)
-        viewer.surfaces.send(.resize(direction: .left, amount: 3), from: a)
         viewer.surfaces.send(.close, from: a)
         await viewer.settle()
         #expect(viewer.model.requests == [.split(target: "a", direction: .right)])
-
         try await viewer.answer(0, .splitCreated(sessionName: "b"))
-        await viewer.settle()
         #expect(viewer.model.requests.count == 2)
-
         try await viewer.answer(1, .splitCreated(sessionName: "c"))
-        await viewer.settle()
-        #expect(viewer.model.requests.count == 3)
-
-        try await viewer.answer(2, .ok)
-        await viewer.settle()
-        #expect(viewer.model.requests.count == 4)
-
-        try await viewer.answer(3, .ok)
-        await viewer.settle()
         #expect(viewer.model.requests == [
             .split(target: "a", direction: .right),
             .split(target: "b", direction: .down),
-            .equalize(target: "c"),
-            .resize(target: "c", direction: .left, amount: 3, viewportExtent: 1000),
             .close(target: "c"),
         ])
+        try await viewer.answer(2, .ok)
         #expect(viewer.errors.messages.isEmpty)
     }
 
-    @Test("@spec REMOTE-24.14: If a dispatched remote pane mutation has no reply after thirty seconds, then the viewer shall report the timeout, abandon that worktree's queued mutations, release the queue for other Macs, and ignore the expired dispatch's late result.", arguments: [HostManagedPaneCommand.split(.right), .close, .equalize, .resize(direction: .left, amount: 3)])
+    @Test("@spec REMOTE-24.14: If a dispatched remote split or close has no reply after thirty seconds, then the Mac viewer shall report the timeout, cancel that worktree's queued mutations, and ignore the expired dispatch's late result.", arguments: [HostManagedPaneCommand.split(.right), .close])
     func hungMutationTimesOutAndIgnoresLateReply(command: HostManagedPaneCommand) async throws {
         let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
         let a = try viewer.terminal("a")
         viewer.surfaces.send(command, from: a)
         viewer.surfaces.send(.split(.down), from: a)
         await viewer.settle()
-
-        let other = RemoteMac(
-            id: RemoteDeviceID(value: "other-mac"),
-            label: "Other Mac",
-            fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 0x33, count: 32)),
-            lastKnownBaseURL: nil,
-            addedAt: Date(timeIntervalSince1970: 1_700_000_000)
-        )
-        let otherIdentity = RemoteMacIdentity(other)
-        viewer.model.savedRemoteMacs.append(other)
-        viewer.model.worktreePanesByRemote[otherIdentity] = viewer.model.worktreePanesByRemote[viewer.identity]
-        viewer.controller.selectRemoteWorktree(other, worktreePath: ViewerHarness.path, acknowledging: false)
-        await viewer.settle()
-        let otherA = try viewer.terminal("a")
-        viewer.surfaces.send(.equalize, from: otherA)
-        await viewer.settle()
-        #expect(viewer.model.requests.count == 1)
-
         viewer.clock.fire(.seconds(30))
         await viewer.settle()
-        #expect(viewer.model.requests.count == 2)
-        #expect(viewer.model.requests.last == .equalize(target: "a"))
+        #expect(viewer.model.requests.count == 1)
         #expect(viewer.errors.messages.count == 1)
         #expect(viewer.errors.messages.first?.contains("timed out") == true)
-
-        // A late result belongs to the expired dispatch, even after another
-        // Mac has acquired the viewer's queue slot.
-        let lateResponse: PaneControlResponse
-        if case .split = command {
-            lateResponse = .splitCreated(sessionName: "late")
-        } else {
-            lateResponse = .ok
-        }
-        try await viewer.answer(0, lateResponse)
-        #expect(viewer.model.requests.count == 2)
-        #expect(viewer.controller.selectedRemotePaneSessionName == "a")
-        viewer.surfaces.send(.close, from: otherA)
-        await viewer.settle()
-        #expect(viewer.model.requests.count == 2)
-        try await viewer.answer(1, .ok)
-        #expect(viewer.model.requests.last == .close(target: "a"))
-        viewer.controller.selectRemoteWorktree(viewer.mac, worktreePath: ViewerHarness.path, acknowledging: false)
-        await viewer.settle()
-        #expect(viewer.controller.splitTree.allLeaves.count == 1)
-        #expect(viewer.controller.selectedRemotePaneSessionName == "a")
-        #expect(viewer.errors.messages.count == 1)
         #expect(viewer.model.operationTasks[0].isCancelled)
+        try await viewer.answer(0, .splitCreated(sessionName: "late"))
+        #expect(viewer.model.requests.count == 1)
+        #expect(viewer.controller.selectedRemotePaneSessionName == "a")
     }
 
     @Test func expiredDispatchCannotAbortFreshWorkOnTheSameMac() async throws {
@@ -373,57 +458,29 @@ struct RemoteWorktreeViewerControllerTests {
         viewer.clock.fire(.seconds(30))
         await viewer.settle()
         viewer.surfaces.send(.split(.down), from: a)
-        viewer.surfaces.send(.equalize, from: a)
+        viewer.surfaces.send(.close, from: a)
         await viewer.settle()
         #expect(viewer.model.requests.count == 2)
         try await viewer.answer(0, .error(code: "downstream-unavailable", message: "late failure"))
         #expect(viewer.errors.messages.count == 1)
         try await viewer.answer(1, .splitCreated(sessionName: "b"))
-        #expect(viewer.model.requests.last == .equalize(target: "b"))
+        #expect(viewer.model.requests.last == .close(target: "b"))
+        try await viewer.answer(2, .ok)
     }
 
-    @Test func expiredEqualizeCannotClearRestoredZoom() async throws {
-        let viewer = try await ViewerHarness.opened(layout: .split(.leaf("a"), .leaf("b")))
-        let a = try viewer.terminal("a")
-        viewer.surfaces.send(.toggleZoom, from: a)
-        viewer.surfaces.send(.equalize, from: a)
-        await viewer.settle()
-        viewer.clock.fire(.seconds(30))
-        await viewer.settle()
-        #expect(viewer.controller.splitTree.zoomed == a)
-        viewer.surfaces.send(.resize(direction: .left, amount: 3), from: a)
-        await viewer.settle()
-        try await viewer.answer(0, .ok)
-        #expect(viewer.controller.splitTree.zoomed == a)
-        #expect(viewer.model.requests.count == 2)
-        #expect(viewer.errors.messages.count == 1)
-    }
-
-    @Test("@spec REMOTE-24.2: When a queued remote split completes with its created session, the viewer shall retarget later queued commands that followed the split source in the same focus generation onto the created pane.")
+    @Test("@spec REMOTE-24.2: When a queued remote split completes with its created session, the application shall retarget later mutations queued against the split source under the same focus intent to the created pane.")
     func completedSplitRetargetsQueuedCommands() async throws {
         let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
         let a = try viewer.terminal("a")
-
         viewer.surfaces.send(.split(.right), from: a)
-        viewer.surfaces.send(.split(.down), from: a)
-        viewer.surfaces.send(.equalize, from: a)
+        try await viewer.answer(0, .splitCreated(sessionName: "b"))
         viewer.surfaces.send(.close, from: a)
         await viewer.settle()
-
-        try await viewer.answer(0, .splitCreated(sessionName: "b"))
-        await viewer.settle()
-        #expect(viewer.model.requests.last == .split(target: "b", direction: .down))
-
-        try await viewer.answer(1, .splitCreated(sessionName: "c"))
-        await viewer.settle()
-        #expect(viewer.model.requests.last == .equalize(target: "c"))
-
-        try await viewer.answer(2, .ok)
-        await viewer.settle()
-        #expect(viewer.model.requests.last == .close(target: "c"))
+        #expect(viewer.model.requests.last == .close(target: "b"))
+        try await viewer.answer(1, .ok)
     }
 
-    @Test("@spec REMOTE-24.3: If the user explicitly focuses, zooms, or selects a pane while a remote split is in flight, then the viewer shall neither move focus to the pane that split creates nor retarget commands queued after that intent.")
+    @Test("@spec REMOTE-24.3: If the user explicitly focuses or selects a pane while a remote split is in flight, then the viewer shall neither move focus to the pane that split creates nor retarget commands queued after that intent.")
     func explicitIntentDuringSplitKeepsFocusAndTargets() async throws {
         let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
         let a = try viewer.terminal("a")
@@ -431,11 +488,11 @@ struct RemoteWorktreeViewerControllerTests {
         viewer.surfaces.send(.split(.right), from: a)
         await viewer.settle()
         viewer.controller.focusTerminal(a)
-        viewer.surfaces.send(.equalize, from: a)
+        viewer.surfaces.send(.split(.down), from: a)
 
         try await viewer.answer(0, .splitCreated(sessionName: "b"))
         await viewer.settle()
-        #expect(viewer.model.requests.last == .equalize(target: "a"))
+        #expect(viewer.model.requests.last == .split(target: "a", direction: .down))
 
         viewer.publish(.split(.leaf("a"), .leaf("b")))
         await viewer.settle()
@@ -463,7 +520,7 @@ struct RemoteWorktreeViewerControllerTests {
         let a = try cancelled.terminal("a")
         cancelled.surfaces.send(.split(.right), from: a)
         cancelled.surfaces.send(.split(.down), from: a)
-        cancelled.surfaces.send(.equalize, from: a)
+        cancelled.surfaces.send(.close, from: a)
         await cancelled.settle()
         try await cancelled.answer(0, .error(code: "cancelled", message: "cancelled"))
         await cancelled.settle()
@@ -497,7 +554,7 @@ struct RemoteWorktreeViewerControllerTests {
         #expect(conflict.errors.messages == ["busy"])
     }
 
-    @Test("@spec REMOTE-24.5: When a host answers a remote split with a bare ok, the viewer shall keep that split in flight until a snapshot shows a new pane and shall then send the next queued mutation; if ten seconds elapse first, the viewer shall cancel that worktree's queued mutations, report the timeout, and restore the prior zoom if its pane is present and no newer user intent superseded it.")
+    @Test("@spec REMOTE-24.5: When a host answers a remote split with a bare ok, the viewer shall keep that split in flight until a snapshot shows a new pane and shall then send the next queued mutation; if ten seconds elapse first, the viewer shall cancel that worktree's queued mutations and report the timeout.")
     func legacySplitWaitsForSnapshotOrTimeout() async throws {
         let snapshot = try await ViewerHarness.opened(layout: .leaf("a"))
         let a = try snapshot.terminal("a")
@@ -518,18 +575,15 @@ struct RemoteWorktreeViewerControllerTests {
 
         let timeout = try await ViewerHarness.opened(layout: .split(.leaf("a"), .leaf("b")))
         let timeoutA = try timeout.terminal("a")
-        timeout.surfaces.send(.toggleZoom, from: timeoutA)
         timeout.surfaces.send(.split(.right), from: timeoutA)
-        timeout.surfaces.send(.resize(direction: .left, amount: 3), from: timeoutA)
+        timeout.surfaces.send(.close, from: timeoutA)
         await timeout.settle()
         try await timeout.answer(0, .ok)
         await timeout.settle()
         timeout.clock.fire(.seconds(10))
         await timeout.settle()
-        // The batch is abandoned with feedback and the split's unzoom rolls
-        // back. A stale deadline must not alert twice or affect fresh work.
+        // A stale deadline cannot alert twice or affect fresh work.
         #expect(timeout.model.requests.count == 1)
-        #expect(timeout.controller.splitTree.zoomed == timeoutA)
         #expect(timeout.errors.messages.count == 1)
         #expect(timeout.errors.messages.first?.contains("timed out") == true)
         #expect(timeout.errors.messages.first?.contains("cancelled") == true)
@@ -541,30 +595,7 @@ struct RemoteWorktreeViewerControllerTests {
         #expect(timeout.model.requests.last == .split(target: "a", direction: .left))
     }
 
-    @Test(arguments: [false, true])
-    func legacyTimeoutDoesNotUndoNewUserIntent(rezoom: Bool) async throws {
-        let viewer = try await ViewerHarness.opened(layout: .split(.leaf("a"), .leaf("b")))
-        let a = try viewer.terminal("a")
-        let b = try viewer.terminal("b")
-        viewer.surfaces.send(.toggleZoom, from: a)
-        viewer.surfaces.send(.split(.right), from: a)
-        viewer.surfaces.send(.equalize, from: a)
-        await viewer.settle()
-        try await viewer.answer(0, .ok)
-        #expect(viewer.controller.splitTree.zoomed == nil)
-        if rezoom {
-            viewer.surfaces.send(.toggleZoom, from: b)
-        } else {
-            viewer.controller.focusTerminal(b)
-        }
-        viewer.clock.fire(.seconds(10))
-        await viewer.settle()
-        #expect(viewer.controller.splitTree.zoomed == (rezoom ? b : nil))
-        #expect(viewer.errors.messages.count == 1)
-        #expect(viewer.model.requests.count == 1)
-    }
-
-    @Test("@spec REMOTE-24.6: When a remote close succeeds, the viewer shall remove the closed pane from its layout and focus the projected replacement before the next snapshot arrives, and shall ignore commands from the final closed pane until a snapshot catches up.")
+    @Test("@spec REMOTE-24.6: When a remote close succeeds, the Mac viewer shall remove the closed terminal surface and focus an available replacement before the next snapshot arrives, and shall ignore commands from the final closed pane until a snapshot catches up.")
     func successfulCloseProjectsTheLayout() async throws {
         let viewer = try await ViewerHarness.opened(layout: .split(.leaf("a"), .leaf("b")))
         let a = try viewer.terminal("a")
@@ -575,14 +606,14 @@ struct RemoteWorktreeViewerControllerTests {
         #expect(viewer.model.requests == [.close(target: "a")])
         try await viewer.answer(0, .ok)
         await viewer.settle()
-        #expect(viewer.controller.splitTree.allLeaves == [b])
+        #expect(viewer.surfaces.live == [b])
         #expect(viewer.controller.selectedRemotePaneSessionName == "b")
         #expect(viewer.surfaces.focused == b)
 
         viewer.publish(.leaf("b"))
         await viewer.settle()
         #expect(viewer.surfaces.destroyed.contains(a))
-        #expect(viewer.controller.splitTree.allLeaves == [b])
+        #expect(viewer.surfaces.live == [b])
 
         let last = try await ViewerHarness.opened(layout: .leaf("a"))
         let lastA = try last.terminal("a")
@@ -590,34 +621,10 @@ struct RemoteWorktreeViewerControllerTests {
         await last.settle()
         try await last.answer(0, .ok)
         await last.settle()
-        #expect(last.controller.splitTree.root == nil)
+        #expect(last.surfaces.live.isEmpty)
         last.surfaces.send(.split(.right), from: lastA)
         await last.settle()
         #expect(last.model.requests == [.close(target: "a")])
-    }
-
-    @Test("@spec REMOTE-24.7: When a remote equalize fails, the viewer shall restore the snapshot layout and the zoom it cleared; when it succeeds, the viewer shall keep the zoom cleared unless the user zoomed again after sending it.")
-    func equalizeRestoresOrClearsZoom() async throws {
-        let failed = try await ViewerHarness.opened(layout: .split(.leaf("a"), .leaf("b")))
-        let a = try failed.terminal("a")
-        failed.surfaces.send(.toggleZoom, from: a)
-        #expect(failed.controller.splitTree.zoomed == a)
-        failed.surfaces.send(.equalize, from: a)
-        await failed.settle()
-        #expect(failed.controller.splitTree.zoomed == nil)
-        try await failed.answer(0, .error(code: "conflict", message: "nope"))
-        await failed.settle()
-        #expect(failed.controller.splitTree.zoomed == a)
-        #expect(failed.errors.messages == ["nope"])
-
-        let rezoomed = try await ViewerHarness.opened(layout: .split(.leaf("a"), .leaf("b")))
-        let rezoomedB = try rezoomed.terminal("b")
-        rezoomed.surfaces.send(.equalize, from: rezoomedB)
-        await rezoomed.settle()
-        rezoomed.surfaces.send(.toggleZoom, from: rezoomedB)
-        try await rezoomed.answer(0, .ok)
-        await rezoomed.settle()
-        #expect(rezoomed.controller.splitTree.zoomed == rezoomedB)
     }
 
     @Test("@spec REMOTE-24.8: When a remote surface closes unexpectedly or fails to open, the viewer shall wait 750 ms before retrying, double successive retry delays up to thirty seconds, reset the delay after a surface survives thirty seconds, and retry only while its worktree is selected and the host still lists the pane.")
@@ -636,7 +643,7 @@ struct RemoteWorktreeViewerControllerTests {
         let replacement = try viewer.terminal("a")
         #expect(replacement != original)
         #expect(viewer.surfaces.destroyed.contains(original))
-        #expect(viewer.controller.splitTree.allLeaves == [replacement])
+        #expect(viewer.controller.focusedTerminalID == replacement)
 
         let retry = try await ViewerHarness.opened(layout: .leaf("a"), failingCreates: 1)
         #expect(retry.surfaces.live.isEmpty)
@@ -678,7 +685,7 @@ struct RemoteWorktreeViewerControllerTests {
         removed.clock.fire(.milliseconds(750))
         await removed.settle()
         #expect(removed.surfaces.live.isEmpty)
-        #expect(removed.controller.splitTree.root == nil)
+        #expect(removed.controller.focusedTerminalID == nil)
 
         let selected = try await ViewerHarness.opened(layout: .leaf("a"))
         selected.surfaces.closeUnexpectedly(try selected.terminal("a"))
@@ -761,13 +768,13 @@ struct RemoteWorktreeViewerControllerTests {
         #expect(viewer.surfaces.live.count == 1)
     }
 
-    @Test("@spec REMOTE-24.9: When the window disappears, the viewer shall destroy every remote surface and empty its layout while keeping the selection, so that the next snapshot recreates the surfaces; the panes' registered command handlers shall not keep the viewer alive.")
+    @Test("@spec REMOTE-24.9: When the window disappears, the viewer shall destroy every remote surface while keeping the worktree selection, so that the next snapshot recreates the surfaces; the panes' registered command handlers shall not keep the viewer alive.")
     func disappearResetsSurfacesAndHandlersDoNotRetainTheViewer() async throws {
         let viewer = try await ViewerHarness.opened(layout: .split(.leaf("a"), .leaf("b")))
         let before = viewer.surfaces.live
         viewer.controller.destroyAllRemoteSurfaces()
         #expect(viewer.surfaces.live.isEmpty)
-        #expect(viewer.controller.splitTree.root == nil)
+        #expect(viewer.surfaces.live.isEmpty)
         #expect(viewer.controller.selectedRemoteWorktreePath == ViewerHarness.path)
         viewer.publish(.split(.leaf("a"), .leaf("b")))
         await viewer.settle()
@@ -782,21 +789,6 @@ struct RemoteWorktreeViewerControllerTests {
             #expect(surfaces.live.count == 1)
         }
         #expect(released == nil)
-    }
-
-    @Test("@spec REMOTE-24.10: When the viewer sends a remote resize, it shall carry the key window's content extent along the resize axis.")
-    func resizeCarriesTheViewportExtent() async throws {
-        let viewer = try await ViewerHarness.opened(layout: .split(.leaf("a"), .leaf("b")))
-        let a = try viewer.terminal("a")
-        viewer.surfaces.send(.resize(direction: .down, amount: 5), from: a)
-        await viewer.settle()
-        try await viewer.answer(0, .ok)
-        viewer.surfaces.send(.resize(direction: .right, amount: 7), from: a)
-        await viewer.settle()
-        #expect(viewer.model.requests == [
-            .resize(target: "a", direction: .down, amount: 5, viewportExtent: 600),
-            .resize(target: "a", direction: .right, amount: 7, viewportExtent: 1000),
-        ])
     }
 
     @Test("@spec REMOTE-24.11: When the user selects a closed remote worktree, the viewer shall ask the host to open it and show it as opening until a snapshot shows it no longer closed; if the open fails, the viewer shall show the error and stop showing it as opening.")
@@ -833,7 +825,7 @@ struct RemoteWorktreeViewerControllerTests {
         #expect(viewer.surfaces.focused == b)
     }
 
-    @Test("@spec REMOTE-24.13: While remote pane mutations are queued or in flight, the viewer shall publish a change only when its selection, layout, or opening state changes, so queue bookkeeping alone does not re-evaluate the window.")
+    @Test("@spec REMOTE-24.13: While remote pane mutations are queued or in flight, the viewer shall publish a change only when its selection, workspace, terminal slots, or opening state changes, so queue bookkeeping alone does not re-evaluate the window.")
     func queueBookkeepingDoesNotPublish() async throws {
         let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
         let a = try viewer.terminal("a")
@@ -848,20 +840,14 @@ struct RemoteWorktreeViewerControllerTests {
             if published != before { publishingSteps.append(name) }
         }
 
-        // Only the snapshots that add panes (and move focus to them) change
-        // what the window draws. Sending, queueing, retargeting, and
-        // answering the mutations behind them do not; the split's local
-        // unzoom is a no-op on an unzoomed tree. With every queue field
-        // published, as when they were MainWindow `@State`, all 8 steps
-        // publish (65 sends).
+        // The snapshots add panes and move focus to them. Queue operations
+        // alone leave the rendered workspace unchanged.
         try await step("split") { viewer.surfaces.send(.split(.right), from: a) }
         try await step("queue split") { viewer.surfaces.send(.split(.down), from: a) }
-        try await step("queue equalize") { viewer.surfaces.send(.equalize, from: a) }
         try await step("split 1 answered") { try await viewer.answer(0, .splitCreated(sessionName: "b")) }
         try await step("snapshot 1") { viewer.publish(.split(.leaf("a"), .leaf("b"))) }
         try await step("split 2 answered") { try await viewer.answer(1, .splitCreated(sessionName: "c")) }
         try await step("snapshot 2") { viewer.publish(.split(.leaf("a"), .split(.leaf("b"), .leaf("c")))) }
-        try await step("equalize answered") { try await viewer.answer(2, .ok) }
         #expect(publishingSteps == ["snapshot 1", "snapshot 2"])
     }
 
@@ -913,7 +899,6 @@ private final class ViewerHarness {
             surfaces: surfaces,
             workspaceDefaults: UserDefaults(suiteName: "RemoteWorktreeViewerControllerTests-\(UUID().uuidString)")!,
             presentError: { [errors] in errors.messages.append($0) },
-            viewportBounds: { CGRect(x: 0, y: 0, width: 1000, height: 600) },
             sleep: { [clock] in await clock.sleep($0) }
         )
     }
@@ -1089,6 +1074,7 @@ private final class FakeViewerModel: RemoteWorktreeViewerModel {
     private(set) var operationTasks: [Task<PaneControlResponse, Never>] = []
     private(set) var openedWorktrees: [String] = []
     private(set) var startupGrids: [DisplayGrid?] = []
+    private(set) var sockets: [FakeViewerTerminalClient] = []
 
     var requests: [PaneControlRequest] { paneControls.map(\.request) }
 
@@ -1124,7 +1110,9 @@ private final class FakeViewerModel: RemoteWorktreeViewerModel {
             failingTerminalOpens -= 1
             throw CancellationError()
         }
-        return FakeViewerTerminalClient(sessionName: sessionName)
+        let socket = FakeViewerTerminalClient(sessionName: sessionName)
+        sockets.append(socket)
+        return socket
     }
 
     func openWorktree(on remoteMac: RemoteMac, worktreePath: String) async -> WorktreeManagementResponse {
@@ -1142,6 +1130,7 @@ private final class FakeViewerModel: RemoteWorktreeViewerModel {
 
 private final class FakeViewerTerminalClient: WebSocketClient, @unchecked Sendable {
     let sessionName: String
+    private(set) var didClose = false
 
     init(sessionName: String) {
         self.sessionName = sessionName
@@ -1149,12 +1138,11 @@ private final class FakeViewerTerminalClient: WebSocketClient, @unchecked Sendab
 
     func send(_ frame: WebSocketFrame) async throws {}
     func receive() async throws -> WebSocketFrame { throw CancellationError() }
-    func close() {}
+    func close() { didClose = true }
 }
 
 @MainActor
 private final class FakeViewerSurfaces: RemoteWorktreeViewerSurfaces {
-    var splitPreserveZoomOnNavigation = false
     var startupGrid: DisplayGrid?
     func terminalStartupGrid() -> DisplayGrid? { startupGrid }
     var failingCreates = 0
@@ -1162,7 +1150,7 @@ private final class FakeViewerSurfaces: RemoteWorktreeViewerSurfaces {
     private(set) var events = 0
     private(set) var live: Set<PaneSlotID> = []
     private(set) var destroyed: [PaneSlotID] = []
-    private(set) var focused: PaneSlotID?
+    var focused: PaneSlotID?
     private(set) var visibility: [PaneSlotID: Bool] = [:]
     private var sessionBySurface: [PaneSlotID: String] = [:]
     private var handlers: [PaneSlotID: (HostManagedPaneCommand) -> Void] = [:]
