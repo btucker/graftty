@@ -61,6 +61,16 @@ struct AgentMilestoneBuilderTests {
         #expect(steps[2].kind == .liveWorking)
     }
 
+    @Test func anAskWhoseTextIsTheLastMilestoneStillEndsOnAnAskingStep() {
+        let cp = WorktreeBrief.Checkpoint(id: UUID(), timestamp: 100, title: "Patch both races or file a follow-up?",
+                                          completed: "", decisions: [], isExplicitEntry: true, agentID: "reviewer")
+        let steps = AgentMilestoneBuilder.build(
+            agentID: "reviewer", isPrimary: false, status: status(asking: true),
+            nowSummary: "Patch both races or file a follow-up?", agentMilestones: [cp])
+        #expect(steps.count == 1)
+        #expect(steps.last?.kind == .liveAsking)
+    }
+
     @Test func readOnlyHelperDoesNotShowImplementersUncommittedDiff() {
         let cp = WorktreeBrief.Checkpoint(id: UUID(), timestamp: 100, title: "Audited PR diff",
                                           completed: "No edits.", decisions: [], isExplicitEntry: true,

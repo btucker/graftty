@@ -205,7 +205,12 @@ public enum AgentMilestoneBuilder {
         switch status.dot {
         case .asking:
             let askText = liveText ?? trimmed(status.caption) ?? "Waiting for your answer"
-            if steps.last?.title != askText {
+            if let last = steps.last, last.title == askText {
+                // The card must still read as asking when its last milestone already says so.
+                steps[steps.count - 1] = AgentMilestone(
+                    id: last.id, kind: .liveAsking, title: last.title, detail: last.detail,
+                    timestamp: nowUpdatedAt ?? last.timestamp, forgeLabel: last.forgeLabel, eventID: last.eventID)
+            } else {
                 steps.append(AgentMilestone(
                     id: "live:asking", kind: .liveAsking, title: askText,
                     detail: trimmed(status.caption) != askText ? trimmed(status.caption) : nil,

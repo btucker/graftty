@@ -199,7 +199,9 @@ public struct WorktreeBrief: Codable, Sendable, Hashable {
                 return
             }
         }
-        let delta = codeChurn.map { $0.delta(from: lastCodeChurn) }
+        // A brief saved before diffs were recorded has no baseline: its next milestone
+        // sets one instead of being credited with the whole branch.
+        let delta = lastCodeChurn == nil && !history.isEmpty ? nil : codeChurn.map { $0.delta(from: lastCodeChurn) }
         if let codeChurn { lastCodeChurn = codeChurn }
         history.append(Checkpoint(id: receiptID ?? UUID(), timestamp: timestamp, title: heading,
                                   completed: detail, decisions: [], isExplicitEntry: isExplicit ? true : nil,

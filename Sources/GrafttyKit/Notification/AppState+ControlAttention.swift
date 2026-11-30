@@ -106,17 +106,30 @@ public extension AppState {
             if let summary = recap.contextUpdate?.now?.summary ?? (recap.contextUpdate == nil ? recap.completed : nil) {
                 repos[index.repo].worktrees[index.worktree].agents[agentIndex].recordNow(summary, at: reportedAt)
             }
-            if let entry = recap.contextUpdate?.historyEntry ?? recap.historyEntry {
-                repos[index.repo].worktrees[index.worktree].agents[agentIndex].recordMilestone(
-                    entry, receiptID: recap.contextUpdate?.receiptID, at: reportedAt, codeChurn: codeChurn)
-            }
         }
         let owns = ownsContext(callerAgentID: callerAgentID, path: callerPath)
+        defer { recordMilestone(from: recap, at: reportedAt, index: index, agentID: attributedAgentID, creditsDiff: owns) }
         if owns { SidebarHostNavigation.adoptReportedEmoji(recap, worktreePath: callerPath, in: &repos) }
         if mayAdoptDrawing(owns: owns, path: callerPath) { adoptDrawing(from: recap, callerPath: callerPath, reportedAt: reportedAt) }
         guard owns else { return }
         repos[index.repo].worktrees[index.worktree].recordAgentRecap(
             recap.withoutDrawing, at: reportedAt, agentID: attributedAgentID, codeChurn: codeChurn)
+    }
+
+    /// Only the agent that owns the context edits the checkout, so only its milestone
+    /// carries the line counts the worktree's history recorded for the same entry.
+    private mutating func recordMilestone(from recap: AttentionRecap, at reportedAt: Date, index: (repo: Int, worktree: Int),
+                                          agentID: String?, creditsDiff: Bool) {
+        guard let entry = recap.contextUpdate?.historyEntry ?? recap.historyEntry,
+              let agent = repos[index.repo].worktrees[index.worktree].agents.firstIndex(where: { $0.id == agentID }) else { return }
+        let receiptID = recap.contextUpdate?.receiptID
+        let recorded = creditsDiff ? repos[index.repo].worktrees[index.worktree].brief?.history.last { checkpoint in
+            receiptID.map { checkpoint.id == $0 } ?? (checkpoint.title == entry.headline)
+        } : nil
+        repos[index.repo].worktrees[index.worktree].agents[agent].recordMilestone(
+            entry, receiptID: receiptID, at: reportedAt,
+            diff: recorded.flatMap { checkpoint in checkpoint.insertions.map {
+                .init(insertions: $0, deletions: checkpoint.deletions ?? 0, filesChanged: checkpoint.filesChanged) } })
     }
 
     /// @spec AGENT-3.52

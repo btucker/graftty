@@ -80,3 +80,24 @@ struct AgentSessionInfoTests {
     }
 
 }
+
+@Suite struct PrimaryAgentIDTests {
+    private func panes(_ agents: [AgentSessionInfo]) -> WorktreePanes {
+        WorktreePanes(path: "/wt", displayName: "wt", repoDisplayName: "Repo", displayBranch: "wt", state: .running,
+                      isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil, agents: agents)
+    }
+
+    @Test func theHostsPrimaryWinsOverAnEarlierTopLevelAgent() {
+        var added = AgentSessionInfo(id: "added", name: "Agent 6", provider: "antigravity", status: "running", sessionName: "a")
+        added.isPrimary = false
+        var lead = AgentSessionInfo(id: "lead", name: "Lead", provider: "claude", status: "running", sessionName: "b")
+        lead.isPrimary = true
+        #expect(panes([added, lead]).primaryAgentID == "lead")
+    }
+
+    @Test func anOlderHostFallsBackToTheFirstTopLevelAgent() {
+        let first = AgentSessionInfo(id: "first", name: "A", provider: "claude", status: "running", sessionName: "a")
+        let second = AgentSessionInfo(id: "second", name: "B", provider: "codex", status: "running", sessionName: "b")
+        #expect(panes([first, second]).primaryAgentID == "first")
+    }
+}

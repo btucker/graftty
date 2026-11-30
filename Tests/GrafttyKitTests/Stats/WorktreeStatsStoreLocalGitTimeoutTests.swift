@@ -23,7 +23,8 @@ struct WorktreeStatsStoreLocalGitTimeoutTests {
 
         #expect(result.stats != nil)
         let invocations = executor.recordedInvocations
-        #expect(invocations.count == 7)
+        // The eighth probe is the extra diff that milestone line counts need (CONTEXT-102).
+        #expect(invocations.count == 8)
         #expect(
             invocations.allSatisfy {
                 guard let timeout = $0.timeout else { return false }

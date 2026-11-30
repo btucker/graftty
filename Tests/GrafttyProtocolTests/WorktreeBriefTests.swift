@@ -236,6 +236,20 @@ struct WorktreeBriefMilestoneAttributionTests {
         #expect(reset.insertions == 0 && reset.deletions == 0)
     }
 
+    @Test func aBriefSavedBeforeDiffsDoesNotCreditItsNextMilestoneWithTheWholeBranch() {
+        var brief = WorktreeBrief(recap: AttentionRecap(update: .init(
+            purpose: .init(title: "Old work", context: "Started before diffs were recorded."),
+            now: .init(summary: "Started."),
+            historyEntry: .init(headline: "Earlier milestone", detail: "No diff recorded."))), at: start)
+        brief.update(AttentionRecap(update: .init(historyEntry: .init(headline: "First after upgrade", detail: "Small fix."))),
+                     at: start.addingTimeInterval(60), codeChurn: .init(insertions: 1_420, deletions: 380))
+        #expect(brief.history.last?.insertions == nil)
+        brief.update(AttentionRecap(update: .init(historyEntry: .init(headline: "Second after upgrade", detail: "More."))),
+                     at: start.addingTimeInterval(120), codeChurn: .init(insertions: 1_430, deletions: 381))
+        #expect(brief.history.last?.insertions == 10)
+        #expect(brief.history.last?.deletions == 1)
+    }
+
     @Test func decodesLegacyCheckpointWithoutAttributionOrDiffFields() throws {
         let legacyJSON = #"{"id":"00000000-0000-0000-0000-000000000001","timestamp":1000,"title":"Legacy","completed":"Detail","decisions":[]}"#
         let checkpoint = try JSONDecoder().decode(WorktreeBrief.Checkpoint.self, from: Data(legacyJSON.utf8))

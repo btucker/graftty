@@ -100,6 +100,7 @@ extension WorktreePanes {
             info.nowSummary = agent.nowSummary
             info.nowUpdatedAt = agent.nowUpdatedAt?.timeIntervalSinceReferenceDate
             info.milestones = agent.milestones
+            info.isPrimary = entry.isPrimaryAgent(agent)
             info.startedBy = parent.map { AgentTextPreview.prefix($0.name, bytes: 256) }
                 ?? agent.parent.flatMap { $0.worktree == entry.path ? nil : $0.member }
             return info

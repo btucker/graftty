@@ -285,5 +285,10 @@ struct AgentRoleTests {
         #expect(projected[0].milestones?.map(\.title) == ["Fixed phone-header tests"])
         #expect(projected[1].nowSummary == "Auditing MobileAgentGallery diff.")
         #expect(projected[1].milestones?.map(\.title) == ["Verified 14 @spec annotations"])
+        // Only the agent that edits the checkout is credited with its lines.
+        #expect(projected[0].milestones?.first?.insertions == 42)
+        #expect(projected[1].milestones?.first?.insertions == nil)
+        #expect(projected[0].isPrimary == true)
+        #expect(projected[1].isPrimary == false)
     }
 }
