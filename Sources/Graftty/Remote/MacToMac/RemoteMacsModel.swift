@@ -31,7 +31,6 @@ final class RemoteMacsModel: ObservableObject {
 
     @Published private(set) var savedRemoteMacs: [RemoteMac] = []
     let downstreamConnections = DownstreamHostConnections<RemoteMacIdentity>()
-    private let hostRouteResolver = HostRouteResolver<RemoteMacIdentity>()
     @Published private(set) var trustedLinuxHosts: [RemoteDeviceID: PinnedHost] = [:]
     private let maintenancePins: PinnedHostStore
     private let hostSnapshotCache: HostSnapshotCache
@@ -1413,89 +1412,26 @@ final class RemoteMacsModel: ObservableObject {
         return savedRemoteMacs.first { $0.id == project.owner?.deviceID }
     }
 
-    private func isLiveRouteHost(_ identity: RemoteMacIdentity) -> Bool {
-        connectionState(for: identity) == .connected && paneFeedFailures[identity] == nil
-    }
-
-    private var hostRouteCandidates: [HostRouteResolver<RemoteMacIdentity>.Host] {
-        let live = savedRemoteMacs.filter { isLiveRouteHost(RemoteMacIdentity($0)) }
-        let offline = savedRemoteMacs.filter { !isLiveRouteHost(RemoteMacIdentity($0)) }
-        return (live + offline).map { .init(id: RemoteMacIdentity($0), peer: .init(deviceID: $0.id, fingerprint: $0.fingerprint)) }
-    }
-
-    private func savedRouteHost(_ candidate: HostRouteResolver<RemoteMacIdentity>.Host) throws -> RemoteMac {
-        guard let mac = savedRemoteMacs.first(where: { RemoteMacIdentity($0) == candidate.id }),
-              mac.id == candidate.peer.deviceID, mac.fingerprint == candidate.peer.fingerprint else { throw ProjectControlError.unavailable }
-        return mac
-    }
-
-    private func connectRouteHost(_ candidate: HostRouteResolver<RemoteMacIdentity>.Host) async throws {
-        _ = try await connectFromUserSelection(to: savedRouteHost(candidate))
-        if paneFeedFailures[candidate.id] != nil { try await connectionRegistry.renewPaneFeed(identity: candidate.id) }
-    }
-
-    private func sendRouteRequest(_ candidate: HostRouteResolver<RemoteMacIdentity>.Host, _ request: WorktreeManagementRequest) async throws -> WorktreeManagementResponse {
-        _ = try savedRouteHost(candidate)
-        return try await sendWorktreeManagement(identity: candidate.id, request: request)
-    }
-
-    private func routeRows(_ candidate: HostRouteResolver<RemoteMacIdentity>.Host) async throws -> [WorktreePanes] {
-        _ = try savedRouteHost(candidate)
-        guard connectionState(for: candidate.id) == .connected, paneFeedFailures[candidate.id] == nil else { throw ProjectControlError.unavailable }
-        if case .snapshot(let rows, _) = await connectionRegistry.panesSnapshot(for: candidate.id) {
-            applyPaneSnapshot(rows, from: candidate.id)
-        }
-        return worktreePanesByRemote[candidate.id] ?? []
-    }
-
-    private func routeOperations(owner: RemoteDeviceID, pins: Set<RemoteMacConnectionSummary.ID>) -> HostRouteResolver<RemoteMacIdentity>.Operations {
-        let validate: @MainActor () throws -> Void = { [self] in
-            try Task.checkCancellation()
-            guard Set(hostRouteCandidates.filter { $0.peer.deviceID == owner }.map(\.peer)) == pins else {
-                throw ProjectControlError.unavailable
-            }
-        }
-        return .init(connect: { [self] host in
-            try validate()
-            try await connectRouteHost(host)
-            try validate()
-        }, send: { [self] host, request in
-            try validate()
-            let reply = try await sendRouteRequest(host, request)
-            try validate()
-            return reply
-        }, fetch: { [self] host in
-            try validate()
-            let rows = try await routeRows(host)
-            try validate()
-            return rows
-        })
-    }
-
-    func connectHostUsingAvailableRoutes(_ remoteMac: RemoteMac) async throws {
-        let candidates = hostRouteCandidates
-        let peer = RemoteMacConnectionSummary.ID(deviceID: remoteMac.id, fingerprint: remoteMac.fingerprint)
-        let pins = Set(candidates.filter { $0.peer.deviceID == remoteMac.id }.map(\.peer))
-        guard pins.contains(peer) else { throw ProjectControlError.unavailable }
-        let operations = routeOperations(owner: remoteMac.id, pins: pins)
-        _ = try await hostRouteResolver.resolve(target: .init(peer), hosts: candidates,
-            connect: operations.connect, send: operations.send)
-    }
-
-    func resolveWorktreeRoute(_ worktree: WorktreePanes, from remoteMac: RemoteMac, excluding: Set<RemoteMacIdentity> = []) async throws -> (mac: RemoteMac, worktree: WorktreePanes) {
-        let candidates = hostRouteCandidates
-        let owner = worktree.origin?.deviceID ?? remoteMac.id
-        let originalPins = Set(candidates.filter { $0.peer.deviceID == owner }.map(\.peer))
-        let source = candidates.first { $0.id == RemoteMacIdentity(remoteMac) }
-        let operations = routeOperations(owner: owner, pins: originalPins)
-        let liveHosts = Set(candidates.map(\.id).filter { isLiveRouteHost($0) })
-        let resolved = try await hostRouteResolver.resolveWorktree(worktree, source: source, hosts: candidates, excluding: excluding,
-            liveHosts: liveHosts, connect: operations.connect, send: operations.send, fetch: operations.fetch)
-        let currentPins = Set(hostRouteCandidates.filter { $0.peer.deviceID == owner }.map(\.peer))
-        guard originalPins == currentPins, currentPins.isEmpty || currentPins.contains(resolved.route.destination) else {
+    func connectHost(_ remoteMac: RemoteMac) async throws {
+        let identity = RemoteMacIdentity(remoteMac)
+        guard savedRemoteMacs.contains(where: { RemoteMacIdentity($0) == identity }) else {
             throw ProjectControlError.unavailable
         }
-        return (try savedRouteHost(resolved.route.host), resolved.worktree)
+        _ = try await connectFromUserSelection(to: remoteMac)
+        if paneFeedFailures[identity] != nil { try await connectionRegistry.renewPaneFeed(identity: identity) }
+    }
+
+    /// Connects and refreshes `worktree` on `remoteMac` directly when the host
+    /// is not yet connected (for example, waking a sleeping Mac).
+    func ensureWorktree(_ worktree: WorktreePanes, on remoteMac: RemoteMac) async throws -> WorktreePanes {
+        let identity = RemoteMacIdentity(remoteMac)
+        if connectionState(for: identity) != .connected || paneFeedFailures[identity] != nil {
+            try await connectHost(remoteMac)
+        }
+        if case .snapshot(let rows, _) = await connectionRegistry.panesSnapshot(for: identity) {
+            applyPaneSnapshot(rows, from: identity)
+        }
+        return worktreePanesByRemote[identity]?.first { $0.path == worktree.path } ?? worktree
     }
 
     private func refreshRelayRoutes() {

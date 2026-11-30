@@ -113,7 +113,7 @@ struct MainWindow: View {
             model: remoteMacsModel,
             surfaces: terminalManager,
             allowsAppFocus: { workspaceWindows.active === workspaceWindow },
-            resolveWorktreeRoute: { try await remoteMacsModel.resolveWorktreeRoute($1, from: $0, excluding: $2) }
+            ensureWorktree: { try await remoteMacsModel.ensureWorktree($1, on: $0) }
         ))
     }
 
@@ -188,7 +188,6 @@ struct MainWindow: View {
                     pendingRemoteNotificationActivation = nil
                     attentionOpenGeneration &+= 1
                     routeSelector.cancel()
-                    remoteViewer.cancelRouteRecovery()
                 },
                 onSelectRemoteMac: selectRemoteMac,
                 onSelectRemoteWorktree: selectRemoteWorktree,
@@ -1060,18 +1059,15 @@ struct MainWindow: View {
         attentionOpenGeneration &+= 1
         let generation = attentionOpenGeneration
         routeSelector.cancel()
-        let routeIntent = remoteViewer.beginRouteSelection()
-        defer { remoteViewer.endRouteSelection(routeIntent) }
         if let route = remoteMacsModel.relayRouter.resolveWorktree(item.worktreeID),
            let mac = remoteMacsModel.savedRemoteMacs.first(where: { RemoteMacIdentity($0) == route.identity }) {
             guard let worktree = remoteMacsModel.worktreePanesByRemote[route.identity]?.first(where: { $0.path == route.path }),
                   worktree.state.hasOnDiskWorktree else { return false }
-            guard let resolved = try? await remoteMacsModel.resolveWorktreeRoute(worktree, from: mac),
+            guard let ensured = try? await remoteMacsModel.ensureWorktree(worktree, on: mac),
                   generation == attentionOpenGeneration else { return false }
-            let mac = resolved.mac
             let identity = RemoteMacIdentity(mac)
-            let path = resolved.worktree.path
-            if resolved.worktree.state == .closed {
+            let path = ensured.path
+            if ensured.state == .closed {
                 guard await remoteMacsModel.openWorktree(on: mac, worktreePath: path) == .ok else { return false }
                 for _ in 0..<20 {
                     guard !Task.isCancelled, generation == attentionOpenGeneration else { return false }
@@ -1202,7 +1198,6 @@ struct MainWindow: View {
         guard workspaceWindow.window != nil,
               let worktree = appState.worktree(forPath: path) else { return false }
         routeSelector.cancel()
-        remoteViewer.cancelRouteRecovery()
         if inspectingCreation, worktree.showsCreationProgress {
             showLocalWorktree(worktree)
             return true
@@ -1366,7 +1361,6 @@ struct MainWindow: View {
 
     private func showRemoteMac(_ remoteMac: RemoteMac, pendingNotificationID: UUID? = nil) {
         routeSelector.cancel()
-        remoteViewer.cancelRouteRecovery()
         attentionOpenGeneration &+= 1
         leaveLocalSelectionForRemote()
         remoteViewer.selectRemoteMac(remoteMac)

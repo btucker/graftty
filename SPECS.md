@@ -3016,7 +3016,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.30** While a mobile worktree delete confirmation is open, the application shall keep its row in its section and position through live activity updates.
 
-**IOS-13.31** When a mobile pinned tile is tapped while its relayed worktree is available, the application shall indicate that the open is pending and navigate to the worktree through the paired intermediary.
+**IOS-13.31** When a mobile pinned tile is tapped while its relayed worktree is available, the application shall navigate to the worktree through the paired intermediary.
 
 **IOS-13.34** While the phone shows one agent on stage and another agent in the worktree asks for user input that the stage's question bar does not already show, the application shall show a chip naming the asking agent, and tapping it shall put that agent on stage.
 
@@ -4180,22 +4180,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.55** When a Mac opens a remote worktree or its viewer terminal on demand, the application shall make a user-selection connection attempt that may wake the saved host.
 
-**REMOTE-13.56** When Mac or mobile opens a host with several available paths, the application shall try its paired direct connection before any relay, even when a relay was used previously.
-
-**REMOTE-13.57** If a direct host connection fails, then Mac and mobile shall try paired intermediary Macs, reconnect the destination through a matching saved pairing, and wait for that relay to become connected without repeating the reconnect request.
-
-**REMOTE-13.58** When a relay reports a destination with a different saved fingerprint or a pairing-required state, the application shall reject that path without initiating a downstream connection.
-
-**REMOTE-13.59** When an open or reconnect chooses another path to the same worktree, the application shall match its owner and stable worktree identity, then use the chosen path's current worktree and pane identifiers.
-
-**REMOTE-13.60** When a Mac opens a worktree available directly and through an intermediary, the application shall use the direct host's identifiers if it connects, otherwise reconnect through the intermediary and use its identifiers.
-
-**REMOTE-13.61** When mobile opens a host that is reachable directly or through a paired Mac, the application shall prefer direct access and fall back to the intermediary's worktree identifiers when direct access fails.
-
-**REMOTE-13.62** When a selected Mac terminal loses its delivery path, the application shall resolve a direct-first replacement route and reconnect using its identifiers, while keeping a healthy active relay when direct access later returns.
-
-**REMOTE-13.63** When the selected mobile worktree loses its direct or relayed path, the application shall reconnect through an available route without replacing a newer selection, and shall keep a healthy relayed session when direct access returns.
-
 **REMOTE-13.64** When mobile saves a recent pane, the application shall retain its destination owner alongside the delivery host so reopening can resolve a different direct or relayed path.
 
 **REMOTE-13.65** While the mobile host list is open, the application shall render each relay host as an indented row beneath its paired intermediary Mac and preserve a separate reconnect action for each route.
@@ -4203,8 +4187,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-13.66** While an explicitly selected remote worktree resolves its route, the application shall show a connecting screen, and shall remove that screen when the route resolves, when resolving fails for a pane, or when any other navigation supersedes the selection.
 
 **REMOTE-13.67** When a Mac relays a worktree to a paired viewer, the application shall map live and retained agent session names to the same aliases as pane inventory so agents remain identifiable.
-
-**REMOTE-13.68** When a worktree is already listed through a live relay, the application shall open it through that relay without dialing an offline direct path, and shall prefer an already connected direct path.
 
 ### REMOTE-14.x — Shared project navigation
 
@@ -4545,8 +4527,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-24.23** If a close removes the focused pane before a split-created replacement appears in the feed, then the application shall offer that replacement when the snapshot confirms it.
 
 **REMOTE-24.24** If a terminal open finishes after its viewer is released, then the application shall close the socket without retaining the viewer or creating a surface.
-
-**REMOTE-24.25** If a cancelled route recovery reports that its worktree is unavailable, then the viewer shall preserve the newer selection.
 
 ### REMOTE-25.x — Dev Container environments
 

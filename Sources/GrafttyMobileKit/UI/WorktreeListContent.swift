@@ -891,16 +891,13 @@ public struct WorktreeListContent: View {
         guard let route = route(for: listed) else {
             showErrorToast("The owning Mac is offline."); return false
         }
-        let routeIntent = feed.beginRouteSelection()
-        defer { feed.endRouteSelection(routeIntent) }
         selectionIntentGeneration &+= 1
         let generation = selectionIntentGeneration
         do {
-            let resolved = try await feed.resolveWorktreeRoute(listed, from: route.host)
-            guard generation == selectionIntentGeneration else { return false }
-            let host = resolved.host
+            let host = route.host
             let provider: RemoteConnectionProvider? = feed.provider(for: host)
-            var target = resolved.worktree
+            var target = try await feed.ensureWorktree(listed, on: host)
+            guard generation == selectionIntentGeneration else { return false }
             if target.state == .closed {
                 let response = try await RelayedWorktreeManagementClient.send(.open(worktreeID: target.path), using: provider)
                 guard generation == selectionIntentGeneration else { return false }
@@ -1259,21 +1256,19 @@ public struct WorktreeListContent: View {
             onSelect(selectionHost, worktree)
             return
         }
-        let routeIntent = feed.beginRouteSelection()
         let routeOpeningID = MergedWorktreeList.identity(worktree)
         openingWorktrees[routeOpeningID] = generation
         Task {
             defer {
-                feed.endRouteSelection(routeIntent)
                 if openingWorktrees[routeOpeningID] == generation {
                     openingWorktrees.removeValue(forKey: routeOpeningID)
                 }
             }
             do {
-                let resolved = try await feed.resolveWorktreeRoute(worktree, from: selectionHost)
+                let target = try await feed.ensureWorktree(worktree, on: selectionHost)
                 guard generation == selectionIntentGeneration else { return }
-                await selectWorktree(resolved.worktree, generation: generation,
-                    selectionHost: resolved.host, provider: feed.provider(for: resolved.host))
+                await selectWorktree(target, generation: generation,
+                    selectionHost: selectionHost, provider: feed.provider(for: selectionHost))
             } catch is CancellationError { return }
             catch {
                 guard generation == selectionIntentGeneration else { return }
