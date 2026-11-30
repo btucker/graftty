@@ -5724,6 +5724,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.189** While a draft is expanded in an agent tab's Chat view, the application shall keep it expanded until the user collapses it or the whole draft is sent.
 
+**AGENT-6.190** When invoking agent log, the CLI shall require a managed agent ID and expose the command in agent help.
+
+**AGENT-6.191** When an exact managed Codex or Claude agent has a local JSONL transcript, the CLI shall print its absolute path, including for ended sessions with saved logs.
+
+**AGENT-6.192** If the requested managed agent or its provider transcript is unavailable, then agent log shall exit with an error.
+
 ## CLI — CLI
 
 ### CLI-1.x

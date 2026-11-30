@@ -4,7 +4,7 @@ import GrafttyKit
 
 struct Agent: ParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Create agents and manage assignment completion",
-        subcommands: [AgentAdd.self, AgentList.self, AgentShow.self, AgentFinish.self, AgentClose.self, AgentResume.self, AgentInstallAntigravity.self, AgentObserveExit.self])
+        subcommands: [AgentAdd.self, AgentList.self, AgentShow.self, AgentLog.self, AgentFinish.self, AgentClose.self, AgentResume.self, AgentInstallAntigravity.self, AgentObserveExit.self])
 }
 
 struct AgentInstallAntigravity: AsyncParsableCommand {

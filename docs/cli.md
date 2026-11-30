@@ -41,6 +41,8 @@ The command does not initialize Git. For a directory without Git, use **Add Repo
 
 `<addr>` is `<id>` (current worktree, that pane), `<worktree>` (worktree's only pane), or `<worktree>:<id>`. Worktree names match what `graftty team list` prints. Run `graftty pane <verb> --help` for examples on every subcommand.
 
+`graftty agent log <id>` prints the absolute path to a Codex or Claude session's JSONL transcript. Get the exact managed ID from `graftty agent list --json` in the same project and run the command on the host that ran the session. It exits with an error if the transcript is unavailable. Use `graftty agent show <id>` for retained results and `graftty pane show <addr>` for recent terminal output.
+
 `graftty pane send` writes raw bytes to the addressed pane's PTY — there's no inbox or consent layer, so the keystrokes land in whatever process is reading that pane's stdin. Use `graftty team send` for cooperative messaging where the receiving agent decides what to do.
 
 `graftty worktree add --base <ref>` creates the new branch from an exact Git-resolvable revision already available in the local repository; it does not fetch, and it cannot be combined with `--existing`. Worktree-local revisions such as `HEAD`, `@`, and reflog selectors resolve in the worktree that invoked the command. Without `--base`, Graftty keeps its existing behavior of using the repository's default branch when available, then falling back to `HEAD`.

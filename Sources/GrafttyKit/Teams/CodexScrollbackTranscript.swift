@@ -24,6 +24,20 @@ public final class CodexScrollbackTranscript: @unchecked Sendable {
         CodexScrollbackTranscript(sessionID: sessionID, worktree: worktree, codexHome: codexHome).read()
     }
 
+    public static func logURL(session: UUID, worktree: String, codexHome: URL) -> URL? {
+        for subdirectory in ["sessions", "archived_sessions"] {
+            let directory = codexHome.appendingPathComponent(subdirectory, isDirectory: true)
+            if let url = findFile(in: directory, session: session, matching: { url in
+                guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                      attributes[.type] as? FileAttributeType == .typeRegular,
+                      let file = try? FileHandle(forReadingFrom: url) else { return false }
+                defer { try? file.close() }
+                return (try? headerOffset(in: file, session: session, worktree: worktree)) != nil
+            }) { return url }
+        }
+        return nil
+    }
+
     public func read() -> WorktreeTimeline? {
         lock.lock()
         defer { lock.unlock() }
@@ -66,26 +80,10 @@ public final class CodexScrollbackTranscript: @unchecked Sendable {
         do {
             let end = try file.seekToEnd()
             if fileNumber != number || end < offset {
-                try file.seek(toOffset: 0)
-                // Session metadata embeds the provider's instructions, so it can span many chunks.
-                var header = Data()
-                var headerEnd: Data.Index?
-                while headerEnd == nil, header.count < maxRecordBytes,
-                      let chunk = try file.read(upToCount: 64 * 1024), !chunk.isEmpty {
-                    let searched = header.endIndex
-                    header.append(chunk)
-                    headerEnd = header[searched...].firstIndex(of: 10)
-                }
-                guard let newline = headerEnd,
-                      let record = try JSONSerialization.jsonObject(with: header[..<newline]) as? [String: Any],
-                      record["type"] as? String == "session_meta", let meta = record["payload"] as? [String: Any],
-                      let id = meta["id"] as? String, UUID(uuidString: id) == session,
-                      let cwd = meta["cwd"] as? String, cwd.hasPrefix("/"),
-                      URL(fileURLWithPath: cwd).resolvingSymlinksInPath().path ==
-                        URL(fileURLWithPath: worktree).resolvingSymlinksInPath().path else { return nil }
+                guard let headerEnd = try Self.headerOffset(in: file, session: session, worktree: worktree) else { return nil }
                 fileNumber = number
                 history = WorktreeHistory()
-                offset = UInt64(newline + 1)
+                offset = headerEnd
                 discardUntilNewline = false
             }
             if requested != 0 {
@@ -132,13 +130,39 @@ public final class CodexScrollbackTranscript: @unchecked Sendable {
     }
 
     private func locate(_ session: UUID) -> URL? {
-        let manager = FileManager.default
-        if let fileURL, manager.fileExists(atPath: fileURL.path) { return fileURL }
-        let suffix = "-\(session.uuidString.lowercased()).jsonl"
-        let files = manager.enumerator(at: codexHome.appendingPathComponent("sessions"),
-                                       includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles])
-        fileURL = files?.lazy.compactMap { $0 as? URL }.first { $0.lastPathComponent.lowercased().hasSuffix(suffix) }
+        if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) { return fileURL }
+        fileURL = Self.findFile(in: codexHome.appendingPathComponent("sessions"), session: session)
         return fileURL
+    }
+
+    private static func findFile(in directory: URL, session: UUID, matching: (URL) -> Bool = { _ in true }) -> URL? {
+        let suffix = "-\(session.uuidString.lowercased()).jsonl"
+        let files = FileManager.default.enumerator(at: directory.resolvingSymlinksInPath(),
+                                                   includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        return files?.lazy.compactMap { $0 as? URL }.first {
+            $0.lastPathComponent.lowercased().hasSuffix(suffix) && matching($0)
+        }
+    }
+
+    private static func headerOffset(in file: FileHandle, session: UUID, worktree: String) throws -> UInt64? {
+        try file.seek(toOffset: 0)
+        // Session metadata embeds the provider's instructions, so it can span many chunks.
+        var header = Data()
+        var headerEnd: Data.Index?
+        while headerEnd == nil, header.count < 4 * 1024 * 1024,
+              let chunk = try file.read(upToCount: 64 * 1024), !chunk.isEmpty {
+            let searched = header.endIndex
+            header.append(chunk)
+            headerEnd = header[searched...].firstIndex(of: 10)
+        }
+        guard let newline = headerEnd,
+              let record = try JSONSerialization.jsonObject(with: header[..<newline]) as? [String: Any],
+              record["type"] as? String == "session_meta", let meta = record["payload"] as? [String: Any],
+              let id = meta["id"] as? String, UUID(uuidString: id) == session,
+              let cwd = meta["cwd"] as? String, cwd.hasPrefix("/"),
+              URL(fileURLWithPath: cwd).resolvingSymlinksInPath().path ==
+                URL(fileURLWithPath: worktree).resolvingSymlinksInPath().path else { return nil }
+        return UInt64(newline + 1)
     }
 
     private static func record(_ data: Data, sessionID: String, at offset: UInt64, into history: inout WorktreeHistory) {

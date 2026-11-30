@@ -37,6 +37,12 @@ Never route by provider display labels, which may be truncated. Native subagents
 
 For another repository, Mac, legacy message envelope, or native reply socket, read [routing details](references/routing.md).
 
+## Inspect another agent's work
+
+To see what an agent has done, run `graftty pane list <worktree>` to find its pane ID. Read the recent terminal output with `graftty pane show <worktree>:<pane-id>`. Use `--lines 500` if you need more scrollback.
+
+To search a Codex or Claude session transcript, copy the managed agent ID from `graftty agent list --json`. Run `graftty agent log <id>` on the host that ran the session. Quote the returned path when you pass it to `rg`. For a completed assignment's retained result, run `graftty agent show <id>`.
+
 ## Write clear messages
 
 Use STE-inspired controlled English for agent messages and delegation prompts. Follow the practical principles of [ASD-STE100 Simplified Technical English](https://www.asd-ste100.org/STE_faq.html); full dictionary compliance is not required.

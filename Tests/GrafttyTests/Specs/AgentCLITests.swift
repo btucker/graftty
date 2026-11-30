@@ -6,6 +6,86 @@ import GrafttyKit
 import GrafttyProtocol
 
 struct AgentCLITests {
+    @Test("@spec AGENT-6.190: When invoking agent log, the CLI shall require a managed agent ID and expose the command in agent help.")
+    func agentLogArguments() throws {
+        #expect(throws: (any Error).self) { _ = try Agent.parseAsRoot(["log"]) }
+        #expect(Agent.helpMessage().contains("log"))
+        _ = try Agent.parseAsRoot(["log", "codex-123456789abc"])
+    }
+
+    @Test("@spec AGENT-6.191: When an exact managed Codex or Claude agent has a local JSONL transcript, the CLI shall print its absolute path, including for ended sessions with saved logs.")
+    func findsSavedSessionLogs() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            .resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let worktree = "/repo/feature"
+        let codexHome = home.appendingPathComponent("Codex config")
+        let claudeHome = home.appendingPathComponent("Claude config")
+        let environment = ["CODEX_HOME": codexHome.path, "CLAUDE_CONFIG_DIR": claudeHome.path]
+
+        var codex = ManagedAgent(name: "Codex", provider: .codex, parent: nil, status: .closed)
+        let codexSession = UUID().uuidString.lowercased()
+        codex.providerSessionID = codexSession
+        let active = codexHome.appendingPathComponent("sessions/2026/11/30/rollout-\(codexSession).jsonl")
+        let archived = codexHome.appendingPathComponent("archived_sessions/rollout-\(codexSession).jsonl")
+        try writeLog("""
+        {"type":"session_meta","payload":{"id":"\(codexSession)","cwd":"/another/worktree"}}
+
+        """, at: active)
+        try writeLog("""
+        {"type":"session_meta","payload":{"id":"\(codexSession)","cwd":"\(worktree)"}}
+
+        """, at: archived)
+
+        var claude = ManagedAgent(name: "Claude", provider: .claude, parent: nil)
+        let claudeSession = UUID().uuidString.lowercased()
+        claude.providerSessionID = claudeSession
+        let transcript = claudeHome.appendingPathComponent("projects/project-directory/\(claudeSession).jsonl")
+        try writeLog("{}\n", at: transcript)
+
+        for (agent, expected) in [(codex, archived), (claude, transcript)] {
+            let command = try AgentLog.parse([agent.id])
+            let path = try command.logPath(request: .init(action: .list, callerWorktree: "/repo"),
+                                           environment: environment, homeDirectory: home) { request in
+                #expect(request.action == .list)
+                #expect(request.agentID == agent.id)
+                return [.init(worktree: worktree, agent: agent.summary())]
+            }
+            #expect(path == expected.path)
+        }
+    }
+
+    @Test("@spec AGENT-6.192: If the requested managed agent or its provider transcript is unavailable, then agent log shall exit with an error.")
+    func rejectsUnavailableLogs() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        var agent = ManagedAgent(name: "Claude", provider: .claude, parent: nil)
+        let session = UUID().uuidString.lowercased()
+        agent.providerSessionID = session
+        try writeLog("{}\n", at: home.appendingPathComponent(".claude/projects/repo/other-session/subagents/\(session).jsonl"))
+        let record = AgentControlRecord(worktree: "/repo", agent: agent)
+        let command = try AgentLog.parse([agent.id])
+        let request = AgentControlRequest(action: .list, callerWorktree: "/repo")
+        #expect(throws: AgentLog.LookupError.unavailable(.claude)) {
+            _ = try command.logPath(request: request, environment: [:], homeDirectory: home) { _ in [record] }
+        }
+        #expect(throws: AgentLog.LookupError.unknownAgent) {
+            _ = try command.logPath(request: request, environment: [:], homeDirectory: home) { _ in [] }
+        }
+        let unsupported = ManagedAgent(name: "Antigravity", provider: .antigravity, parent: nil)
+        let unsupportedCommand = try AgentLog.parse([unsupported.id])
+        #expect(throws: AgentLog.LookupError.unsupported(.antigravity)) {
+            _ = try unsupportedCommand.logPath(request: request, environment: [:], homeDirectory: home) { _ in
+                [.init(worktree: "/repo", agent: unsupported)]
+            }
+        }
+    }
+
+    private func writeLog(_ contents: String, at file: URL) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try contents.write(to: file, atomically: true, encoding: .utf8)
+    }
+
     @Test("@spec AGENT-6.127: When invoking agent add, the CLI shall launch in the background by default and accept --select-tab to explicitly select the new agent.")
     func explicitAgentTabSelection() throws {
         #expect(try AgentAdd.parse(["review", "--select-tab"]).selectTab)
