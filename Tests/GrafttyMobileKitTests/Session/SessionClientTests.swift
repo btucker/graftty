@@ -2336,7 +2336,7 @@ struct SessionClientTests {
         #expect(takeovers.count == 1)
     }
 
-    @Test("@spec IOS-4.70: When a mobile terminal client is released during a suspended socket send, the application shall close the socket and release the client.", arguments: [false, true])
+    @Test("@spec IOS-4.72: When a mobile terminal client is released during a suspended socket send, the application shall close the socket and release the client.", arguments: [false, true])
     func deinitClosesSocketWithSuspendedSend(pauseHello: Bool) async throws {
         let ws = FakeWS()
         var client: SessionClient? = SessionClient(sessionName: "s", webSocketFactory: { ws })
@@ -2361,7 +2361,7 @@ struct SessionClientTests {
         try await waitUntil("client deinit closes its socket") { released == nil && ws.closed }
     }
 
-    @Test("@spec IOS-4.69: When a mobile client types before its first ownership snapshot, the application shall allow a fresh takeover after a later ownership change.")
+    @Test("@spec IOS-4.71: When a mobile client types before its first ownership snapshot, the application shall allow a fresh takeover after a later ownership change.")
     func earlyInputCanRecoverFromLostTakeover() async throws {
         let ws = FakeWS()
         let client = SessionClient(sessionName: "s", webSocketFactory: { ws })

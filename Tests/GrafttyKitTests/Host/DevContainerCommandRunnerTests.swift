@@ -44,13 +44,22 @@ struct DevContainerCommandRunnerTests {
             #expect(timeout)
             #expect(error == .timedOut(command: "/bin/sh", seconds: 1))
         }
-        #expect(ContinuousClock.now - stoppedAt < .seconds(4))
-        // Orphans can remain zombies until PID 1 reaps them. They cannot write.
-        let status = (try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8)) ?? ""
-        let state = status.split(separator: ")", maxSplits: 1).last?.split(separator: " ").first
-        #expect(status.isEmpty || state == "Z", "Descendant is still running after cancellation")
-        try await Task.sleep(for: .milliseconds(3200))
+        // The leader can be reaped before the kernel finishes exiting its
+        // killed descendants. Orphans may remain zombies until PID 1 reaps them.
+        let stopDeadline = stoppedAt.advanced(by: .seconds(4))
+        let statPath = "/proc/\(pid)/stat"
+        var didExit = false
+        repeat {
+            let status = try? String(contentsOfFile: statPath, encoding: .utf8)
+            let state = status?.split(separator: ")", maxSplits: 1).last?.split(separator: " ").first
+            didExit = status == nil || state == "Z" || state == "X"
+            if didExit { break }
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < stopDeadline
+        #expect(didExit, "Descendant did not exit after cancellation")
+        #expect(ContinuousClock.now < stopDeadline)
         #expect(!FileManager.default.fileExists(atPath: marker.path))
+        if didExit { child = nil }
     }
     #endif
 

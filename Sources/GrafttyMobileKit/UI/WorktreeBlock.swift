@@ -15,6 +15,7 @@ struct WorktreeBlock: View {
     /// for its text.
     let isActive: Bool
     let isOpening: Bool
+    var isSidebar = false
     var projectColumn: Bool = false
     let context: SidebarWorktreeContext
     let onSelect: () -> Void
@@ -131,7 +132,7 @@ struct WorktreeBlock: View {
 
     private var rowIdentity: some View {
         WorktreeRowContent(worktree: worktree, project: project, projectIconData: projectIconData,
-            theme: theme, isActive: isActive, isOpening: isOpening,
+            theme: theme, isActive: isActive, isOpening: isOpening, isSidebar: isSidebar,
             hostText: hostText)
             .frame(minHeight: 24)
             .contentShape(Rectangle())
@@ -139,7 +140,7 @@ struct WorktreeBlock: View {
 
     private var identity: some View {
         WorktreeBlockIdentity(worktree: worktree, project: project, projectIconData: projectIconData,
-                              theme: theme, status: status, isOpening: isOpening)
+                              theme: theme, status: status, isOpening: isOpening, isSidebar: isSidebar)
     }
 
     private var status: SidebarRowStatus {
@@ -166,14 +167,14 @@ struct WorktreeBlockIdentity: View {
     let theme: GhosttyThemeColors?
     let status: SidebarRowStatus
     let isOpening: Bool
-    @Environment(\.horizontalSizeClass) private var sizeClass
+    var isSidebar = false
 
     var body: some View {
         if worktree.state.isInFlight || isOpening {
             // A blank line of the title's font, padded like the title, centres
             // the spinner on the name's line.
             Text(" ")
-                .font(.system(size: WorktreeRowContent.titleSize(for: sizeClass), weight: .semibold))
+                .font(.system(size: WorktreeRowContent.titleSize(isSidebar: isSidebar), weight: .semibold))
                 .hidden()
                 .frame(maxWidth: .infinity)
                 .overlay { ProgressView().controlSize(.mini) }
@@ -212,14 +213,14 @@ struct WorktreeRowContent: View {
     /// siblings (IPAD-1.16).
     let isActive: Bool
     let isOpening: Bool
+    var isSidebar = false
     var hostText: String? = nil
 
-    @Environment(\.horizontalSizeClass) private var sizeClass
 
     /// IPAD-1.35: the iPad sidebar is narrow beside the terminal, so names
     /// are smaller there than on a phone's full-width list.
-    static func titleSize(for sizeClass: UserInterfaceSizeClass?) -> CGFloat {
-        sizeClass == .regular ? 13 : 15
+    static func titleSize(isSidebar: Bool) -> CGFloat {
+        isSidebar ? 13 : 15
     }
     /// Above the name, so it lines up with the identity beside it.
     static let verticalPadding: CGFloat = 4
@@ -232,7 +233,7 @@ struct WorktreeRowContent: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     primaryText
-                        .font(.system(size: Self.titleSize(for: sizeClass), weight: .semibold))
+                        .font(.system(size: Self.titleSize(isSidebar: isSidebar), weight: .semibold))
                         .lineLimit(1).truncationMode(.tail)
                     if let hostText {
                         Text(hostText)

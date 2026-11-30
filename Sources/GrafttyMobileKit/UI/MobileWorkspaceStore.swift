@@ -57,6 +57,23 @@ final class MobileWorkspaceStore {
         }
     }
 
+    /// Returns whether the selected pane needs terminal input, or nil when its
+    /// session is absent from both the live inventory and the workspace.
+    func select(_ session: String, hostID: UUID, worktree: WorktreePanes) -> Bool? {
+        var next = sidebarLayout(hostID: hostID, worktree: worktree)
+        guard next.sessions.contains(session) else { return nil }
+        next.select(session)
+        save(next, key: key(hostID: hostID, path: worktree.path))
+        let isCompleted = worktree.agents?.contains { $0.presentationSessionName == session && $0.isCompleted } == true
+        return !isCompleted && !(worktree.chatAgent(session: session) != nil && next.showsChat(session))
+    }
+
+    func nextPane(hostID: UUID, worktree: WorktreePanes, from session: String, forward: Bool,
+                  excluding removed: Set<String> = []) -> String? {
+        guard let visible = navigationLayout(hostID: hostID, worktree: worktree) else { return nil }
+        return PaneLayoutNavigation.nextInOrder(in: visible, from: session, forward: forward, excluding: removed)
+    }
+
     private func save(_ layout: WorkspaceLayout<String>, key: String) {
         guard layouts[key] != layout else { return }
         layouts[key] = layout
