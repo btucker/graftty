@@ -30,8 +30,11 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         let purpose = NSPredicate(format: "label CONTAINS %@", "Rethink panes and tabs")
         XCTAssertFalse(navigation.staticTexts.containing(purpose).firstMatch.exists, "The purpose is still in the navigation bar")
         XCTAssertTrue(app.staticTexts.containing(purpose).firstMatch.exists, "The sidebar does not show the worktree's purpose")
-        XCTAssertLessThan(alpha.frame.minY - navigation.frame.maxY, 80,
-            "Empty space pushes the gallery down: tile \(alpha.frame) under navigation \(navigation.frame)")
+        // The worktree's panel leads the sidebar, with the agent cards under it.
+        let panel = app.staticTexts.containing(purpose).firstMatch
+        XCTAssertLessThan(panel.frame.minY - navigation.frame.maxY, 80,
+            "Empty space pushes the sidebar down: purpose \(panel.frame) under navigation \(navigation.frame)")
+        XCTAssertLessThan(panel.frame.maxY, alpha.frame.minY + 1, "The worktree's panel is not above the agent cards")
         XCTAssertTrue(navigation.buttons["workspace.sidebar.toggle"].exists, "The sidebar toggle is not in the toolbar group")
         XCTAssertFalse(navigation.buttons["New agent"].exists, "New agent still has a toolbar button beside the sidebar's tile")
         XCTAssertTrue(navigation.buttons["workspace.more"].exists, "Split actions are not in the toolbar's More menu")
