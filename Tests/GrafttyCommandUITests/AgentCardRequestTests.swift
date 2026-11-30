@@ -5,6 +5,19 @@ import GrafttyProtocol
 
 @MainActor
 struct AgentCardRequestTests {
+    @Test("@spec LAYOUT-2.285: While an agent card has a result to review and no question, the application shall show the result as one row at the card's foot that opens in place, and shall keep a question with its options open.")
+    func aResultToReviewFoldsToARowAndAQuestionStaysOpen() {
+        let asks = PaneLayoutNode.leaf(sessionName: "review", title: "review", attentionText: "Ship now?", isBusy: false, attentionSource: .agentStop)
+        let quiet = PaneLayoutNode.leaf(sessionName: "lead", title: "lead", attentionText: nil, isBusy: false, attentionSource: nil)
+        let row = WorktreePanes(path: "/wt", displayName: "wt", repoDisplayName: "Project", displayBranch: "wt",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+            layout: .split(direction: .horizontal, ratio: 0.5, left: quiet, right: asks),
+            agents: ["lead", "review"].map { .init(id: $0, name: $0, provider: "codex", status: "running", sessionName: $0) })
+        let context = SidebarWorktreeContext(worktree: row)
+        #expect(!AgentCardRequest.foldsToARow(context: context, session: "review"))
+        #expect(AgentCardRequest.foldsToARow(context: context, session: "lead"))
+    }
+
     @Test func theWorktreeQuestionShowsInFullOnlyOnItsAgentsCard() {
         func leaf(_ name: String, asks: Bool) -> PaneLayoutNode {
             .leaf(sessionName: name, title: name, attentionText: asks ? "Ship now?" : nil, isBusy: false,

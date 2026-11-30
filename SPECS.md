@@ -496,11 +496,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.271** While an agent has an unread result to review, the application shall show that result at the foot of that agent's card and on no other agent's card, finding the agent by the pane the result was reported from.
 
-**LAYOUT-2.272** While a worktree has a purpose, the sidebar shall show its title above the agent cards with why it matters and the next step in full, branch diff and pull request status when present, a collapsible list of settled decisions, the current status in full when no active agent card carries it, and each purpose title with its date oldest first once the purpose has changed, folding all but the newest three behind a count.
+**LAYOUT-2.272** While a worktree has a purpose, the sidebar shall show its title and next step in full in a panel of their own above the agent cards, with the branch diff and pull request status when present and the current status in full when no active agent card carries it, and shall keep why it matters, the settled decisions and each purpose title with its date oldest first, folding all but the newest three behind a count, behind one row that names what it holds.
 
 **LAYOUT-2.273** While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the agent's name and state, so neither is drawn under it.
-
-**LAYOUT-2.274** While the pointer is over an agent card's name and role, the application shall treat it as over no message, so a click there stages the agent without moving its terminal.
 
 **LAYOUT-2.275** When a new agent starts in a worktree that still shows a finished agent, the application shall keep the finished agent among the agents and move none of them to the terminal drawer.
 
@@ -519,6 +517,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **LAYOUT-2.282** While an active agent is shown as a card in the sidebar, the application shall build a chronological milestone stepper of up to three visible steps with an inline count for earlier milestones, encode code-change magnitude logarithmically on milestones with line diffs, weave pull request landmarks without duplicating nearby checkpoints, fall back to prompt and response gists when no explicit milestones exist, and append the agent's live working, asking, or idle state.
 
 **LAYOUT-2.283** While an agent card renders its header and milestones, the application shall replace raw bootstrap terminal titles with a clean agent handle and provider label, and clicking a milestone shall resolve to its direct or nearest timestamped scrollback anchor.
+
+**LAYOUT-2.284** While an agent is shown as a card, the application shall say in one line under its name what it is doing now, falling back to its role and, for a finished agent, its outcome, and shall list its earlier steps newest first only on the card that is on stage.
+
+**LAYOUT-2.285** While an agent card has a result to review and no question, the application shall show the result as one row at the card's foot that opens in place, and shall keep a question with its options open.
+
+**LAYOUT-2.286** While the sidebar shows agent cards, the application shall head them with the number of unfinished agents and, when any of them asks or has a result to review, how many wait on the user.
+
+**LAYOUT-2.287** While an agent has no name of its own, the application shall name its card by its terminal title once that title says what the agent is doing, without the title's leading status glyph, and by its starting name until then.
 
 ### LAYOUT-3.x — Adding Repositories
 
@@ -6048,7 +6054,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-69.x
 
-**CONTEXT-69** When a provider resumes or later completes routine work, the application shall retain unread notices independently of stopped-turn activity until exact acknowledgement.
+**CONTEXT-69** When a provider continues or later completes routine work without a new prompt from the user, the application shall retain unread notices independently of stopped-turn activity until exact acknowledgement.
 
 ### CONTEXT-70.x
 
@@ -6064,7 +6070,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-73.x
 
-**CONTEXT-73** While an unread agent notice exists on Mac or mobile, the application shall display it with dismissal controls and no answer field, including after the agent resumes or a newer routine turn ends.
+**CONTEXT-73** While an unread agent notice exists on Mac or mobile, the application shall display it with dismissal controls and no answer field, including after the agent continues on its own or a newer routine turn ends.
 
 ### CONTEXT-74.x
 
@@ -6181,6 +6187,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-102.x
 
 **CONTEXT-102** When a context update records a history entry or current summary, the application shall attribute the milestone to the reporting agent, stamp the incremental line diff since the previous recorded snapshot when code stats are available, keep each agent's own current summary and milestones independently of worktree context ownership, and decode older snapshots without those fields.
+
+### CONTEXT-103.x
+
+**CONTEXT-103** When the user submits a prompt to an agent, the application shall dismiss that agent's unread notices from before the prompt and keep other agents' notices.
 
 ## MEM — MEM
 

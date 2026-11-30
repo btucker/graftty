@@ -46,7 +46,7 @@ struct WorktreeContextIntentTests {
         #expect(!dismissed.isDismissed(item))
     }
 
-    @Test("@spec CONTEXT-73: While an unread agent notice exists on Mac or mobile, the application shall display it with dismissal controls and no answer field, including after the agent resumes or a newer routine turn ends.")
+    @Test("@spec CONTEXT-73: While an unread agent notice exists on Mac or mobile, the application shall display it with dismissal controls and no answer field, including after the agent continues on its own or a newer routine turn ends.")
     func unreadNoticeRemainsVisibleWhileWorking() throws {
         let start = Date(timeIntervalSinceReferenceDate: 100)
         let notice = SidebarAgentStop(agentName: "Codex", stoppedAt: start,

@@ -301,27 +301,37 @@ public enum AgentCardIdentity {
         if let provider = provider?.lowercased() {
             if lower == provider || lower.hasPrefix("\(provider)-") { return true }
         }
+        // "Agent 4" is the name an added agent starts with.
+        if lower == "agent" { return true }
+        if lower.hasPrefix("agent "), lower.dropFirst(6).allSatisfy(\.isNumber) { return true }
         return false
+    }
+
+    /// A terminal title without the status glyphs a provider leads it with, as Claude's does.
+    static func cleanedTitle(_ title: String) -> String {
+        String(title.drop { !$0.isLetter && !$0.isNumber }).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Produces a crisp Row 1 identity `(primary, secondary)` so cards never lead with
     /// middle-truncated bootstrap terminal titles like `"Graftty ag…ssion ready"`.
     public static func heading(title: String, agentName: String?, provider: String?, isPrimary: Bool) -> (primary: String, secondary: String?) {
         let providerLabel = providerDisplayName(provider)
-        if let agentName = agentName?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !isGeneratedAgentHandle(agentName, provider: provider),
-           !isBootstrapOrGenericTitle(agentName, provider: provider) {
-            let sub = providerLabel.flatMap { $0.caseInsensitiveCompare(agentName) == .orderedSame ? nil : $0 }
-            return (agentName, sub)
+        let given = agentName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let given, !isGeneratedAgentHandle(given, provider: provider),
+           !isBootstrapOrGenericTitle(given, provider: provider) {
+            let sub = providerLabel.flatMap { $0.caseInsensitiveCompare(given) == .orderedSame ? nil : $0 }
+            return (given, sub)
         }
-        let cleanedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !isBootstrapOrGenericTitle(cleanedTitle, provider: provider) {
+        // An agent that was never named takes its terminal title once that says what it is doing.
+        let cleanedTitle = Self.cleanedTitle(title)
+        if !isBootstrapOrGenericTitle(cleanedTitle, provider: provider), cleanedTitle != given {
             let sub = providerLabel.flatMap { $0.caseInsensitiveCompare(cleanedTitle) == .orderedSame ? nil : $0 }
             return (cleanedTitle, sub)
         }
         if isPrimary {
             return ("Lead", providerLabel)
         }
+        if let given, !given.isEmpty { return (given, providerLabel) }
         return (providerLabel ?? "Agent", nil)
     }
 }

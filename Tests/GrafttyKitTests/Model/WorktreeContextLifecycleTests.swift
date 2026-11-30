@@ -7,7 +7,7 @@ import GrafttyProtocol
 struct WorktreeContextLifecycleTests {
     private let start = Date(timeIntervalSinceReferenceDate: 100)
 
-    @Test("@spec CONTEXT-69: When a provider resumes or later completes routine work, the application shall retain unread notices independently of stopped-turn activity until exact acknowledgement.")
+    @Test("@spec CONTEXT-69: When a provider continues or later completes routine work without a new prompt from the user, the application shall retain unread notices independently of stopped-turn activity until exact acknowledgement.")
     func noticesSurviveResumeAndLaterActivity() throws {
         var entry = WorktreeEntry(path: "/wt", branch: "fix")
         let notice = SidebarAgentStop(agentName: "Codex", stoppedAt: start,
@@ -23,6 +23,22 @@ struct WorktreeContextLifecycleTests {
         entry.acknowledgeAttention()
         #expect(entry.unreadAgentNotices.isEmpty)
         #expect(!entry.hasAttention)
+    }
+
+    @Test("@spec CONTEXT-103: When the user submits a prompt to an agent, the application shall dismiss that agent's unread notices from before the prompt and keep other agents' notices.")
+    func aPromptToAnAgentDismissesItsNotices() {
+        var entry = WorktreeEntry(path: "/wt", branch: "fix")
+        func notice(_ text: String, key: String, at offset: TimeInterval) -> SidebarAgentStop {
+            .init(agentName: "Codex", stoppedAt: start.addingTimeInterval(offset),
+                  recap: .init(update: .init(attention: .init(kind: .notice, message: text))), providerSessionKey: key)
+        }
+        entry.recordAgentStop(notice("Ready for review.", key: "codex:one", at: 0))
+        entry.recordAgentStop(notice("Other agent's result.", key: "claude:two", at: 0.5))
+        // Work the agent does on its own leaves its notice unread.
+        entry.clearAgentStopAttention(providerSessionKey: "codex:one", progressedAt: start.addingTimeInterval(1))
+        #expect(entry.unreadAgentNotices.count == 2)
+        entry.dismissNotices(promptedSessionKey: "codex:one", at: start.addingTimeInterval(2))
+        #expect(entry.unreadAgentNotices.map(\.notice) == ["Other agent's result."])
     }
 
     @Test("@spec CONTEXT-70: When an agent completes a turn without an ask or notice, the application shall retain its activity and context without marking the worktree as needing attention.")

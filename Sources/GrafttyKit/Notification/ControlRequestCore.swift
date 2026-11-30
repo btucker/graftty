@@ -339,7 +339,8 @@ public enum ControlRequestCore {
                 platform.attentionRecaps.beginTurn(worktree: callerPath, agentID: callerAgentID)
             }
             platform.state.clearAgentAttention(callerPath: callerPath, callerAgentID: callerAgentID,
-                                                  runtime: runtime, sessionID: sessionID)
+                                                  runtime: runtime, sessionID: sessionID,
+                                                  userPrompted: event == .userPromptSubmit)
         case .none:
             break
         }

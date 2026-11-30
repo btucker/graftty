@@ -252,15 +252,14 @@ public extension AppState {
     }
 
     /// Provider progress clears `.agentStop` attention owned by the same session (AGENT-3.4).
+    /// A prompt from the user also dismisses that agent's unread notices (CONTEXT-103).
     mutating func clearAgentAttention(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
-                                      sessionID: String?, progressedAt: Date = Date()) {
-        clearAgentStopAttention(
-            worktreePath: callerPath,
-            providerSessionKey: AgentHookAttentionIdentity.key(
-                runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID
-            ),
-            progressedAt: progressedAt
-        )
+                                      sessionID: String?, userPrompted: Bool = false, progressedAt: Date = Date()) {
+        let key = AgentHookAttentionIdentity.key(runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID)
+        clearAgentStopAttention(worktreePath: callerPath, providerSessionKey: key, progressedAt: progressedAt)
+        if userPrompted, let index = indices(forWorktreePath: callerPath) {
+            repos[index.repo].worktrees[index.worktree].dismissNotices(promptedSessionKey: key, at: progressedAt)
+        }
     }
 
     private func indices(forPaneSlot slot: PaneSlotID) -> (repo: Int, worktree: Int)? {

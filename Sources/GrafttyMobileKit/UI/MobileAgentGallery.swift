@@ -101,6 +101,9 @@ struct MobileAgentGalleryGrid: View {
         let split = AgentGalleryFinished.split(agents) { $0.status }
         let timeline = WorktreeTimeline(context)
         let byID = Dictionary(split.active.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let waiting = split.active.count { AgentCardRequest(context: context, session: $0.id, foreground: theme.foreground) != nil }
+        AgentsSectionHeader(agents: split.active.count, waiting: waiting, foreground: theme.foreground)
+            .frame(width: tileSize.width * CGFloat(columns) + 10 * CGFloat(columns - 1))
         LazyVGrid(columns: grid, spacing: 10) {
             ForEach(AgentCardTree.ordered(split.active.map(\.id)) { byID[$0]?.parentID }, id: \.id) { entry in
                 // A grid of several columns cannot indent: order and the starter's name show the nesting.
@@ -186,7 +189,7 @@ struct MobileAgentGalleryColumn: View {
     var body: some View {
         VStack(spacing: 0) {
             // The toolbar's sidebar button hides the column (IPAD-1.41).
-            Text("Agents").font(.footnote.weight(.semibold)).foregroundStyle(theme.foreground.opacity(0.55))
+            Text("Worktree").font(.footnote.weight(.semibold)).foregroundStyle(theme.foreground.opacity(0.55))
                 .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
                 .padding(.leading, 12)
             // Tiles scroll unclipped so rail cards can spill out; they pass under the header.

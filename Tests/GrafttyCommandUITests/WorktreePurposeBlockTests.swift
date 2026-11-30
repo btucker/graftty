@@ -3,7 +3,7 @@ import Testing
 import GrafttyProtocol
 @testable import GrafttyCommandUI
 
-@Suite("@spec LAYOUT-2.272: While a worktree has a purpose, the sidebar shall show its title above the agent cards with why it matters and the next step in full, branch diff and pull request status when present, a collapsible list of settled decisions, the current status in full when no active agent card carries it, and each purpose title with its date oldest first once the purpose has changed, folding all but the newest three behind a count.")
+@Suite("@spec LAYOUT-2.272: While a worktree has a purpose, the sidebar shall show its title and next step in full in a panel of their own above the agent cards, with the branch diff and pull request status when present and the current status in full when no active agent card carries it, and shall keep why it matters, the settled decisions and each purpose title with its date oldest first, folding all but the newest three behind a count, behind one row that names what it holds.")
 struct WorktreePurposeBlockTests {
     private let start = Date(timeIntervalSinceReferenceDate: 1_000)
     private func brief(titles: [String], next: String? = "Merge PR #905.", decisions: [String] = ["Use C1 stepper"]) -> WorktreeBrief {
@@ -15,6 +15,11 @@ struct WorktreePurposeBlockTests {
         var brief = WorktreeBrief(recap: recap(titles[0]), at: start)
         for (index, title) in titles.dropFirst().enumerated() { brief.update(recap(title), at: start.addingTimeInterval(Double(index + 1) * 86_400)) }
         return brief
+    }
+
+    @Test func theMoreRowNamesWhatItHolds() {
+        #expect(WorktreePurposeBlock.moreLabel(in: brief(titles: ["Design sprint"])) == "Why · 1 decision")
+        #expect(WorktreePurposeBlock.moreLabel(in: brief(titles: ["Design sprint", "Stepper cards"], decisions: ["A", "B"])) == "Why · 2 decisions · 2 purposes")
     }
 
     @Test func aPurposeThatNeverChangedShowsNoEvolution() {

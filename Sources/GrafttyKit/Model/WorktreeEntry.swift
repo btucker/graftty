@@ -428,6 +428,12 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         paneAttention[pane] = nil
     }
 
+    /// A prompt to an agent is the user's answer to what it left for review (CONTEXT-103).
+    public mutating func dismissNotices(promptedSessionKey: String?, at promptedAt: Date = Date()) {
+        guard let promptedSessionKey else { return }
+        unreadAgentNotices.removeAll { $0.providerSessionKey == promptedSessionKey && $0.stoppedAt <= promptedAt }
+    }
+
     /// @spec AGENT-3.4: When a provider reports SessionStart, UserPromptSubmit, PostToolUse, or PostToolUseFailure, the application shall clear that session's stopped-turn and explicit needs-input attention and older unowned legacy attention while preserving other identified sessions, user notifications, and command-finished markers.
     /// Finds attention by its persisted owner rather than re-resolving the
     /// provider's current pane, which may have moved since the prompt began.

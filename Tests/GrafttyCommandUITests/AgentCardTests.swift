@@ -62,21 +62,42 @@ struct AgentCardTextTests {
         #expect(AgentCard.starterLabel(startedBy: "Claude", depth: 1) == nil)
         #expect(AgentCard.starterLabel(startedBy: nil, depth: 0) == nil)
     }
+}
 
-    @Test func theStepperAndMapNeedALiveAgent() {
-        let step = AgentMilestone(id: "s1", kind: .liveWorking, title: "Working…")
-        #expect(AgentCard.showsStepper(milestones: [step], status: status(busy: true)))
-        #expect(!AgentCard.showsStepper(milestones: [], status: status(busy: true)))
-        #expect(!AgentCard.showsStepper(milestones: [step], status: status(done: true)))
-        #expect(AgentCard.showsMap(hasMap: true, status: status(busy: true)))
-        #expect(!AgentCard.showsMap(hasMap: false, status: status(busy: true)))
-        #expect(!AgentCard.showsMap(hasMap: true, status: status(done: true)))
+@Suite("@spec LAYOUT-2.284: While an agent is shown as a card, the application shall say in one line under its name what it is doing now, falling back to its role and, for a finished agent, its outcome, and shall list its earlier steps newest first only on the card that is on stage.")
+struct AgentCardLeadTests {
+    private func status(busy: Bool = false, done: Bool = false, result: String? = nil) -> AgentTileStatus {
+        AgentTileStatus(needsInput: false, isBusy: busy, isCompleted: done, isCached: false, question: nil, result: result, statusLabel: "Running")
+    }
+    private let earlier = AgentMilestone(id: "s0", kind: .research, title: "Traced the stall")
+    private let current = AgentMilestone(id: "s1", kind: .liveWorking, title: "Fixing the header tests")
+
+    @Test func theCurrentStepLeadsThenTheRoleThenNothing() {
+        #expect(AgentCard.lead(milestones: [earlier, current], role: "Reviews each round", status: status(busy: true)) == .step(current))
+        #expect(AgentCard.lead(milestones: [], role: "Reviews each round", status: status(busy: true)) == .text("Reviews each round"))
+        #expect(AgentCard.lead(milestones: [], role: nil, status: status(busy: true)) == .nothing)
     }
 
-    @Test func aMapWithNoLocatedMessageIsNotDrawn() {
-        #expect(!AgentCard.hasLocatedMessages(nil))
-        #expect(!AgentCard.hasLocatedMessages(ScrollbackMap(totalRows: 400, marks: [])))
-        #expect(AgentCard.hasLocatedMessages(ScrollbackMap(totalRows: 400, marks: [.init(row: 3, kind: .input, eventID: "a")])))
+    @Test func aFinishedAgentLeadsWithItsOutcome() {
+        #expect(AgentCard.lead(milestones: [current], role: "Reviews each round", status: status(done: true, result: "Proved the rail works"))
+            == .text("Proved the rail works"))
+    }
+
+    @Test func earlierStepsShowOnlyOnTheStagedCard() {
+        #expect(AgentCard.showsEarlierSteps(milestones: [earlier, current], isOnStage: true, status: status(busy: true)))
+        #expect(!AgentCard.showsEarlierSteps(milestones: [earlier, current], isOnStage: false, status: status(busy: true)))
+        #expect(!AgentCard.showsEarlierSteps(milestones: [current], isOnStage: true, status: status(busy: true)))
+        #expect(!AgentCard.showsEarlierSteps(milestones: [earlier, current], isOnStage: true, status: status(done: true)))
+    }
+}
+
+@Suite("@spec LAYOUT-2.286: While the sidebar shows agent cards, the application shall head them with the number of unfinished agents and, when any of them asks or has a result to review, how many wait on the user.")
+struct AgentsSectionHeaderTests {
+    @Test func countsAgentsAndThoseWaiting() {
+        #expect(AgentsSectionHeader.title(agents: 3) == "Agents · 3")
+        #expect(AgentsSectionHeader.title(agents: 0) == "Agents")
+        #expect(AgentsSectionHeader.waitingLabel(2) == "2 waiting on you")
+        #expect(AgentsSectionHeader.waitingLabel(0) == nil)
     }
 }
 
@@ -87,11 +108,4 @@ struct AgentCardHeaderTests {
         #expect(AgentCard.headerTrailingInset(hasAccessory: true) >= AgentCard.accessoryWidth)
     }
 
-    @Test("@spec LAYOUT-2.274: While the pointer is over an agent card's name and role, the application shall treat it as over no message, so a click there stages the agent without moving its terminal.")
-    func thePointerOverTheNameIsOverNoMessage() {
-        #expect(AgentCard.mapPoint(CGPoint(x: 40, y: 12)) == nil)
-        #expect(AgentCard.mapPoint(CGPoint(x: 40, y: AgentCard.headerHeight - 1)) == nil)
-        #expect(AgentCard.mapPoint(CGPoint(x: 40, y: AgentCard.headerHeight + 8)) == CGPoint(x: 40, y: AgentCard.headerHeight + 8))
-        #expect(AgentCard.mapPoint(nil) == nil)
-    }
 }

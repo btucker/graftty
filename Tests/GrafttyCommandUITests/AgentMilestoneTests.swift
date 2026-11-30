@@ -121,6 +121,18 @@ struct AgentCardIdentityAndJumpTests {
         #expect(cleanTitle.primary == "iOS stall investigator" && cleanTitle.secondary == "Antigravity")
     }
 
+    @Test("@spec LAYOUT-2.287: While an agent has no name of its own, the application shall name its card by its terminal title once that title says what the agent is doing, without the title's leading status glyph, and by its starting name until then.")
+    func anUnnamedAgentTakesItsTerminalTitle() {
+        let titled = AgentCardIdentity.heading(title: "✳ Fix the phone header tests", agentName: "Agent 4", provider: "codex", isPrimary: false)
+        #expect(titled.primary == "Fix the phone header tests" && titled.secondary == "Codex")
+        let untitled = AgentCardIdentity.heading(title: "Agent 6", agentName: "Agent 6", provider: "antigravity", isPrimary: false)
+        #expect(untitled.primary == "Agent 6" && untitled.secondary == "Antigravity")
+        let bootstrap = AgentCardIdentity.heading(title: "Graftty agent session ready", agentName: "Agent 6", provider: "antigravity", isPrimary: false)
+        #expect(bootstrap.primary == "Agent 6")
+        let named = AgentCardIdentity.heading(title: "✳ Something else", agentName: "Code reviewer", provider: "codex", isPrimary: false)
+        #expect(named.primary == "Code reviewer")
+    }
+
     @Test func milestoneJumpPrefersDirectEventIDAndOtherwiseInterpolatesByTimestamp() {
         let map = ScrollbackMap(totalRows: 1000, marks: [
             .init(row: 100, kind: .input, eventID: "e1"),

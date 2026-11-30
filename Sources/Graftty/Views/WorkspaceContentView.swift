@@ -108,13 +108,6 @@ struct WorkspaceContentView: View {
                                              showsNowSummary: !hasActiveStepper))
             },
             onStage: { id in slot(id).map(stageAgent) },
-            onJump: { id, eventID, offset in
-                guard let slot = slot(id) else { return }
-                stageAgent(slot)
-                MacGalleryJump.reveal(eventID, offset: offset, timeline: agentScrollbackMaps[slot]?.timeline) { [terminalManager] in
-                    terminalManager.handle(for: slot)
-                }
-            },
             onJumpMilestone: { id, milestone in
                 guard let slot = slot(id) else { return }
                 stageAgent(slot)

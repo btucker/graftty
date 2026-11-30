@@ -147,13 +147,6 @@ struct RemoteWorkspaceContentView: View {
                                              showsNowSummary: !hasActiveStepper))
             },
             onStage: stage,
-            onJump: { session, eventID, offset in
-                stage(session)
-                let slot = slot(session)
-                MacGalleryJump.reveal(eventID, offset: offset, timeline: slot.flatMap { agentScrollbackMaps[$0] }?.timeline) { [terminalManager] in
-                    slot.flatMap(terminalManager.handle(for:))
-                }
-            },
             onJumpMilestone: { session, milestone in
                 stage(session)
                 let slot = slot(session)
