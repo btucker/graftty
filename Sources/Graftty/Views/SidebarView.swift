@@ -1110,6 +1110,9 @@ struct SidebarView: View {
             },
             scrollID: scrollID,
             logos: AgentLogo.logos(in: context, isCached: false),
+            agentPreview: { logo in
+                AnyView(AgentCardPreview(context: context, logo: logo, foreground: theme.foreground, background: theme.background))
+            },
             onSelectAgent: { onSelectAgent(.init(remoteMac: nil, worktreePath: worktree.path, agentID: $0)) }
         ) {
             WorktreeRowIdentitySlot(entry: worktree, displayName: displayName, isMainCheckout: worktree.path == repo.path, theme: theme,

@@ -34,6 +34,7 @@ public struct AgentCard: View {
     /// A name Apple Intelligence made for an agent that has none of its own (LAYOUT-2.306).
     @State private var suggestedName: String?
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private func ink(_ opacity: Double) -> Double { AgentSidebarInk.opacity(opacity, isDark: colorScheme == .dark) }
 
     /// `decorateBody` wraps the header and body, not the accessory or footer, so
@@ -142,9 +143,17 @@ public struct AgentCard: View {
         .background(background, in: shape)
         .clipShape(shape)
         .overlay {
-            shape.strokeBorder(foreground.opacity(AgentSidebarInk.border(isOnStage: isOnStage, isDark: colorScheme == .dark)),
-                               lineWidth: isOnStage ? 1.5 : 1)
+            // The same halo the worktree's logo stack draws round this agent (LAYOUT-2.309).
+            if let halo = AgentStatusHalo.color(status.dot, isDark: colorScheme == .dark) {
+                AgentStatusPulse(reduceMotion: reduceMotion || status.dot == .asking) { opacity in
+                    shape.strokeBorder(halo, lineWidth: isOnStage ? 2 : 1.5).opacity(opacity)
+                }
                 .allowsHitTesting(false)
+            } else {
+                shape.strokeBorder(foreground.opacity(AgentSidebarInk.border(isOnStage: isOnStage, isDark: colorScheme == .dark)),
+                                   lineWidth: isOnStage ? 1.5 : 1)
+                    .allowsHitTesting(false)
+            }
         }
         .padding(.leading, CGFloat(min(depth, 2)) * Self.indent)
         .accessibilityElement(children: .contain)

@@ -573,7 +573,9 @@ struct RemoteMacsSection: View {
                 remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac)
             }
         } belowIdentity: {
-            AgentLogoStack(logos: AgentLogo.logos(in: context, isCached: isCached), background: theme.background) { agentID in
+            AgentLogoStack(logos: AgentLogo.logos(in: context, isCached: isCached), background: theme.background, preview: { logo in
+                AnyView(AgentCardPreview(context: context, logo: logo, foreground: theme.foreground, background: theme.background))
+            }) { agentID in
                 onSelectRemoteAgent(remoteMac, worktree.path, agentID)
             }
         } content: {

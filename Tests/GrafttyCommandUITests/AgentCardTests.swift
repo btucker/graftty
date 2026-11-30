@@ -228,6 +228,41 @@ struct AgentMilestonePaletteTests {
     }
 }
 
+@Suite("@spec LAYOUT-2.309: While an agent is working or asking, the application shall draw the same halo round its card in the sidebar as round its logo in the worktree's logo stack: blue and pulsing while it works, orange while it asks, and none otherwise.")
+struct AgentStatusHaloTests {
+    @Test(arguments: [true, false])
+    func theHaloFollowsTheAgentsState(isDark: Bool) {
+        #expect(AgentStatusHalo.color(.asking, isDark: isDark) == AgentStatusDot.asking)
+        #expect(AgentStatusHalo.color(.working, isDark: isDark) == AgentStatusDot.working(isDark: isDark))
+        #expect(AgentStatusHalo.color(nil, isDark: isDark) == nil)
+    }
+}
+
+@Suite("@spec LAYOUT-2.310: While the pointer rests on an agent's logo in a worktree's logo stack on Mac, the application shall show that agent's card, with its earlier steps and any request, in a popover beside the logo.")
+struct AgentCardPreviewTests {
+    @Test func theCardIsBuiltFromWhatTheWorktreesRowKnows() {
+        var lead = AgentSessionInfo(id: "lead", name: "Lead", provider: "claude", status: "running", sessionName: "s1")
+        lead.isPrimary = true
+        lead.nowSummary = "Fixing the header tests"
+        lead.milestones = [.init(id: UUID(), timestamp: 100, title: "Traced the stall", completed: "", decisions: [], isExplicitEntry: true, agentID: "lead")]
+        var helper = AgentSessionInfo(id: "helper", name: "Agent 4", provider: "codex", status: "running", sessionName: "s2")
+        helper.isPrimary = false
+        let row = WorktreePanes(path: "/wt", displayName: "wt", repoDisplayName: "Project", displayBranch: "wt", state: .running,
+            isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+            layout: .split(direction: .horizontal, ratio: 0.5,
+                left: .leaf(sessionName: "s1", title: "lead", attentionText: nil, isBusy: true, attentionSource: nil),
+                right: .leaf(sessionName: "s2", title: "helper", attentionText: nil, isBusy: false, attentionSource: nil)),
+            agents: [lead, helper])
+        let context = SidebarWorktreeContext(worktree: row)
+        let logos = AgentLogo.logos(in: context, isCached: false)
+        let steps = AgentCardPreview.milestones(context: context, logo: logos[0])
+        #expect(steps.map(\.title) == ["Traced the stall", "Fixing the header tests"])
+        #expect(steps.last?.kind == .liveWorking)
+        // Another agent's card does not borrow the lead's steps.
+        #expect(AgentCardPreview.milestones(context: context, logo: logos[1]).allSatisfy { $0.title != "Traced the stall" })
+    }
+}
+
 struct AgentCardHeaderTests {
     @Test("@spec LAYOUT-2.273: While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the card's first line, which names the agent's runner with its logo above the agent's name and carries the agent's state, so nothing is drawn under the switch.")
     func theNameAndStateStayClearOfTheSwitch() {
