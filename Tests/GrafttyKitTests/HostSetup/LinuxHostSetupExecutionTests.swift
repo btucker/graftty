@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import GrafttyKit
+import GrafttyProtocol
 
 struct LinuxHostSetupExecutionTests {
     @Test("@spec REMOTE-21.16: When an agent CLI already exists in the login shell PATH, Linux setup shall verify it without installing or replacing it.", arguments: [TeamHookRuntime.claude, .codex])

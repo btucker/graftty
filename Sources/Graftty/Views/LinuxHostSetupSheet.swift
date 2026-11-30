@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import GrafttyKit
+import GrafttyProtocol
 
 struct LinuxHostSetupForm: Equatable {
     enum Phase: Equatable {

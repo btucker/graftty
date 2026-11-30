@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import GrafttyKit
+import GrafttyProtocol
 
 struct LinuxHostSetupTests {
     private static var gnuMove: String? {

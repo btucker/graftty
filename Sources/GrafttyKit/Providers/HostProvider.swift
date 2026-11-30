@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 
 /// Permanent local trust or enrollment failure, distinct from provider outages.
 public enum HostProviderConnectionError: Error, LocalizedError {

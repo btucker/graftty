@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 
 private enum LinuxHostMaintenanceFailure: Error, LocalizedError {
     case failed(String), unknown(String)

@@ -1,5 +1,4 @@
 import Foundation
-import GrafttyProtocol
 
 /// The public identity sent over an already authenticated OpenSSH connection.
 /// This wire format deliberately has no private key or credential fields.
@@ -27,14 +26,14 @@ public struct LinuxHostTrustRequest: Codable, Sendable, Equatable {
     }
 }
 
-/// The Linux runtime's public identity, returned over authenticated OpenSSH.
+/// A host's public identity used for OpenSSH setup or Tailcat invite enrollment.
 public struct LinuxHostIdentity: Codable, Sendable, Equatable {
     public let deviceID: String
     public let displayName: String
     public let publicKey: String
     /// Graftty's direct SSH listener, distinct from the OpenSSH bootstrap port.
     public let port: Int
-    /// The runner's Tailcat endpoint, a secret; nil from a runner that predates Tailcat.
+    /// The host's Tailcat endpoint, a secret; nil from a runner that predates Tailcat.
     public let tailcatEndpoint: TailcatEndpoint?
     /// True from a runner built with Tailcat, which binds its own listeners to
     /// loopback; nil from an older runner reached directly.
@@ -53,7 +52,7 @@ public struct LinuxHostIdentity: Codable, Sendable, Equatable {
     public func validate() throws {
         guard !deviceID.isEmpty, !displayName.isEmpty,
               Data(base64Encoded: publicKey)?.count == 32, (1...65535).contains(port) else {
-            throw LinuxHostIdentityError.invalidIdentity("The Linux host returned an invalid Graftty identity or port.")
+            throw LinuxHostIdentityError.invalidIdentity("The host returned an invalid Graftty identity or port.")
         }
     }
 }

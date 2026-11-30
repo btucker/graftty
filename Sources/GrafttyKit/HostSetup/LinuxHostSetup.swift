@@ -4,6 +4,7 @@ import CryptoKit
 import Crypto
 #endif
 import Foundation
+import GrafttyProtocol
 
 public struct LinuxHostSetup: Sendable {
     private let executor: any CLIExecutor

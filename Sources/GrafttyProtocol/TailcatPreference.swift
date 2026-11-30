@@ -4,7 +4,7 @@ public enum TailcatPreference {
     public static let key = "remote.useTailcat"
 
     public static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: key)
+        defaults.object(forKey: key) as? Bool ?? true
     }
 }
 

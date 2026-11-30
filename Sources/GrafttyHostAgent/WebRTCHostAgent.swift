@@ -242,6 +242,7 @@ public actor WebRTCHostAgent {
             panesStateSubscribe: panesStateSubscribe, panesStateV2Subscribe: panesStateV2Subscribe,
             paneControlMutator: paneControlMutator, worktreeManagementMutator: worktreeManagementMutator,
             chromeTabMutator: chromeTabMutator, chromeTabOnDisconnect: chromeTabOnDisconnect,
+            agentChatOpener: agentChatOpener,
             displayOwnershipStore: displayOwnershipStore, sshConnectionRegistry: sshConnectionRegistry)
         if let teamHandler {
             await server.setTeamMessaging(handler: teamHandler, onConnect: teamOnConnect, onDisconnect: teamOnDisconnect)

@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 
 /// Runs explicit provider installation independently of host state setup.
 /// Plain setup owns the host lease while persisting configuration and identity.

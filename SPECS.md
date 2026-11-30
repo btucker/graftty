@@ -4022,7 +4022,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-11.30** The application shall configure both peers to tolerate high-latency links: a candidate pair shall stop counting as receiving only after ten seconds without inbound traffic, become unwritable (ICE disconnected) only after ten seconds without check responses, and time out (ICE failed) only after thirty seconds without check responses.
 
-**REMOTE-11.31** When a user enables Tailcat on a device, the application shall persist the opt-in for paired remote connections and default to disabled on a new installation.
+**REMOTE-11.31** On a new installation, the application shall enable Tailcat by default for paired remote connections and persist explicit user overrides.
 
 ### REMOTE-12.x — Mac-to-Mac Remote Access
 
@@ -4869,6 +4869,42 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-33.23** If the application cannot save the Tailcat endpoint a direct-SSH runner reports, then it shall keep using direct SSH for that runner.
 
 **REMOTE-33.24** If a runner that supports Tailcat reports no Tailcat endpoint at setup, then the application shall fail setup without saving the runner.
+
+**REMOTE-33.25** When a paired client opens the agent-chat SSH subsystem on DirectSSHHostServer, including after team messaging is configured, the server shall forward the channel to agentChatOpener.
+
+**REMOTE-33.26** When the Mac Tailcat listener fails or the Mac wakes from sleep or regains network connectivity, TailcatMacHost shall retry with exponential backoff (resetting delay after coming up) and restart immediately on wake or network recovery.
+
+**REMOTE-33.27** When a Mac host issues a one-time Tailcat invite and a peer redeems it, the Mac shall trust the peer with its declared device kind and refuse secret reuse or conflicting key takeover for an existing device ID.
+
+**REMOTE-33.28** When a client redeems a HostInvite from either a Mac or Linux host, TailcatInviteClient shall enroll with the client's device kind, pin the host with effectiveHostKind and tailcat: pairing URL, save the Tailcat endpoint, and refuse conflicting saved identities before dialing.
+
+**REMOTE-33.29** If a host is pinned with a tailcat: pairing URL and its Tailcat endpoint is missing or unreachable, then RemoteHostDialer.negotiate shall fail with tailcatUnavailable without falling back to WebRTC signaling.
+
+**REMOTE-33.30** When a mobile client forgets a paired host, RemoteConnectionCoordinator.forget shall clear that host's cached Tailcat endpoint alongside its trust pin.
+
+**REMOTE-33.31** When the user adds a Mac with an invite, the application shall pin and save it as a Mac rather than as a Linux runner.
+
+**REMOTE-33.32** When a host answers a Tailcat endpoint query with no endpoint, the client shall keep its saved Tailcat endpoint rather than delete it.
+
+**REMOTE-33.33** While a WebRTC fallback exists, the client shall give up a Tailcat dial within ten seconds and fall back.
+
+**REMOTE-33.34** If an invite names an iPhone or iPad as its host, then the application shall reject the invite as malformed.
+
+**REMOTE-33.35** When an invite names a Mac or Linux host, the application shall accept it and keep that host kind.
+
+**REMOTE-33.36** When a client redeems an invite for a host it already paired, the application shall keep the saved routes and wake-on-LAN details.
+
+**REMOTE-33.37** If a client redeems an expired invite, then the application shall report that the invite expired without dialing the host.
+
+**REMOTE-33.38** If a host refuses an invite, then the application shall report a readable error and pin nothing.
+
+**REMOTE-33.39** When graftty remote add-runner fails to redeem an invite, the application shall name the host as a Mac or a runner according to the invite.
+
+**REMOTE-33.40** When the Mac's network is already available as its Tailcat listener starts, the application shall not restart that listener.
+
+**REMOTE-33.41** When the user pastes a Mac's invite into Add Remote Mac, the application shall enroll this Mac with the host over Tailcat, then save the host as a Mac reached over Tailcat.
+
+**REMOTE-33.42** If a client cannot read a host's saved Tailcat endpoint, then it shall treat the endpoint as missing rather than fail the connection with the storage error.
 
 ## CHROME — Dedicated Chrome tabs
 

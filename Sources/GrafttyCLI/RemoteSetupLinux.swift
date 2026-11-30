@@ -140,8 +140,9 @@ struct RemoteSetupLinux: AsyncParsableCommand {
     /// Enrolls this Mac's key over Tailcat, then asks the app to save the
     /// runner. The invite's secret never leaves this process.
     private func redeem(_ invite: RunnerInvite) async throws {
+        let wording = InviteWording(invite.effectiveHostKind)
         guard invite.expiresAt > Date() else {
-            throw ValidationError("This invite has expired. Run graftty-runner invite on the runner and use the new line.")
+            throw ValidationError(wording.expired)
         }
         let client: LinuxHostTrustRequest
         switch try CLIEnv.sendRequest(.linuxSetupIdentity) {
@@ -161,16 +162,35 @@ struct RemoteSetupLinux: AsyncParsableCommand {
                                                     enrollmentUsername: token.username, clientKey: key, endpoint: invite.endpoint)
         } catch is CancellationError { throw CancellationError() }
         catch PinnedHostKeyError.hostKeyMismatch {
-            throw ValidationError("The runner's identity does not match this invite. Nothing was saved.")
+            throw ValidationError(wording.mismatch)
         } catch DirectSSHHostConnection.ConnectionError.authenticationRejected {
-            throw ValidationError("The runner refused this invite. It may have been used already, expired, or the runner restarted. Run graftty-runner invite again.")
+            throw ValidationError(wording.refused)
         } catch {
-            throw ValidationError("Could not reach the runner over Tailcat. Check that it is running and has outbound internet access, then retry.")
+            throw ValidationError(wording.unreachable)
         }
-        try CLIEnv.expectOk(CLIEnv.sendRequest(.addInvitedRunner(identity: invite.identity, endpoint: invite.endpoint)),
+        try CLIEnv.expectOk(CLIEnv.sendRequest(.addInvitedRunner(identity: invite.identity, endpoint: invite.endpoint, hostKind: invite.hostKind)),
                             for: "remote add-runner")
     }
     #endif
+
+    /// Redeem failures name the kind of host that issued the invite and where to get a new one.
+    struct InviteWording {
+        let expired: String
+        let mismatch: String
+        let refused: String
+        let unreachable: String
+
+        init(_ hostKind: RemoteDeviceKind) {
+            let host = hostKind == .mac ? "Mac" : "runner"
+            let reissue = hostKind == .mac
+                ? "Copy a new invite in Graftty Settings on the Mac"
+                : "Run graftty-runner invite on the runner"
+            expired = "This invite has expired. \(reissue) and use the new line."
+            mismatch = "The \(host)'s identity does not match this invite. Nothing was saved."
+            refused = "The \(host) refused this invite. It may have been used already, expired, or the \(host) restarted. \(reissue)."
+            unreachable = "Could not reach the \(host) over Tailcat. Check that it is running and has outbound internet access, then retry."
+        }
+    }
 
     /// What --json prints. The runner's Tailcat endpoint is a secret and is left out.
     struct SetupOutput: Encodable {

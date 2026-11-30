@@ -8,6 +8,7 @@ struct WebSettingsPane: View {
     @ObservedObject var pairingCoordinator: RemoteMacHostPairingCoordinator
     let trustedPeerStore: TrustedPeerStore
     let sshConnectionRegistry: SSHConnectionRegistry
+    var makeTailcatInvite: (() -> String?)? = nil
 
     private static let tailscaleAdminDNSURL = URL(string: "https://login.tailscale.com/admin/dns")!
 
@@ -33,7 +34,8 @@ struct WebSettingsPane: View {
             PairedDevicesSection(
                 pairingCoordinator: pairingCoordinator,
                 trustedPeerStore: trustedPeerStore,
-                sshConnectionRegistry: sshConnectionRegistry
+                sshConnectionRegistry: sshConnectionRegistry,
+                makeTailcatInvite: makeTailcatInvite
             )
         }
         .formStyle(.grouped)
