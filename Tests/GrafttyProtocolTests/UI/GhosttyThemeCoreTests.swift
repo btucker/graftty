@@ -5,6 +5,18 @@ import SwiftUI
 @Suite("GhosttyThemeColors — cross-platform theme math")
 struct GhosttyThemeCoreTests {
 
+    @Test func chatTintUsesReadablePaletteBlueOrTheTerminalForeground() {
+        let background = GhosttyThemeColors.RGB(r: 0.04, g: 0.08, b: 0.10)
+        let foreground = GhosttyThemeColors.RGB(r: 0.9, g: 0.87, b: 0.8)
+        let blue = GhosttyThemeColors.RGB(r: 0.4, g: 0.78, b: 0.84)
+        func tint(_ color: GhosttyThemeColors.RGB?) -> GhosttyThemeColors.RGB {
+            GhosttyThemeColors(backgroundRGB: background, foregroundRGB: foreground, paletteBlueRGB: color).chatTintRGB
+        }
+        #expect(tint(blue) == blue)
+        #expect(tint(background) == foreground)
+        #expect(tint(nil) == foreground)
+    }
+
     @Test("fallback is dark with the expected RGB defaults")
     func fallbackDefaults() {
         let theme = GhosttyThemeColors.fallback

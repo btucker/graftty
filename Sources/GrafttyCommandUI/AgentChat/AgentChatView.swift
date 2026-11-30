@@ -2,12 +2,11 @@ import SwiftUI
 import GrafttyProtocol
 
 /// The Chat view of a running agent tab: the shared conversation, any request
-/// the provider is waiting on, and this viewer's draft. Every colour derives
-/// from the foreground style and tint its owner sets, so it follows the
-/// terminal theme.
+/// the provider is waiting on, and this viewer's draft, in the terminal theme.
 public struct AgentChatView: View {
     @Bindable private var model: AgentChatModel
     private let tabID: String
+    private let theme: GhosttyThemeColors
     private let agentName: String
     private let connection: AgentChatConnection
     private let showTerminal: () -> Void
@@ -20,11 +19,12 @@ public struct AgentChatView: View {
 
     public init(
         model: AgentChatModel, tabID: String, agentName: String, connection: AgentChatConnection,
-        showTerminal: @escaping () -> Void
+        theme: GhosttyThemeColors, showTerminal: @escaping () -> Void
     ) {
         self.model = model
         self.tabID = tabID
         self.agentName = agentName
+        self.theme = theme
         self.connection = connection
         self.showTerminal = showTerminal
     }
@@ -54,6 +54,10 @@ public struct AgentChatView: View {
                 ProgressView("Loading conversation…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .foregroundStyle(theme.foreground)
+        .tint(theme.chatTint)
+        .background(theme.background)
+        .environment(\.colorScheme, theme.isDark ? .dark : .light)
         .task(id: "\(tabID)/\(attempt)") {
             await model.run(connection)
         }
@@ -77,21 +81,16 @@ public struct AgentChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func transcript(_ snapshot: AgentChatSnapshot) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                ForEach(snapshot.items) { item in AgentChatRow(item: item) }
-                if snapshot.turnState == .active {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.small)
-                        Text("Working…").font(.callout).italic().foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
+    @ViewBuilder private func transcript(_ snapshot: AgentChatSnapshot) -> some View {
+        let scroll = ScrollView {
+            AgentChatTranscriptView(snapshot: snapshot)
         }
         .defaultScrollAnchor(.bottom)
+        if #available(macOS 15, iOS 18, *) {
+            scroll.defaultScrollAnchor(.top, for: .alignment)
+        } else {
+            scroll
+        }
     }
 
     private func requestCard(_ request: AgentChatPendingRequest) -> some View {
@@ -105,21 +104,29 @@ public struct AgentChatView: View {
             if let detail = request.detail {
                 Text(detail).font(.callout).foregroundStyle(.secondary)
             }
-            HStack {
-                if request.canAnswerInChat {
-                    Button("Approve") { answer(request, .accept) }
-                    Button("Approve for session") { answer(request, .acceptForSession) }
-                    Button("Decline") { answer(request, .decline) }
-                } else {
-                    // Switching views leaves the decision pending in the terminal.
-                    Button("Answer in Terminal", action: showTerminal)
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack { approvalButtons(request) }
+                VStack(alignment: .leading, spacing: 12) { approvalButtons(request) }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(.quaternary.opacity(0.5))
+        .padding(16)
+        .frame(maxWidth: 760, alignment: .leading)
+        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.primary.opacity(0.12)))
+        .padding(.horizontal, 20).padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private func approvalButtons(_ request: AgentChatPendingRequest) -> some View {
+        if request.canAnswerInChat {
+            Button("Approve") { answer(request, .accept) }
+            Button("Approve for session") { answer(request, .acceptForSession) }
+            Button("Decline") { answer(request, .decline) }
+        } else {
+            // Switching views leaves the decision pending in the terminal.
+            Button("Answer in Terminal", action: showTerminal)
+        }
     }
 
     private func title(for kind: AgentChatPendingRequest.Kind) -> String {
@@ -145,38 +152,40 @@ public struct AgentChatView: View {
             if let notice = model.notice {
                 Text(notice).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                if model.snapshot?.commands.isEmpty == false {
-                    Button(
-                        model.isBrowsingCommands ? "Hide Commands" : "Commands",
-                        systemImage: model.isBrowsingCommands ? "keyboard" : "square.grid.2x2"
-                    ) {
-                        model.isBrowsingCommands.toggle()
-                        composerFocused = !model.isBrowsingCommands
+            VStack(alignment: .leading, spacing: 8) {
+                compactEditor
+                HStack(spacing: 4) {
+                    if model.snapshot?.commands.isEmpty == false {
+                        Button(
+                            model.isBrowsingCommands ? "Hide Commands" : "Commands",
+                            systemImage: model.isBrowsingCommands ? "keyboard" : "square.grid.2x2"
+                        ) {
+                            model.isBrowsingCommands.toggle()
+                            composerFocused = !model.isBrowsingCommands
+                        }
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(model.isBrowsingCommands ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                        .frame(width: 44, height: 44)
                     }
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(model.isBrowsingCommands ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                    .frame(width: 36, height: 36)
-                    .background(.primary.opacity(0.09), in: Circle())
-                }
-                HStack(alignment: .bottom, spacing: 0) {
-                    compactEditor
+                    Spacer(minLength: 0)
                     Button("Expand Draft", systemImage: "arrow.up.left.and.arrow.down.right") {
                         model.isBrowsingCommands = false
                         model.isDraftExpanded = true
                     }
                     .labelStyle(.iconOnly).font(.footnote).foregroundStyle(.secondary)
-                    .frame(width: 30, height: 36)
+                    .frame(width: 44, height: 44)
+                    if matches.isEmpty { sendButton }
                 }
-                .padding(.leading, 6)
-                .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 18))
-                .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.16)))
-                if !model.draft.isEmpty, matches.isEmpty { sendButton.frame(height: 36) }
             }
+            .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 2)
+            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 22))
+            .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(.primary.opacity(0.14)))
             .buttonStyle(.plain)
             if model.isBrowsingCommands { commandList }
         }
-        .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 8)
+        .frame(maxWidth: 760)
+        .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 16)
+        .frame(maxWidth: .infinity)
         .onChange(of: matches.map(\.id)) { _, _ in highlighted = 0 }
         .onChange(of: composerFocused) { _, focused in
             // Typing again brings the keyboard back in the list's place. An
@@ -218,7 +227,7 @@ public struct AgentChatView: View {
             .onKeyPress(phases: .down) { press in handle(press, matches: matches) }
             .overlay(alignment: .topLeading) {
                 if model.draft.isEmpty {
-                    Text("Message \(agentName)").foregroundStyle(.tertiary)
+                    Text("Message \(agentName)").foregroundStyle(.secondary)
                         .padding(Self.editorInsets)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
@@ -234,7 +243,8 @@ public struct AgentChatView: View {
                 Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold)).blendMode(.destinationOut)
             }
             .compositingGroup()
-            .frame(width: 30, height: 30)
+            .frame(width: 32, height: 32)
+            .frame(width: 44, height: 44)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Send")
@@ -377,41 +387,5 @@ public struct AgentChatView: View {
 
     private func send() {
         Task { await model.send() }
-    }
-}
-
-private struct AgentChatRow: View {
-    let item: AgentChatItem
-
-    var body: some View {
-        switch item.kind {
-        case .user:
-            Text(item.text).textSelection(.enabled)
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-                .accessibilityLabel("You: \(item.text)")
-        case .agent:
-            // Markdown is parsed once the row is complete, not on every streamed token.
-            Text(item.isComplete ? Self.rich(item.text) : AttributedString(item.text)).textSelection(.enabled)
-        case .reasoning:
-            Text(Self.rich(item.text)).font(.callout).italic().foregroundStyle(.secondary)
-        case .command:
-            VStack(alignment: .leading, spacing: 4) {
-                Text(item.text).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                if let output = item.detail, !output.isEmpty {
-                    Text(output).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
-                        .lineLimit(12).textSelection(.enabled)
-                }
-            }
-            .opacity(item.isComplete ? 1 : 0.6)
-        case .fileChange, .tool, .notice:
-            Text(item.text).font(.callout).foregroundStyle(.secondary)
-        }
-    }
-
-    /// Inline Markdown only: emphasis, code spans, and links, with line breaks kept.
-    private static func rich(_ text: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
     }
 }

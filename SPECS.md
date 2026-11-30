@@ -5794,6 +5794,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.195** When a first managed Codex session starts from a worktree subdirectory and saves its log in the managed Codex home, the CLI shall find the log without a CODEX_HOME override.
 
+**AGENT-6.196** When agent Chat displays consecutive reasoning, command, tool, or file-change items from the same turn, the application shall group them into expandable work details without reordering messages, hiding notices, or combining distinct turns.
+
+**AGENT-6.197** When agent Chat renders a completed Markdown reply, the application shall preserve paragraphs, headings, list markers, tables, quotations, fenced code, and inline links as readable blocks.
+
+**AGENT-6.198** When the user expands work details and command output in agent Chat, the application shall reveal the retained activity and output while keeping the conversation within the pane width.
+
+**AGENT-6.199** When a user message in agent Chat exceeds nine rendered lines, the application shall offer Show more and Show less without offering expansion for text that already fits.
+
+**AGENT-6.200** When a viewer opens agent Chat, the application shall render the conversation with the viewer's Ghostty background and foreground and use its readable ANSI blue for links.
+
 ## CLI — CLI
 
 ### CLI-1.x

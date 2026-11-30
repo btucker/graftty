@@ -73,6 +73,12 @@ final class GhosttyConfig {
         return ok ? color : nil
     }
 
+    var paletteBlue: ghostty_config_color_s? {
+        var palette = ghostty_config_palette_s()
+        guard ghostty_config_get(config, &palette, "palette", 7) else { return nil }
+        return palette.colors.4
+    }
+
     /// Read a floating-point value from the config by key (e.g.
     /// "unfocused-split-opacity"). Returns nil if the key is unknown.
     func double(forKey key: String) -> Double? {
@@ -194,7 +200,8 @@ struct GhosttyTheme: Equatable {
                 backgroundRGB: backgroundRGB,
                 foregroundRGB: foregroundRGB,
                 unfocusedSplitFillRGB: unfocusedSplitFillRGB,
-                unfocusedSplitOpacity: unfocusedSplitOpacity
+                unfocusedSplitOpacity: unfocusedSplitOpacity,
+                paletteBlueRGB: config.paletteBlue.map(Self.toRGB)
             )
         )
     }

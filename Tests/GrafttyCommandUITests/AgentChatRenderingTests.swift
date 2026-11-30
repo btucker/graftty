@@ -1,0 +1,182 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+import Testing
+import GrafttyProtocol
+@testable import GrafttyCommandUI
+
+@MainActor
+struct AgentChatRenderingTests {
+    @Test("@spec AGENT-6.200: When a viewer opens agent Chat, the application shall render the conversation with the viewer's Ghostty background and foreground and use its readable ANSI blue for links.")
+    func conversationFitsWideAndNarrowPanes() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-agent-chat-renders")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let themes = [
+            GhosttyThemeColors(backgroundRGB: .init(r: 0.95, g: 0.91, b: 0.80),
+                foregroundRGB: .init(r: 0.13, g: 0.28, b: 0.19), paletteBlueRGB: .init(r: 0.48, g: 0.12, b: 0.58)),
+            GhosttyThemeColors(backgroundRGB: .init(r: 0.09, g: 0.13, b: 0.21),
+                foregroundRGB: .init(r: 0.96, g: 0.84, b: 0.68), paletteBlueRGB: .init(r: 0.25, g: 0.88, b: 0.78))
+        ]
+        for width in [390.0, 1000.0] {
+            for theme in themes {
+                let model = AgentChatModel()
+                let (updates, continuation) = AsyncStream<AgentChatUpdate>.makeStream()
+                let snapshot = Self.snapshot
+                let connection = AgentChatConnection(open: { .attached(snapshot, updates) },
+                    submit: { _ in .accepted }, answer: { _, _, _ in true })
+                let view = AgentChatView(model: model, tabID: "preview", agentName: "Codex",
+                    connection: connection, theme: theme, showTerminal: {})
+                    .environment(\.accessibilityEnabled, true)
+                    .frame(width: width, height: 850)
+                let host = NSHostingView(rootView: view)
+                let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: width, height: 850),
+                    styleMask: .borderless, backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = host
+                window.orderFront(nil)
+                defer { continuation.finish(); window.close() }
+                for _ in 0..<30 where model.snapshot == nil { try await Task.sleep(for: .milliseconds(20)) }
+                try #require(model.snapshot != nil)
+                try await Task.sleep(for: .milliseconds(200))
+                host.layoutSubtreeIfNeeded()
+                func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
+                let editor = try #require(descendants(host).compactMap { $0 as? NSTextView }.first { $0.isEditable })
+                let editorFrame = editor.convert(editor.bounds, to: host)
+                let column = min(width - 40, 760)
+                #expect(editorFrame.width >= column - 40 && editorFrame.width <= column)
+                #expect(abs(editorFrame.midX - host.bounds.midX) < 8)
+                let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                let margin = try #require(bitmap.colorAt(x: 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+                #expect(Self.matches(margin, theme.backgroundRGB))
+
+                // The middle of this conversation contains the reply and its only link.
+                // Exclude the composer so its insertion point cannot satisfy the accent check.
+                let linkColor = try #require(theme.paletteBlueRGB)
+                var linkPixels = 0, textPixels = 0
+                var firstTextX = bitmap.pixelsWide, lastTextX = 0
+                for y in stride(from: bitmap.pixelsHigh / 4, to: bitmap.pixelsHigh * 3 / 4, by: 3) {
+                    for x in stride(from: 0, to: bitmap.pixelsWide, by: 3) {
+                        guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                        // SwiftUI adjusts the link tint slightly in light appearance.
+                        if Self.matches(pixel, linkColor, tolerance: 0.10) { linkPixels += 1 }
+                        if Self.matches(pixel, theme.foregroundRGB) {
+                            textPixels += 1
+                            firstTextX = min(firstTextX, x)
+                            lastTextX = max(lastTextX, x)
+                        }
+                    }
+                }
+                #expect(linkPixels >= 4, "The reply's link should use this theme's ANSI blue")
+                #expect(textPixels >= 8, "Reply text should use this theme's foreground")
+                let scale = CGFloat(bitmap.pixelsWide) / width
+                let inset = (width - column) / 2
+                #expect(abs(CGFloat(firstTextX) / scale - inset) < 8)
+                #expect(CGFloat(lastTextX) / scale < width - inset + 1)
+                let png = try #require(bitmap.representation(using: .png, properties: [:]))
+                try png.write(to: directory.appendingPathComponent("\(Int(width))-\(theme.isDark ? "dark" : "light").png"))
+            }
+        }
+    }
+
+    private static func matches(_ pixel: NSColor, _ rgb: GhosttyThemeColors.RGB, tolerance: Double = 0.035) -> Bool {
+        abs(pixel.redComponent - rgb.r) < tolerance && abs(pixel.greenComponent - rgb.g) < tolerance
+            && abs(pixel.blueComponent - rgb.b) < tolerance
+    }
+
+    @Test("@spec AGENT-6.198: When the user expands work details and command output in agent Chat, the application shall reveal the retained activity and output while keeping the conversation within the pane width.")
+    func workDetailsRevealCommandOutput() async throws {
+        let row = AgentChatPresentation.rows(Self.snapshot.items)[1]
+        let host = NSHostingView(rootView: AgentChatActivityRow(row: row).padding(20).frame(width: 390)
+            .fixedSize(horizontal: false, vertical: true).foregroundStyle(.black).background(.white)
+            .environment(\.colorScheme, .light).environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: .init(origin: .init(x: -10000, y: -10000), size: host.fittingSize),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(200))
+        host.layoutSubtreeIfNeeded()
+        let collapsed = host.fittingSize.height
+        #expect(accessibilityFrame("agent.chat.output.command.expand", in: host) == nil)
+        try #require(accessibilityPress("agent.chat.activity.reason", in: host))
+        try await Task.sleep(for: .milliseconds(150))
+        window.setContentSize(host.fittingSize)
+        host.layoutSubtreeIfNeeded()
+        #expect(host.fittingSize.height > collapsed + 40)
+        let detailsHeight = host.fittingSize.height
+        try #require(accessibilityPress("agent.chat.output.command.expand", in: host))
+        try await Task.sleep(for: .milliseconds(150))
+        window.setContentSize(host.fittingSize)
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded()
+        #expect(accessibilityContainsText("All 14 tests passed.", in: host))
+        #expect(host.fittingSize.height > detailsHeight + 20)
+        #expect(host.fittingSize.width <= 390)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-agent-chat-renders")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        try #require(bitmap.representation(using: .png, properties: [:]))
+            .write(to: directory.appendingPathComponent("work-details.png"))
+    }
+
+    @Test("@spec AGENT-6.199: When a user message in agent Chat exceeds nine rendered lines, the application shall offer Show more and Show less without offering expansion for text that already fits.")
+    func longMessagesExpandOnlyWhenTheyWrap() async throws {
+        for width in [350.0, 1000.0] {
+            let text = String(repeating: "Keep the draft when switching hosts. ", count: 20)
+            let host = NSHostingView(rootView: AgentChatUserMessage(id: "long", text: text)
+                .font(.system(size: 15)).frame(width: width).fixedSize(horizontal: false, vertical: true)
+                .environment(\.accessibilityEnabled, true))
+            let window = NSWindow(contentRect: .init(origin: .init(x: -10000, y: -10000), size: host.fittingSize),
+                styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderFront(nil)
+            defer { window.close() }
+            try await Task.sleep(for: .milliseconds(200))
+            host.layoutSubtreeIfNeeded()
+            let collapsed = host.fittingSize.height
+            if width == 1000 {
+                #expect(accessibilityFrame("agent.chat.message.long.expand", in: host) == nil)
+            } else {
+                try #require(accessibilityPress("agent.chat.message.long.expand", in: host))
+                try await Task.sleep(for: .milliseconds(150))
+                host.layoutSubtreeIfNeeded()
+                #expect(host.fittingSize.height > collapsed + 100)
+                try #require(accessibilityPress("agent.chat.message.long.expand", in: host))
+                try await Task.sleep(for: .milliseconds(150))
+                host.layoutSubtreeIfNeeded()
+                #expect(abs(host.fittingSize.height - collapsed) < 1)
+            }
+        }
+    }
+
+    private static var snapshot: AgentChatSnapshot {
+        let binding = AgentChatBinding(agentID: "preview", assignmentID: "preview", conversationID: "preview")
+        func item(_ id: String, _ kind: AgentChatItem.Kind, _ text: String, detail: String? = nil) -> AgentChatItem {
+            .init(id: id, turnID: "turn", kind: kind, text: text, detail: detail, isComplete: true)
+        }
+        return AgentChatSnapshot(binding: binding, items: [
+            item("user", .user, "Polish the Add Worktree form. Keep host selection available after an error, and make Done dismiss the keyboard."),
+            item("reason", .reasoning, "I'll check the shared form and its submission behavior."),
+            item("command", .command, "scripts/swiftpm test --filter AddWorktree", detail: "All 14 tests passed."),
+            item("files", .fileChange, "Sources/GrafttyMobileKit/UI/AddWorktreeSheetView.swift"),
+            item("reply", .agent, """
+            Updated the shared form and verified both flows.
+
+            - **Host recovery.** The Host picker and Retry stay available after a load error. Switching hosts preserves your draft.
+            - **Keyboard Done.** Done dismisses the keyboard. Create remains the only submission action.
+
+            The focused tests passed. [Review the changes](https://example.com/review).
+
+            ```swift
+            form.dismissKeyboard()
+            ```
+            """)
+        ], commands: [.init(name: "review", description: "Review changes"), .init(name: "compact", description: "Compact the conversation")])
+    }
+}
+#endif

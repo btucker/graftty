@@ -386,8 +386,8 @@ struct WorkspaceContentView: View {
             model: chatModels.model(for: slot),
             tabID: "\(agent.id)/\(agent.providerSessionID ?? "")", agentName: agent.name,
             connection: chatService.connection(worktreePath: worktree.path, agentID: agent.id, viewer: .host),
-            showTerminal: { setView(slot, chat: false) }
-        ).foregroundStyle(theme.foreground).tint(theme.foreground).background(theme.background))
+            theme: theme.core, showTerminal: { setView(slot, chat: false) }
+        ))
     }
     private func title(_ slot: PaneSlotID) -> String {
         WorkspaceTerminalTitle.text(terminalManager: terminalManager, slot: slot,
