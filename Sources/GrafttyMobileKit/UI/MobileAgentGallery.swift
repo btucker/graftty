@@ -60,29 +60,6 @@ final class MobileConversationMaps {
     }
 }
 
-/// Scrolls the agent a tile rail just put on stage to the message it
-/// pointed at, once the staged terminal has mounted and loaded it (CONTEXT-57.15).
-@MainActor
-enum MobileGalleryJump {
-    private static var task: Task<Void, Never>?
-
-    static func reveal(_ eventID: String, in session: String, context: SidebarWorktreeContext) {
-        let messages = ScrollbackMap.messages(in: WorktreeTimeline(context))
-        task?.cancel()
-        task = Task {
-            _ = await StagedMessageReveal.reveal {
-                guard let container = MobileTerminalRegistry.shared.container(for: session) else { return false }
-                // The staged map also holds marks located by recovery, which the timeline alone cannot place.
-                if let row = container.scrollbackMapModel.map?.row(for: eventID) {
-                    container.scrollbackMapModel.scroll(toRow: row)
-                    return true
-                }
-                return await container.reveal(eventID: eventID, messages: messages)
-            }
-        }
-    }
-}
-
 /// One agent's card on iPad and iPhone (LAYOUT-2.269). Its conversation map
 /// comes from the host, which holds the agent's whole scrollback (CONTEXT-96).
 struct MobileGalleryTile: View {
@@ -121,8 +98,6 @@ struct MobileAgentGalleryGrid: View {
     let tileSize: CGSize
     let theme: GhosttyThemeColors
     let onSelect: (String) -> Void
-    /// Session and message of a tile rail jump.
-    let onJump: (String, String) -> Void
     let onNewAgent: (String) -> Void
     /// Dragging a tile before or after another reorders the gallery, where supported.
     var onMove: ((String, String, Bool) -> Void)? = nil
@@ -219,7 +194,6 @@ struct MobileAgentGalleryColumn: View {
     let onStage: Set<String>
     let theme: GhosttyThemeColors
     let onSelect: (String) -> Void
-    let onJump: (String, String) -> Void
     let onNewAgent: (String) -> Void
     let onMove: (String, String, Bool) -> Void
     var chatSwitch: (String) -> AnyView? = { _ in nil }
@@ -238,7 +212,7 @@ struct MobileAgentGalleryColumn: View {
                     if let brief = context.brief { WorktreePurposeBlock(brief: brief, foreground: theme.foreground) }
                     MobileAgentGalleryGrid(host: host, worktree: worktree, context: context, agents: agents, onStage: onStage,
                         columns: 1, tileSize: CGSize(width: Self.width - 20, height: 150), theme: theme,
-                        onSelect: onSelect, onJump: onJump, onNewAgent: onNewAgent, onMove: onMove, chatSwitch: chatSwitch)
+                        onSelect: onSelect, onNewAgent: onNewAgent, onMove: onMove, chatSwitch: chatSwitch)
                 }
                 .padding(.horizontal, 10).padding(.bottom, 10)
             }
@@ -291,10 +265,7 @@ struct MobileAgentSidebar: View {
                         MobileAgentGalleryGrid(host: host, worktree: worktree, context: context,
                             agents: MobileGalleryAgent.agents(in: worktree, context: context), onStage: [stagedSession],
                             columns: 1, tileSize: CGSize(width: max(0, geometry.size.width - 24), height: 150), theme: theme,
-                            onSelect: onSelect, onJump: { session, eventID in
-                                onSelect(session)
-                                MobileGalleryJump.reveal(eventID, in: session, context: context)
-                            }, onNewAgent: onNewAgent)
+                            onSelect: onSelect, onNewAgent: onNewAgent)
                     }
                     .padding(.horizontal, 12).padding(.vertical, 6)
                 }

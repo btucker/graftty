@@ -97,8 +97,6 @@ struct SingleSessionView: View {
     private let isTerminalSheet: Bool
     @State private var terminalSheet = CompactTerminalPresentation()
     @State private var terminalSheetWorktree: WorktreePanes?
-    /// UIKit drops a sheet presented while the gallery cover is still
-    /// dismissing, so Terminal opens once the cover is gone.
     @State private var agentLaunchSelection = CompactAgentLaunchSelection()
     /// IPAD-2.26: contained routes keep the home-indicator inset, so their
     /// keyboard padding subtracts the gap between the window bottom and the

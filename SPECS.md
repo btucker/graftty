@@ -5958,9 +5958,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-57.14** When the previewed scrollback message changes, the application shall slide preview cards to their new positions and fade cards that no longer fit out where they stand, keeping unmeasured cards hidden, instead of moving or replacing them instantly. While Reduce Motion is on, the application shall change them without motion.
 
-**CONTEXT-57.15** While an agent is shown as a gallery tile, the application shall show its scrollback map on the tile's right edge, let its preview cards extend beyond the tile, and when a mark or card is activated, put that agent on stage scrolled to that message.
+**CONTEXT-57.15** When a user activates a message on an agent's card, the application shall put that agent on stage and scroll its terminal to that message, trying again until the staged terminal has mounted and loaded it.
 
-**CONTEXT-57.16** While the scrollback map is shown on a gallery tile, the application shall place its marks on a logarithmic scale from the newest row, so recent messages spread apart and older history packs together, and shall keep a terminal's own map linear.
+**CONTEXT-57.16** While an agent card shows its conversation map, the application shall place its messages on a logarithmic scale from the newest row, so recent messages spread apart and older history packs together, and shall keep a terminal's own map linear.
 
 **CONTEXT-57.17** While a preview card lists several messages on Mac, when the pointer moves over one of them, the application shall focus that message as the rail does, enlarging it and marking it on the rail, without changing which messages the card lists, and activating the card shall go to that message.
 

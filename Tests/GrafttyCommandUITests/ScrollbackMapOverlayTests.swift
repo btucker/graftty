@@ -445,7 +445,7 @@ struct ScrollbackMapPreviewTests {
         #expect(groups[1].startY == 30 && groups[1].endY == 76 && groups[1].y == 53)
     }
 
-    @Test("@spec CONTEXT-57.16: While the scrollback map is shown on a gallery tile, the application shall place its marks on a logarithmic scale from the newest row, so recent messages spread apart and older history packs together, and shall keep a terminal's own map linear.")
+    @Test("@spec CONTEXT-57.16: While an agent card shows its conversation map, the application shall place its messages on a logarithmic scale from the newest row, so recent messages spread apart and older history packs together, and shall keep a terminal's own map linear.")
     func aTileRailSpreadsRecentHistory() {
         let linear = ScrollbackMapLayout(height: 100, totalRows: 1000)
         let recent = ScrollbackMapLayout(height: 100, totalRows: 1000, scale: .recent)
@@ -816,36 +816,8 @@ struct ScrollbackMapMobileCollapseTests {
 
 @MainActor
 struct ScrollbackMapTileRailTests {
-    @Test("@spec CONTEXT-57.15: While an agent is shown as a gallery tile, the application shall show its scrollback map on the tile's right edge, let its preview cards extend beyond the tile, and when a mark or card is activated, put that agent on stage scrolled to that message.")
-    func tileRailJumpsThroughTheGallery() {
-        let map = ScrollbackMap(totalRows: 1000, marks: [.init(row: 100, kind: .input, eventID: "early"),
-                                                         .init(row: 900, kind: .input, eventID: "late")])
-        let viewport = ScrollbackViewport(offset: 950, length: 50, total: 1000)
-        let layout = ScrollbackMapLayout(height: 200, map: map, viewport: viewport)
-        var jumped: [String] = []
-        var scrolled: [Int] = []
-        let tile = ScrollbackMapOverlay(map: map, viewport: viewport, entries: [:], availableHeight: 212,
-                                        previewOverhang: 200, jump: { jumped.append($0) }, scroll: { scrolled.append($0) })
-        let late = ScrollbackMapLayout.stripInset.top + layout.y(forRow: 900)
-        tile.click(at: late, layout: layout)
-        // A scrub only previews until it ends, then jumps to the previewed
-        // message rather than to a row half a viewport above the finger.
-        tile.finishDrag(at: late, layout: layout)
-        #expect(jumped == ["late", "late"])
-        #expect(scrolled.isEmpty)
-
-        let stage = ScrollbackMapOverlay(map: map, viewport: viewport, entries: [:], availableHeight: 212,
-                                         scroll: { scrolled.append($0) })
-        stage.click(at: late, layout: layout)
-        #expect(scrolled == [900])
-        #expect(ScrollbackMapOverlay.previewFrame(railHeight: 80, overhang: 200) == .init(top: -200, height: 480))
-        #expect(ScrollbackMapOverlay.previewFrame(railHeight: 80, overhang: 0) == .init(top: 0, height: 80))
-    }
-
-    /// A phone or iPad tile renders its own preview surface, so its rows
-    /// mean nothing on the staged terminal; the jump carries the message
-    /// and retries until the staged terminal has mounted and loaded it.
-    @Test func aStagedJumpRetriesUntilTheMessageIsRevealed() async {
+    @Test("@spec CONTEXT-57.15: When a user activates a message on an agent's card, the application shall put that agent on stage and scroll its terminal to that message, trying again until the staged terminal has mounted and loaded it.")
+    func aStagedJumpRetriesUntilTheMessageIsRevealed() async {
         var calls = 0
         let revealed = await StagedMessageReveal.reveal(attempts: 5, sleep: { _ in }) {
             calls += 1
@@ -922,59 +894,6 @@ struct ScrollbackMapTileRailTests {
         #expect(frame.maxX == 60, "The rail ends at \(frame.maxX), past its slot's right edge at 60")
     }
 
-    /// A tile rail is shorter than its cards, which extend past it; the pointer
-    /// must still reach those cards and activate them.
-    @Test func tileRailCardsBeyondTheRailStayReachable() async throws {
-        _ = NSApplication.shared
-        let terminal = MapTerminalFixture()
-        var history = WorktreeHistory()
-        var rows = Array(repeating: "", count: 400)
-        for index in 0..<5 {
-            let prompt = "This is distinct message number \(index) in the group"
-            rows[100 + index * 4] = "> " + prompt
-            history.record(.init(text: prompt, at: start.addingTimeInterval(Double(index))))
-        }
-        let transcript = FakeScrollback(rows: rows)
-        let model = ScrollbackMapModel(terminal: transcript, debounce: .zero)
-        let rail = ScrollbackMapOverlayHost(model: model, timeline: .init(history: history, brief: nil),
-                                            previewOverhang: 200, previewWidth: 420)
-        let host = NSHostingView(rootView: MapTerminalRepresentable(view: terminal)
-            .padding(.trailing, ScrollbackMapLayout.macGutterWidth)
-            .overlay(alignment: .topTrailing) {
-                rail.frame(width: ScrollbackMapLayout.macGutterWidth, height: 120).padding(.top, 240)
-            })
-        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 440, height: 600),
-                              styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.orderFront(nil)
-        defer { window.close() }
-        await waitUntil { model.map?.marks.count == 5 }
-        host.layoutSubtreeIfNeeded()
-        func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
-        let pointer = try #require(descendants(host).compactMap { $0 as? ScrollbackMapPointerView }.first)
-        func event(_ type: NSEvent.EventType, at point: CGPoint) throws -> NSEvent {
-            try #require(NSEvent.mouseEvent(with: type, location: pointer.convert(point, to: nil), modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
-        }
-        pointer.mouseMoved(with: try event(.mouseMoved, at: CGPoint(x: 7, y: pointer.bounds.midY)))
-        await waitUntil { pointer.previewArea != nil }
-        try await Task.sleep(for: .milliseconds(200))
-        host.layoutSubtreeIfNeeded()
-        let area = try #require(pointer.previewArea)
-        let cardPoint = CGPoint(x: area.minX + 24, y: area.midY)
-        pointer.mouseMoved(with: try event(.mouseMoved, at: cardPoint))
-        let cardHit = host.hitTest(pointer.convert(cardPoint, to: host.superview))
-        #expect(cardHit is ScrollbackPreviewButtonInput.InputView,
-                "The pointer's preview area must be where the cards are drawn; it found \(cardHit.map { "\(type(of: $0))" } ?? "nil")")
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            window.sendEvent(try event(type, at: cardPoint))
-        }
-        await waitUntil { !transcript.scrolled.isEmpty }
-        #expect(!transcript.scrolled.isEmpty, "Clicking a card beyond the rail jumps to its message")
-        #expect(terminal.clicks == 0)
-    }
 }
 
 @MainActor

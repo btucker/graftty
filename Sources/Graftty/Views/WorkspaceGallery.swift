@@ -133,7 +133,7 @@ struct WorkspaceRightColumn<Gallery: View>: View {
 }
 
 /// One agent's tile, as the gallery needs it.
-/// Scrolls the agent a tile rail just put on stage to the message it pointed
+/// Scrolls the agent a card just put on stage to the message it pointed
 /// at (CONTEXT-57.15). Staging can resize the terminal and reflow its rows,
 /// so the jump finds the message again once the staged surface has settled.
 @MainActor
@@ -298,14 +298,24 @@ private struct MacAgentCardMap: View {
     let pointer: CGPoint?
     let onHover: (ConversationMapBlock?) -> Void
 
+    /// Bumped when a surface that was missing appears, which nothing the card observes reports.
+    @State private var found = 0
+
     var body: some View {
-        // The surface can appear after the card does, as at launch.
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            if let handle = handle() {
+        let _ = found
+        let handle = handle()
+        Group {
+            if let handle {
                 ConversationMapCanvas(model: handle.scrollbackMapModel, timeline: scrollback.timeline, recovery: scrollback.recovery,
                                       forge: forge, foreground: foreground, pointer: pointer, onHover: onHover)
                     .id(ObjectIdentifier(handle))
             }
+        }
+        // The surface can appear after the card does, as at launch. Look for it only until then.
+        .task(id: handle == nil) {
+            guard handle == nil else { return }
+            while !Task.isCancelled, self.handle() == nil { try? await Task.sleep(for: .seconds(1)) }
+            if !Task.isCancelled { found += 1 }
         }
     }
 }

@@ -364,17 +364,11 @@ public struct ScrollbackMapOverlay: View {
     let entries: [String: ScrollbackMapEntry]
     let gists: PeerMessageGistProvider
     let scroll: (Int) -> Void
-    /// A gallery tile's rail: activating a message reports it instead of
-    /// scrolling, and a scrub only previews until it is released.
-    let jump: ((String) -> Void)?
     /// Pull request landmarks, drawn as lines across the strip (CONTEXT-95).
     var forge: [ForgeEvent] = []
     private let scale: ScrollbackMapLayout.Scale
     private let availableHeight: CGFloat
     private let availableWidth: CGFloat
-    /// Room above and below the rail that preview cards may use, so a short
-    /// tile rail can show cards beyond its tile.
-    private let previewOverhang: CGFloat
     @State private var hover: CGFloat?
     /// The message whose row the pointer is over inside a preview card (CONTEXT-57.17).
     @State private var cardFocus: String?
@@ -398,11 +392,10 @@ public struct ScrollbackMapOverlay: View {
 
     public init(map: ScrollbackMap, viewport: ScrollbackViewport, entries: [String: ScrollbackMapEntry],
                 gists: PeerMessageGistProvider = .shared, availableHeight: CGFloat = ScrollbackMapLayout.cardSize.height,
-                availableWidth: CGFloat = 360, previewOverhang: CGFloat = 0,
-                scale: ScrollbackMapLayout.Scale = .linear,
-                jump: ((String) -> Void)? = nil, scroll: @escaping (Int) -> Void) {
+                availableWidth: CGFloat = 360,
+                scale: ScrollbackMapLayout.Scale = .linear, scroll: @escaping (Int) -> Void) {
         self.init(map: map, viewport: viewport, entries: entries, gists: gists, availableHeight: availableHeight,
-                  availableWidth: availableWidth, previewOverhang: previewOverhang, scale: scale, focusY: nil, jump: jump, scroll: scroll)
+                  availableWidth: availableWidth, scale: scale, focusY: nil, scroll: scroll)
     }
 
     func forge(_ events: [ForgeEvent]) -> ScrollbackMapOverlay {
@@ -411,24 +404,15 @@ public struct ScrollbackMapOverlay: View {
         return copy
     }
 
-    struct PreviewFrame: Equatable { var top: CGFloat; var height: CGFloat }
-
-    /// Where the preview cards may sit, relative to the rail's top.
-    static func previewFrame(railHeight: CGFloat, overhang: CGFloat) -> PreviewFrame {
-        PreviewFrame(top: -overhang, height: railHeight + 2 * overhang)
-    }
-
     /// `focusY` starts the overlay mid-scrub, for rendering tests.
     init(map: ScrollbackMap, viewport: ScrollbackViewport, entries: [String: ScrollbackMapEntry],
          gists: PeerMessageGistProvider, availableHeight: CGFloat = ScrollbackMapLayout.cardSize.height,
-         availableWidth: CGFloat = 360, previewOverhang: CGFloat = 0, scale: ScrollbackMapLayout.Scale = .linear,
-         focusY: CGFloat?, jump: ((String) -> Void)? = nil, scroll: @escaping (Int) -> Void) {
+         availableWidth: CGFloat = 360, scale: ScrollbackMapLayout.Scale = .linear,
+         focusY: CGFloat?, scroll: @escaping (Int) -> Void) {
         self.map = map; self.viewport = viewport; self.entries = entries; self.gists = gists; self.scroll = scroll
-        self.jump = jump
         self.scale = scale
         self.availableHeight = availableHeight
         self.availableWidth = availableWidth
-        self.previewOverhang = previewOverhang
         _scrub = State(initialValue: focusY.map { $0 + ScrollbackMapLayout.stripInset.top })
     }
 
@@ -481,11 +465,9 @@ public struct ScrollbackMapOverlay: View {
                     let forward = direction == .increment
                     guard let mark = ScrollbackMapLayout.adjacentMark(in: map, from: accessibilityMark, forward: forward) else { return }
                     accessibilityMark = mark.eventID
-                    if jump == nil { scroll(mark.row) }
+                    scroll(mark.row)
                 }
-                .modifier(ScrollbackMapJumpAction(jump: jump, eventID: accessibilityMark))
                 .accessibilityIdentifier("terminal.scrollbackMap")
-                .preference(key: ScrollbackMapActive.self, value: isActive)
                 .overlay(alignment: .topTrailing) {
                     if let interactionY {
                         previews(layout: layout, focused: mark, focusY: interactionY)
@@ -524,31 +506,23 @@ public struct ScrollbackMapOverlay: View {
         #endif
         let cardWidth = min(preferredWidth, availableWidth - gap)
         if cardWidth > 24 {
-            let frame = Self.previewFrame(railHeight: availableHeight, overhang: previewOverhang)
             let previews = layout.previewAnchors(in: map, focused: focused).compactMap { mark, y in
                 entries[mark.eventID].map {
-                    ScrollbackMapPreview(id: mark.eventID, entry: $0, y: y + ScrollbackMapLayout.stripInset.top - frame.top)
+                    ScrollbackMapPreview(id: mark.eventID, entry: $0, y: y + ScrollbackMapLayout.stripInset.top)
                 }
             }
             let groups = ScrollbackMapPreviewGroup.group(previews, maximumGap: maximumGap, maximumSpan: maximumSpan)
-            ScrollbackMapPreviews(groups: groups, height: frame.height, cardWidth: cardWidth,
-                                  gap: gap, railCenter: railCenter, focusY: focusY - frame.top, maximumShift: maximumShift,
+            ScrollbackMapPreviews(groups: groups, height: availableHeight, cardWidth: cardWidth,
+                                  gap: gap, railCenter: railCenter, focusY: focusY, maximumShift: maximumShift,
                                   focusedID: focused?.eventID, windowID: wheelFocus ?? railMark(in: layout)?.eventID,
                                   hoveredID: wheelFocus ?? cardFocus, onWheel: { wheel(delta: $0, precise: $1, layout: layout) },
                                   responseGist: responseGist) { firstID in
-                if let jump { jump(firstID) } else if let row = map.row(for: firstID) { scroll(row) }
+                if let row = map.row(for: firstID) { scroll(row) }
                 #if !os(macOS)
                 scrub = nil
                 previewReleasedAt = nil
                 #endif
             }
-            .offset(y: frame.top)
-            #if os(macOS)
-            // The offset moves the cards but not the area they report, which the
-            // pointer uses to keep them open on its way from the rail.
-            .transformPreference(ScrollbackPreviewArea.self) { $0 = $0?.offsetBy(dx: 0, dy: frame.top) }
-            .transformPreference(ScrollbackPreviewRows.self) { $0 = $0.mapValues { $0.offsetBy(dx: 0, dy: frame.top) } }
-            #endif
         }
     }
 
@@ -691,35 +665,22 @@ public struct ScrollbackMapOverlay: View {
         abs(value.translation.height) >= 2 || abs(value.translation.width) >= 2
     }
 
-    /// A live scrub scrolls the terminal; a tile's rail only previews.
+    /// A live scrub scrolls the terminal.
     private func drag(at cardY: CGFloat, layout: ScrollbackMapLayout) {
-        guard jump == nil else { return }
         let y = ScrollbackMapLayout.stripY(forCardY: cardY, height: layout.height)
         scroll(layout.scrubTopRow(atY: y, viewportLength: viewport.length))
     }
 
-    /// A tile's rail jumps to the message its preview shows where the scrub ends.
-    func finishDrag(at cardY: CGFloat, layout: ScrollbackMapLayout) {
-        guard let jump else { return drag(at: cardY, layout: layout) }
-        let y = ScrollbackMapLayout.stripY(forCardY: cardY, height: layout.height)
-        if let mark = layout.previewTarget(in: map, atY: y, isIncoming: { entries[$0]?.isIncomingPeer == true }) {
-            jump(mark.eventID)
-        }
-    }
+    func finishDrag(at cardY: CGFloat, layout: ScrollbackMapLayout) { drag(at: cardY, layout: layout) }
 
     func click(at cardY: CGFloat, layout: ScrollbackMapLayout) {
         // The wheel moved the focus off the pointer's own message: go where the focus is (CONTEXT-57.18).
         if let mark = wheelFocus.flatMap({ id in map.marks.first { $0.eventID == id } }) {
-            if let jump { jump(mark.eventID) } else { scroll(mark.row) }
+            scroll(mark.row)
             return
         }
         let y = ScrollbackMapLayout.stripY(forCardY: cardY, height: layout.height)
         let target = layout.tapTarget(in: map, atY: y) { entries[$0]?.isIncomingPeer == true }
-        if let jump {
-            let mark = target ?? layout.previewTarget(in: map, atY: y, isIncoming: { entries[$0]?.isIncomingPeer == true })
-            if let mark { jump(mark.eventID) }
-            return
-        }
         scroll(target?.row ?? layout.scrubTopRow(atY: y, viewportLength: viewport.length))
     }
 
@@ -968,11 +929,6 @@ public struct ScrollbackMapOverlayHost: View {
     private let showSavedMessages: (() -> Void)?
     private let loadEarlier: (() -> Void)?
     var gists: PeerMessageGistProvider = .shared
-    private let previewOverhang: CGFloat
-    private let previewWidth: CGFloat?
-    /// A gallery tile's rail reports the activated message's event ID; the
-    /// gallery stages the agent and reveals it there (CONTEXT-57.15).
-    let onJump: ((String) -> Void)?
     private let forge: [ForgeEvent]
     @State private var hostID = UUID()
     /// Derived once per parent update, not on every viewport report that redraws this body.
@@ -981,13 +937,9 @@ public struct ScrollbackMapOverlayHost: View {
     public init(model: ScrollbackMapModel, timeline: WorktreeTimeline, terminalTheme: GhosttyThemeColors? = nil, isVisible: Bool = true,
                 recovery: ScrollbackMapRecovery? = nil, loadEarlier: (() -> Void)? = nil,
                 showSavedMessages: (() -> Void)? = nil, gists: PeerMessageGistProvider = .shared,
-                previewOverhang: CGFloat = 0, previewWidth: CGFloat? = nil, forge: [ForgeEvent] = [],
-                onJump: ((String) -> Void)? = nil) {
+                forge: [ForgeEvent] = []) {
         self.forge = forge
         self.showSavedMessages = showSavedMessages
-        self.previewOverhang = previewOverhang
-        self.previewWidth = previewWidth
-        self.onJump = onJump
         self.model = model; self.timeline = timeline; self.isVisible = isVisible; self.gists = gists
         self.recovery = recovery
         self.terminalTheme = terminalTheme
@@ -1020,11 +972,8 @@ public struct ScrollbackMapOverlayHost: View {
                 }
                 if let map = model.map, !map.marks.isEmpty {
                     ScrollbackMapOverlay(map: map, viewport: model.viewport, entries: model.entries, gists: gists,
-                                         availableHeight: max(0, geometry.size.height - (showSavedMessages == nil ? 0 : 44)), availableWidth: previewWidth ?? geometry.size.width,
-                                         previewOverhang: previewOverhang,
-                                         // A tile's rail is short: spread out its recent history.
-                                         scale: onJump == nil ? .linear : .recent,
-                                         jump: onJump, scroll: { model.scroll(toRow: $0) })
+                                         availableHeight: max(0, geometry.size.height - (showSavedMessages == nil ? 0 : 44)), availableWidth: geometry.size.width,
+                                         scroll: { model.scroll(toRow: $0) })
                         .forge(forge)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .onAppear {
@@ -1075,24 +1024,3 @@ public extension View {
     }
 }
 #endif
-
-/// Activates the message VoiceOver is on, for a tile rail whose adjustments only move between messages.
-private struct ScrollbackMapJumpAction: ViewModifier {
-    let jump: ((String) -> Void)?
-    let eventID: String?
-
-    func body(content: Content) -> some View {
-        if let jump {
-            content.accessibilityAction(named: "Show message") { if let eventID { jump(eventID) } }
-        } else {
-            content
-        }
-    }
-}
-
-/// Whether a rail is being hovered or scrubbed, so a gallery can draw that
-/// tile above its neighbours and keep its spilling preview cards reachable.
-public enum ScrollbackMapActive: PreferenceKey {
-    public static let defaultValue = false
-    public static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
-}
