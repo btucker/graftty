@@ -13,8 +13,16 @@ import GrafttyTailcat
 /// Attempt deduplication, caching, eviction, and cooldowns stay with each
 /// caller.
 public enum TailcatHostDialer {
-    public enum DialError: Error, Sendable, Equatable {
+    public enum DialError: Error, LocalizedError, Sendable, Equatable {
         case missingEndpoint
+
+        public var errorDescription: String? {
+            switch self {
+            case .missingEndpoint:
+                // Hosts paired before Tailcat have no saved endpoint and no other way to learn one.
+                return "This device has no Tailcat address for the host. Copy a new invite from the host and pair again."
+            }
+        }
     }
 
     public typealias EndpointLookup = @Sendable (RemoteIdentityFingerprint) throws -> TailcatEndpoint?

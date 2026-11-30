@@ -47,6 +47,13 @@ final class TailcatMacHost {
     private var configuration: Configuration?
     private var generation = UUID()
     private(set) var endpoint: TailcatEndpoint?
+    /// Why the Tailcat host never started, shown where the user asks for an invite.
+    private(set) var startupFailure: StartupFailure?
+
+    struct StartupFailure: LocalizedError, Equatable {
+        let message: String
+        var errorDescription: String? { message }
+    }
 
     init(
         inviteBook: RunnerInviteBook = RunnerInviteBook(),
@@ -85,6 +92,7 @@ final class TailcatMacHost {
         identityProvider: (@Sendable () -> LinuxHostIdentity?)? = nil
     ) {
         stop()
+        startupFailure = nil
         configuration = Configuration(
             makeServer: makeServer,
             store: store,
@@ -106,6 +114,10 @@ final class TailcatMacHost {
         lastPathSatisfied = nil
         configuration = nil
         retireLoop()
+    }
+
+    func recordStartupFailure(_ message: String) {
+        startupFailure = StartupFailure(message: message)
     }
 
     /// Cancels any active listener or backoff wait and starts a fresh listener immediately.

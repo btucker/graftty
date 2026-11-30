@@ -60,7 +60,7 @@ struct InviteEnrollmentTests {
     func enrollsTheSigningKey() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
-        let service = try HostService(configuration: fixture.configuration, enablePairing: false)
+        let service = try HostService(configuration: fixture.configuration)
         do {
             let port = try await service.start()
             let invite = try await fixture.invite()
@@ -80,7 +80,7 @@ struct InviteEnrollmentTests {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
         let clock = Clock()
-        let service = try HostService(configuration: fixture.configuration, enablePairing: false,
+        let service = try HostService(configuration: fixture.configuration,
                                       inviteBook: RunnerInviteBook(now: { clock.now }))
         do {
             let port = try await service.start()
@@ -122,7 +122,7 @@ struct InviteEnrollmentTests {
     func enrollmentPinsTheInviteKey() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
-        let service = try HostService(configuration: fixture.configuration, enablePairing: false)
+        let service = try HostService(configuration: fixture.configuration)
         do {
             let port = try await service.start()
             let genuine = try await fixture.invite()
@@ -163,7 +163,7 @@ struct InviteEnrollmentTests {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
         let printed = Printed()
-        let service = try HostService(configuration: fixture.configuration, enablePairing: false,
+        let service = try HostService(configuration: fixture.configuration,
                                       environment: ["GRAFTTY_PRINT_INVITE": "1"], printInvite: { printed.append($0) })
         do {
             _ = try await service.start()

@@ -7,7 +7,7 @@ import GrafttyProtocol
 struct GrafttyRunnerCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "graftty-runner",
         abstract: "Persistent Graftty terminal and worktree host.",
-        subcommands: [Serve.self, Invite.self, TrustClient.self, EnrollParent.self, Status.self, Project.self, Setup.self, Pair.self])
+        subcommands: [Serve.self, Invite.self, TrustClient.self, EnrollParent.self, Status.self, Project.self, Setup.self])
 }
 
 struct HostOptions: ParsableArguments {
@@ -32,7 +32,6 @@ struct Serve: AsyncParsableCommand {
     @Option(help: "Path to zmx executable.") var zmx: String?
     @Option(help: "Shell for new panes.") var shell: String?
     @Option(help: "Compute provider interruption monitor: aws.") var computeProvider: String?
-    @Flag(help: "Enable pairing HTTP routes. Trust still requires local confirmation.") var enablePairing = false
 
     mutating func run() async throws {
         var config = try paths.resolved()
@@ -42,7 +41,7 @@ struct Serve: AsyncParsableCommand {
         if let computeProvider { config.computeProvider = computeProvider }
         // A peer closing a Tailcat or SSH stream mid-write must not kill the runner.
         signal(SIGPIPE, SIG_IGN)
-        let service = try await HostService(configuration: config, enablePairing: enablePairing)
+        let service = try await HostService(configuration: config)
         try await service.run()
     }
 }
@@ -190,27 +189,4 @@ func printJSON<Value: Encodable>(_ value: Value) throws {
     let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
     let data = try encoder.encode(value)
     print(String(decoding: data, as: UTF8.self))
-}
-
-struct Pair: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "Inspect or confirm HTTP pairing on a host started with --enable-pairing.", subcommands: [Pending.self, Confirm.self, Cancel.self])
-    struct Pending: AsyncParsableCommand {
-        @OptionGroup var paths: HostOptions
-        mutating func run() async throws { try await pairCommand(.pairingStatus, paths: paths) }
-    }
-    struct Confirm: AsyncParsableCommand {
-        @OptionGroup var paths: HostOptions
-        @Argument(help: "Six-digit code shown by both client and host.") var code: String
-        mutating func run() async throws { try await pairCommand(.confirmPairing(code: code), paths: paths) }
-    }
-    struct Cancel: AsyncParsableCommand {
-        @OptionGroup var paths: HostOptions
-        mutating func run() async throws { try await pairCommand(.cancelPairing, paths: paths) }
-    }
-}
-
-func pairCommand(_ request: HostAdminRequest, paths: HostOptions) async throws {
-    let response = try await HostAdministrationServer.request(request, configuration: paths.resolved())
-    if case .error(let error) = response { throw ValidationError(error) }
-    try printJSON(response)
 }

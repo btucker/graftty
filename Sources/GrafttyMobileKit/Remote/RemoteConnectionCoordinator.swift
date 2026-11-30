@@ -130,10 +130,6 @@ public final class RemoteConnectionCoordinator {
         let value: RemoteHostPresentation
     }
     private var presentations: [UUID: CachedPresentation] = [:]
-    /// Current Bonjour routing hints keyed by paired device identity. These
-    /// are intentionally process-local and replace stale persisted listener
-    /// ports without changing the trust key.
-    private var discoveredBaseURLs: [RemoteDeviceID: URL] = [:]
 
     /// One negotiation attempt, identified independently of the `Task`
     /// itself so `invalidate(host:)` can mark exactly THIS attempt as
@@ -469,28 +465,6 @@ public final class RemoteConnectionCoordinator {
         return .init(deviceID: pin.id, fingerprint: .init(of: pin.publicKey))
     }
 
-    /// Verifies that a Bonjour routing hint still advertises the exact host
-    /// key pinned during pairing. Discovery never establishes or changes
-    /// trust; a mismatch therefore cannot refresh the saved address.
-    public func isTrustedDiscoveryCandidate(_ candidate: NearbyMac) -> Bool {
-        guard let pinned = try? pinnedHostStore.get(id: candidate.deviceID)
-        else {
-            return false
-        }
-        return pinned.fingerprint == candidate.fingerprint
-    }
-
-    public func updateDiscoveryCandidates(_ candidates: [NearbyMac]) {
-        discoveredBaseURLs = Dictionary(
-            uniqueKeysWithValues: candidates.compactMap { candidate in
-                guard isTrustedDiscoveryCandidate(candidate) else {
-                    return nil
-                }
-                return (candidate.deviceID, candidate.baseURL)
-            }
-        )
-    }
-
     /// Returns metadata only when the applied frame matches the fetched rows.
     public func navigationSnapshot(for host: Host, matching worktrees: [WorktreePanes]) async -> PanesStateMessage? {
         guard let store = panesStores[host.id] else { return nil }
@@ -650,7 +624,6 @@ public final class RemoteConnectionCoordinator {
         previewHistory.remove(hostID: host.id)
         guard let deviceID = host.remoteDeviceID else { return }
         let existingPin = try? pinnedHostStore.get(id: deviceID)
-        discoveredBaseURLs[deviceID] = nil
         HostSnapshotCache().remove(hostID: deviceID)
         if let fingerprint = existingPin?.fingerprint {
             try? clearTailcatEndpoint(fingerprint)

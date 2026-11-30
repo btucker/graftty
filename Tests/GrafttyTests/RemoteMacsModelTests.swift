@@ -631,24 +631,6 @@ struct RemoteMacsModelTests {
         )
     }
 
-    private func candidate(
-        id: RemoteDeviceID = RemoteDeviceID(value: "studio-mac"),
-        label: String = "Studio MacBook",
-        fingerprintByte: UInt8 = 0x22,
-        baseURL: URL = URL(string: "http://studio.local:9443")!,
-        discoveredAt: Date = Date(timeIntervalSince1970: 1_720_000_000)
-    ) throws -> GrafttyBonjourCandidate {
-        GrafttyBonjourCandidate(
-            deviceID: id,
-            label: label,
-            fingerprint: try fingerprint(fingerprintByte),
-            baseURL: baseURL,
-            protocolVersion: GrafttyBonjourService.discoveryVersion,
-            pairingStatus: .required,
-            discoveredAt: discoveredAt
-        )
-    }
-
     private func makeModel(store: RemoteMacStore) -> RemoteMacsModel {
         RemoteMacsModel(store: store)
     }
@@ -870,7 +852,6 @@ struct RemoteMacsModelTests {
             fingerprint: remote.fingerprint
         ) == .ok)
         let firstConnection = try await model.connect(to: remote)
-        try model.publishDiscoveryCandidate(try candidate())
         #expect(await model.remoteMacConnectionSummaries().map(\.state) == [
             .connected,
         ])
@@ -1031,111 +1012,6 @@ struct RemoteMacsModelTests {
         #expect(connections.issuedCount == 1)
     }
 
-    @Test("discovery candidate for a saved remote marks it discovered and refreshes address")
-    func discoveryCandidateRefreshesSavedRemote() async throws {
-        let store = RemoteMacStore(storeURL: try tempStoreURL())
-        let existing = try remoteMac(label: "Old Name")
-        try store.add(existing)
-        let model = makeModel(store: store)
-        await model.loadSavedRemotes()
-
-        let discovered = try candidate()
-        try model.publishDiscoveryCandidate(discovered)
-
-        let identity = RemoteMacIdentity(discovered)
-        #expect(model.connectionState(for: identity) == .discovered)
-        let saved = try #require(model.savedRemoteMacs.first)
-        #expect(saved.label == "Studio MacBook")
-        #expect(saved.lastKnownBaseURL == URL(string: "http://studio.local:9443"))
-        #expect(saved.lastDiscoveredAt == discovered.discoveredAt)
-        #expect(saved.addedAt == existing.addedAt)
-    }
-
-    @Test("discovered candidates do not become saved rows until explicitly paired")
-    func candidatesStayTransientUntilSaved() async throws {
-        let store = RemoteMacStore(storeURL: try tempStoreURL())
-        let model = makeModel(store: store)
-        await model.loadSavedRemotes()
-
-        let discovered = try candidate()
-        try model.publishDiscoveryCandidate(discovered)
-
-        #expect(model.savedRemoteMacs.isEmpty)
-        #expect(model.discoveryCandidates == [discovered])
-        #expect(try store.get(id: discovered.deviceID, fingerprint: discovered.fingerprint) == nil)
-    }
-
-    @Test("discovery browser starts and stops only by explicit model action")
-    func discoveryBrowserStartsAndStopsExplicitly() async throws {
-        let store = RemoteMacStore(storeURL: try tempStoreURL())
-        let model = makeModel(store: store)
-        let browser = FakeDiscoveryBrowser()
-
-        model.setDiscoveryBrowser(browser)
-        #expect(browser.startCount == 0)
-        #expect(browser.stopCount == 0)
-
-        model.startDiscovery()
-        model.stopDiscovery()
-
-        #expect(browser.startCount == 1)
-        #expect(browser.stopCount == 1)
-    }
-
-    @Test("""
-    @spec REMOTE-12.11: While multiple Add Remote Mac sheets use discovery, \
-    the application shall keep the shared browser active until the final \
-    sheet releases its discovery lease.
-    """)
-    func discoveryLeasesAreReferenceCounted() throws {
-        let store = RemoteMacStore(storeURL: try tempStoreURL())
-        let model = makeModel(store: store)
-        let browser = FakeDiscoveryBrowser()
-        model.setDiscoveryBrowser(browser)
-
-        model.startDiscovery()
-        model.startDiscovery()
-        model.stopDiscovery()
-
-        #expect(browser.startCount == 1)
-        #expect(browser.stopCount == 0)
-
-        model.stopDiscovery()
-        #expect(browser.stopCount == 1)
-    }
-
-    @Test("ending discovery clears transient candidates")
-    func endingDiscoveryClearsTransientCandidates() async throws {
-        let store = RemoteMacStore(storeURL: try tempStoreURL())
-        let model = makeModel(store: store)
-        let browser = FakeDiscoveryBrowser()
-        model.setDiscoveryBrowser(browser)
-        model.startDiscovery()
-        try model.publishDiscoveryCandidate(candidate())
-        #expect(model.discoveryCandidates.count == 1)
-
-        model.stopDiscovery()
-
-        #expect(model.discoveryCandidates.isEmpty)
-    }
-
-    @Test("initial load reconciles a candidate that arrived while disk loading was suspended")
-    func initialLoadReconcilesAlreadyDiscoveredCandidate() async throws {
-        let store = RemoteMacStore(storeURL: try tempStoreURL())
-        let existing = try remoteMac(label: "Old Name")
-        try store.add(existing)
-        let model = makeModel(store: store)
-        let discovered = try candidate()
-
-        try model.publishDiscoveryCandidate(discovered)
-        await model.loadSavedRemotes()
-
-        let identity = RemoteMacIdentity(discovered)
-        #expect(model.connectionState(for: identity) == .discovered)
-        #expect(model.savedRemoteMacs.first?.label == discovered.label)
-        #expect(model.savedRemoteMacs.first?.lastKnownBaseURL == discovered.baseURL)
-    }
-
     @Test("connection registry reuses one entry per remote identity")
     func registryReusesEntryPerIdentity() async throws {
         let registry = RemoteMacConnectionRegistry(factory: { remoteMac, identity in
@@ -1245,14 +1121,12 @@ struct RemoteMacsModelTests {
     }
 
     @Test("""
-    @spec REMOTE-12.17: When the user selects an offline or discovered saved \
-    Remote Mac, the application shall authenticate the connection as a \
-    same-device replacement; if a live local connection exists, it shall \
-    reuse that connection without starting another transport.
-    """, arguments: [false, true])
-    func userSelectionCarriesReplacementIntentWithoutChurningALiveEntry(
-        discovered: Bool
-    ) async throws {
+    @spec REMOTE-12.17: When the user selects an offline saved \
+    Remote Mac, the application shall request a replacement dial; \
+    if a live local connection exists, it shall reuse that connection \
+    without starting another transport.
+    """)
+    func userSelectionCarriesReplacementIntentWithoutChurningALiveEntry() async throws {
         let store = RemoteMacStore(storeURL: try tempStoreURL())
         let remote = try remoteMac()
         try store.add(remote)
@@ -1272,9 +1146,6 @@ struct RemoteMacsModelTests {
         )
         let model = RemoteMacsModel(store: store, connectionRegistry: registry)
         await model.loadSavedRemotes()
-        if discovered {
-            try model.publishDiscoveryCandidate(try candidate())
-        }
 
         let first = try await model.connectFromUserSelection(to: remote)
         let reused = try await model.connectFromUserSelection(to: remote)
@@ -1699,8 +1570,8 @@ struct RemoteMacsModelTests {
     @spec REMOTE-12.14: If a saved Remote Mac presents a host key that does \
     not match its pinned fingerprint, the application shall fail closed, \
     transition the Mac to needs pairing, and preserve that state through \
-    connection failure callbacks and rediscovery rather than treating \
-    reachability as renewed trust.
+    connection failure callbacks rather than treating reachability as \
+    renewed trust.
     """)
     func hostKeyMismatchRequiresPairing() async throws {
         let registryReference = RemoteMacsModelRegistryReference()
@@ -1748,9 +1619,6 @@ struct RemoteMacsModelTests {
             identity,
             .failed(reason: "late terminal callback")
         )
-        #expect(model.connectionState(for: identity) == .needsPairing)
-
-        try model.publishDiscoveryCandidate(candidate())
         #expect(model.connectionState(for: identity) == .needsPairing)
         _ = await model.remoteMacConnectionSummaries()
         #expect(model.connectionState(for: identity) == .needsPairing)
@@ -2303,60 +2171,11 @@ struct RemoteMacsModelTests {
         #expect(model.savedRemoteMacs.isEmpty)
         #expect(store.remoteMacs.isEmpty)
     }
-
-    @Test("LAN route handler uses host pairing coordinator and rejects unsigned signaling")
-    func lanRouteHandlerWiresPairingAndRejectsV1() async throws {
-        let fixture = try HostPairingCoordinatorTestFixture.make()
-        defer { fixture.cleanup() }
-        let routeHandler = RemoteMacAccessServices.makeLANRouteHandler(
-            lanBaseURLProvider: { URL(string: "http://studio.local:9443")! },
-            hostPairingCoordinator: fixture.coordinator,
-            acceptSignalingOffer: { _ in
-                .hostBusy("host is already handling an offer")
-            }
-        )
-
-        let beginResponse = await routeHandler.handle(
-            method: .POST,
-            path: "/v2/pairing/begin",
-            body: Data()
-        )
-        #expect(beginResponse.status == 200)
-        let payload = try JSONDecoder.iso8601().decode(PairingPayload.self, from: beginResponse.body)
-        guard case .awaitingClient(let activePayload, _) = await fixture.server.currentState() else {
-            Issue.record("Expected begin route to call HostPairingCoordinator")
-            return
-        }
-        #expect(activePayload.nonce == payload.nonce)
-
-        let offerResponse = await routeHandler.handle(
-            method: .POST,
-            path: "/v1/rtc/offer",
-            body: Data("{}".utf8)
-        )
-
-        #expect(offerResponse.status == 426)
-        let error = try JSONDecoder.iso8601().decode(PairingErrorResponse.self, from: offerResponse.body)
-        #expect(error.code == .unsupportedVersion)
-    }
 }
 
 @MainActor
 private final class RemoteMacsModelRegistryReference {
     var registry: RemoteMacConnectionRegistry?
-}
-
-private final class FakeDiscoveryBrowser: RemoteMacDiscoveryBrowsing {
-    private(set) var startCount = 0
-    private(set) var stopCount = 0
-
-    func start() {
-        startCount += 1
-    }
-
-    func stop() {
-        stopCount += 1
-    }
 }
 
 private actor MaintenanceDialCancellationGate {
@@ -2633,39 +2452,6 @@ private final class RemoteMacsModelTestWebSocketClient: WebSocketClient, @unchec
     func send(_ frame: WebSocketFrame) async throws {}
     func receive() async throws -> WebSocketFrame { .binary(Data()) }
     func close() {}
-}
-
-private struct HostPairingCoordinatorTestFixture {
-    let dir: URL
-    let server: HostPairingServer
-    let coordinator: RemoteMacHostPairingCoordinator
-
-    @MainActor
-    static func make() throws -> HostPairingCoordinatorTestFixture {
-        let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let identityStore = HostIdentityStore(directory: dir)
-        _ = try identityStore.generateAndPersist()
-        let peerStore = TrustedPeerStore(directory: dir)
-        let session = HostPairingSession(
-            identityStore: identityStore,
-            peerStore: peerStore,
-            hostDeviceID: RemoteDeviceID(value: "host-mac"),
-            hostKind: .mac,
-            hostDisplayName: "Host Mac",
-            pairingURLProvider: { URL(string: "http://studio.local:9443/v2/pairing")! }
-        )
-        let server = HostPairingServer(session: session)
-        return HostPairingCoordinatorTestFixture(
-            dir: dir,
-            server: server,
-            coordinator: RemoteMacHostPairingCoordinator(server: server)
-        )
-    }
-
-    func cleanup() {
-        try? FileManager.default.removeItem(at: dir)
-    }
 }
 
 private struct ModelRecoveryConnection: RemoteHostLinkFake {

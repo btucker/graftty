@@ -25,12 +25,10 @@ struct MainWindow: View {
     let remoteBranchStore: RemoteBranchStore
     let worktreeMonitor: WorktreeMonitor
     let teamEventDispatcher: TeamEventDispatcher
-    @ObservedObject var hostPairingCoordinator: RemoteMacHostPairingCoordinator
     @ObservedObject private var iconStore = SidebarHostController.shared
     @ObservedObject private var previewWindows = FilePreviewWindows.shared
     @ObservedObject var remoteMacsModel: RemoteMacsModel
     let appStateChanges: AppStateChanges
-    let makeRemoteMacPairingDriver: () throws -> AddRemoteMacPairingDriving
 
     @EnvironmentObject private var updaterController: UpdaterController
     @Environment(\.agentWorkspaceRequest) private var agentWorkspaceRequest
@@ -85,10 +83,8 @@ struct MainWindow: View {
         remoteBranchStore: RemoteBranchStore,
         worktreeMonitor: WorktreeMonitor,
         teamEventDispatcher: TeamEventDispatcher,
-        hostPairingCoordinator: RemoteMacHostPairingCoordinator,
         remoteMacsModel: RemoteMacsModel,
-        appStateChanges: AppStateChanges,
-        makeRemoteMacPairingDriver: @escaping () throws -> AddRemoteMacPairingDriving
+        appStateChanges: AppStateChanges
     ) {
         _appState = appState
         self.terminalManager = terminalManager
@@ -103,10 +99,8 @@ struct MainWindow: View {
         self.remoteBranchStore = remoteBranchStore
         self.worktreeMonitor = worktreeMonitor
         self.teamEventDispatcher = teamEventDispatcher
-        self.hostPairingCoordinator = hostPairingCoordinator
         self.remoteMacsModel = remoteMacsModel
         self.appStateChanges = appStateChanges
-        self.makeRemoteMacPairingDriver = makeRemoteMacPairingDriver
         let workspaceWindow = WorkspaceWindowSelection()
         _workspaceWindow = State(initialValue: workspaceWindow)
         _remoteViewer = StateObject(wrappedValue: RemoteWorktreeViewerController(
@@ -340,30 +334,9 @@ struct MainWindow: View {
             previewWindows.updateTheme(theme)
         }
         .installUpdateBadgeAccessory(controller: updaterController)
-        .sheet(item: remotePairingRequestBinding) { request in
-            RemotePairingRequestSheet(
-                request: request,
-                onAccept: {
-                    Task {
-                        // Surface a failed confirm (peer-store write error,
-                        // nonce expired between display and tap). Otherwise
-                        // `refreshPendingRequest` just clears `pendingRequest`
-                        // and the sheet vanishes exactly as if it succeeded.
-                        if case .failure(let error) = await hostPairingCoordinator.confirm() {
-                            presentRemotePairingConfirmFailure(error)
-                        }
-                    }
-                },
-                onDeny: {
-                    Task { await hostPairingCoordinator.deny() }
-                }
-            )
-            .interactiveDismissDisabled(true)
-        }
         .sheet(isPresented: $isShowingAddRemoteMacSheet) {
             AddRemoteMacSheet(
                 model: remoteMacsModel,
-                makePairingDriver: makeRemoteMacPairingDriver,
                 onCancel: { isShowingAddRemoteMacSheet = false },
                 onPaired: { isShowingAddRemoteMacSheet = false }
             )
@@ -763,25 +736,6 @@ struct MainWindow: View {
             guard let mac = remoteMacsModel.savedRemoteMacs.first(where: { RemoteMacIdentity($0) == identity }) else { return }
             selectRemoteWorktree(mac, worktreePath: path)
         }
-    }
-
-    private var remotePairingRequestBinding: Binding<PendingRemotePairingRequest?> {
-        Binding(
-            get: { isActiveWorkspaceWindow ? hostPairingCoordinator.pendingRequest : nil },
-            set: { _ in }
-        )
-    }
-
-    /// The pairing consent sheet dismisses on any terminal outcome, so a
-    /// failed Accept (peer-store write failure, or the nonce expiring before
-    /// the user tapped) would otherwise be indistinguishable from success.
-    @MainActor
-    private func presentRemotePairingConfirmFailure(_ error: PairingErrorResponse) {
-        let alert = NSAlert()
-        alert.messageText = "Could not pair remote Mac"
-        alert.informativeText = error.error
-        alert.alertStyle = .warning
-        alert.runModal()
     }
 
     private var selectedLocalWorktreePath: String? { selectedWorktree?.path }

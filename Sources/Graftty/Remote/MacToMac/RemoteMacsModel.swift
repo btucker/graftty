@@ -39,7 +39,6 @@ final class RemoteMacsModel: ObservableObject {
     @Published private var hostSnapshots: [RemoteDeviceID: HostSnapshotCache.Snapshot] = [:]
     private var hostSnapshotSavedAt: [RemoteDeviceID: Date] = [:]
     private var linuxPinGeneration: UInt64 = 0
-    @Published private(set) var discoveryCandidates: [GrafttyBonjourCandidate] = []
     @Published private(set) var worktreePanesByRemote: [RemoteMacIdentity: [WorktreePanes]] = [:]
     @Published private(set) var repositoriesByRemote:
         [RemoteMacIdentity: [RemoteRepositoryInfo]] = [:]
@@ -90,9 +89,6 @@ final class RemoteMacsModel: ObservableObject {
     private var paneControlOperations:
         [RemoteMacIdentity: PaneControlOperation] = [:]
     private var paneControlEpochs: [RemoteMacIdentity: UInt64] = [:]
-    private var candidatesByIdentity: [RemoteMacIdentity: GrafttyBonjourCandidate] = [:]
-    private var discoveryBrowser: RemoteMacDiscoveryBrowsing?
-    private var discoveryLeaseCount = 0
     private var notificationSnapshotsPrimed: Set<RemoteMacIdentity> = []
     private var activeAttentionByRemote:
         [RemoteMacIdentity: Set<RemoteAttentionKey>] = [:]
@@ -212,25 +208,7 @@ final class RemoteMacsModel: ObservableObject {
         }
         for remoteMac in savedRemoteMacs {
             let identity = RemoteMacIdentity(remoteMac)
-            if let candidate = candidatesByIdentity[identity] {
-                let refreshed = GrafttyBonjourBrowser.remoteMac(
-                    from: candidate,
-                    existing: remoteMac
-                )
-                if refreshed != remoteMac {
-                    do {
-                        try store.add(refreshed)
-                    } catch {
-                        NSLog(
-                            "[Graftty] failed to reconcile discovered remote Mac after load: %@",
-                            String(describing: error)
-                        )
-                    }
-                }
-                markDiscoveredIfIdle(identity)
-            } else {
-                connectionStates[identity] = connectionStates[identity] ?? .offline
-            }
+            connectionStates[identity] = connectionStates[identity] ?? .offline
         }
         savedRemoteMacs = store.remoteMacs
     }
@@ -1688,72 +1666,6 @@ final class RemoteMacsModel: ObservableObject {
         refreshRelayRoutes()
     }
 
-    func setDiscoveryBrowser(_ discoveryBrowser: RemoteMacDiscoveryBrowsing?) {
-        self.discoveryBrowser = discoveryBrowser
-    }
-
-    func startDiscovery() {
-        discoveryLeaseCount += 1
-        if discoveryLeaseCount == 1 {
-            discoveryBrowser?.start()
-        }
-    }
-
-    func stopDiscovery() {
-        guard discoveryLeaseCount > 0 else { return }
-        discoveryLeaseCount -= 1
-        guard discoveryLeaseCount == 0 else { return }
-        discoveryBrowser?.stop()
-        clearDiscoveryCandidates()
-    }
-
-    func publishDiscoveryCandidate(_ candidate: GrafttyBonjourCandidate) throws {
-        let identity = RemoteMacIdentity(candidate)
-        candidatesByIdentity[identity] = candidate
-        discoveryCandidates = candidatesByIdentity.values.sorted {
-            if $0.discoveredAt == $1.discoveredAt {
-                return $0.label < $1.label
-            }
-            return $0.discoveredAt > $1.discoveredAt
-        }
-
-        guard let existing = savedRemoteMacs.first(where: { RemoteMacIdentity($0) == identity }) else {
-            return
-        }
-
-        let refreshed = GrafttyBonjourBrowser.remoteMac(from: candidate, existing: existing)
-        try store.add(refreshed)
-        savedRemoteMacs = store.remoteMacs
-        markDiscoveredIfIdle(identity)
-    }
-
-    private func markDiscoveredIfIdle(_ identity: RemoteMacIdentity) {
-        // Rediscovery (Bonjour TTL refresh) must not downgrade a live
-        // connection back to `.discovered`; only note reachability when the
-        // remote is otherwise idle.
-        switch connectionState(for: identity) {
-        case .connecting, .connected, .needsPairing:
-            break
-        case .offline, .discovered, .failed:
-            connectionStates[identity] = .discovered
-        }
-    }
-
-    func removeDiscoveryCandidate(identity: RemoteMacIdentity) {
-        guard candidatesByIdentity.removeValue(forKey: identity) != nil else {
-            return
-        }
-        discoveryCandidates = candidatesByIdentity.values.sorted {
-            if $0.discoveredAt == $1.discoveredAt {
-                return $0.label < $1.label
-            }
-            return $0.discoveredAt > $1.discoveredAt
-        }
-        if connectionState(for: identity) == .discovered {
-            connectionStates[identity] = .offline
-        }
-    }
-
     func maintenanceHost(for remote: RemoteMac) -> PinnedHost? {
         let host = trustedLinuxHosts[remote.id]
         return Self.canMaintain(remote, state: connectionState(for: RemoteMacIdentity(remote)), pinned: host) ? host : nil
@@ -1828,15 +1740,6 @@ final class RemoteMacsModel: ObservableObject {
         }
         return true
     }
-
-    private func clearDiscoveryCandidates() {
-        let removedIdentities = Array(candidatesByIdentity.keys)
-        candidatesByIdentity.removeAll()
-        discoveryCandidates.removeAll()
-        for identity in removedIdentities where connectionState(for: identity) == .discovered {
-            connectionStates[identity] = .offline
-        }
-    }
 }
 
 private extension RemoteMacConnectionSummary.State {
@@ -1849,57 +1752,5 @@ private extension RemoteMacConnectionSummary.State {
         case .failed: self = .failed
         case .needsPairing: self = .needsPairing
         }
-    }
-}
-
-enum RemoteMacAccessServices {
-    typealias SignalingChallengeAcceptor =
-        @Sendable (
-            SignalingChallengeRequest
-        ) async -> Result<SignalingChallengeResponse, PairingErrorResponse>
-    typealias SignalingOfferAcceptor = @Sendable (
-            AuthenticatedSignalingOffer) async -> LANSignalingOfferResult
-
-    /// Per-bucket cap on the unauthenticated LAN pairing/signaling endpoints.
-    /// The server is reachable pre-trust on `0.0.0.0`, and a legitimate
-    /// pairing makes ~1 request per bucket, so this is generous enough to
-    /// never affect a real user while throttling a flood from an on-network
-    /// attacker (without it the handler defaults to `.disabled`).
-    static let lanRateLimit = LANRemoteAccessRateLimit(maxRequests: 60, window: 60)
-
-    @MainActor
-    static func makeLANRouteHandler(
-        lanBaseURLProvider: @escaping @Sendable () -> URL,
-        hostPairingCoordinator: RemoteMacHostPairingCoordinator,
-        acceptSignalingChallenge: @escaping SignalingChallengeAcceptor = { _ in
-            .failure(
-                PairingErrorResponse(
-                    code: .authenticationFailed,
-                    error: "not authenticated"
-                ))
-        },
-        acceptSignalingOffer: @escaping SignalingOfferAcceptor
-    ) -> LANRemoteAccessRouteHandler {
-        LANRemoteAccessRouteHandler(
-            lanBaseURLProvider: lanBaseURLProvider,
-            rateLimit: lanRateLimit,
-            beginPairing: { validFor, lanBaseURL in
-                await hostPairingCoordinator.beginPairing(
-                    validFor: validFor,
-                    lanBaseURL: lanBaseURL
-                )
-            },
-            handleIntroduce: { request in
-                await hostPairingCoordinator.handleIntroduce(request)
-            },
-            handleAwaitOutcome: { request in
-                await hostPairingCoordinator.handleAwaitOutcome(request)
-            },
-            handleCancelPairing: { request in
-                await hostPairingCoordinator.handleCancel(request)
-            },
-            handleSignalingChallenge: acceptSignalingChallenge,
-            handleSignalingOffer: acceptSignalingOffer
-        )
     }
 }

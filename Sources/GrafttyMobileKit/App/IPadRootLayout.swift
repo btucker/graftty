@@ -22,7 +22,6 @@ public struct IPadRootLayout: View {
 
     @Bindable public var hostStore: HostStore
     @Bindable public var appState: IPadAppState
-    @Bindable public var nearbyMacBrowser: NearbyMacBrowser
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.biometricGate) private var gate
     @Environment(\.remoteConnectionCoordinator) private var coordinator
@@ -44,12 +43,10 @@ public struct IPadRootLayout: View {
 
     public init(
         hostStore: HostStore,
-        appState: IPadAppState,
-        nearbyMacBrowser: NearbyMacBrowser = NearbyMacBrowser()
+        appState: IPadAppState
     ) {
         self.hostStore = hostStore
         self.appState = appState
-        self.nearbyMacBrowser = nearbyMacBrowser
     }
 
     private var selectedHost: Host? {
@@ -99,7 +96,7 @@ public struct IPadRootLayout: View {
                             navigationWindowWidth: appState.navigationWindowWidth
                         )
                     } else {
-                        HostPickerView(store: hostStore, browser: nearbyMacBrowser)
+                        HostPickerView(store: hostStore)
                     }
                 }
                 .themedSidebarSurface(appState.theme)
@@ -112,7 +109,7 @@ public struct IPadRootLayout: View {
                     }
                 }
                 .sheet(isPresented: $showsHosts) {
-                    NavigationStack { HostPickerView(store: hostStore, browser: nearbyMacBrowser) }
+                    NavigationStack { HostPickerView(store: hostStore) }
                 }
                 // IPAD-1.12: explicit 1pt trailing border separates the
                 // sidebar from the detail column (Mac's NSSplitView draws

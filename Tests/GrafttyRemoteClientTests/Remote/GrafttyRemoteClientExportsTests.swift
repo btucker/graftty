@@ -8,9 +8,8 @@ struct GrafttyRemoteClientExportsTests {
     func sharedRemoteClientTypesAreImportable() {
         let _: ClientIdentityStore.Type = ClientIdentityStore.self
         let _: PinnedHostStore.Type = PinnedHostStore.self
-        let _: ClientPairingSession.Type = ClientPairingSession.self
-        let _: LocalPairingClient.Type = LocalPairingClient.self
-        let _: SignalingClient.Type = SignalingClient.self
+        let _: TailcatHostDialer.Type = TailcatHostDialer.self
+        let _: TailcatInviteClient.Type = TailcatInviteClient.self
         let _: DirectSSHHostConnection.Type = DirectSSHHostConnection.self
     }
 

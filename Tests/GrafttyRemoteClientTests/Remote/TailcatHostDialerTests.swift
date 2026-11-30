@@ -37,6 +37,13 @@ struct TailcatHostDialerTests {
         }
     }
 
+    @Test("@spec REMOTE-33.43: If a paired host has no saved Tailcat endpoint, then the dial error shown to the user shall tell them to pair again with a new invite from that host.")
+    func missingEndpointTellsUserToPairAgain() {
+        let message = TailcatHostDialer.DialError.missingEndpoint.localizedDescription
+        #expect(message.contains("invite"))
+        #expect(!message.contains("error 0"))
+    }
+
     @Test("@spec REMOTE-33.42: If reading a host's saved Tailcat endpoint from Keychain fails, then TailcatHostDialer.dial shall treat it as missing and fail with missingEndpoint.")
     func unreadableKeychainTreatedAsMissingEndpoint() async throws {
         struct KeychainError: Error {}

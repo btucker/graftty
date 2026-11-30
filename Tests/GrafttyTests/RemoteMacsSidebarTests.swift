@@ -209,7 +209,6 @@ struct RemoteMacsSidebarTests {
     func emptyProjectionShowsAddRemoteMacAction() throws {
         let projection = RemoteMacsSidebarProjection.make(
             savedRemoteMacs: [],
-            discoveryCandidates: [],
             selectedRemoteIdentity: nil,
             connectionState: { _ in .offline }
         )
@@ -227,7 +226,6 @@ struct RemoteMacsSidebarTests {
 
         let projection = RemoteMacsSidebarProjection.make(
             savedRemoteMacs: [remote],
-            discoveryCandidates: [],
             selectedRemoteIdentity: identity,
             connectionState: { requested in
                 requested == identity ? .connected : .offline
@@ -278,7 +276,6 @@ struct RemoteMacsSidebarTests {
 
         let projection = RemoteMacsSidebarProjection.make(
             savedRemoteMacs: [remote],
-            discoveryCandidates: [],
             worktreePanesByRemote: [identity: snapshot],
             selectedRemoteIdentity: nil,
             selectedRemoteWorktreePath: nil,
@@ -306,7 +303,6 @@ struct RemoteMacsSidebarTests {
 
         let projection = RemoteMacsSidebarProjection.make(
             savedRemoteMacs: [remote],
-            discoveryCandidates: [],
             worktreePanesByRemote: [
                 identity: [
                     makeWorktreePanes(
@@ -367,58 +363,6 @@ struct RemoteMacsSidebarTests {
         #expect(state.selectedRemotePaneSessionName == nil)
     }
 
-    @Test("discovered candidates do not appear in sidebar until saved")
-    func discoveredCandidatesStayOutOfSidebarProjection() throws {
-        let candidate = try makeCandidate(label: "Unsaved Mac")
-
-        let projection = RemoteMacsSidebarProjection.make(
-            savedRemoteMacs: [],
-            discoveryCandidates: [candidate],
-            selectedRemoteIdentity: nil,
-            connectionState: { _ in .discovered }
-        )
-
-        #expect(projection.rows.isEmpty)
-        #expect(projection.addAction == .addRemoteMac)
-    }
-
-    @Test("add sheet lifecycle starts and stops discovery through model seam")
-    func addSheetLifecycleStartsAndStopsDiscovery() throws {
-        let store = RemoteMacStore(storeURL: try tempStoreURL())
-        let model = RemoteMacsModel(store: store)
-        let browser = FakeDiscoveryBrowser()
-        model.setDiscoveryBrowser(browser)
-        let lifecycle = AddRemoteMacSheetLifecycle(
-            startDiscovery: { model.startDiscovery() },
-            stopDiscovery: { model.stopDiscovery() }
-        )
-
-        lifecycle.appear()
-        lifecycle.disappear()
-
-        #expect(browser.startCount == 1)
-        #expect(browser.stopCount == 1)
-    }
-
-    @Test("manual URL validation accepts http or https with host")
-    func manualURLValidationAcceptsHTTPWithHost() {
-        let http = AddRemoteMacFormController.validateManualURL("http://studio.local:9443")
-        let https = AddRemoteMacFormController.validateManualURL("https://studio.example")
-
-        #expect((try? http.get()) == URL(string: "http://studio.local:9443"))
-        #expect((try? https.get()) == URL(string: "https://studio.example"))
-    }
-
-    @Test("manual URL validation rejects empty invalid and loopback URLs")
-    func manualURLValidationRejectsBadInput() {
-        #expect(AddRemoteMacFormController.validateManualURL("").isFailure)
-        #expect(AddRemoteMacFormController.validateManualURL("not a url").isFailure)
-        #expect(AddRemoteMacFormController.validateManualURL("ftp://studio.local").isFailure)
-        #expect(AddRemoteMacFormController.validateManualURL("http://localhost:9443").isFailure)
-        #expect(AddRemoteMacFormController.validateManualURL("http://127.0.0.1:9443").isFailure)
-        #expect(AddRemoteMacFormController.validateManualURL("http://[::1]:9443").isFailure)
-    }
-
     @Test("selecting remote keeps selection distinct from local worktree")
     func selectingRemoteClearsLocalSelection() throws {
         var state = RemoteMacSidebarSelectionState(
@@ -467,65 +411,6 @@ struct RemoteMacsSidebarTests {
         #expect(state.selectedRemotePaneSessionName == "graftty-agent")
     }
 
-    @Test("candidate selection in add sheet does not imply pairing success")
-    func selectingCandidateDoesNotCompletePairing() throws {
-        var controller = AddRemoteMacFormController()
-        let candidate = try makeCandidate()
-
-        controller.selectCandidate(candidate)
-
-        #expect(controller.selectedCandidateIdentity == RemoteMacIdentity(candidate))
-        #expect(controller.selectedPairingBaseURL == candidate.baseURL)
-        #expect(controller.phase == .candidateSelected(RemoteMacIdentity(candidate)))
-    }
-
-    @Test("cancelling driver after begin prevents introduce")
-    func cancellingDriverAfterBeginPreventsIntroduce() async throws {
-        let dir = try tempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let hostPublicKey = try RemoteIdentityPublicKey(
-            rawRepresentation: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
-        )
-        let payload = PairingPayload(
-            hostDeviceID: RemoteDeviceID(value: "studio-mac"),
-            hostKind: .mac,
-            hostDisplayName: "Studio Mac",
-            hostPublicKeyFingerprint: RemoteIdentityFingerprint(of: hostPublicKey),
-            nonce: RemotePairingNonce.generate(),
-            expiry: Date().addingTimeInterval(300),
-            pairingURL: URL(string: "http://studio.local:9443/v2/pairing")!
-        )
-        let transport = CancellablePairingTransport(
-            payload: payload,
-            hostPublicKey: hostPublicKey
-        )
-        let driver = LocalAddRemoteMacPairingDriver(
-            identityStore: ClientIdentityStore(directory: dir),
-            pinnedHostStore: PinnedHostStore(directory: dir),
-            clientDeviceID: RemoteDeviceID(value: "client-mac"),
-            clientKind: .mac,
-            clientDisplayName: "Client Mac",
-            transport: await transport.makeTransport()
-        )
-
-        let task = Task {
-            try await driver.beginPairing(baseURL: URL(string: "http://studio.local:9443")!)
-        }
-        await transport.waitUntilBeginRequested()
-        task.cancel()
-        await transport.releaseBegin()
-
-        do {
-            _ = try await task.value
-            Issue.record("Expected cancellation")
-        } catch is CancellationError {
-            // expected
-        }
-
-        let paths = await transport.recordedPaths
-        #expect(paths == ["/v2/pairing/begin"])
-    }
-
     private func makeRemoteMac(
         id: RemoteDeviceID = RemoteDeviceID(value: "studio-mac"),
         label: String = "Studio Mac",
@@ -538,23 +423,6 @@ struct RemoteMacsSidebarTests {
             fingerprint: try fingerprint(fingerprintByte),
             lastKnownBaseURL: baseURL,
             addedAt: Date(timeIntervalSince1970: 1_700_000_000)
-        )
-    }
-
-    private func makeCandidate(
-        id: RemoteDeviceID = RemoteDeviceID(value: "studio-mac"),
-        label: String = "Studio Mac",
-        fingerprintByte: UInt8 = 0x22,
-        baseURL: URL = URL(string: "http://studio.local:9443")!
-    ) throws -> GrafttyBonjourCandidate {
-        GrafttyBonjourCandidate(
-            deviceID: id,
-            label: label,
-            fingerprint: try fingerprint(fingerprintByte),
-            baseURL: baseURL,
-            protocolVersion: GrafttyBonjourService.discoveryVersion,
-            pairingStatus: .required,
-            discoveredAt: Date(timeIntervalSince1970: 1_720_000_000)
         )
     }
 
@@ -590,89 +458,5 @@ struct RemoteMacsSidebarTests {
         let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
-    }
-}
-
- extension Result {
-    fileprivate
-    var isFailure: Bool {
-        if case .failure = self { return true }
-        return false
-    }
-}
-
-private final class FakeDiscoveryBrowser: RemoteMacDiscoveryBrowsing {
-    private(set) var startCount = 0
-    private(set) var stopCount = 0
-
-    func start() {
-        startCount += 1
-    }
-
-    func stop() {
-        stopCount += 1
-    }
-}
-
-private actor CancellablePairingTransport {
-    private let payload: PairingPayload
-    private let hostPublicKey: RemoteIdentityPublicKey
-    private var beginContinuation: CheckedContinuation<Void, Never>?
-    private var beginObservedContinuation: CheckedContinuation<Void, Never>?
-    private(set) var recordedPaths: [String] = []
-
-    init(payload: PairingPayload, hostPublicKey: RemoteIdentityPublicKey) {
-        self.payload = payload
-        self.hostPublicKey = hostPublicKey
-    }
-
-    func makeTransport() -> LocalPairingClient.Transport {
-        { [self] request in
-            try await self.handle(request)
-        }
-    }
-
-    func waitUntilBeginRequested() async {
-        if recordedPaths.contains("/v2/pairing/begin") { return }
-        await withCheckedContinuation { continuation in
-            beginObservedContinuation = continuation
-        }
-    }
-
-    func releaseBegin() {
-        beginContinuation?.resume()
-        beginContinuation = nil
-    }
-
-    private func handle(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let path = request.url?.path ?? ""
-        recordedPaths.append(path)
-
-        let body: Data
-        if path.hasSuffix("/begin") {
-            beginObservedContinuation?.resume()
-            beginObservedContinuation = nil
-            await withCheckedContinuation { continuation in
-                beginContinuation = continuation
-            }
-            body = try JSONEncoder.iso8601().encode(payload)
-        } else if path.hasSuffix("/introduce") {
-            body = try JSONEncoder.iso8601().encode(
-                PairingIntroduceResponse(
-                    hostPublicKey: hostPublicKey,
-                    expiry: payload.expiry
-                )
-            )
-        } else {
-            throw URLError(.unsupportedURL)
-        }
-
-        let response = HTTPURLResponse(
-            url: request.url!,
-            statusCode: 200,
-            httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
-        )!
-        return (body, response)
     }
 }

@@ -17,10 +17,6 @@ struct RemoteMacIdentity: Hashable, Sendable {
     init(_ remoteMac: RemoteMac) {
         self.init(id: remoteMac.id, fingerprint: remoteMac.fingerprint)
     }
-
-    init(_ candidate: GrafttyBonjourCandidate) {
-        self.init(id: candidate.deviceID, fingerprint: candidate.fingerprint)
-    }
 }
 
 @MainActor

@@ -5,10 +5,9 @@ import GrafttyHostAgent
 struct WebSettingsPane: View {
     @StateObject private var settings = WebAccessSettings.shared
     @EnvironmentObject private var controller: WebServerController
-    @ObservedObject var pairingCoordinator: RemoteMacHostPairingCoordinator
     let trustedPeerStore: TrustedPeerStore
     let sshConnectionRegistry: SSHConnectionRegistry
-    var makeTailcatInvite: (() -> String?)? = nil
+    var makeTailcatInvite: (() throws -> String?)? = nil
 
     private static let tailscaleAdminDNSURL = URL(string: "https://login.tailscale.com/admin/dns")!
 
@@ -32,7 +31,6 @@ struct WebSettingsPane: View {
             }
 
             PairedDevicesSection(
-                pairingCoordinator: pairingCoordinator,
                 trustedPeerStore: trustedPeerStore,
                 sshConnectionRegistry: sshConnectionRegistry,
                 makeTailcatInvite: makeTailcatInvite

@@ -33,7 +33,6 @@ public struct RootView: View {
     @State private var feed: MultiHostFeed
     @State private var foregroundConnectionConsumer = UUID()
     @State private var showsHosts = false
-    @State private var nearbyMacBrowser = NearbyMacBrowser()
     @State private var projectIconCache = ProjectIconCache()
     @State private var worktreeDrawingCache = WorktreeDrawingCache()
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -100,8 +99,7 @@ public struct RootView: View {
             case .regular:
                 IPadRootLayout(
                     hostStore: hostStore,
-                    appState: iPadAppState,
-                    nearbyMacBrowser: nearbyMacBrowser
+                    appState: iPadAppState
                 )
             default:
                 compactBody
@@ -199,18 +197,6 @@ public struct RootView: View {
         .alert("Could not open pane", isPresented: Binding(
             get: { recentPaneError != nil }, set: { if !$0 { recentPaneError = nil } }
         )) { Button("OK") { recentPaneError = nil } } message: { Text(recentPaneError ?? "") }
-        .onAppear { if notificationIO == nil { nearbyMacBrowser.start() } }
-        .onChange(of: nearbyMacBrowser.candidates) { _, candidates in
-            coordinator.updateDiscoveryCandidates(candidates)
-            for candidate in candidates
-            where coordinator.isTrustedDiscoveryCandidate(candidate) {
-                try? hostStore.refreshDiscoveredDevice(
-                    id: candidate.deviceID,
-                    label: candidate.label,
-                    baseURL: candidate.baseURL
-                )
-            }
-        }
         .onChange(of: scenePhase, initial: true) { _, newPhase in
             switch newPhase {
             case .background:
@@ -464,7 +450,7 @@ public struct RootView: View {
         if !hostStore.hasLoaded {
             Color.clear
         } else if feed.hosts.isEmpty {
-            HostPickerView(store: hostStore, browser: nearbyMacBrowser)
+            HostPickerView(store: hostStore)
         } else {
             compactPicker()
                 .toolbar {
@@ -474,7 +460,7 @@ public struct RootView: View {
                     }
                 }
                 .sheet(isPresented: $showsHosts) {
-                    NavigationStack { HostPickerView(store: hostStore, browser: nearbyMacBrowser) }
+                    NavigationStack { HostPickerView(store: hostStore) }
                 }
         }
     }

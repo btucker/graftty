@@ -2506,10 +2506,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### IOS-2.x — Discovery and host storage
 
-**IOS-2.1** While adding a Mac, GrafttyMobile shall browse the shared `_graftty._tcp` device-pairing service, accept only protocol-compatible TXT records, and treat the resolved address as an untrusted routing hint until the user confirms the pairing verification code.
-
-**IOS-2.2** When Bonjour discovery is unavailable, GrafttyMobile shall accept a manually entered HTTP(S) LAN address only as the bootstrap for the same authenticated device-pairing ceremony; it shall never save the address as an unpaired host.
-
 **IOS-2.3** The application shall persist the saved-host list to a JSON file in `~/Library/Application Support/<bundleID>/hosts.json`, written atomically on each mutation. Each paired host record shall carry its stable device ID, protocol version, advertised routes, and last-known routing hint in addition to its UI identity and timestamps. The full pinned host public key shall remain in `PinnedHostStore`.
 
 **IOS-2.4** For compatibility with older mobile clients, the macOS application's Web Access settings may continue to render its Web Base URL as a scannable QR code alongside the copy/open actions (`WEB-1.12`). Current GrafttyMobile onboarding shall use authenticated device pairing (`IOS-2.1`) and shall not require Web Access.
@@ -3708,55 +3704,23 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-1.1** When a host starts remote access for the first time, the application shall generate and persist a host identity key before accepting pairing requests.
 
-**REMOTE-1.2** When a client pairs with a host, the application shall require a matching verification code and host-side confirmation before storing the client as a trusted peer.
-
-**REMOTE-1.3** When the host user confirms an introduced pairing, the application shall persist the introduced peer in the trusted peer store.
-
-**REMOTE-1.5** When a pairing completes with host confirmation, the client shall pin the host identity and record the host device identifier on the saved host entry.
-
-**REMOTE-1.6** When the user cancels a pairing ceremony while it is parked in .awaitingConfirmation, the client shall tear down the in-flight await-outcome request and pin nothing, even if a host confirmation for that ceremony arrives afterward.
-
 **REMOTE-1.7** When `HostStore.add` merges a newly-paired host into an existing same-URL entry, the store shall adopt the incoming `remoteDeviceID` rather than discarding it.
 
 **REMOTE-1.8** When `HostStore.add` merges a same-URL host whose incoming record has no `remoteDeviceID`, the store shall preserve the existing entry's `remoteDeviceID`.
-
-**REMOTE-1.9** While a pairing ceremony has already been cancelled, the client shall present .cancelled for any subsequent pairing failure rather than the failure's raw error message.
-
-**REMOTE-1.10** When `ClientDeviceIDStore` cannot read or persist a client device identity, `PairDeviceFlowView.buildModel` shall return nil so the view can present a failed state whose Retry re-attempts model construction, rather than an indefinite connecting spinner.
 
 **REMOTE-1.11** On the protocol-v2 upgrade, the application shall discard every pre-v2 trusted peer, pinned host, paired saved-host, and Remote-Mac record and require a new pairing ceremony, while preserving host/client identity keys and manual unpaired mobile host records.
 
 **REMOTE-1.12** If an earlier host identity load failed and a later load succeeds, the application shall retain the recovered key and use it for both the advertised fingerprint and the inbound host pool.
 
-**REMOTE-1.13** The application shall construct one `HostIdentityStore` and one `TrustedPeerStore` per process and share them with the pairing coordinator, the paired-access signaling server, the inbound host pool and the Settings paired-devices list.
+**REMOTE-1.13** The application shall construct one `HostIdentityStore` and one `TrustedPeerStore` per process and share them with the Tailcat host listener and the Settings paired-devices list.
 
 **REMOTE-1.14** If the host device-ID store cannot load or persist the stable device ID, then the application shall surface the store error to the Mac caller rather than generate a replacement device ID.
 
-**REMOTE-1.16** When a host pairing session starts, the application shall read the host device ID for that payload, so a start made while the device-ID store is unreadable fails without a payload and a later start carries the persisted ID.
-
 **REMOTE-1.17** If paired-device access cannot start because the host device-ID store is unreadable, then the application shall report that the device ID could not be read rather than blame a port conflict.
-
-**REMOTE-1.18** While the host device-ID store is unreadable, Bonjour discovery shall keep publishing other Macs and shall treat a service advertising this Mac's host-key fingerprint as itself, without generating a device ID.
-
-**REMOTE-1.19** When the user changes the pairing target while a verification code is showing, the application shall cancel that pairing and remove the code, so the next primary action starts a new pairing instead of confirming one that no longer exists.
 
 ### REMOTE-2.x — Authenticated Attach
 
 **REMOTE-2.1** When a remote transport reconnects, the host shall require a fresh authenticated attach handshake before writing any bytes to the PTY.
-
-**REMOTE-2.2** Before allocating WebRTC resources, the paired-access listener shall verify a signed challenge request from a currently trusted client, return a short-lived host-signed challenge, bind that challenge to at most one unique signed SDP offer, and return a cached answer for exact offer retries.
-
-**REMOTE-2.3** The client shall verify the challenge and signaling answer with the full host public key pinned during pairing; a missing, expired, mismatched, or invalid signature shall fail closed without trying an unauthenticated signaling endpoint.
-
-**REMOTE-2.4** Native paired-device access shall use one stable dual-stack HTTP listener on port 8800 for LAN and Tailscale-IP routes. Browser Web Access shall remain an independent HTTPS service and shall not be used for native signaling.
-
-**REMOTE-2.5** When connecting to a paired host, the client shall race authenticated challenge probes across trusted routes, construct exactly one signed SDP offer, race that same offer across the routes so one blackhole cannot exhaust the challenge, and persist the winning route plus routes refreshed in the signed answer.
-
-**REMOTE-2.6** Tailscale route discovery and refresh shall not depend on Browser Web Access being enabled. Loss of Tailscale shall leave the LAN route available; later recovery shall restore Tailscale-IP routes. Native clients shall not advertise plaintext fully qualified MagicDNS routes that Apple Transport Security rejects.
-
-**REMOTE-2.7** If the stable paired-access listener cannot bind, Settings shall show a clear error and shall not begin a pairing ceremony that advertises the unavailable listener.
-
-**REMOTE-2.8** Production native connections shall reject the protocol-v1 signaling route and shall use the paired identity keys on both LAN and Tailscale.
 
 **REMOTE-2.9** When preparing a LAN wake packet, the application shall encode six FF bytes followed by sixteen repetitions of a valid unicast hardware address and reject malformed, zero, or multicast addresses.
 
@@ -3764,29 +3728,17 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-2.11** When a client sends a wake packet, the application shall broadcast only on active local IPv4 interfaces whose subnet contains the remembered host address.
 
-**REMOTE-2.12** When connecting to a paired host with verified wake addresses on a reachable local subnet, the client shall attempt a wake and make at most three signaling attempts, while preserving authentication and cancellation.
-
-**REMOTE-2.13** When an authenticated client connects, the host shall supply separately signed wake addresses as an optional protocol-v2 extension that older clients can ignore.
+**REMOTE-2.12** When connecting to a paired host with verified wake addresses on a reachable local subnet, the client shall attempt a wake and make at most three Tailcat dial attempts, while preserving authentication and cancellation.
 
 **REMOTE-2.14** When a paired host supplies verified wake addresses, the client shall retain them across launches, while existing saved hosts without wake metadata shall continue to decode.
 
 **REMOTE-2.15** When a host advertises wake addresses, the application shall include each eligible interface's valid active link-layer and permanent hardware addresses for its IPv4 address without duplicates.
-
-**REMOTE-2.16** When a protocol-v2 client requests same-device replacement, the application shall keep the base offer signature compatible with older hosts and shall authenticate eviction authority with a separate optional signature.
-
-**REMOTE-2.17** When a route removes the optional replacement fields from a signed replacement offer, the application shall reject the downgraded offer without claiming its challenge so an intact route can still deliver the authenticated replacement.
 
 **REMOTE-2.18** When a client on any supported platform sends a wake packet for a host on an active local subnet, the application shall transmit it rather than report the wake as unsupported.
 
 **REMOTE-2.19** When the mobile client signals a paired Mac over Tailscale, the application shall permit HTTP signaling to Tailscale IPv4 and IPv6 ranges without disabling App Transport Security globally.
 
 **REMOTE-2.20** While the user has enabled Keep Mac awake while Graftty is running, the application shall prevent idle system sleep without preventing display sleep, restore the preference on launch, and release its assertion when disabled or the controller is destroyed; the preference shall default to off.
-
-**REMOTE-2.21** When the paired-access listener binds a port other than the protocol default, the application shall advertise Tailscale routes on that same port, so every advertised route reaches the listener that answered the exchange.
-
-**REMOTE-2.22** When the LAN remote-access listener's bind host is a numeric IP address, the application shall bind that address without name resolution, so a `::` listener starts on a Linux host with no non-loopback IPv6 address; a host name shall still be resolved.
-
-**REMOTE-2.23** If the LAN remote-access listener's configured port is outside 0–65535, then the application shall fail to start with a thrown error rather than terminate the process.
 
 **REMOTE-2.24** When a dial refreshes connection metadata after a concurrent pairing edit, the client shall preserve the current pairing fields and update only routes, last successful route, wake addresses, and connection time.
 
@@ -3998,10 +3950,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-12.1** If the saved Remote Macs file exists but cannot be decoded, the application shall move it to a timestamped corruption backup before allowing a later save to create a fresh file.
 
-**REMOTE-12.2** Once a client identity has been introduced, the host shall reject a second pairing bootstrap without replacing the active verification ceremony; an unintroduced bootstrap may be safely replaced.
-
-**REMOTE-12.3** When a discovered Remote Mac service disappears, the application shall remove its transient candidate instead of continuing to present stale reachability.
-
 **REMOTE-12.4** When Mac-to-Mac pairing succeeds, the application shall persist a saved Remote Mac using the pinned host identity, fingerprint, display name, protocol version, and advertised LAN/Tailscale routes.
 
 **REMOTE-12.5** When the user connects to a saved Remote Mac, the application shall dial its saved Tailcat endpoint, refresh its pin metadata, and open the remote pane-state and pane-control environment.
@@ -4014,21 +3962,17 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-12.9** When a Remote Mac owns a terminal surface whose live grid differs from the host snapshot, it shall request one owner resize and stop requesting once the host snapshot acknowledges that grid.
 
-**REMOTE-12.10** While unauthenticated LAN pairing and signaling routes are rate limited, one source address exhausting its allowance shall not consume another source address's allowance.
-
-**REMOTE-12.11** While multiple Add Remote Mac sheets use discovery, the application shall keep the shared browser active until the final sheet releases its discovery lease.
-
 **REMOTE-12.12** If a cached Remote Mac connection is already in a terminal state when connect is requested, the registry shall evict and close it before dialing a fresh transport.
 
 **REMOTE-12.13** When an obsolete Remote Mac pane subscription emits after disconnect or replacement, the registry shall discard that snapshot instead of overwriting the current sidebar projection.
 
-**REMOTE-12.14** If a saved Remote Mac presents a host key that does not match its pinned fingerprint, the application shall fail closed, transition the Mac to needs pairing, and preserve that state through connection failure callbacks and rediscovery rather than treating reachability as renewed trust.
+**REMOTE-12.14** If a saved Remote Mac presents a host key that does not match its pinned fingerprint, the application shall fail closed, transition the Mac to needs pairing, and preserve that state through connection failure callbacks rather than treating reachability as renewed trust.
 
 **REMOTE-12.15** When `graftty remote reconnect <name-or-id>` identifies a saved Remote Mac by its exact name or device ID, the application shall request reconnect through its existing connection flow without requiring a current worktree, reject unknown or ambiguous targets and Macs needing pairing, and acknowledge the request without waiting for connection establishment.
 
 **REMOTE-12.16** When `graftty remote reconnect-client <name-or-id>` runs on a host Mac, the application shall target one authenticated connected viewing Mac by exact name or device ID, obtain its reconnect acknowledgement before closing that control channel, and have the viewer reconnect only that host through its existing connection flow; unknown, ambiguous, disconnected, or unsupported clients shall produce an error without disconnecting another peer.
 
-**REMOTE-12.17** When the user selects an offline or discovered saved Remote Mac, the application shall authenticate the connection as a same-device replacement; if a live local connection exists, it shall reuse that connection without starting another transport.
+**REMOTE-12.17** When the user selects an offline saved Remote Mac, the application shall request a replacement dial; if a live local connection exists, it shall reuse that connection without starting another transport.
 
 **REMOTE-12.18** When an explicit reconnect arrives during an ordinary connection attempt, the application shall replace the weaker attempt with one signed replacement attempt and shall deduplicate further reconnects while that replacement attempt remains pending.
 
@@ -4171,8 +4115,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-20.4** If a direct SSH host key is unpinned or a peer lacks trust or terminal control, then the application shall reject the connection.
 
 **REMOTE-20.5** While distinct paired peers use direct SSH, the application shall keep their connections independent and close revoked peers before rejecting fresh authentication.
-
-**REMOTE-20.6** When direct SSH is selected during pairing, the application shall save a separately validated Graftty host and port instead of the pairing or OpenSSH port.
 
 **REMOTE-20.7** When a paired peer reconnects over direct SSH, the application shall authenticate a fresh session and prevent stale teardown from closing the replacement.
 
@@ -4845,6 +4787,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-33.41** When the user pastes a Mac's invite into Add Remote Mac, the application shall enroll this Mac with the host over Tailcat, then save the host as a Mac reached over Tailcat.
 
 **REMOTE-33.42** If reading a host's saved Tailcat endpoint from Keychain fails, then TailcatHostDialer.dial shall treat it as missing and fail with missingEndpoint.
+
+**REMOTE-33.43** If a paired host has no saved Tailcat endpoint, then the dial error shown to the user shall tell them to pair again with a new invite from that host.
 
 ## CHROME — Dedicated Chrome tabs
 

@@ -5,9 +5,6 @@ import NIO
 public enum HostAdminRequest: Codable, Sendable, Equatable {
     case status
     case registerRepository(path: String)
-    case pairingStatus
-    case confirmPairing(code: String)
-    case cancelPairing
     case tailcatEndpoint
     case createInvite
 }
@@ -42,7 +39,6 @@ public enum HostAdminResponse: Codable, Sendable, Equatable {
     case status(HostStatus)
     case repository(RepoEntry)
     case error(String)
-    case pairing(displayName: String, code: String)
     case tailcatEndpoint(TailcatEndpoint?)
     case invite(RunnerInvite)
     case ok

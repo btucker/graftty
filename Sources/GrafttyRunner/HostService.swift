@@ -23,11 +23,8 @@ final class HostService {
     private let ssh: DirectSSHHostServer
     private let mcpBridge: MCPWorkerBridge
     private var admin: HostAdministrationServer?
-    private var http: LANRemoteAccessServer?
-    private let pairing: HostPairingServer
     private var peers: [RemoteDeviceID: TeamRPCSession] = [:]
     private var signalSources: [DispatchSourceSignal] = []
-    private var pairingTicker: Task<Void, Never>?
     private let interruptionSource: (any HostInterruptionSource)?
     private let interruptionPollInterval: Duration
     private var interruptionTask: Task<Void, Never>?
@@ -66,7 +63,7 @@ final class HostService {
         if replacingIdentity { try store.upsertAfterPairing(peer) } else { try store.enrollWithoutReplacingIdentity(peer) }
     }
 
-    init(configuration: HostConfiguration, enablePairing: Bool,
+    init(configuration: HostConfiguration,
          interruptionSource: (any HostInterruptionSource)? = nil, interruptionPollInterval: Duration = .seconds(5),
          inviteBook: RunnerInviteBook = RunnerInviteBook(),
          environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -100,11 +97,6 @@ final class HostService {
             return peer.fingerprint == identity.fingerprint && (peer.kind == .mac || peer.kind == .linux)
                 && peer.capabilities.terminalControl == .allowed && peer.capabilities.worktreeManagement == .allowed
         })
-        guard let kind = RemoteDeviceKind(rawValue: "linux") else { throw HostRuntimeError.invalid("Linux host identity is not supported by this protocol build") }
-        let base = URL(string: "http://127.0.0.1:\(configuration.httpPort)")!
-        pairing = HostPairingServer(session: HostPairingSession(identityStore: identityStore, peerStore: trusted,
-            hostDeviceID: id, hostKind: kind, hostDisplayName: identity.displayName,
-            pairingURLProvider: { base.appendingPathComponent("v2/pairing") }))
         let runtime = runtime
         let launcher = runtime.launcher
         let ownership = SessionDisplayOwnershipStore()
@@ -159,7 +151,6 @@ final class HostService {
             // Request-style messages are dispatched once by onAsyncRequest.
             if !message.expectsResponse { Task { _ = await runtime.handle(message) } }
         }
-        let pairing = pairing
         admin = HostAdministrationServer(configuration: configuration) { [weak self] request in
             switch request {
             case .status:
@@ -177,19 +168,6 @@ final class HostService {
                     service?.makeInvite().map(HostAdminResponse.invite)
                         ?? .error("The runner is not listening on Tailcat yet. Try again in a moment.")
                 }
-            case .pairingStatus:
-                if case .pendingConfirmation(_, _, _, let name, _, let code, _) = await pairing.currentState() {
-                    return .pairing(displayName: name, code: code.display)
-                }
-                return .error("no client is awaiting confirmation")
-            case .confirmPairing(let code):
-                guard case .pendingConfirmation(_, _, _, _, _, let expected, _) = await pairing.currentState(),
-                      code.replacingOccurrences(of: " ", with: "") == expected.digits else {
-                    return .error("verification code does not match the pending client")
-                }
-                do { _ = try await pairing.confirm(); return .ok }
-                catch { return .error(String(describing: error)) }
-            case .cancelPairing: await pairing.cancel(); return .ok
             case .registerRepository(let path):
                 do { return .repository(try await runtime.registerRepository(path)) }
                 catch { return .error(String(describing: error)) }
@@ -212,22 +190,6 @@ final class HostService {
                 if case .error(let error) = response { return .error(error) }
                 return .ok
             } catch { return .error(String(describing: error)) }
-        }
-        if enablePairing {
-            let pairing = pairing
-            let routes = LANRemoteAccessRouteHandler(lanBaseURLProvider: { base },
-                rateLimit: .init(maxRequests: 30, window: 60),
-                beginPairing: { validFor, url in
-                    let current = await pairing.currentState()
-                    if case .pendingConfirmation = current { return .failure(.init(code: .pairingBusy, error: "client confirmation pending")) }
-                    do { return .success(try await pairing.start(validFor: validFor, pairingURL: url)) }
-                    catch { return .failure(.init(code: .internalError, error: String(describing: error))) }
-                }, handleIntroduce: { await pairing.handleIntroduce($0) },
-                handleAwaitOutcome: { await pairing.handleAwaitOutcome($0) },
-                handleCancelPairing: { await pairing.handleCancel($0) },
-                handleSignalingChallenge: { _ in .failure(.init(code: .unsupportedVersion, error: "Use the direct SSH listener")) },
-                handleSignalingOffer: { _ in .unavailable("Use the direct SSH listener") })
-            http = LANRemoteAccessServer(config: .init(port: configuration.httpPort, bindHost: configuration.bindAddress), routeHandler: routes)
         }
     }
 
@@ -277,12 +239,8 @@ final class HostService {
             await ssh.setInviteEnrollment(Self.inviteEnrollment(book: inviteBook, configuration: configuration))
             let port = try await ssh.start(host: configuration.bindAddress, port: configuration.sshPort)
             startTailcat()
-            try http?.start()
             // Publishing this socket makes status.running a readiness signal.
             try admin?.start()
-            pairingTicker = Task { [pairing] in
-                while !Task.isCancelled { try? await Task.sleep(for: .seconds(1)); await pairing.tick() }
-            }
             return port
         } catch { await stop(); throw error }
     }
@@ -374,16 +332,14 @@ final class HostService {
     func stop() async {
         for source in signalSources { source.cancel() }
         signalSources.removeAll()
-        pairingTicker?.cancel(); pairingTicker = nil
         interruptionTask?.cancel()
         await interruptionTask?.value
         interruptionTask = nil
-        await pairing.cancel()
         tailcatTask?.cancel()
         await tailcatTask?.value
         tailcatTask = nil
         await ssh.close()
-        http?.stop(); admin?.stop(); socket.stop()
+        admin?.stop(); socket.stop()
         try? await runtime.shutdown()
         withExtendedLifetime(lease) {}
     }

@@ -9,7 +9,6 @@ public struct HostPickerView: View {
     @AppStorage(SidebarLayoutPolicy.projectRailSettingKey) private var showsProjectRail = true
     @AppStorage(WatchCompanionSettings.enabledKey) private var watchEnabled = false
     @Bindable var store: HostStore
-    @Bindable var browser: NearbyMacBrowser
     @State private var showingAdd = false
     @State private var forgetError: String?
     @Environment(\.remoteConnectionCoordinator) private var coordinator
@@ -22,11 +21,9 @@ public struct HostPickerView: View {
 
     public init(
         store: HostStore,
-        browser: NearbyMacBrowser = NearbyMacBrowser(),
         onSelect: ((Host) -> Void)? = nil
     ) {
         self.store = store
-        self.browser = browser
         self.onSelect = onSelect
     }
 
@@ -94,7 +91,7 @@ public struct HostPickerView: View {
             }
         }
         .sheet(isPresented: $showingAdd) {
-            AddHostView(browser: browser) { host in try store.add(host) }
+            AddHostView { host in try store.add(host) }
         }
         .alert(
             "Couldn't forget Mac",
