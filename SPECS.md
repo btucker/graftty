@@ -496,7 +496,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.271** While an agent has an unread result to review, the application shall show that result at the foot of that agent's card and on no other agent's card, finding the agent by the pane the result was reported from.
 
-**LAYOUT-2.272** While a worktree has a purpose, the sidebar shall show its title above the agent cards with the current status on one line, list each purpose title with its date oldest first once the purpose has changed, and fold all but the newest three behind a count.
+**LAYOUT-2.272** While a worktree has a purpose, the sidebar shall show its title above the agent cards with why it matters and the current status under it, list each purpose title with its date oldest first once the purpose has changed, and fold all but the newest three behind a count.
 
 **LAYOUT-2.273** While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the agent's name and state, so neither is drawn under it.
 

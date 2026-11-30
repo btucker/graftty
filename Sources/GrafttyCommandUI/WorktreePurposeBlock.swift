@@ -26,6 +26,17 @@ public struct WorktreePurposeBlock: View {
         return (changes.count - visibleChanges, Array(changes.suffix(visibleChanges)))
     }
 
+    /// The purpose's one-line reason, when the agent gave one.
+    static func why(in brief: WorktreeBrief) -> String? {
+        let context = brief.context?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return context.isEmpty ? nil : context
+    }
+
+    /// Two changes can carry the same time, so a row is identified by its place in the list.
+    static func rows(_ changes: [WorktreeBrief.PurposeChange]) -> [(id: Int, change: WorktreeBrief.PurposeChange)] {
+        changes.enumerated().map { (id: $0.offset, change: $0.element) }
+    }
+
     static func now(in brief: WorktreeBrief) -> String? {
         let summary = brief.completed.trimmingCharacters(in: .whitespacesAndNewlines)
         return summary.isEmpty ? nil : summary
@@ -40,25 +51,36 @@ public struct WorktreePurposeBlock: View {
     public var body: some View {
         let shown = Self.shown(Self.changes(in: brief), showsAll: showsAll)
         VStack(alignment: .leading, spacing: 4) {
-            Text(brief.title).font(.system(size: 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
-            if let now = Self.now(in: brief) {
-                Text(now).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(0.7))
-                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(brief.title).font(.system(size: 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+                if let why = Self.why(in: brief) {
+                    Text(why).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(0.55))
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+                if let now = Self.now(in: brief) {
+                    Text(now).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(0.7))
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .accessibilityElement(children: .combine)
             if !shown.changes.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
                     if shown.hidden > 0 {
+                        // Its own element, so VoiceOver can press it.
                         Button("\(shown.hidden) earlier") { showsAll = true }
+                            .accessibilityLabel("Show \(shown.hidden) earlier purposes")
                             .buttonStyle(.plain).font(.system(size: 10.5)).foregroundStyle(foreground.opacity(0.5))
                     }
-                    ForEach(shown.changes) { change in
-                        let current = change == brief.purposeChanges?.last
+                    ForEach(Self.rows(shown.changes), id: \.id) { row in
+                        let change = row.change
+                        let current = row.id == shown.changes.count - 1
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             Text(Self.day.string(from: Date(timeIntervalSinceReferenceDate: change.timestamp)))
                                 .font(.system(size: 10.5)).foregroundStyle(foreground.opacity(0.45)).fixedSize()
                             Text(change.title).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(current ? 0.95 : 0.6))
                                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                         }
+                        .accessibilityElement(children: .combine)
                     }
                 }
                 .padding(.leading, 8)
@@ -69,6 +91,5 @@ public struct WorktreePurposeBlock: View {
         .foregroundStyle(foreground)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 2).padding(.bottom, 2)
-        .accessibilityElement(children: .combine)
     }
 }
