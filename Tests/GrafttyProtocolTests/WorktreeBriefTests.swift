@@ -188,3 +188,60 @@ struct WorktreeBriefPurposeChangeTests {
         #expect(brief.purposeChanges?.last?.title == "Goal 40")
     }
 }
+
+@Suite("@spec CONTEXT-102: When a context update records a history entry or current summary, the application shall attribute the milestone to the reporting agent, stamp the incremental line diff since the previous recorded snapshot when code stats are available, keep each agent's own current summary and milestones independently of worktree context ownership, and decode older snapshots without those fields.")
+struct WorktreeBriefMilestoneAttributionTests {
+    private let start = Date(timeIntervalSinceReferenceDate: 1_000)
+
+    @Test func stampsAgentIDAndIncrementalCodeChurnAcrossCheckpoints() throws {
+        let initial = AttentionRecap(update: .init(
+            purpose: .init(title: "Milestone stepper", context: "Make cards glanceable."),
+            now: .init(summary: "Started."),
+            historyEntry: .init(headline: "Initial scaffolding", detail: "Created model types.")
+        ))
+        var brief = WorktreeBrief(recap: initial, at: start, agentID: "claude-lead",
+                                  codeChurn: .init(insertions: 120, deletions: 20))
+        #expect(brief.history.count == 1)
+        #expect(brief.history[0].agentID == "claude-lead")
+        #expect(brief.history[0].insertions == 120)
+        #expect(brief.history[0].deletions == 20)
+
+        let research = AttentionRecap(update: .init(
+            now: .init(summary: "Investigated iOS flake."),
+            historyEntry: .init(headline: "Traced WebKit stall", detail: "No code changes.")
+        ))
+        brief.update(research, at: start.addingTimeInterval(60), agentID: "claude-lead",
+                     codeChurn: .init(insertions: 120, deletions: 20))
+        #expect(brief.history.count == 2)
+        #expect(brief.history[1].insertions == 0)
+        #expect(brief.history[1].deletions == 0)
+
+        let followUp = AttentionRecap(update: .init(
+            now: .init(summary: "Fixed header tests."),
+            historyEntry: .init(headline: "Fixed phone-header tests", detail: "Two stale assertions.")
+        ))
+        brief.update(followUp, at: start.addingTimeInterval(120), agentID: "claude-lead",
+                     codeChurn: .init(insertions: 162, deletions: 32))
+        #expect(brief.history.count == 3)
+        #expect(brief.history[2].insertions == 42)
+        #expect(brief.history[2].deletions == 12)
+
+        let roundTripped = try JSONDecoder().decode(WorktreeBrief.self, from: JSONEncoder().encode(brief))
+        #expect(roundTripped == brief)
+
+        // Shrinking cumulative additions counts removed lines as deletions, not a full-branch insertion.
+        let shrink = WorktreeBrief.CodeChurn(insertions: 150, deletions: 32).delta(from: .init(insertions: 162, deletions: 32))
+        #expect(shrink.insertions == 0 && shrink.deletions == 12)
+        let reset = WorktreeBrief.CodeChurn(insertions: 0, deletions: 0).delta(from: .init(insertions: 162, deletions: 32))
+        #expect(reset.insertions == 0 && reset.deletions == 0)
+    }
+
+    @Test func decodesLegacyCheckpointWithoutAttributionOrDiffFields() throws {
+        let legacyJSON = #"{"id":"00000000-0000-0000-0000-000000000001","timestamp":1000,"title":"Legacy","completed":"Detail","decisions":[]}"#
+        let checkpoint = try JSONDecoder().decode(WorktreeBrief.Checkpoint.self, from: Data(legacyJSON.utf8))
+        #expect(checkpoint.agentID == nil)
+        #expect(checkpoint.insertions == nil)
+        #expect(checkpoint.deletions == nil)
+        #expect(checkpoint.filesChanged == nil)
+    }
+}

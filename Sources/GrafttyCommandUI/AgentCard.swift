@@ -2,13 +2,15 @@ import SwiftUI
 import GrafttyProtocol
 
 /// @spec LAYOUT-2.269
-/// One agent in the worktree sidebar: its name, state and role over a map of its conversation.
+/// One agent in the worktree sidebar: its clean handle, state and role above a chronological milestone stepper (or legacy map), with requests at its foot.
 public struct AgentCard: View {
-    public static var cornerRadius: CGFloat { 6 }
+    public static var cornerRadius: CGFloat { 7 }
     public static var indent: CGFloat { 12 }
 
     let title: String
+    let agentName: String?
     let provider: String?
+    let isPrimary: Bool
     let status: AgentTileStatus
     let role: String?
     /// Shown on a card with no parent card above it.
@@ -17,21 +19,31 @@ public struct AgentCard: View {
     let depth: Int
     let foreground: Color
     let background: Color
-    let bodyHeight: CGFloat
+    let bodyHeight: CGFloat?
     let decorateBody: (AnyView) -> AnyView
+    let milestones: [AgentMilestone]
+    let onSelectMilestone: ((AgentMilestone) -> Void)?
+    let onHoverMilestone: ((AgentMilestone?) -> Void)?
     let map: AnyView?
     let accessory: AnyView?
     let footer: AnyView?
 
-    /// `decorateBody` wraps the name and map, not the accessory or footer, so
+    /// `decorateBody` wraps the header and body, not the accessory or footer, so
     /// their controls never compete with the card's click and drag.
-    public init(title: String, provider: String?, status: AgentTileStatus, role: String?, startedBy: String? = nil,
-                isOnStage: Bool, depth: Int = 0, foreground: Color, background: Color, bodyHeight: CGFloat,
+    public init(title: String, agentName: String? = nil, provider: String?, isPrimary: Bool = false,
+                status: AgentTileStatus, role: String?, startedBy: String? = nil,
+                isOnStage: Bool, depth: Int = 0, foreground: Color, background: Color,
+                bodyHeight: CGFloat? = nil,
                 decorateBody: @escaping (AnyView) -> AnyView = { $0 },
+                milestones: [AgentMilestone] = [],
+                onSelectMilestone: ((AgentMilestone) -> Void)? = nil,
+                onHoverMilestone: ((AgentMilestone?) -> Void)? = nil,
                 map: AnyView? = nil, accessory: AnyView? = nil, footer: AnyView? = nil) {
-        self.title = title; self.provider = provider; self.status = status; self.role = role; self.startedBy = startedBy
+        self.title = title; self.agentName = agentName; self.provider = provider; self.isPrimary = isPrimary
+        self.status = status; self.role = role; self.startedBy = startedBy
         self.isOnStage = isOnStage; self.depth = depth; self.foreground = foreground; self.background = background
         self.bodyHeight = bodyHeight; self.decorateBody = decorateBody
+        self.milestones = milestones; self.onSelectMilestone = onSelectMilestone; self.onHoverMilestone = onHoverMilestone
         self.map = map; self.accessory = accessory; self.footer = footer
     }
 
@@ -47,8 +59,12 @@ public struct AgentCard: View {
         return "Started by \(startedBy)"
     }
 
-    /// A finished agent, or one with nothing located yet, is as tall as its text.
+    /// A finished agent shows no stepper or legacy map.
     static func showsMap(hasMap: Bool, status: AgentTileStatus) -> Bool { hasMap && !status.isFinished }
+
+    static func showsStepper(milestones: [AgentMilestone], status: AgentTileStatus) -> Bool {
+        !milestones.isEmpty && !status.isFinished
+    }
 
     /// A map with nothing located draws nothing, so its card stays as tall as its text.
     public static func hasLocatedMessages(_ map: ScrollbackMap?) -> Bool { map?.marks.isEmpty == false }
@@ -71,7 +87,7 @@ public struct AgentCard: View {
     /// The room the name and state leave for the switch (LAYOUT-2.273).
     static func headerTrailingInset(hasAccessory: Bool) -> CGFloat { hasAccessory ? accessoryWidth + 6 : 0 }
 
-    /// The name and role cover this much of the map.
+    /// The name and role cover this much of a legacy map.
     public static var headerHeight: CGFloat { 62 }
     /// The pointer as the map sees it: over the name and role it is over no message (LAYOUT-2.274).
     public static func mapPoint(_ point: CGPoint?) -> CGPoint? {
@@ -80,12 +96,19 @@ public struct AgentCard: View {
     }
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous) }
-    private var showsMap: Bool { Self.showsMap(hasMap: map != nil, status: status) }
+    private var showsStepper: Bool { Self.showsStepper(milestones: milestones, status: status) }
+    private var showsMap: Bool { !showsStepper && Self.showsMap(hasMap: map != nil, status: status) }
 
     public var body: some View {
         VStack(spacing: 0) {
-            decorateBody(AnyView(cardBody))
+            decorateBody(AnyView(cardHeader))
                 .overlay(alignment: .topTrailing) { if let accessory { accessory.padding(.top, 5).padding(.trailing, 6) } }
+            if showsStepper {
+                AgentMilestoneStepper(milestones: milestones, foreground: foreground, background: background,
+                                      onSelect: onSelectMilestone, onHover: onHoverMilestone)
+                    .padding(.horizontal, 10).padding(.bottom, 9)
+                    .foregroundStyle(foreground.opacity(status.isDimmed ? 0.55 : 1))
+            }
             if let footer {
                 foreground.opacity(0.1).frame(height: 1)
                 footer
@@ -94,7 +117,7 @@ public struct AgentCard: View {
         .background(background, in: shape)
         .clipShape(shape)
         .overlay {
-            shape.strokeBorder(foreground.opacity(isOnStage ? 0.7 : 0.12), lineWidth: isOnStage ? 1.5 : 1)
+            shape.strokeBorder(foreground.opacity(isOnStage ? 0.65 : 0.12), lineWidth: isOnStage ? 1.5 : 1)
                 .allowsHitTesting(false)
         }
         .padding(.leading, CGFloat(min(depth, 2)) * Self.indent)
@@ -102,11 +125,14 @@ public struct AgentCard: View {
         .accessibilityLabel(Text(accessibilityText))
     }
 
-    private var cardBody: some View {
-        ZStack(alignment: .topLeading) {
+    /// The card's header (and legacy map when present). Kept separate from the
+    /// interactive stepper and footer so drag-source overlays and outer tap
+    /// buttons never swallow milestone clicks, hover, or inline expansion.
+    private var cardHeader: some View {
+        let heading = AgentCardIdentity.heading(title: title, agentName: agentName, provider: provider, isPrimary: isPrimary)
+        return ZStack(alignment: .topLeading) {
             if showsMap, let map {
                 map
-                // Keeps the name and role legible over the oldest, sparsest part of the map.
                 LinearGradient(stops: [.init(color: background.opacity(0.96), location: 0),
                                        .init(color: background.opacity(0.88), location: 0.72),
                                        .init(color: background.opacity(0), location: 1)],
@@ -116,15 +142,31 @@ public struct AgentCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     AgentProviderIcon(provider: provider, size: 12).accessibilityHidden(true)
-                    AgentStatusDot(dot: status.dot)
-                    Text(title).font(.system(size: 12, weight: isOnStage ? .semibold : .medium))
-                        .lineLimit(1).truncationMode(.middle)
+                    if !showsStepper {
+                        AgentStatusDot(dot: status.dot)
+                    }
+                    HStack(spacing: 3) {
+                        Text(heading.primary)
+                            .font(.system(size: 12, weight: isOnStage ? .semibold : .medium))
+                            .lineLimit(1).truncationMode(.tail)
+                        if let secondary = heading.secondary {
+                            Text("· \(secondary)")
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundStyle(foreground.opacity(0.48))
+                                .lineLimit(1).fixedSize()
+                        }
+                    }
                     Spacer(minLength: 4)
-                    stateWord.font(.system(size: 10.5)).foregroundStyle(foreground.opacity(0.55)).fixedSize()
+                    if accessory == nil || status.isFinished {
+                        stateWord
+                            .font(.system(size: 10.5, weight: status.dot == .asking ? .semibold : .regular))
+                            .foregroundStyle(status.dot == .asking ? AgentStatusDot.asking : foreground.opacity(0.52))
+                            .fixedSize()
+                    }
                 }
                 .padding(.trailing, Self.headerTrailingInset(hasAccessory: accessory != nil))
                 if let detail = Self.detail(role: role, status: status) {
-                    Text(detail).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(0.85))
+                    Text(detail).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(status.isFinished ? 0.62 : 0.85))
                         .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
                 if let starter = Self.starterLabel(startedBy: startedBy, depth: depth) {
@@ -132,7 +174,7 @@ public struct AgentCard: View {
                 }
             }
             .foregroundStyle(foreground.opacity(status.isDimmed ? 0.55 : 1))
-            .padding(.horizontal, 9).padding(.vertical, 7)
+            .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, showsStepper ? 6 : 8)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(height: showsMap ? bodyHeight : nil, alignment: .top)
@@ -150,7 +192,8 @@ public struct AgentCard: View {
     }
 
     private var accessibilityText: String {
-        var parts = [title, status.word(at: status.finishedAt == nil ? nil : .now)]
+        let heading = AgentCardIdentity.heading(title: title, agentName: agentName, provider: provider, isPrimary: isPrimary)
+        var parts = [heading.primary, status.word(at: status.finishedAt == nil ? nil : .now)]
         if let detail = Self.detail(role: role, status: status) { parts.append(detail) }
         if isOnStage { parts.append("on stage") }
         return parts.joined(separator: ", ")

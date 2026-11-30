@@ -48,6 +48,12 @@ public struct WorktreeWireStats: Codable, Sendable, Hashable {
     /// ahead/behind/dirty summary in that case.
     public let insertions: Int?
     public let deletions: Int?
+    /// Live uncommitted diff vs HEAD, populated when the working tree is dirty.
+    public let uncommittedInsertions: Int?
+    public let uncommittedDeletions: Int?
+    /// Full branch diff vs the default base ref, surviving pushes to the branch's upstream.
+    public let branchInsertions: Int?
+    public let branchDeletions: Int?
     /// Ref label the divergence was measured against. Used in the
     /// tooltip on macOS; iOS may surface it via accessibility or a
     /// long-press affordance.
@@ -59,7 +65,11 @@ public struct WorktreeWireStats: Codable, Sendable, Hashable {
         hasUncommittedChanges: Bool,
         baseRef: String?,
         insertions: Int? = nil,
-        deletions: Int? = nil
+        deletions: Int? = nil,
+        uncommittedInsertions: Int? = nil,
+        uncommittedDeletions: Int? = nil,
+        branchInsertions: Int? = nil,
+        branchDeletions: Int? = nil
     ) {
         self.ahead = ahead
         self.behind = behind
@@ -67,10 +77,30 @@ public struct WorktreeWireStats: Codable, Sendable, Hashable {
         self.baseRef = baseRef
         self.insertions = insertions
         self.deletions = deletions
+        self.uncommittedInsertions = uncommittedInsertions
+        self.uncommittedDeletions = uncommittedDeletions
+        self.branchInsertions = branchInsertions
+        self.branchDeletions = branchDeletions
     }
 
     public var isEmpty: Bool {
         ahead == 0 && behind == 0 && !hasUncommittedChanges
+    }
+
+    /// Total code diff across the branch plus live uncommitted edits, or nil when zero/unavailable.
+    public var totalCodeChurn: WorktreeBrief.CodeChurn? {
+        let ins = (branchInsertions ?? insertions ?? 0) + (uncommittedInsertions ?? 0)
+        let del = (branchDeletions ?? deletions ?? 0) + (uncommittedDeletions ?? 0)
+        guard ins > 0 || del > 0 else { return nil }
+        return WorktreeBrief.CodeChurn(insertions: ins, deletions: del)
+    }
+
+    /// Live uncommitted diff when non-zero.
+    public var uncommittedCodeChurn: WorktreeBrief.CodeChurn? {
+        let ins = uncommittedInsertions ?? 0
+        let del = uncommittedDeletions ?? 0
+        guard ins > 0 || del > 0 else { return nil }
+        return WorktreeBrief.CodeChurn(insertions: ins, deletions: del)
     }
 }
 

@@ -92,18 +92,31 @@ public extension AppState {
     }
 
     /// Publishes retained context without marking the agent stopped.
-    mutating func recordAgentRecap(_ recap: AttentionRecap, callerPath: String, reportedAt: Date, callerAgentID: String? = nil) {
+    mutating func recordAgentRecap(_ recap: AttentionRecap, callerPath: String, reportedAt: Date,
+                                   callerAgentID: String? = nil, codeChurn: WorktreeBrief.CodeChurn? = nil) {
         guard let index = indices(forWorktreePath: callerPath) else { return }
-        // A role describes the reporting agent, so any agent may set its own.
-        if let role = recap.contextUpdate?.role, let callerAgentID,
-           let agent = repos[index.repo].worktrees[index.worktree].agents.firstIndex(where: { $0.id == callerAgentID || $0.nativeAgentID == callerAgentID }) {
-            repos[index.repo].worktrees[index.worktree].agents[agent].recordRole(role, at: reportedAt)
+        // Role, per-agent now, and per-agent milestones describe the reporting agent, so any agent may record its own.
+        var attributedAgentID = callerAgentID
+        if let callerAgentID,
+           let agentIndex = repos[index.repo].worktrees[index.worktree].agents.firstIndex(where: { $0.id == callerAgentID || $0.nativeAgentID == callerAgentID }) {
+            attributedAgentID = repos[index.repo].worktrees[index.worktree].agents[agentIndex].id
+            if let role = recap.contextUpdate?.role {
+                repos[index.repo].worktrees[index.worktree].agents[agentIndex].recordRole(role, at: reportedAt)
+            }
+            if let summary = recap.contextUpdate?.now?.summary ?? (recap.contextUpdate == nil ? recap.completed : nil) {
+                repos[index.repo].worktrees[index.worktree].agents[agentIndex].recordNow(summary, at: reportedAt)
+            }
+            if let entry = recap.contextUpdate?.historyEntry ?? recap.historyEntry {
+                repos[index.repo].worktrees[index.worktree].agents[agentIndex].recordMilestone(
+                    entry, receiptID: recap.contextUpdate?.receiptID, at: reportedAt, codeChurn: codeChurn)
+            }
         }
         let owns = ownsContext(callerAgentID: callerAgentID, path: callerPath)
         if owns { SidebarHostNavigation.adoptReportedEmoji(recap, worktreePath: callerPath, in: &repos) }
         if mayAdoptDrawing(owns: owns, path: callerPath) { adoptDrawing(from: recap, callerPath: callerPath, reportedAt: reportedAt) }
         guard owns else { return }
-        repos[index.repo].worktrees[index.worktree].recordAgentRecap(recap.withoutDrawing, at: reportedAt)
+        repos[index.repo].worktrees[index.worktree].recordAgentRecap(
+            recap.withoutDrawing, at: reportedAt, agentID: attributedAgentID, codeChurn: codeChurn)
     }
 
     /// @spec AGENT-3.52

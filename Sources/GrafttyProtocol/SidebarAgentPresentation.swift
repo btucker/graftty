@@ -33,4 +33,10 @@ public extension WorktreePanes {
             terminalTitle: layout?.leaves.first { $0.sessionName == session }?.title ?? "",
             agentName: agent?.name ?? "Terminal", tabProvider: agent?.provider)
     }
+
+    /// The primary active agent's ID, used to anchor worktree-level milestones and live diffs.
+    var primaryAgentID: String? {
+        agents?.first(where: { !$0.isCompleted && $0.parentAgentID == nil })?.id
+            ?? agents?.first(where: { !$0.isCompleted })?.id
+    }
 }

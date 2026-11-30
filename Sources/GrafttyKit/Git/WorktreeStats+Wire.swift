@@ -11,7 +11,11 @@ public extension WorktreeStats {
             hasUncommittedChanges: hasUncommittedChanges,
             baseRef: upstreamRefs?.displayLabel,
             insertions: insertions,
-            deletions: deletions
+            deletions: deletions,
+            uncommittedInsertions: hasUncommittedChanges || uncommittedInsertions > 0 ? uncommittedInsertions : nil,
+            uncommittedDeletions: hasUncommittedChanges || uncommittedDeletions > 0 ? uncommittedDeletions : nil,
+            branchInsertions: branchInsertions,
+            branchDeletions: branchDeletions
         )
     }
 }

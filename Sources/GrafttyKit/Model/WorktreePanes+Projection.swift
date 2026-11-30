@@ -97,6 +97,9 @@ extension WorktreePanes {
             info.role = agent.role ?? agent.launchRole
             info.previousRoles = agent.previousRoles
             info.finishedAt = agent.completion?.date
+            info.nowSummary = agent.nowSummary
+            info.nowUpdatedAt = agent.nowUpdatedAt?.timeIntervalSinceReferenceDate
+            info.milestones = agent.milestones
             info.startedBy = parent.map { AgentTextPreview.prefix($0.name, bytes: 256) }
                 ?? agent.parent.flatMap { $0.worktree == entry.path ? nil : $0.member }
             return info

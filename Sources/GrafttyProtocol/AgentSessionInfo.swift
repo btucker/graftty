@@ -58,6 +58,12 @@ public struct AgentSessionInfo: Codable, Sendable, Hashable, Identifiable {
     public var startedBy: String?
     /// When this agent finished its assignment. Absent from older hosts and for an unfinished agent.
     public var finishedAt: Date?
+    /// This agent's latest one-line progress summary (CONTEXT-102). Absent from older hosts.
+    public var nowSummary: String?
+    /// When `nowSummary` was last reported (timeIntervalSinceReferenceDate). Absent from older hosts.
+    public var nowUpdatedAt: Double?
+    /// Explicit milestones reported by this agent, oldest first (CONTEXT-102). Absent from older hosts.
+    public var milestones: [WorktreeBrief.Checkpoint]?
 
     public init(id: String, name: String, provider: String, status: String, sessionName: String?,
                 assignmentID: String? = nil, completionID: String? = nil, result: String? = nil, previousResults: [String]? = nil,

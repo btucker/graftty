@@ -98,13 +98,27 @@ struct WorkspaceContentView: View {
     var showsGallery: Bool { showsSidebar }
 
     private var gallery: some View {
-        WorkspaceGallery(tiles: galleryAgents.map(tileModel), theme: theme,
-            purpose: attentionContext?.brief.map { AnyView(WorktreePurposeBlock(brief: $0, foreground: theme.foreground)) },
+        let tiles = galleryAgents.map(tileModel)
+        let hasActiveStepper = tiles.contains { !$0.status.isFinished && !$0.milestones.isEmpty }
+        return WorkspaceGallery(tiles: tiles, theme: theme,
+            purpose: attentionContext?.brief.map {
+                AnyView(WorktreePurposeBlock(brief: $0, foreground: theme.foreground,
+                                             stats: attentionContext?.worktree.stats,
+                                             prBadge: attentionContext?.worktree.prBadge,
+                                             showsNowSummary: !hasActiveStepper))
+            },
             onStage: { id in slot(id).map(stageAgent) },
             onJump: { id, eventID, offset in
                 guard let slot = slot(id) else { return }
                 stageAgent(slot)
                 MacGalleryJump.reveal(eventID, offset: offset, timeline: agentScrollbackMaps[slot]?.timeline) { [terminalManager] in
+                    terminalManager.handle(for: slot)
+                }
+            },
+            onJumpMilestone: { id, milestone in
+                guard let slot = slot(id) else { return }
+                stageAgent(slot)
+                MacGalleryJump.revealMilestone(milestone, timeline: agentScrollbackMaps[slot]?.timeline) { [terminalManager] in
                     terminalManager.handle(for: slot)
                 }
             },
@@ -131,14 +145,27 @@ struct WorkspaceContentView: View {
             ?? worktree.paneAttention[slot]?.text) : nil
         let parent = agent?.parentManagedAgentID.flatMap { id in worktree.agents.first { $0.id == id } }
         let session = worktree.paneSessions[slot].map(ZmxLauncher.sessionName(for:))
+        let tileStatus = AgentTileStatus(needsInput: asking, isBusy: isBusy(slot) ?? (agent?.status == .running),
+            isCompleted: hasCompletedContentOrClosed(agent), isCached: false, question: question,
+            result: agent?.completion?.result, statusLabel: agent.map(Self.statusLabel) ?? "Terminal",
+            finishedAt: agent?.completion?.date)
+        let isPrimary = agent.map(worktree.isPrimaryAgent) ?? false
+        let scrollback = agentScrollbackMaps[slot]
         var model = WorkspaceGalleryTileModel(id: slot.id.uuidString,
             handle: { [terminalManager, done = hasCompletedContentOrClosed(agent)] in done ? nil : terminalManager.handle(for: slot) },
-            title: title(slot), provider: agent?.provider.rawValue,
-            status: AgentTileStatus(needsInput: asking, isBusy: isBusy(slot) ?? (agent?.status == .running),
-                isCompleted: hasCompletedContentOrClosed(agent), isCached: false, question: question,
-                result: agent?.completion?.result, statusLabel: agent.map(Self.statusLabel) ?? "Terminal",
-                finishedAt: agent?.completion?.date),
-            isOnStage: layout.isOnStage(slot), scrollback: agentScrollbackMaps[slot])
+            title: title(slot), agentName: agent?.name, provider: agent?.provider.rawValue,
+            isPrimary: isPrimary, status: tileStatus,
+            isOnStage: layout.isOnStage(slot), scrollback: scrollback)
+        model.milestones = AgentMilestoneBuilder.build(
+            agentID: agent?.id, isPrimary: isPrimary, status: tileStatus,
+            nowSummary: agent?.nowSummary, nowUpdatedAt: agent?.nowUpdatedAt?.timeIntervalSinceReferenceDate,
+            briefCompleted: attentionContext?.brief?.completed,
+            agentMilestones: agent?.milestones ?? [],
+            briefHistory: attentionContext?.brief?.history ?? [],
+            forge: scrollback?.forge ?? attentionContext?.worktree.sidebar?.history?.forgeEvents ?? [],
+            timeline: scrollback?.timeline ?? attentionContext.map(WorktreeTimeline.init),
+            uncommittedChurn: attentionContext?.worktree.stats?.uncommittedCodeChurn
+        )
         model.role = agent?.role ?? agent?.launchRole
         model.startedBy = parent?.name ?? agent?.parent.flatMap { $0.worktree == worktree.path ? nil : $0.member }
         model.parentID = parent?.presentationSlotID.flatMap { galleryAgents.contains($0) ? $0.id.uuidString : nil }

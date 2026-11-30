@@ -66,6 +66,11 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
     public private(set) var role: String?
     public private(set) var previousRoles: [AgentRole]?
     private var roleReportedAt: Date?
+    /// This agent's own latest progress sentence and milestone history (CONTEXT-102).
+    public private(set) var nowSummary: String?
+    public private(set) var nowUpdatedAt: Date?
+    public private(set) var milestones: [WorktreeBrief.Checkpoint]?
+    private var lastMilestoneChurn: WorktreeBrief.CodeChurn?
 
     public mutating func recordRole(_ text: String, at date: Date) {
         guard let text = AgentRole.valid(text), text != role else { return }
@@ -75,6 +80,31 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
         }
         role = text
         roleReportedAt = date
+    }
+
+    public mutating func recordNow(_ text: String, at date: Date) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, date >= (nowUpdatedAt ?? .distantPast) else { return }
+        nowSummary = trimmed
+        nowUpdatedAt = date
+    }
+
+    public mutating func recordMilestone(_ entry: AttentionRecap.HistoryEntry, receiptID: UUID?, at date: Date,
+                                         codeChurn: WorktreeBrief.CodeChurn? = nil) {
+        let timestamp = date.timeIntervalSinceReferenceDate
+        var list = milestones ?? []
+        if let receiptID, list.contains(where: { $0.id == receiptID }) { return }
+        let detail = entry.detail ?? ""
+        if let last = list.last, last.title == entry.headline, last.completed == detail { return }
+        let delta = codeChurn.map { $0.delta(from: lastMilestoneChurn) }
+        if let codeChurn { lastMilestoneChurn = codeChurn }
+        list.append(WorktreeBrief.Checkpoint(
+            id: receiptID ?? UUID(), timestamp: timestamp, title: entry.headline, completed: detail,
+            decisions: [], isExplicitEntry: true, agentID: id,
+            insertions: delta?.insertions, deletions: delta?.deletions, filesChanged: delta?.filesChanged))
+        list.sort { $0.timestamp < $1.timestamp }
+        if list.count > 32 { list.removeFirst(list.count - 32) }
+        milestones = list
     }
 
     /// The first sentence of the prompt this agent was launched with, as a role until it reports one.

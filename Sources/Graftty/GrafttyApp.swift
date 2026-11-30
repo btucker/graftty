@@ -779,7 +779,9 @@ struct GrafttyApp: App {
                 services.claudeSessionRegistry.recordFileActivity(activity, in: binding.wrappedValue)
                 switch activity {
                 case .recap(let event):
-                    binding.wrappedValue.recordAgentRecap(event.recap, callerPath: event.worktree, reportedAt: event.reportedAt, callerAgentID: event.agentID)
+                    let churn = services.statsStore.stats[event.worktree]?.toWire().totalCodeChurn
+                    binding.wrappedValue.recordAgentRecap(event.recap, callerPath: event.worktree, reportedAt: event.reportedAt,
+                                                          callerAgentID: event.agentID, codeChurn: churn)
                 case .response(let event):
                     guard let index = binding.wrappedValue.indices(forWorktreePath: event.worktree) else { return }
                     binding.wrappedValue.repos[index.repo].worktrees[index.worktree].recordAgentResponse(event.response)

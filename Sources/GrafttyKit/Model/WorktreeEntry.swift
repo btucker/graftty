@@ -297,14 +297,16 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     }
 
     /// Report content persists independently of unread completion attention.
-    public mutating func recordAgentRecap(_ recap: AttentionRecap, at reportedAt: Date) {
+    public mutating func recordAgentRecap(_ recap: AttentionRecap, at reportedAt: Date,
+                                          agentID: String? = nil, codeChurn: WorktreeBrief.CodeChurn? = nil) {
         guard recap.contextUpdate != nil || isNewerThanBrief(reportedAt) else { return }
         if let update = recap.contextUpdate, brief == nil, update.purpose == nil || update.now == nil { return }
-        if brief == nil { brief = WorktreeBrief(recap: recap, at: reportedAt) }
+        if brief == nil { brief = WorktreeBrief(recap: recap, at: reportedAt, agentID: agentID, codeChurn: codeChurn) }
         else {
             let boundary = history?.inputs.last(where: { $0.timestamp <= reportedAt.timeIntervalSinceReferenceDate })
                 .map { Date(timeIntervalSinceReferenceDate: $0.timestamp) }
-            brief?.update(recap, at: reportedAt, preservingCheckpointBefore: boundary)
+            brief?.update(recap, at: reportedAt, preservingCheckpointBefore: boundary,
+                          agentID: agentID, codeChurn: codeChurn)
         }
     }
 

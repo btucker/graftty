@@ -65,7 +65,9 @@ public enum ControlRequestCore {
                 return .error("invalid attention recap or unknown worktree")
             }
             let reportedAt = Date()
-            platform.state.recordAgentRecap(recap, callerPath: callerPath, reportedAt: reportedAt, callerAgentID: callerAgentID)
+            platform.state.recordAgentRecap(recap, callerPath: callerPath, reportedAt: reportedAt,
+                                            callerAgentID: callerAgentID,
+                                            codeChurn: platform.worktreeCodeChurn(for: callerPath))
             do { try platform.stateDidChange() } catch { return .error(String(describing: error)) }
             platform.publishContextSnapshot(worktree: callerPath)
             platform.attentionRecaps.report(recap, worktree: callerPath, agentID: callerAgentID, reportedAt: reportedAt)
@@ -307,7 +309,9 @@ public enum ControlRequestCore {
                     if turnID == nil || consumed?.turnID == turnID { return .teamHookOutput("{}") }
                     consumedFallbackReportedAt = report.reportedAt
                 } else if platform.attentionRecaps.report(report.recap, worktree: callerPath, agentID: report.agentID, reportedAt: report.reportedAt) {
-                    platform.state.recordAgentRecap(report.recap, callerPath: callerPath, reportedAt: report.reportedAt, callerAgentID: report.agentID)
+                    platform.state.recordAgentRecap(report.recap, callerPath: callerPath, reportedAt: report.reportedAt,
+                                                    callerAgentID: report.agentID,
+                                                    codeChurn: platform.worktreeCodeChurn(for: callerPath))
                 }
             }
             let reportedAt = platform.attentionRecaps.reportedAt(worktree: callerPath, agentID: callerAgentID)

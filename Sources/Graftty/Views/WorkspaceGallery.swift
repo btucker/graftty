@@ -155,6 +155,25 @@ enum MacGalleryJump {
             }
         }
     }
+
+    /// Resolves a clicked milestone against the agent's scrollback map and scrolls there (LAYOUT-2.280).
+    static func revealMilestone(_ milestone: AgentMilestone, timeline: WorktreeTimeline?, handle: @escaping @MainActor () -> SurfaceHandle?) {
+        guard let timeline else { return }
+        let messages = ScrollbackMap.messages(in: timeline)
+        let entries = ScrollbackMapEntry.entries(in: timeline)
+        task?.cancel()
+        task = Task {
+            _ = await StagedMessageReveal.reveal {
+                guard let handle = handle() else { return false }
+                var map = handle.scrollbackMapModel.map
+                if map == nil { map = await handle.scrollbackMap(for: messages) }
+                guard let anchor = AgentMilestoneJump.anchor(for: milestone, map: map, entries: entries),
+                      let baseRow = map?.row(for: anchor.eventID) else { return false }
+                handle.scroll(toRow: baseRow + anchor.offset)
+                return true
+            }
+        }
+    }
 }
 
 struct WorkspaceGalleryTileModel: Identifiable {
@@ -164,10 +183,13 @@ struct WorkspaceGalleryTileModel: Identifiable {
     /// later, as at launch, changes nothing the gallery observes (LAYOUT-2.258).
     let handle: @MainActor () -> SurfaceHandle?
     let title: String
+    var agentName: String? = nil
     let provider: String?
+    var isPrimary: Bool = false
     let status: AgentTileStatus
     let isOnStage: Bool
     let scrollback: AgentScrollbackMap?
+    var milestones: [AgentMilestone] = []
     var role: String? = nil
     var startedBy: String? = nil
     /// The id of the card this one sits under.
@@ -187,10 +209,13 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
     let onStage: (String) -> Void
     /// A card's id, the event ID of the message to find, and the rows past it to scroll.
     let onJump: (String, String, Int) -> Void
+    /// A card's id and clicked milestone (LAYOUT-2.280).
+    var onJumpMilestone: ((String, AgentMilestone) -> Void)? = nil
     let onMove: (String, String, Bool) -> Void
     @ViewBuilder let newAgent: () -> NewAgent
     @ViewBuilder let tileMenu: (String) -> TileMenu
     @State private var hovered: (card: String, block: ConversationMapBlock)?
+    @State private var hoveredMilestone: (card: String, milestone: AgentMilestone)?
     @State private var pointer: (card: String, point: CGPoint)?
     @AppStorage(AgentGalleryFinished.expandedKey) private var showsFinished = false
     @Environment(\.workspaceColumnMetrics) private var column
@@ -238,22 +263,34 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
 
     private func card(_ tile: WorkspaceGalleryTileModel, depth: Int, finished: Bool) -> some View {
         let block = hovered?.card == tile.id ? hovered?.block : nil
-        return AgentCard(title: tile.title, provider: tile.provider, status: tile.status, role: tile.role,
+        let milestone = hoveredMilestone?.card == tile.id ? hoveredMilestone?.milestone : nil
+        let usesStepper = !finished && !tile.milestones.isEmpty
+        return AgentCard(title: tile.title, agentName: tile.agentName, provider: tile.provider,
+                         isPrimary: tile.isPrimary, status: tile.status, role: tile.role,
                          startedBy: tile.startedBy, isOnStage: tile.isOnStage, depth: depth,
-                         foreground: theme.foreground, background: theme.background, bodyHeight: column.tileHeight,
+                         foreground: theme.foreground, background: theme.background,
+                         bodyHeight: usesStepper ? nil : column.tileHeight,
                          decorateBody: { body in
                              AnyView(body
                                 .workspaceTabDragSource(tile.id, onSelect: { select(tile.id) })
-                                // Above the drag source, which would otherwise take the pointer from the map.
                                 .onContinuousHover { phase in
+                                    guard !usesStepper else { return }
                                     switch phase {
                                     case .active(let point): pointer = (tile.id, point)
                                     case .ended: if pointer?.card == tile.id { pointer = nil }
                                     }
-                                }
-                                .contextMenu { tileMenu(tile.id) })
+                                })
                          },
-                         map: tile.scrollback.map { scrollback in
+                         milestones: finished ? [] : tile.milestones,
+                         onSelectMilestone: usesStepper ? { step in
+                             if let onJumpMilestone { onJumpMilestone(tile.id, step) }
+                             else { onStage(tile.id) }
+                         } : nil,
+                         onHoverMilestone: usesStepper ? { step in
+                             if let step { hoveredMilestone = (tile.id, step) }
+                             else if hoveredMilestone?.card == tile.id { hoveredMilestone = nil }
+                         } : nil,
+                         map: usesStepper ? nil : tile.scrollback.map { scrollback in
                              AnyView(MacAgentCardMap(handle: tile.handle, scrollback: scrollback, forge: scrollback.forge, foreground: theme.foreground,
                                  pointer: pointer?.card == tile.id ? AgentCard.mapPoint(pointer?.point) : nil,
                                  onHover: { block in
@@ -263,6 +300,7 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
                          accessory: finished ? nil : tile.chatSwitch,
                          footer: finished ? nil : tile.request)
         // The card is a native click and drag source with no press of its own for VoiceOver.
+        .contextMenu { tileMenu(tile.id) }
         .accessibilityAction { onStage(tile.id) }
         .modifier(WorkspaceTabDropTarget(vertical: true) { source, after in
             let active = AgentGalleryFinished.split(tiles) { $0.status }.active.map(\.id)
@@ -270,7 +308,12 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
             onMove(source, tile.id, after)
         })
         .overlay(alignment: .topLeading) {
-            if let block, let handle = tile.handle() {
+            if let milestone {
+                AgentMilestonePopout(milestone: milestone, canJump: tile.scrollback != nil && (milestone.eventID != nil || milestone.timestamp != nil),
+                                     foreground: theme.foreground, background: theme.background)
+                    .frame(width: 268)
+                    .offset(x: -276, y: 12)
+            } else if let block, let handle = tile.handle() {
                 ConversationMapPreview(block: block, model: handle.scrollbackMapModel, forge: tile.scrollback?.forge ?? [],
                                        foreground: theme.foreground, background: theme.background)
                     .frame(width: 260)
@@ -278,7 +321,7 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
             }
         }
         // A card showing a preview draws above the next, which the preview can overlap.
-        .zIndex(block == nil ? 0 : 1)
+        .zIndex((block == nil && milestone == nil) ? 0 : 1)
     }
 
     /// A click on a message or landmark stages the agent and goes there; anywhere else only stages it.

@@ -254,4 +254,36 @@ struct AgentRoleTests {
         state.repos[0].worktrees[1].agents[1].parent = .init(member: "main", worktree: "/repo", runtime: "claude", agentID: nil)
         #expect(panes(state).agents?[1].startedBy == "main")
     }
+
+    @Test func everyAgentRecordsItsOwnNowSummaryAndMilestonesWithoutMutatingWorktreeBrief() {
+        var (state, primary, helper) = state()
+        let leadUpdate = AttentionRecap(update: .init(
+            purpose: .init(title: "Sidebar sprint", context: "Make cards glanceable."),
+            now: .init(summary: "Pushed fix for phone-header tests.", next: "Merge once green."),
+            historyEntry: .init(headline: "Fixed phone-header tests", detail: "Updated two assertions.")
+        ))
+        state.recordAgentRecap(leadUpdate, callerPath: "/repo/wt", reportedAt: start, callerAgentID: primary.id,
+                               codeChurn: .init(insertions: 42, deletions: 12))
+
+        let helperUpdate = AttentionRecap(update: .init(
+            now: .init(summary: "Auditing MobileAgentGallery diff."),
+            historyEntry: .init(headline: "Verified 14 @spec annotations", detail: "All passing.")
+        ))
+        state.recordAgentRecap(helperUpdate, callerPath: "/repo/wt", reportedAt: start.addingTimeInterval(5),
+                               callerAgentID: helper.id, codeChurn: .init(insertions: 42, deletions: 12))
+
+        // Worktree brief stays owned by primary (AGENT-3.52).
+        #expect(state.repos[0].worktrees[1].brief?.completed == "Pushed fix for phone-header tests.")
+        #expect(state.repos[0].worktrees[1].brief?.history.count == 1)
+        #expect(state.repos[0].worktrees[1].brief?.history.first?.agentID == primary.id)
+        #expect(state.repos[0].worktrees[1].brief?.history.first?.insertions == 42)
+        #expect(state.repos[0].worktrees[1].brief?.history.first?.deletions == 12)
+
+        // Both agents project their own live nowSummary and milestones to clients.
+        let projected = panes(state).agents ?? []
+        #expect(projected[0].nowSummary == "Pushed fix for phone-header tests.")
+        #expect(projected[0].milestones?.map(\.title) == ["Fixed phone-header tests"])
+        #expect(projected[1].nowSummary == "Auditing MobileAgentGallery diff.")
+        #expect(projected[1].milestones?.map(\.title) == ["Verified 14 @spec annotations"])
+    }
 }

@@ -37,7 +37,7 @@ struct AgentCardTreeTests {
     }
 }
 
-@Suite("@spec LAYOUT-2.269: While an agent is shown as a card in the sidebar, the application shall show its name, its state in a word and its role, show a finished agent's result where a role is missing, name what started a top-level agent, and draw the conversation map only for an unfinished agent that has one.")
+@Suite("@spec LAYOUT-2.269: While an agent is shown as a card in the sidebar, the application shall show its clean handle, its state in a word and its role, show a finished agent's result where a role is missing, name what started a top-level agent, and show the milestone stepper or conversation map only for an unfinished agent.")
 struct AgentCardTextTests {
     private func status(asking: Bool = false, busy: Bool = false, done: Bool = false, result: String? = nil) -> AgentTileStatus {
         AgentTileStatus(needsInput: asking, isBusy: busy, isCompleted: done, isCached: false, question: "Which one?",
@@ -63,7 +63,11 @@ struct AgentCardTextTests {
         #expect(AgentCard.starterLabel(startedBy: nil, depth: 0) == nil)
     }
 
-    @Test func theMapNeedsALiveAgentWithOne() {
+    @Test func theStepperAndMapNeedALiveAgent() {
+        let step = AgentMilestone(id: "s1", kind: .liveWorking, title: "Working…")
+        #expect(AgentCard.showsStepper(milestones: [step], status: status(busy: true)))
+        #expect(!AgentCard.showsStepper(milestones: [], status: status(busy: true)))
+        #expect(!AgentCard.showsStepper(milestones: [step], status: status(done: true)))
         #expect(AgentCard.showsMap(hasMap: true, status: status(busy: true)))
         #expect(!AgentCard.showsMap(hasMap: false, status: status(busy: true)))
         #expect(!AgentCard.showsMap(hasMap: true, status: status(done: true)))
