@@ -3,7 +3,7 @@ import Testing
 import GrafttyProtocol
 @testable import GrafttyCommandUI
 
-@Suite("@spec LAYOUT-2.272: While a worktree has a purpose, the sidebar shall show its title above the agent cards with why it matters, the next step, branch diff and pull request status when present, a collapsible list of settled decisions, the current status when no active agent card carries it, and each purpose title with its date oldest first once the purpose has changed, folding all but the newest three behind a count.")
+@Suite("@spec LAYOUT-2.272: While a worktree has a purpose, the sidebar shall show its title above the agent cards with why it matters and the next step in full, branch diff and pull request status when present, a collapsible list of settled decisions, the current status in full when no active agent card carries it, and each purpose title with its date oldest first once the purpose has changed, folding all but the newest three behind a count.")
 struct WorktreePurposeBlockTests {
     private let start = Date(timeIntervalSinceReferenceDate: 1_000)
     private func brief(titles: [String], next: String? = "Merge PR #905.", decisions: [String] = ["Use C1 stepper"]) -> WorktreeBrief {

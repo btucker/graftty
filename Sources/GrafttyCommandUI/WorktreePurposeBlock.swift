@@ -2,7 +2,7 @@ import SwiftUI
 import GrafttyProtocol
 
 /// @spec LAYOUT-2.272
-/// While a worktree has a purpose, the sidebar shall show its title above the agent cards with why it matters, the next step, branch diff and pull request status when present, a collapsible list of settled decisions, the current status when no active agent card carries it, and each purpose title with its date oldest first once the purpose has changed, folding all but the newest three behind a count.
+/// While a worktree has a purpose, the sidebar shall show its title above the agent cards with why it matters and the next step in full, branch diff and pull request status when present, a collapsible list of settled decisions, the current status in full when no active agent card carries it, and each purpose title with its date oldest first once the purpose has changed, folding all but the newest three behind a count.
 public struct WorktreePurposeBlock: View {
     /// Purpose changes shown before the older ones fold behind a count.
     public static var visibleChanges: Int { 3 }
@@ -80,16 +80,16 @@ public struct WorktreePurposeBlock: View {
                 Text(brief.title).font(.system(size: 15, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
                 if let why = Self.why(in: brief) {
                     Text(why).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(0.55))
-                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if let now = Self.now(in: brief, showsNowSummary: showsNowSummary) {
                     Text(now).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(0.75))
-                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if let next = Self.next(in: brief) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text("Next →").fontWeight(.semibold).foregroundStyle(accentNextColor.opacity(0.82)).fixedSize()
-                        Text(next).foregroundStyle(accentNextColor).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        Text(next).foregroundStyle(accentNextColor).fixedSize(horizontal: false, vertical: true)
                     }
                     .font(.system(size: 11))
                 }
