@@ -20,6 +20,7 @@ public struct GhosttyThemeColors: Sendable, Equatable {
 
     public let backgroundRGB: RGB
     public let foregroundRGB: RGB
+    public let paletteBlueRGB: RGB?
     public let unfocusedSplitFillRGB: RGB
     public let unfocusedSplitOpacity: Double
 
@@ -27,16 +28,37 @@ public struct GhosttyThemeColors: Sendable, Equatable {
         backgroundRGB: RGB,
         foregroundRGB: RGB,
         unfocusedSplitFillRGB: RGB? = nil,
-        unfocusedSplitOpacity: Double = 0.7
+        unfocusedSplitOpacity: Double = 0.7,
+        paletteBlueRGB: RGB? = nil
     ) {
         self.backgroundRGB = backgroundRGB
         self.foregroundRGB = foregroundRGB
+        self.paletteBlueRGB = paletteBlueRGB
         self.unfocusedSplitFillRGB = unfocusedSplitFillRGB ?? backgroundRGB
         self.unfocusedSplitOpacity = min(1, max(0.15, unfocusedSplitOpacity))
     }
 
     public var background: Color { Self.color(backgroundRGB) }
     public var foreground: Color { Self.color(foregroundRGB) }
+    /// ANSI blue (palette entry 4) supplies the chat accent when it has
+    /// sufficient text contrast against this terminal's background.
+    public var chatTintRGB: RGB {
+        guard let paletteBlueRGB else { return foregroundRGB }
+        let blue = Self.relativeLuminance(paletteBlueRGB)
+        let base = Self.relativeLuminance(backgroundRGB)
+        let contrast = (max(blue, base) + 0.05) / (min(blue, base) + 0.05)
+        return contrast >= 4.5 ? paletteBlueRGB : foregroundRGB
+    }
+
+    public var chatTint: Color { Self.color(chatTintRGB) }
+
+    private static func relativeLuminance(_ rgb: RGB) -> Double {
+        func linear(_ channel: Double) -> Double {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+    }
+
     public var unfocusedSplitFill: Color {
         Self.color(unfocusedSplitFillRGB)
     }

@@ -6,6 +6,16 @@ import Testing
 @Suite("GhosttyThemeColors.init(parsingConfigText:) — mobile-side hex parser")
 struct GhosttyThemeParsingTests {
 
+    @Test func lastResolvedBlueWins() {
+        let theme = GhosttyThemeColors(parsingConfigText: """
+        background = #050505
+        palette = 4=#000080
+        palette = 4=#88aacc
+        palette = 12=#eeeeee
+        """)
+        #expect(theme.chatTintRGB == .init(r: 0x88/255.0, g: 0xaa/255.0, b: 0xcc/255.0))
+    }
+
     @Test("parses background and foreground hex with #")
     func parsesHexWithHash() {
         let text = """

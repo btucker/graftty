@@ -69,8 +69,8 @@ struct RemoteWorkspaceContentView: View {
     private func chatContent(_ session: String) -> AnyView? {
         guard showsChat(session), let agent = chatAgent(session), let connection = chatConnection(agent.id) else { return nil }
         return AnyView(AgentChatView(model: chatModels.model(for: session), tabID: "\(agent.id)/\(agent.assignmentID ?? "")", agentName: agent.name,
-                                     connection: connection, showTerminal: { setView(session, chat: false) })
-            .foregroundStyle(terminalManager.theme.foreground).tint(terminalManager.theme.foreground).background(terminalManager.theme.background))
+                                     connection: connection, theme: terminalManager.theme.core,
+                                     showTerminal: { setView(session, chat: false) }))
     }
     private func select(_ session: String) {
         guard viewer.isSelected(worktreeKey) else { return }

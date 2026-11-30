@@ -46,6 +46,25 @@ func accessibilityFrame(_ identifier: String, in root: NSView) -> NSRect? {
     return frame
 }
 
+/// Finds readable content, including selectable text backed by native views.
+@MainActor
+func accessibilityContainsText(_ text: String, in root: NSView) -> Bool {
+    var found = false
+    visitAccessibilityElements(in: root) { object in
+        for name in ["accessibilityLabel", "accessibilityValue"] {
+            let selector = NSSelectorFromString(name)
+            if object.responds(to: selector),
+               let value = object.perform(selector)?.takeUnretainedValue() as? String,
+               value.contains(text) {
+                found = true
+                return true
+            }
+        }
+        return false
+    }
+    return found
+}
+
 /// Activates the hosted SwiftUI control with `identifier` without synthesizing
 /// input from outside the window: an accessibility press when the element
 /// accepts one, else a click at its accessibility frame. False when no element

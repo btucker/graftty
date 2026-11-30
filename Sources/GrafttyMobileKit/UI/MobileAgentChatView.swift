@@ -18,12 +18,8 @@ struct MobileAgentChatView: View {
             model: model, tabID: "\(agent.id)/\(agent.assignmentID ?? "")", agentName: agent.name,
             connection: coordinator?.agentChatConnection(worktreePath: worktreePath, agentID: agent.id, on: host)
                 ?? .unavailable("The host connection is unavailable."),
-            showTerminal: showTerminal
+            theme: theme, showTerminal: showTerminal
         )
-        .foregroundStyle(theme.foreground)
-        .tint(theme.foreground)
-        .background(theme.background)
-        .environment(\.colorScheme, theme.isDark ? .dark : .light)
     }
 }
 #endif
