@@ -6,7 +6,7 @@ import GrafttyCommandUI
 @MainActor
 @Suite(.serialized)
 struct AgentStatusBadgeTests {
-    @Test("@spec LAYOUT-2.187: While an agent tab is visible, the application shall omit the running spinner and display static indicators for idle, waiting, completed, failed, or disconnected agents.")
+    @Test("@spec LAYOUT-2.187: While an agent status badge is visible, the application shall omit the running spinner and display static indicators for idle, waiting, completed, failed, or disconnected agents.")
     func tabBadgeOmitsProgress() async throws {
         for (status, busy, needsInput, failure, disconnected, expectsIcon) in [
             ("running", true as Bool?, false, nil as String?, false, false),

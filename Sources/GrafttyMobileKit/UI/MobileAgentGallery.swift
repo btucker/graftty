@@ -224,8 +224,8 @@ struct MobileAgentGalleryColumn: View {
     }
 }
 
-/// The phone's sidebar: the worktree's purpose and a card for every agent, in a
-/// drawer from the trailing edge as on the iPad and the Mac (IOS-13.35).
+/// @spec IOS-13.35
+/// While the phone shows an agent workspace, the application shall open one sidebar from the header's sidebar button, holding the worktree's purpose, a card for every agent, the new-agent tile and Terminal, and shall offer no second agent switcher on the agent's name.
 struct MobileAgentSidebar: View {
     let host: Host
     let worktree: WorktreePanes

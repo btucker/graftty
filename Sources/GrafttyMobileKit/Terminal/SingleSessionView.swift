@@ -952,8 +952,7 @@ struct SingleSessionView: View {
         return max(64, controlsHeight + 12)
     }
 
-    /// @spec IOS-13.35
-    /// While the phone shows an agent workspace, the application shall open one sidebar from the header's sidebar button, holding the worktree's purpose, a card for every agent, the new-agent tile and Terminal, and shall offer no second agent switcher on the agent's name.
+    /// IOS-13.35: the phone's one sidebar.
     private func compactSidebar(_ workspace: WorktreePanes, close: @escaping () -> Void) -> some View {
         let generation = agentLaunchSelection.generation
         return MobileAgentSidebar(host: step.host, worktree: workspace,

@@ -296,7 +296,7 @@ struct WorkspaceContentViewTests {
         #expect(headerMounted && resultMounted)
     }
 
-    @Test("@spec LAYOUT-2.177: While a terminal attachment is loading or unavailable, the application shall keep its tab header mounted so users can select another session.")
+    @Test("@spec LAYOUT-2.177: While a terminal attachment is loading or unavailable, the application shall keep its pane header mounted so users can still reach that pane's controls.")
     func loadingTerminalKeepsTabControls() async throws {
         _ = NSApplication.shared
         let manager = TerminalManager(socketPath: "/tmp/graftty-workspace-view-test.sock")

@@ -1,7 +1,7 @@
 import Foundation
 
 /// @spec CONTEXT-91
-/// A landmark in a worktree's pull request: when it was opened, each push to it, and when it was merged or closed.
+/// The application shall record each landmark in a worktree's pull request: when it was opened, each push to it, and when it was merged or closed.
 public struct ForgeEvent: Codable, Sendable, Hashable, Identifiable {
     public enum Kind: String, Codable, Sendable { case opened, pushed, merged, closed }
 

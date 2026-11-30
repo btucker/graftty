@@ -255,7 +255,7 @@ struct MainWindowDetailLayoutTests {
         }
     }
 
-    @Test("@spec LAYOUT-2.195: While a workspace shows agent tabs, the application shall draw each tab row flush with its pane's leading edge and inset only leading-edge pane content from the sidebar divider.")
+    @Test("@spec LAYOUT-2.195: While a workspace shows pane headers, the application shall draw each pane header flush with its pane's leading edge and inset only leading-edge pane content from the sidebar divider.")
     func tabRowsStayFlushWhileLeadingContentIsInset() async throws {
         let left = PaneSlotID(), right = PaneSlotID()
         var probes: [String: NSView] = [:]

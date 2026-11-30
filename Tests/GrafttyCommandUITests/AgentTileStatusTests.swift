@@ -9,7 +9,7 @@ struct AgentTileStatusTests {
                         question: question, result: result, statusLabel: "Running")
     }
 
-    @Test("@spec LAYOUT-2.251: While an agent is shown as a card in the sidebar, the application shall show an orange dot before its name only while it asks for user input, a pulsing blue dot while it works, dim it once it has finished or while its host sleeps, and caption it with its question, else its result, else its status.")
+    @Test("@spec LAYOUT-2.251: While an agent is shown as a card in the sidebar, the application shall show an orange dot before its name only while it asks for user input, a pulsing blue dot while it works, dim it once it has finished or while its host sleeps, and keep a one-line caption for it of its question, else its result, else its status.")
     func tileStatus() {
         #expect(status(needsInput: true, isBusy: true, question: "Retry?").dot == .asking)
         #expect(status(needsInput: true, isBusy: true, question: "Retry?").caption == "Retry?")
@@ -40,7 +40,7 @@ struct AgentTileStatusTests {
         #expect(word(after: 300, isCompleted: false) == "working")
     }
 
-    @Test("@spec LAYOUT-2.262: While a worktree's gallery holds agents that have finished, the application shall list them in their tile order after the tile for adding an agent, under a Finished heading that gives their count and stays collapsed until the user opens it, and shall show each as its name and result with no terminal miniature.")
+    @Test("@spec LAYOUT-2.262: While a worktree's sidebar holds agents that have finished, the application shall list them in their card order after the control for adding an agent, under a Finished heading that gives their count and stays collapsed until the user opens it.")
     func finishedAgentsLeaveTheLiveTiles() {
         let tiles = [("a", status(isBusy: true)), ("b", status(isCompleted: true, result: "Done")),
                      ("c", status(isCached: true)), ("d", status(isCompleted: true))]

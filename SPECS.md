@@ -332,7 +332,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.176** When cleanup removes the viewed agent's live pane binding, the application shall retain that agent's completed view using its stable agent identity and shall not replace it when another agent closes.
 
-**LAYOUT-2.177** While a terminal attachment is loading or unavailable, the application shall keep its tab header mounted so users can select another session.
+**LAYOUT-2.177** While a terminal attachment is loading or unavailable, the application shall keep its pane header mounted so users can still reach that pane's controls.
 
 **LAYOUT-2.179** When the user opens an empty terminal drawer, the application shall request its first terminal automatically; reopening a populated drawer shall reuse its selected terminal.
 
@@ -344,7 +344,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.185** When a user adjusts a native horizontal divider through accessibility, the application shall resize by twenty points and commit the adjustment.
 
-**LAYOUT-2.187** While an agent tab is visible, the application shall omit the running spinner and display static indicators for idle, waiting, completed, failed, or disconnected agents.
+**LAYOUT-2.187** While an agent status badge is visible, the application shall omit the running spinner and display static indicators for idle, waiting, completed, failed, or disconnected agents.
 
 **LAYOUT-2.188** While a live agent is named on a gallery tile, a stage pane, or a sidebar logo, the application shall use its current terminal title, omit the provider's animated prefix, and fall back to its assignment name when the displayed title is blank.
 
@@ -360,7 +360,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.194** While the selected worktree is its project's main checkout, the application shall draw the header wash from the project icon, or from the project's initials in its accent color when the project has no icon.
 
-**LAYOUT-2.195** While a workspace shows agent tabs, the application shall draw each tab row flush with its pane's leading edge and inset only leading-edge pane content from the sidebar divider.
+**LAYOUT-2.195** While a workspace shows pane headers, the application shall draw each pane header flush with its pane's leading edge and inset only leading-edge pane content from the sidebar divider.
 
 **LAYOUT-2.196** While an agent has a live input request, the application shall show the request once, at the top of the focused stage pane, whichever agent asks, and while another agent is on stage, offer to put the asking agent on stage.
 
@@ -458,7 +458,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.250** When the user drags a gallery tile before or after another, the application shall persist the new tile order, keep it across stage changes, and leave what is on stage and keyboard focus unchanged.
 
-**LAYOUT-2.251** While an agent is shown as a card in the sidebar, the application shall show an orange dot before its name only while it asks for user input, a pulsing blue dot while it works, dim it once it has finished or while its host sleeps, and caption it with its question, else its result, else its status.
+**LAYOUT-2.251** While an agent is shown as a card in the sidebar, the application shall show an orange dot before its name only while it asks for user input, a pulsing blue dot while it works, dim it once it has finished or while its host sleeps, and keep a one-line caption for it of its question, else its result, else its status.
 
 **LAYOUT-2.252** While a worktree on iPad has one agent, the application shall keep the gallery collapsed so the terminal keeps its full width, and when a second agent starts, the application shall open the gallery without changing what is on stage.
 
@@ -478,7 +478,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.261** While the user drags an agent tile over a stage pane on Mac or iPad, the application shall highlight the half of the pane the agent would take, left or right over the pane's side thirds and upper or lower over the top or bottom of its middle, and the whole pane over its center, where the drop replaces what the pane shows.
 
-**LAYOUT-2.262** While a worktree's gallery holds agents that have finished, the application shall list them in their tile order after the tile for adding an agent, under a Finished heading that gives their count and stays collapsed until the user opens it, and shall show each as its name and result with no terminal miniature.
+**LAYOUT-2.262** While a worktree's sidebar holds agents that have finished, the application shall list them in their card order after the control for adding an agent, under a Finished heading that gives their count and stays collapsed until the user opens it.
 
 **LAYOUT-2.263** While an agent is shown as a card in the sidebar or as a row under Finished, the application shall show its provider's logo before its name.
 
@@ -6100,7 +6100,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-91.x
 
-**CONTEXT-91** A landmark in a worktree's pull request: when it was opened, each push to it, and when it was merged or closed.
+**CONTEXT-91** The application shall record each landmark in a worktree's pull request: when it was opened, each push to it, and when it was merged or closed.
 
 ### CONTEXT-92.x
 
