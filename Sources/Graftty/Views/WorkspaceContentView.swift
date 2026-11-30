@@ -53,8 +53,6 @@ struct WorkspaceContentView: View {
     static let leadingContentInset: CGFloat = 6
     var agentScrollbackMaps: [PaneSlotID: AgentScrollbackMap] = [:]
     var attentionContext: SidebarWorktreeContext?
-    /// Context, shown beneath the gallery in one right-hand column (LAYOUT-2.253).
-    var contextPanel: AnyView? = nil
     /// Answers and dismissals for requests shown on agent cards.
     var contextActions: WorktreeContextActions? = nil
     /// The header's sidebar button shows or hides the whole column (LAYOUT-2.266).
@@ -72,8 +70,7 @@ struct WorkspaceContentView: View {
     var body: some View {
         HStack(spacing: 0) {
             stage
-            WorkspaceRightColumn(showsGallery: showsGallery, contextPanel: contextPanel,
-                                 separator: theme.foreground.opacity(0.08)) { gallery }
+            WorkspaceRightColumn(showsGallery: showsGallery) { gallery }
         }
         .background(theme.background)
         .onAppear { synchronize(initial: true) }

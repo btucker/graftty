@@ -152,25 +152,10 @@ struct WorkspaceContentViewTests {
         #expect(!hidden.showsGallery)
     }
 
-    @Test("@spec LAYOUT-2.253: While the gallery and Context are both open on desktop, the application shall show them in one right-hand column, the gallery above Context, so the terminal gives up one column's width.")
-    func galleryAndContextShareOneColumn() {
-        #expect(WorkspaceGalleryColumn.width(showsGallery: false, showsContext: false) == nil)
-        #expect(WorkspaceGalleryColumn.width(showsGallery: true, showsContext: false) == WorkspaceGalleryColumn.galleryWidth)
-        #expect(WorkspaceGalleryColumn.width(showsGallery: false, showsContext: true) == WorkspaceGalleryColumn.contextWidth)
-        #expect(WorkspaceGalleryColumn.width(showsGallery: true, showsContext: true) == WorkspaceGalleryColumn.contextWidth)
-    }
-
     @Test("@spec LAYOUT-2.257: While the stage shows one pane on Mac, the application shall show no pane header, so the terminal keeps the row, and shall offer that pane's Chat / Terminal switch on its agent's card.")
     func aLoneStagePaneHasNoHeader() {
         #expect(!StagePaneChrome.showsHeader(paneCount: 1))
         #expect(StagePaneChrome.showsHeader(paneCount: 2))
-    }
-
-    @Test("@spec LAYOUT-2.267: While Context shares the right-hand column with the agents on Mac, the application shall give Context the column's width, and when the user minimizes Context, the application shall reduce it to a bar at the foot of the column that opens it again and give the agents the rest of the column.")
-    func contextMinimizesToTheFootOfTheColumn() {
-        #expect(WorkspaceGalleryColumn.galleryMaxHeight(showsContext: true, contextMinimized: false) == 320)
-        #expect(WorkspaceGalleryColumn.galleryMaxHeight(showsContext: true, contextMinimized: true) == .infinity)
-        #expect(WorkspaceGalleryColumn.galleryMaxHeight(showsContext: false, contextMinimized: false) == .infinity)
     }
 
     @Test func theColumnWashMirrorsTheHeaderBandDownward() {
@@ -205,24 +190,16 @@ struct WorkspaceContentViewTests {
         #expect(tile.handle() === handle)
     }
 
-    @Test("@spec LAYOUT-2.260: When the user drags the leading edge of the right-hand column on Mac, the application shall resize the column between 180 and 600 points, size gallery tiles in proportion to its width, and keep the width for later sessions, separately for the gallery alone or above minimized Context and for the column with Context open.")
-    func theRightColumnResizesAndScalesItsTiles() {
-        #expect(WorkspaceGalleryColumn.width(showsGallery: true, showsContext: false, galleryWidth: 300, contextWidth: 400) == 300)
-        #expect(WorkspaceGalleryColumn.width(showsGallery: true, showsContext: true, galleryWidth: 300, contextWidth: 400) == 400)
-        #expect(WorkspaceGalleryColumn.width(showsGallery: false, showsContext: false, galleryWidth: 300, contextWidth: 400) == nil)
+    @Test("@spec LAYOUT-2.260: When the user drags the leading edge of the agents column on Mac, the application shall resize the column between 180 and 600 points and keep the width for later sessions.")
+    func theRightColumnResizes() {
+        #expect(WorkspaceGalleryColumn.width(showsGallery: true, galleryWidth: 300) == 300)
+        #expect(WorkspaceGalleryColumn.width(showsGallery: true) == WorkspaceGalleryColumn.galleryWidth)
+        #expect(WorkspaceGalleryColumn.width(showsGallery: false, galleryWidth: 300) == nil)
         // Dragging the leading edge left widens the column.
         #expect(WorkspaceGalleryColumn.resized(220, by: -80) == 300)
         #expect(WorkspaceGalleryColumn.resized(220, by: 500) == WorkspaceGalleryColumn.widthRange.lowerBound)
         #expect(WorkspaceGalleryColumn.resized(220, by: -900) == WorkspaceGalleryColumn.widthRange.upperBound)
         #expect(WorkspaceGalleryColumn.widthRange == 180...600)
-        #expect(WorkspaceGalleryColumn.tileHeight(columnWidth: 220, showsContext: false) == 128)
-        #expect(WorkspaceGalleryColumn.tileHeight(columnWidth: 440, showsContext: false) == 256)
-        #expect(WorkspaceGalleryColumn.tileHeight(columnWidth: 360, showsContext: true) == 128)
-        // Minimized under the gallery, Context is a bar and the column is the gallery's.
-        #expect(WorkspaceGalleryColumn.showsContext(hasPanel: true, showsGallery: true, contextMinimized: false))
-        #expect(!WorkspaceGalleryColumn.showsContext(hasPanel: true, showsGallery: true, contextMinimized: true))
-        #expect(WorkspaceGalleryColumn.showsContext(hasPanel: true, showsGallery: false, contextMinimized: true))
-        #expect(!WorkspaceGalleryColumn.showsContext(hasPanel: false, showsGallery: true, contextMinimized: false))
     }
 
     @Test("@spec LAYOUT-2.261: While the user drags an agent tile over a stage pane on Mac or iPad, the application shall highlight the half of the pane the agent would take, left or right over the pane's side thirds and upper or lower over the top or bottom of its middle, and the whole pane over its center, where the drop replaces what the pane shows.")

@@ -14,8 +14,6 @@ struct RemoteWorkspaceContentView: View {
     let onPaneCommandTargetChange: (PaneSlotID?) -> Void
     var agentScrollbackMaps: [PaneSlotID: AgentScrollbackMap] = [:]
     var attentionContext: SidebarWorktreeContext?
-    /// Context, shown beneath the gallery in one right-hand column (LAYOUT-2.253).
-    var contextPanel: AnyView? = nil
     /// A card's request answers and dismisses through these, as the Context panel does.
     var contextActions: WorktreeContextActions? = nil
     /// The header's sidebar button shows or hides the whole column (LAYOUT-2.266).
@@ -86,8 +84,7 @@ struct RemoteWorkspaceContentView: View {
     var body: some View {
         HStack(spacing: 0) {
             stage
-            WorkspaceRightColumn(showsGallery: showsGallery, contextPanel: contextPanel,
-                                 separator: terminalManager.theme.foreground.opacity(0.08)) { gallery }
+            WorkspaceRightColumn(showsGallery: showsGallery) { gallery }
         }
         .onAppear {
             workspace = viewer.workspaceLayout(identity: identity, worktree: worktree)

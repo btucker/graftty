@@ -3,65 +3,28 @@ import GrafttyKit
 import GrafttyProtocol
 import GrafttyCommandUI
 
-/// The right-hand column beside a workspace, shared by the gallery and Context
-/// so that the terminal only ever gives up one column's width (LAYOUT-2.253).
+/// The right-hand column beside a workspace: the worktree's panel and its agent cards.
 enum WorkspaceGalleryColumn {
     static let galleryWidth: CGFloat = 220
-    static let contextWidth: CGFloat = 360
     /// How narrow and how wide the user can drag the column (LAYOUT-2.260).
     static let widthRange: ClosedRange<CGFloat> = 180...600
     static let galleryWidthKey = "workspaceColumnWidth.gallery"
-    static let contextWidthKey = "workspaceColumnWidth.context"
-    static let contextMinimizedKey = "workspaceSidebar.contextMinimized"
-    /// How much of the column the gallery takes above an open Context (LAYOUT-2.267).
-    static func galleryMaxHeight(showsContext: Bool, contextMinimized: Bool) -> CGFloat {
-        showsContext && !contextMinimized ? 320 : .infinity
-    }
 
-    static func width(showsGallery: Bool, showsContext: Bool, galleryWidth: CGFloat = galleryWidth,
-                      contextWidth: CGFloat = contextWidth) -> CGFloat? {
-        if showsContext { return contextWidth }
-        return showsGallery ? galleryWidth : nil
-    }
-
-    /// Context takes its width only while open: minimized under the gallery, it is a bar.
-    static func showsContext(hasPanel: Bool, showsGallery: Bool, contextMinimized: Bool) -> Bool {
-        hasPanel && !(contextMinimized && showsGallery)
+    static func width(showsGallery: Bool, galleryWidth: CGFloat = galleryWidth) -> CGFloat? {
+        showsGallery ? galleryWidth : nil
     }
 
     /// `translation` is the drag of the column's leading edge: leftward widens.
     static func resized(_ width: CGFloat, by translation: CGFloat) -> CGFloat {
         min(max(width - translation, widthRange.lowerBound), widthRange.upperBound)
     }
-
-    /// Tiles keep their shape as the column widens.
-    static func tileHeight(columnWidth: CGFloat, showsContext: Bool) -> CGFloat {
-        (128 * columnWidth / (showsContext ? contextWidth : galleryWidth)).rounded()
-    }
 }
 
-private struct WorkspaceColumnMetricsKey: EnvironmentKey {
-    static let defaultValue = (width: WorkspaceGalleryColumn.galleryWidth, tileHeight: CGFloat(128))
-}
-
-extension EnvironmentValues {
-    /// The right-hand column's width and the tile height that goes with it.
-    var workspaceColumnMetrics: (width: CGFloat, tileHeight: CGFloat) {
-        get { self[WorkspaceColumnMetricsKey.self] }
-        set { self[WorkspaceColumnMetricsKey.self] = newValue }
-    }
-}
-
-/// The gallery above Context in one column whose leading edge drags to resize
-/// it (LAYOUT-2.253, LAYOUT-2.260).
+/// The agents column, whose leading edge drags to resize it (LAYOUT-2.260).
 struct WorkspaceRightColumn<Gallery: View>: View {
     let showsGallery: Bool
-    let contextPanel: AnyView?
-    let separator: Color
     @ViewBuilder let gallery: () -> Gallery
     @AppStorage(WorkspaceGalleryColumn.galleryWidthKey) private var galleryWidth = Double(WorkspaceGalleryColumn.galleryWidth)
-    @AppStorage(WorkspaceGalleryColumn.contextWidthKey) private var contextWidth = Double(WorkspaceGalleryColumn.contextWidth)
-    @AppStorage(WorkspaceGalleryColumn.contextMinimizedKey) private var contextMinimized = false
     @State private var resizeStart: CGFloat?
     @State private var pushedResizeCursor = false
 
@@ -72,62 +35,30 @@ struct WorkspaceRightColumn<Gallery: View>: View {
         if shown { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
     }
 
-    /// Minimized Context: a bar at the foot of the column that opens it again.
-    private var contextBar: some View {
-        Button { contextMinimized = false } label: {
-            HStack(spacing: 6) {
-                Text("Context").font(.system(size: 11, weight: .semibold))
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.up.2").font(.system(size: 9, weight: .semibold))
-            }
-            .padding(.horizontal, 10).frame(height: 30)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Show context")
-        .accessibilityLabel("Show context")
-    }
-
     var body: some View {
-        // Minimized Context is a bar: the column is then the gallery's own width (LAYOUT-2.260).
-        let showsContext = WorkspaceGalleryColumn.showsContext(hasPanel: contextPanel != nil, showsGallery: showsGallery,
-                                                               contextMinimized: contextMinimized)
-        if let stored = WorkspaceGalleryColumn.width(showsGallery: showsGallery, showsContext: showsContext,
-                                                     galleryWidth: galleryWidth, contextWidth: contextWidth) {
+        if let stored = WorkspaceGalleryColumn.width(showsGallery: showsGallery, galleryWidth: galleryWidth) {
             let width = WorkspaceGalleryColumn.resized(stored, by: 0)
-            VStack(spacing: 0) {
-                if showsGallery {
-                    gallery().frame(maxHeight: WorkspaceGalleryColumn.galleryMaxHeight(showsContext: showsContext,
-                                                                                         contextMinimized: contextMinimized))
+            gallery()
+                .frame(width: width)
+                // The worktree's colour runs on from the header (LAYOUT-2.265).
+                .background(alignment: .top) { WorktreeColumnWash() }
+                .overlay(alignment: .leading) {
+                    Color.clear.frame(width: 7).contentShape(Rectangle())
+                        .onHover { setResizeCursor($0) }
+                        .onDisappear { setResizeCursor(false) }
+                        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { value in
+                                let start = resizeStart ?? width
+                                resizeStart = start
+                                galleryWidth = Double(WorkspaceGalleryColumn.resized(start, by: value.translation.width))
+                            }
+                            .onEnded { _ in resizeStart = nil })
+                        .offset(x: -3)
+                        .help("Drag to resize")
+                        .accessibilityLabel("Agents column width")
                 }
-                if let contextPanel {
-                    if showsGallery { separator.frame(height: 1) }
-                    if contextMinimized && showsGallery { contextBar.opacity(0.6) } else { contextPanel.frame(maxHeight: .infinity) }
-                }
-            }
-            .environment(\.workspaceColumnMetrics,
-                         (width, WorkspaceGalleryColumn.tileHeight(columnWidth: width, showsContext: showsContext)))
-            .frame(width: width)
-            // The worktree's colour runs on from the header (LAYOUT-2.265).
-            .background(alignment: .top) { WorktreeColumnWash() }
-            .overlay(alignment: .leading) {
-                Color.clear.frame(width: 7).contentShape(Rectangle())
-                    .onHover { setResizeCursor($0) }
-                    .onDisappear { setResizeCursor(false) }
-                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                        .onChanged { value in
-                            let start = resizeStart ?? width
-                            resizeStart = start
-                            let resized = Double(WorkspaceGalleryColumn.resized(start, by: value.translation.width))
-                            if showsContext { contextWidth = resized } else { galleryWidth = resized }
-                        }
-                        .onEnded { _ in resizeStart = nil })
-                    .offset(x: -3)
-                    .help("Drag to resize")
-                    .accessibilityLabel("Agents column width")
-            }
-            // Above the stage, so tile rail cards can spill over it.
-            .zIndex(1)
+                // Above the stage, so a milestone's detail can spill over it.
+                .zIndex(1)
         }
     }
 }
@@ -214,7 +145,6 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
     @ViewBuilder let tileMenu: (String) -> TileMenu
     @State private var hoveredMilestone: (card: String, milestone: AgentMilestone)?
     @AppStorage(AgentGalleryFinished.expandedKey) private var showsFinished = false
-    @Environment(\.workspaceColumnMetrics) private var column
 
     var body: some View {
         VStack(spacing: 0) {
