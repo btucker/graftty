@@ -21,8 +21,13 @@ final class RetainedMobilePane: PanePreviewClienting {
     let client: SessionClient
     let assignmentID: String?
     var container: TerminalInputContainerView? {
-        didSet { if container !== oldValue { observePresentation() } }
+        didSet {
+            guard container !== oldValue else { return }
+            presentationGeneration &+= 1
+            observePresentation(generation: presentationGeneration)
+        }
     }
+    private var presentationGeneration: UInt64 = 0
     private(set) var requiresValidation = false
     var sessionName: String { client.sessionName }
 
@@ -68,19 +73,19 @@ final class RetainedMobilePane: PanePreviewClienting {
         container?.configureFontSizeObservation(initialFontSize: nil, onChange: nil)
     }
 
-    private func observePresentation() {
-        guard let container else { return }
-        // A hidden pane can become a follower when the Mac takes control.
-        // Keep its renderer on the authoritative grid while output continues.
-        withObservationTracking {
-            container.terminalView.configuration = .init(backend: .inMemory(client.session))
-            container.scrollbackSession = client.session
-            container.authoritativeGrid = client.snapshotCanvasGrid
-            container.terminalView.renderPace = client.renderPace
-            container.layoutIfNeeded()
+    private func observePresentation(generation: UInt64) {
+        guard generation == presentationGeneration, let container else { return }
+        // A hidden pane can become a follower while output continues.
+        let (session, grid, renderPace) = withObservationTracking {
+            (client.session, client.snapshotCanvasGrid, client.renderPace)
         } onChange: { [weak self] in
-            Task { @MainActor [weak self] in self?.observePresentation() }
+            Task { @MainActor [weak self] in self?.observePresentation(generation: generation) }
         }
+        container.terminalView.configuration = .init(backend: .inMemory(session))
+        container.scrollbackSession = session
+        container.authoritativeGrid = grid
+        container.terminalView.renderPace = renderPace
+        container.layoutIfNeeded()
     }
 }
 #endif

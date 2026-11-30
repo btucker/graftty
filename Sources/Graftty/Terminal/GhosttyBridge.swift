@@ -305,28 +305,37 @@ final class GhosttyApp {
 
         let readClipboardCallback: ghostty_runtime_read_clipboard_cb = { userdata, clipboardEnum, state, mimes, count, includesAvailableTypes in
             let listOnly = count == 0 && includesAvailableTypes
+            // Kitty paste events begin with a type-list request.
+            let userPaste = GhosttyClipboardRead.isUserInput
             guard let userdata,
                   GhosttyClipboardRead.accepts(mimes, count: count, listOnly: listOnly)
             else { return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED }
             let box = Unmanaged<SurfaceUserdataBox>.fromOpaque(userdata).takeUnretainedValue()
+            guard let requestID = box.registerClipboardRequest(state) else { return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE }
             let terminalID = box.terminalID
             let manager = box.terminalManager
             DispatchQueue.main.async {
-                guard let handle = manager?.handle(for: terminalID) else { return }
-                guard listOnly || handle.reclaimDisplayControlForPasteIfNeeded() else {
-                    var completion = ghostty_clipboard_complete_s(contents: nil, contents_len: 0,
-                        available: nil, available_len: 0, confirmed: false, remember: false)
-                    withUnsafePointer(to: &completion) { ghostty_surface_complete_clipboard_request(handle.surface, $0, state) }
-                    return
+                guard let handle = manager?.handle(for: terminalID), handle.ownsUserdata(box) else { return }
+                let pasteboard = pasteboardForClipboard(clipboardEnum)
+                let clipboardVersion = pasteboard.changeCount
+                let complete: @MainActor (Bool) -> Void = { [weak handle] permitted in
+                    guard let handle, let state = box.takeClipboardRequest(requestID) else { return }
+                    guard permitted, pasteboard.changeCount == clipboardVersion,
+                          (!userPaste && listOnly) || (handle.view as? SurfaceNSView)?.isReadonly != true else {
+                        ghostty_surface_deny_clipboard_request(handle.surface, state)
+                        return
+                    }
+                    GhosttyClipboardRead.complete(
+                        requestedMIMECount: count, includesAvailableTypes: includesAvailableTypes,
+                        pasteboard: pasteboard,
+                        reclaimControl: { }
+                    ) { completion in
+                        if userPaste { (handle.view as? SurfaceNSView)?.agentCompletion.invalidateBoundary() }
+                        ghostty_surface_complete_clipboard_request(handle.surface, completion, state)
+                    }
                 }
-                GhosttyClipboardRead.complete(
-                    requestedMIMECount: count, includesAvailableTypes: includesAvailableTypes,
-                    pasteboard: pasteboardForClipboard(clipboardEnum),
-                    reclaimControl: { }
-                ) { completion in
-                    if !listOnly { (handle.view as? SurfaceNSView)?.agentCompletion.invalidateBoundary() }
-                    ghostty_surface_complete_clipboard_request(handle.surface, completion, state)
-                }
+                if userPaste { handle.prepareClipboardPaste(complete) }
+                else { complete(true) }
             }
             return GHOSTTY_CLIPBOARD_READ_STARTED
         }
@@ -427,6 +436,20 @@ final class GhosttyApp {
 
 /// Adapts desktop text paste and type-list queries to the length-based clipboard ABI.
 enum GhosttyClipboardRead {
+    private static let userInputKey = "net.graftty.clipboard-user-input"
+
+    // Ghostty starts explicit paste synchronously inside the key or binding
+    // call. OSC reads enter through the app mailbox with no such scope.
+    static var isUserInput: Bool { Thread.current.threadDictionary[userInputKey] != nil }
+
+    static func withUserInput<T>(_ body: () -> T) -> T {
+        let dictionary = Thread.current.threadDictionary
+        let previous = dictionary[userInputKey]
+        dictionary[userInputKey] = true
+        defer { dictionary[userInputKey] = previous }
+        return body()
+    }
+
     static func accepts(_ mimes: UnsafePointer<UnsafePointer<CChar>>?, count: Int, listOnly: Bool) -> Bool {
         if listOnly { return true }
         guard let mimes, count > 0 else { return false }

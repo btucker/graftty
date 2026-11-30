@@ -438,7 +438,8 @@ struct GrafttyApp: App {
                 WebSettingsPane(
                     pairingCoordinator: services.hostPairingCoordinator,
                     trustedPeerStore: services.trustedPeerStore,
-                    sshConnectionRegistry: services.sshConnectionRegistry
+                    sshConnectionRegistry: services.sshConnectionRegistry,
+                    makeTailcatInvite: { services.tailcatHost.makeInvite()?.encoded() }
                 )
                     .environmentObject(webController)
                     .tabItem { Label("Web Access", systemImage: "network") }
@@ -1149,7 +1150,7 @@ struct GrafttyApp: App {
         services.hostPairingCoordinator.setStartupError(
             "Paired access is still starting. Try again in a moment."
         )
-        let hostAgentPool = services.hostKey().map { hostKey in
+        let hostEndpoints = services.hostKey().map { hostKey in
             Self.makeHostAgentPool(
                 hostKey: hostKey,
                 appState: appStateBinding,
@@ -1164,13 +1165,16 @@ struct GrafttyApp: App {
                 zmxDir: zmxDir
             )
         }
+        let hostAgentPool = hostEndpoints?.pool
+        let makeTailcatStreamServer = hostEndpoints?.makeStreamServer
         services.hostAgentPool = hostAgentPool
         do { try services.parentMCPConnections.restore() }
         catch { NSLog("[Graftty] saved parent MCP connections could not be restored") }
         Task { @MainActor in
             do {
                 try await services.startRemoteMacAccessServices(
-                    hostAgentPool: hostAgentPool
+                    hostAgentPool: hostAgentPool,
+                    makeTailcatStreamServer: makeTailcatStreamServer
                 )
                 services.hostPairingCoordinator.setStartupError(nil)
             } catch {

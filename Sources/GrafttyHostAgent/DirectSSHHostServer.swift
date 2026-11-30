@@ -49,6 +49,7 @@ public actor DirectSSHHostServer {
         authenticatedSkillMutator: AuthenticatedSkillMutator? = nil,
         chromeTabMutator: ChromeTabChannelHandler.Mutator? = nil,
         chromeTabOnDisconnect: @escaping ChromeTabChannelHandler.OnDisconnect = { _ in },
+        agentChatOpener: AgentChatChannelHandler.Opener? = nil,
         displayOwnershipStore: SessionDisplayOwnershipStore,
         sshConnectionRegistry: SSHConnectionRegistry = SSHConnectionRegistry()
     ) {
@@ -66,6 +67,7 @@ public actor DirectSSHHostServer {
             },
             authenticatedPlacementMutator: authenticatedPlacementMutator, authenticatedSkillMutator: authenticatedSkillMutator,
             chromeTabMutator: chromeTabMutator, chromeTabOnDisconnect: chromeTabOnDisconnect,
+            agentChatOpener: agentChatOpener,
             ownershipStore: displayOwnershipStore,
             ownershipBroadcaster: DisplayOwnershipBroadcaster(store: displayOwnershipStore),
             teamHandler: nil, teamOnConnect: { _, _ in }, teamOnDisconnect: { _, _ in }
@@ -81,17 +83,9 @@ public actor DirectSSHHostServer {
     public func setTeamMessaging(handler: @escaping TeamChannelHandler.Handler,
                                  onConnect: @escaping TeamChannelHandler.OnConnect,
                                  onDisconnect: @escaping TeamChannelHandler.OnDisconnect) {
-        let c = configuration
-        configuration = SSHHostSessionConfiguration(
-            streamFactory: c.streamFactory, pagedFactory: c.pagedFactory,
-            panesStateSubscribe: c.panesStateSubscribe, panesStateV2Subscribe: c.panesStateV2Subscribe,
-            paneControlMutator: c.paneControlMutator, worktreeManagementMutator: c.worktreeManagementMutator,
-            authenticatedPlacementMutator: c.authenticatedPlacementMutator, authenticatedSkillMutator: c.authenticatedSkillMutator, mcpControl: c.mcpControl, gitControl: c.gitControl,
-            chromeTabMutator: c.chromeTabMutator, chromeTabOnDisconnect: c.chromeTabOnDisconnect,
-            ownershipStore: c.ownershipStore, ownershipBroadcaster: c.ownershipBroadcaster,
-            teamHandler: handler, teamOnConnect: onConnect, teamOnDisconnect: onDisconnect
-        )
-        configuration.inviteEnrollment = c.inviteEnrollment
+        configuration.teamHandler = handler
+        configuration.teamOnConnect = onConnect
+        configuration.teamOnDisconnect = onDisconnect
     }
 
     /// Lets an unknown key enroll by redeeming a runner invite. Configure before starting.

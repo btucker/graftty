@@ -35,6 +35,24 @@ struct RunnerInviteTests {
         #expect(throws: RunnerInviteError.malformed) { try RunnerInvite(parsing: Self.invite(secret: Data(repeating: 1, count: 31)).encoded()) }
     }
 
+    /// Only a Mac or a Linux runner issues invites; any other host kind is not
+    /// an invite this application wrote.
+    @Test("@spec REMOTE-33.34: If an invite names an iPhone or iPad as its host, then the application shall reject the invite as malformed.", arguments: [RemoteDeviceKind.iphone, .ipad])
+    func rejectsAnInviteFromAPhoneOrTablet(_ kind: RemoteDeviceKind) {
+        let invite = RunnerInvite(identity: Self.identity, endpoint: TailcatEndpoint(address: "fixture-address", port: 8801),
+                                  secret: Data(repeating: 9, count: 32), expiresAt: Date(timeIntervalSince1970: 1_900_000_000),
+                                  hostKind: kind)
+        #expect(throws: RunnerInviteError.malformed) { try RunnerInvite(parsing: invite.encoded()) }
+    }
+
+    @Test("@spec REMOTE-33.35: When an invite names a Mac or Linux host, the application shall accept it and keep that host kind.", arguments: [RemoteDeviceKind.mac, .linux])
+    func acceptsAnInviteFromAMacOrRunner(_ kind: RemoteDeviceKind) throws {
+        let invite = RunnerInvite(identity: Self.identity, endpoint: TailcatEndpoint(address: "fixture-address", port: 8801),
+                                  secret: Data(repeating: 9, count: 32), expiresAt: Date(timeIntervalSince1970: 1_900_000_000),
+                                  hostKind: kind)
+        #expect(try RunnerInvite(parsing: invite.encoded()).effectiveHostKind == kind)
+    }
+
     @Test func enrollmentTokenRoundTripsThroughTheUsername() throws {
         let token = RunnerEnrollmentToken(secret: Data(repeating: 4, count: 32), deviceID: "mac-id", displayName: "My Mac")
         #expect(token.username.hasPrefix(RunnerEnrollmentToken.prefix))

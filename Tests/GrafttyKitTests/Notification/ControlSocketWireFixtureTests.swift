@@ -320,6 +320,12 @@ struct ControlSocketWireFixtureTests {
         }
     }
 
+    @Test func invitedHostKindSurvivesTheControlSocket() throws {
+        let wire = #"{"endpoint":{"address":"a","port":8801},"host_kind":"mac","identity":{"deviceID":"dev","displayName":"Studio","port":8801,"publicKey":"key"},"type":"add_invited_runner"}"#
+        let decoded = try JSONDecoder().decode(NotificationMessage.self, from: Data(wire.utf8))
+        #expect(try Self.json(decoded) == wire)
+    }
+
     @Test func responsesEncodeToFrozenJSON() throws {
         for (response, frozen) in try Self.responses() {
             #expect(try Self.json(response) == frozen)

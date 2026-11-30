@@ -900,10 +900,8 @@ struct SingleSessionView: View {
                     agentCompletion.cancel(preserveLiteral: false)
                 }
                 guard state == .ended else { return }
-                retainedPanes?.remove(retainedPaneKey)
-                client?.stop()
-                client = nil
                 connection = .ended
+                detachSession()
             }
             .onChange(of: connection) { _, _ in recordRecentVisit() }
             .onChange(of: canHandleControlOnOpen, initial: true) { _, ready in
@@ -1070,6 +1068,7 @@ struct SingleSessionView: View {
     }
 
     private func verifyThenOpen() async {
+        let validatedPane = retainedPanes?.cached(retainedPaneKey)
         let result: Result<[WorktreePanes], Error>
         do {
             guard let coordinator else {
@@ -1088,10 +1087,13 @@ struct SingleSessionView: View {
             worktreesResult: result
         ) {
         case .ended:
+            guard retainedPanes?.cached(retainedPaneKey) === validatedPane else {
+                await openTerminal()
+                return
+            }
             retainedPanes?.remove(retainedPaneKey)
-            client?.stop()
-            client = nil
             connection = .ended
+            detachSession()
         case .dial:
             await openTerminal()
         }
@@ -1103,28 +1105,27 @@ struct SingleSessionView: View {
         if Task.isCancelled || connection == .ended { return }
         if let cached = retainedPanes?.cached(retainedPaneKey) {
             if cached.client.connectionState == .ended {
-                retainedPanes?.remove(retainedPaneKey)
-                client?.stop(); client = nil
-                await verifyThenOpen()
+                connection = .ended
+                detachSession()
                 return
             }
             if cached.requiresValidation, let coordinator {
                 // Routes popped during backgrounding no longer have a view
                 // task to verify them on foreground. Validate on reuse.
-                if let rows = try? await coordinator.worktreePanes(for: step.host),
+                let rows = try? await coordinator.worktreePanes(for: step.host)
+                guard !Task.isCancelled, connection != .ended else { return }
+                if retainedPanes?.cached(retainedPaneKey) === cached, let rows,
                    SessionRehydration.decide(sessionName: step.sessionName, worktreesResult: .success(rows)) == .ended {
                     retainedPanes?.remove(retainedPaneKey)
                     connection = .ended
                     return
                 }
-                guard !Task.isCancelled else { return }
             }
         }
         if let client {
             guard client.connectionState != .ended else {
-                client.stop()
-                self.client = nil
                 connection = .ended
+                detachSession()
                 return
             }
             client.resume()
@@ -1163,11 +1164,13 @@ struct SingleSessionView: View {
             new = makeClient()
             new.start()
         }
-        if Task.isCancelled || connection == .ended {
-            retainedPanes?.remove(retainedPaneKey)
-            // Re-backgrounded (or ended) between channel construction and
-            // assignment. Stop the orphan so the channel does not leak.
-            new.stop()
+        if Task.isCancelled || connection == .ended || new.connectionState == .ended {
+            if new.connectionState == .ended { connection = .ended }
+            if let retainedPanes {
+                retainedPanes.detach(retainedPaneKey, owner: retainedAttachmentID)
+            } else {
+                new.stop()
+            }
             return
         }
         client = new
@@ -1569,17 +1572,21 @@ struct SingleSessionView: View {
             },
             onBackRequested: terminalBackSwipeAction,
             captureContainer: { [paneContainerBox, client] view in
-                paneContainerBox.view = view
-                MobileTerminalRegistry.shared.register(view, sessionName: client.sessionName)
-                let mapModel = view.scrollbackMapModel
-                DispatchQueue.main.async { if scrollbackMapModel !== mapModel { scrollbackMapModel = mapModel } }
-                paneContainerBox.controlAttachmentID = view.controlAttachmentID
-                let shiftSelected = view.isTrayShiftSelected
-                DispatchQueue.main.async { isTrayShiftSelected = shiftSelected }
+                if paneContainerBox.view !== view || paneContainerBox.controlAttachmentID != view.controlAttachmentID {
+                    paneContainerBox.view = view
+                    paneContainerBox.controlAttachmentID = view.controlAttachmentID
+                    MobileTerminalRegistry.shared.register(view, sessionName: client.sessionName)
+                    let mapModel = view.scrollbackMapModel
+                    DispatchQueue.main.async { if scrollbackMapModel !== mapModel { scrollbackMapModel = mapModel } }
+                    let shiftSelected = view.isTrayShiftSelected
+                    DispatchQueue.main.async { isTrayShiftSelected = shiftSelected }
+                }
                 view.onTrayShiftSelectionChange = { selected in
                     DispatchQueue.main.async { isTrayShiftSelected = selected }
                 }
-                retainedPanes?.cached(retainedPaneKey)?.container = view
+                if let cached = retainedPanes?.cached(retainedPaneKey), cached.client === client {
+                    cached.container = view
+                }
                 client.additionalHistoryRowCapacity = { [weak view] in
                     view?.snapshotScrollView.additionalHistoryRowCapacity ?? 0
                 }

@@ -33,7 +33,7 @@ public final class TerminalInputContainerView: UIView,
     }
     var onPhysicalViewportReady: ((InMemoryTerminalViewport) -> Void)? {
         didSet {
-            if onPhysicalViewportReady != nil { setNeedsLayout() }
+            if onPhysicalViewportReady != nil, awaitingPhysicalViewport { setNeedsLayout() }
         }
     }
     private(set) var awaitingPhysicalViewport = true

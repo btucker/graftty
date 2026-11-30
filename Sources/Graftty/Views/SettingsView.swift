@@ -15,7 +15,7 @@ struct SettingsView: View {
         case cli
     }
 
-    @AppStorage(TailcatPreference.key) private var usesTailcat = false
+    @AppStorage(TailcatPreference.key) private var usesTailcat = true
     @AppStorage(SettingsKeys.worktreeAutoSleep) private var worktreeAutoSleep = false
     @AppStorage(SettingsKeys.worktreeAutoSleepMinutes) private var worktreeAutoSleepMinutes = 15
     @AppStorage(SettingsKeys.editorKind) private var editorKind: String = ""
@@ -56,7 +56,7 @@ struct SettingsView: View {
             Divider().padding(.vertical, 4)
 
             Toggle("Use Tailcat for paired connections (beta)", isOn: $usesTailcat)
-            Text("Enable Tailcat on both devices. Connect once to share the route. Future connections use Tailcat.")
+            Text("Connect to paired devices over Tailcat first. This Mac always accepts Tailcat connections.")
                 .font(.caption).foregroundStyle(.secondary)
 
             Toggle("Show project rail", isOn: $showsProjectRail)

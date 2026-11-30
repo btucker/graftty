@@ -1,12 +1,15 @@
 #if canImport(UIKit)
 import GrafttyProtocol
+import GrafttyRemoteClient
 import SwiftUI
+import UIKit
 
-/// Device-first Mac onboarding. Nearby and manually entered addresses are
-/// only pairing bootstraps: no `Host` is created until the verification-code
-/// ceremony succeeds and `ClientPairingSession` pins the Mac's identity.
+/// Device-first host onboarding. Supports zero-HTTP Tailcat invite pairing
+/// (for both Macs and Linux runners) alongside legacy LAN discovery.
 public struct AddHostView: View {
     @Environment(\.dismiss) private var dismiss
+    @State private var inviteText = ""
+    @State private var isRedeemingInvite = false
     @State private var manualAddress = ""
     @State private var errorMessage: String?
     @State private var isStartingPairing = false
@@ -48,6 +51,24 @@ public struct AddHostView: View {
 
     private var pairingPicker: some View {
         List {
+            Section {
+                TextField("graftty-invite-1:…", text: $inviteText)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .disabled(isStartingPairing || isRedeemingInvite)
+                Button("Connect with Tailcat Invite") {
+                    redeemInvite()
+                }
+                .disabled(
+                    isStartingPairing || isRedeemingInvite
+                        || !HostInvite.looksLikeInvite(inviteText)
+                )
+            } header: {
+                Text("Tailcat Invite")
+            } footer: {
+                Text("Paste an invite from any Mac or Linux runner to connect directly over Tailcat.")
+            }
+
             Section {
                 if browser.candidates.isEmpty {
                     HStack(spacing: 12) {
@@ -136,11 +157,50 @@ public struct AddHostView: View {
             }
         }
         .overlay {
-            if isStartingPairing {
-                ProgressView("Starting pairing…")
+            if isStartingPairing || isRedeemingInvite {
+                ProgressView(isRedeemingInvite ? "Connecting over Tailcat…" : "Starting pairing…")
                     .padding()
                     .background(.regularMaterial)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
+            }
+        }
+    }
+
+    private func redeemInvite() {
+        let trimmed = inviteText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard HostInvite.looksLikeInvite(trimmed) else {
+            errorMessage = RunnerInviteError.malformed.localizedDescription
+            return
+        }
+        errorMessage = nil
+        isRedeemingInvite = true
+        let deviceName = UIDevice.current.name
+        let deviceKind: RemoteDeviceKind = UIDevice.current.userInterfaceIdiom == .pad ? .ipad : .iphone
+        Task {
+            defer { isRedeemingInvite = false }
+            do {
+                let stores = ClientRemoteStores(directory: ClientIdentityStore.defaultDirectory)
+                let clientKey = try stores.identityStore.loadOrGenerateAndPersist()
+                let clientDeviceID = try stores.deviceIDStore.loadOrGenerateAndPersist()
+                let client = TailcatInviteClient(pinnedHostStore: stores.pinnedHostStore)
+                let pinned = try await client.redeem(
+                    inviteText: trimmed,
+                    clientKey: clientKey,
+                    clientDeviceID: clientDeviceID,
+                    clientDisplayName: deviceName,
+                    clientDeviceKind: deviceKind
+                )
+                // Saving replaces a paired host's routes, so carry the pin's.
+                let host = Host(
+                    label: pinned.displayName,
+                    baseURL: pinned.routes.first?.baseURL ?? pinned.pairingURL,
+                    routes: pinned.routes,
+                    remoteDeviceID: pinned.id
+                )
+                try onSave(host)
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
             }
         }
     }

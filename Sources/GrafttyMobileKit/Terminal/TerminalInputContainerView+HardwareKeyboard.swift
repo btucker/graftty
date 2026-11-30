@@ -115,6 +115,16 @@ extension TerminalInputContainerView {
         }
     }
 
+    func applicationShortcut(for event: TerminalHardwareKeyEvent) -> TerminalPaneView.HardwareKeyboardCommand? {
+        guard !hardwareKeyboardCommands.isEmpty else { return nil }
+        let modifiers = event.modifierFlags.appCommandModifiers
+        let inputs = hardwareCommandInputs(for: event)
+        return hardwareKeyboardCommands.first {
+            $0.modifierFlags.appCommandModifiers == modifiers
+                && inputs.contains(canonicalHardwareCommandInput($0.input))
+        }
+    }
+
     public func terminalView(
         _: UITerminalView,
         handleHardwareKey event: TerminalHardwareKeyEvent
@@ -122,10 +132,7 @@ extension TerminalInputContainerView {
         let normalizedModifiers = event.modifierFlags.appCommandModifiers
         let inputs = hardwareCommandInputs(for: event)
         // Enabled application shortcuts retain priority over completion.
-        if let command = hardwareKeyboardCommands.first(where: {
-            $0.modifierFlags.appCommandModifiers == normalizedModifiers
-                && inputs.contains(canonicalHardwareCommandInput($0.input))
-        }) {
+        if let command = applicationShortcut(for: event) {
             cancelPendingApplicationScroll()
             agentCompletion?.invalidateBoundary()
             command.perform()

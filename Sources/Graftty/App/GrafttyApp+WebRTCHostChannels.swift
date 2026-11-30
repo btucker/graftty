@@ -632,7 +632,7 @@ extension GrafttyApp {
         portScanner panesPortScanner: PortScanner,
         zmxBinary: URL,
         zmxDir: URL
-    ) -> WebRTCHostAgentPool {
+    ) -> (pool: WebRTCHostAgentPool, makeStreamServer: @Sendable () async -> DirectSSHHostServer) {
         let trustedPeerStore = services.trustedPeerStore
         let sshConnectionRegistry = services.sshConnectionRegistry
         let localPanesFeed = SharedPanesStateFeed(changes: services.appStateChanges, snapshot: {
@@ -702,76 +702,116 @@ extension GrafttyApp {
         // Every device gets a fully configured connection agent. Shared
         // registries keep revocation and routing consistent across devices.
         let activeRemotePeers = ActiveRemotePeerRegistry()
+        let streamFactory: @Sendable (String, DisplayGrid?) async throws -> GrafttyKit.TerminalByteStream = {
+            [registry = services.remoteAttachmentRegistry, terminalManager, remoteMacsModel = services.remoteMacsModel, zmxExe = zmxBinary, zmxDir] sessionName, initialGrid in
+            if sessionName.hasPrefix("relay-pane-") {
+                return try await remoteMacsModel.openRelayedTerminal(
+                    alias: sessionName, initialGrid: initialGrid
+                )
+            }
+            let launch = await Self.remoteLaunch(forSessionName: sessionName, terminalManager: terminalManager)
+            let engine = ZmxAttachEngine(config: ZmxAttachEngine.Config(
+                zmxExecutable: zmxExe,
+                zmxDir: zmxDir,
+                sessionName: sessionName,
+                workingDirectory: launch.workingDirectory,
+                spawnConfiguration: launch.spawnConfiguration,
+                initialWindowSize: initialGrid.map { .init(cols: $0.cols, rows: $0.rows) }
+            ))
+            engine.attachmentRegistry = registry
+            try engine.start()
+            return engine
+        }
+        let pagedFactory: PagedTerminalStreamFactory = {
+            [registry = services.remoteAttachmentRegistry, terminalManager, remoteMacsModel = services.remoteMacsModel, zmxExe = zmxBinary, zmxDir] sessionName, initialGrid in
+            if sessionName.hasPrefix("relay-pane-") {
+                return try await remoteMacsModel.openRelayedPagedTerminal(alias: sessionName, initialGrid: initialGrid)
+            }
+            let launch = await Self.remoteLaunch(forSessionName: sessionName, terminalManager: terminalManager)
+            // Paging attaches only to existing daemons. A newly
+            // created mobile pane must first spawn its shell.
+            var bootstrap: ZmxAttachEngine?
+            defer { bootstrap?.close() }
+            let socket = zmxDir.appendingPathComponent(sessionName).path
+            if !FileManager.default.fileExists(atPath: socket) {
+                let session = ZmxAttachEngine(config: .init(
+                    zmxExecutable: zmxExe, zmxDir: zmxDir, sessionName: sessionName,
+                    workingDirectory: launch.workingDirectory,
+                    spawnConfiguration: launch.spawnConfiguration,
+                    initialWindowSize: initialGrid.map { .init(cols: $0.cols, rows: $0.rows) }
+                ))
+                // Discard bootstrap output. The paged channel will
+                // obtain its own checkpoint once the daemon exists.
+                session.onPTYData = { _ in }
+                bootstrap = session
+                try session.start()
+                let deadline = ContinuousClock.now + .seconds(5)
+                while !FileManager.default.fileExists(atPath: socket), ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+            }
+            let engine = PagedZmxAttachEngine(config: .init(
+                zmxExecutable: zmxExe, zmxDir: zmxDir, sessionName: sessionName,
+                workingDirectory: launch.workingDirectory
+            ))
+            engine.attachmentRegistry = registry
+            try await engine.start()
+            return engine
+        }
+        let teamHandler: TeamChannelHandler.Handler = { [remoteTeamRouter = services.remoteTeamRouter] deviceID, data in
+            await remoteTeamRouter.receive(from: deviceID, data: data)
+        }
+        let teamOnConnect: TeamChannelHandler.OnConnect = { [trustedPeerStore, remoteTeamRouter = services.remoteTeamRouter] deviceID, session in
+            let label = (try? trustedPeerStore.get(id: deviceID))?.displayName ?? deviceID.value
+            await remoteTeamRouter.register(
+                deviceID: deviceID,
+                connectionID: session.id,
+                label: label,
+                closeForReconnect: { await session.close() }
+            ) { data in try await session.send(data) }
+        }
+        let teamOnDisconnect: TeamChannelHandler.OnDisconnect = { [remoteTeamRouter = services.remoteTeamRouter] deviceID, connectionID in
+            await remoteTeamRouter.unregister(deviceID: deviceID, connectionID: connectionID)
+        }
+        let displayOwnershipStore = services.displayOwnershipStore
+        let inviteEnrollment = TailcatMacHost.inviteEnrollment(
+            book: services.tailcatHost.inviteBook,
+            trustedPeerStore: trustedPeerStore
+        )
+
+        let makeStreamServer: @Sendable () async -> DirectSSHHostServer = {
+            let server = DirectSSHHostServer(
+                hostKey: hostKey,
+                trustedPeerStore: trustedPeerStore,
+                activeRemotePeers: activeRemotePeers,
+                streamFactory: streamFactory,
+                pagedFactory: pagedFactory,
+                panesStateSubscribe: panesStateSubscribe,
+                panesStateV2Subscribe: panesStateV2Subscribe,
+                paneControlMutator: paneControlMutator,
+                worktreeManagementMutator: worktreeManagementMutator,
+                chromeTabMutator: chromeTabMutator,
+                chromeTabOnDisconnect: chromeTabOnDisconnect,
+                agentChatOpener: agentChatOpener,
+                displayOwnershipStore: displayOwnershipStore,
+                sshConnectionRegistry: sshConnectionRegistry
+            )
+            await server.setTeamMessaging(
+                handler: teamHandler,
+                onConnect: teamOnConnect,
+                onDisconnect: teamOnDisconnect
+            )
+            await server.setInviteEnrollment(inviteEnrollment)
+            return server
+        }
+
         let hostAgentPool = WebRTCHostAgentPool(makeAgent: {
-            [hostKey, trustedPeerStore, sshConnectionRegistry,
-             terminalManager = terminalManager,
-             registry = services.remoteAttachmentRegistry,
-             remoteMacsModel = services.remoteMacsModel,
-             remoteTeamRouter = services.remoteTeamRouter,
-             displayOwnershipStore = services.displayOwnershipStore,
-             activeRemotePeers, panesStateSubscribe, panesStateV2Subscribe,
-             paneControlMutator, worktreeManagementMutator, chromeTabMutator, chromeTabOnDisconnect,
-             agentChatOpener,
-             zmxExe = zmxBinary, zmxDir] in
             let hostAgent = WebRTCHostAgent(
                 hostKey: hostKey,
                 trustedPeerStore: trustedPeerStore,
                 activeRemotePeers: activeRemotePeers,
-                streamFactory: {
-                    [registry, terminalManager, remoteMacsModel, zmxExe, zmxDir] sessionName, initialGrid in
-                    if sessionName.hasPrefix("relay-pane-") {
-                        return try await remoteMacsModel.openRelayedTerminal(
-                            alias: sessionName, initialGrid: initialGrid
-                        )
-                    }
-                    let launch = await Self.remoteLaunch(forSessionName: sessionName, terminalManager: terminalManager)
-                    let engine = ZmxAttachEngine(config: ZmxAttachEngine.Config(
-                        zmxExecutable: zmxExe,
-                        zmxDir: zmxDir,
-                        sessionName: sessionName,
-                        workingDirectory: launch.workingDirectory,
-                        spawnConfiguration: launch.spawnConfiguration,
-                        initialWindowSize: initialGrid.map { .init(cols: $0.cols, rows: $0.rows) }
-                    ))
-                    engine.attachmentRegistry = registry
-                    try engine.start()
-                    return engine
-                },
-                pagedFactory: { [registry, terminalManager, remoteMacsModel, zmxExe, zmxDir] sessionName, initialGrid in
-                    if sessionName.hasPrefix("relay-pane-") {
-                        return try await remoteMacsModel.openRelayedPagedTerminal(alias: sessionName, initialGrid: initialGrid)
-                    }
-                    let launch = await Self.remoteLaunch(forSessionName: sessionName, terminalManager: terminalManager)
-                    // Paging attaches only to existing daemons. A newly
-                    // created mobile pane must first spawn its shell.
-                    var bootstrap: ZmxAttachEngine?
-                    defer { bootstrap?.close() }
-                    let socket = zmxDir.appendingPathComponent(sessionName).path
-                    if !FileManager.default.fileExists(atPath: socket) {
-                        let session = ZmxAttachEngine(config: .init(
-                            zmxExecutable: zmxExe, zmxDir: zmxDir, sessionName: sessionName,
-                            workingDirectory: launch.workingDirectory,
-                            spawnConfiguration: launch.spawnConfiguration,
-                            initialWindowSize: initialGrid.map { .init(cols: $0.cols, rows: $0.rows) }
-                        ))
-                        // Discard bootstrap output. The paged channel will
-                        // obtain its own checkpoint once the daemon exists.
-                        session.onPTYData = { _ in }
-                        bootstrap = session
-                        try session.start()
-                        let deadline = ContinuousClock.now + .seconds(5)
-                        while !FileManager.default.fileExists(atPath: socket), ContinuousClock.now < deadline {
-                            try await Task.sleep(for: .milliseconds(20))
-                        }
-                    }
-                    let engine = PagedZmxAttachEngine(config: .init(
-                        zmxExecutable: zmxExe, zmxDir: zmxDir, sessionName: sessionName,
-                        workingDirectory: launch.workingDirectory
-                    ))
-                    engine.attachmentRegistry = registry
-                    try await engine.start()
-                    return engine
-                },
+                streamFactory: streamFactory,
+                pagedFactory: pagedFactory,
                 panesStateSubscribe: panesStateSubscribe,
                 panesStateV2Subscribe: panesStateV2Subscribe,
                 paneControlMutator: paneControlMutator,
@@ -782,25 +822,13 @@ extension GrafttyApp {
                 sshConnectionRegistry: sshConnectionRegistry
             )
             await hostAgent.setTeamMessaging(
-                handler: { deviceID, data in
-                    await remoteTeamRouter.receive(from: deviceID, data: data)
-                },
-                onConnect: { deviceID, session in
-                    let label = (try? trustedPeerStore.get(id: deviceID))?.displayName ?? deviceID.value
-                    await remoteTeamRouter.register(
-                        deviceID: deviceID,
-                        connectionID: session.id,
-                        label: label,
-                        closeForReconnect: { await session.close() }
-                    ) { data in try await session.send(data) }
-                },
-                onDisconnect: { deviceID, connectionID in
-                    await remoteTeamRouter.unregister(deviceID: deviceID, connectionID: connectionID)
-                }
+                handler: teamHandler,
+                onConnect: teamOnConnect,
+                onDisconnect: teamOnDisconnect
             )
             return hostAgent
         })
-        return hostAgentPool
+        return (hostAgentPool, makeStreamServer)
     }
 
     /// What a remote attach needs if it creates the zmx daemon before any

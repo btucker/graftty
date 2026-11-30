@@ -3,6 +3,7 @@
 import GhosttyKit
 import GrafttyCommandUI
 import GrafttyProtocol
+import os
 import Testing
 @testable import GrafttyMobileKit
 import SwiftUI
@@ -419,56 +420,23 @@ struct TerminalPaneViewTests {
         #expect(delegate.events == ["textWillChange", "selectionWillChange", "selectionDidChange", "textDidChange"])
     }
 
-    @Test("@spec IOS-6.28: While a hardware arrow key is held in a mobile terminal, the application shall use its own repeat scheduler with libghostty's automatic repeat disabled, repeat that key after an initial delay, and stop repeating on release, cancellation, keyboard ineligibility, focus loss, or dismissal of the agent picker that received the held arrow.", arguments: [UIKeyboardHIDUsage.keyboardLeftArrow, .keyboardRightArrow, .keyboardUpArrow, .keyboardDownArrow])
-    func heldArrowRepeatsAndStops(usage: UIKeyboardHIDUsage) {
+    @Test("@spec IOS-6.50: When a mobile terminal hardware key invokes a one-shot app shortcut, the application shall deliver the shortcut once and leave hardware repeat stopped.")
+    func applicationArrowShortcutDoesNotRepeat() {
         let container = TerminalInputContainerView(frame: .zero)
         let repeats = ManualArrowRepeat()
         container.terminalView.startArrowRepeat = repeats.start
-        #expect(!container.terminalView.automaticallyRepeatsHardwareKeys)
         container.committedSoftwareInput = .init(insertText: { _ in }, deleteBackward: {})
-        var delivered = 0
         let press = ArrowTestPress()
-        press.arrow.usage = usage
+        var delivered = 0
         container.hardwareKeyboardCommands = [.init(id: "arrow", title: "Arrow",
             input: press.arrow.characters, modifierFlags: [], perform: { delivered += 1 })]
+
         container.terminalView.pressesBegan([press], with: nil)
         #expect(delivered == 1)
-        #expect(repeats.isRepeating)
-        // The scheduler's delays are positional; pin both values so a swap or a
-        // shortened initial delay fails here.
-        #expect(repeats.initialDelay == 0.4)
-        #expect(repeats.interval == 0.05)
+        #expect(!repeats.isRepeating)
         repeats.fire()
-        repeats.fire()
-        #expect(delivered == 3)
+        #expect(delivered == 1)
         container.terminalView.pressesEnded([press], with: nil)
-        #expect(!repeats.isRepeating)
-        let releasedCount = delivered
-        repeats.fire()
-        #expect(delivered == releasedCount)
-        // Each stop below is meaningful only if the re-press restarted the repeat.
-        container.terminalView.pressesBegan([press], with: nil)
-        #expect(repeats.isRepeating)
-        container.terminalView.pressesCancelled([press], with: nil)
-        #expect(!repeats.isRepeating)
-        let cancelledCount = delivered
-        repeats.fire()
-        #expect(delivered == cancelledCount)
-        container.terminalView.pressesBegan([press], with: nil)
-        #expect(repeats.isRepeating)
-        container.committedSoftwareInput = nil
-        let disabledCount = delivered
-        repeats.fire()
-        #expect(delivered == disabledCount)
-        #expect(!repeats.isRepeating)
-        container.committedSoftwareInput = .init(insertText: { _ in }, deleteBackward: {})
-        container.terminalView.pressesBegan([press], with: nil)
-        #expect(repeats.isRepeating)
-        _ = container.terminalView.resignFirstResponder()
-        let unfocusedCount = delivered
-        repeats.fire()
-        #expect(delivered == unfocusedCount)
-        #expect(!repeats.isRepeating)
     }
 
     @Test("first-line clearance preserves the full scroll viewport and excludes chrome from terminal input")
@@ -2311,11 +2279,12 @@ struct FirstLineClearanceRefreshTests {
         }
     }
 
-    @Test("@spec IOS-6.45: While the window scene of a mobile terminal that reserves space for top chrome is in the background, the application shall not poll its viewport for first-line clearance, and shall resume polling when the scene returns to the foreground.")
-    func clearancePollingPausesInBackgroundScene() async throws {
+    @Test("@spec IOS-6.45: While a mobile terminal's window scene is in the background, the application shall pause polling for first-line clearance and additional history until the scene returns to the foreground.", arguments: [false, true])
+    func clearancePollingPausesInBackgroundScene(includesHistory: Bool) async throws {
         let mounted = try await mountedContainer()
         defer { mounted.tearDown() }
         let scrollView = mounted.container.snapshotScrollView
+        scrollView.showsAdditionalHistory = includesHistory
         #expect(scrollView.pollsContentForTesting)
         scrollView.sceneActivationStateForTesting = .background
         #expect(!scrollView.pollsContentForTesting, "A backgrounded scene must not poll")
@@ -2391,6 +2360,44 @@ struct FirstLineClearanceRefreshTests {
         try await waitUntil("reattached terminal re-checks clearance") { mounted.topInset() == 0 }
     }
 
+    @Test("@spec IOS-6.28: While a hardware arrow key is held in a mobile terminal, the application shall use its own repeat scheduler with libghostty's automatic repeat disabled, repeat that key after an initial delay, and stop repeating on release, cancellation, keyboard ineligibility, focus loss, or dismissal of the agent picker that received the held arrow.", arguments: [UIKeyboardHIDUsage.keyboardLeftArrow, .keyboardRightArrow, .keyboardUpArrow, .keyboardDownArrow])
+    func heldArrowRepeatsAndStops(usage: UIKeyboardHIDUsage) async throws {
+        let output = OSAllocatedUnfairLock(initialState: 0)
+        let mounted = try await mountedContainer { _ in output.withLock { $0 += 1 } }
+        defer { mounted.tearDown() }
+        let container = mounted.container
+        let repeats = ManualArrowRepeat()
+        container.terminalView.startArrowRepeat = repeats.start
+        #expect(!container.terminalView.automaticallyRepeatsHardwareKeys)
+        container.committedSoftwareInput = .init(insertText: { _ in }, deleteBackward: {})
+        let press = ArrowTestPress()
+        press.arrow.usage = usage
+        container.terminalView.pressesBegan([press], with: nil)
+        try await waitUntil("native arrow delivery") { output.withLock { $0 } == 1 }
+        #expect(repeats.isRepeating)
+        #expect(repeats.initialDelay == 0.4)
+        #expect(repeats.interval == 0.05)
+        repeats.fire()
+        repeats.fire()
+        try await waitUntil("native arrow repeats") { output.withLock { $0 } == 3 }
+        container.terminalView.pressesEnded([press], with: nil)
+        #expect(!repeats.isRepeating)
+
+        container.terminalView.pressesBegan([press], with: nil)
+        #expect(repeats.isRepeating)
+        container.terminalView.pressesCancelled([press], with: nil)
+        #expect(!repeats.isRepeating)
+        container.terminalView.pressesBegan([press], with: nil)
+        #expect(repeats.isRepeating)
+        container.committedSoftwareInput = nil
+        #expect(!repeats.isRepeating)
+        container.committedSoftwareInput = .init(insertText: { _ in }, deleteBackward: {})
+        container.terminalView.pressesBegan([press], with: nil)
+        #expect(repeats.isRepeating)
+        _ = container.terminalView.resignFirstResponder()
+        #expect(!repeats.isRepeating)
+    }
+
     @MainActor
     private struct MountedContainer {
         let window: UIWindow
@@ -2409,14 +2416,14 @@ struct FirstLineClearanceRefreshTests {
         }
     }
 
-    private func mountedContainer() async throws -> MountedContainer {
+    private func mountedContainer(write: @escaping @Sendable (Data) -> Void = { _ in }) async throws -> MountedContainer {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
         let host = UIViewController()
         window.rootViewController = host
         window.makeKeyAndVisible()
         let container = TerminalInputContainerView(frame: window.bounds)
         container.reservesTopChromeSpace = true
-        let session = InMemoryTerminalSession(write: { _ in }, resize: { _ in })
+        let session = InMemoryTerminalSession(write: write, resize: { _ in })
         container.terminalView.configuration = .init(backend: .inMemory(session))
         container.terminalView.controller = MobileTerminalControllerFactory.make(configText: "font-size = 14")
         host.view.addSubview(container)

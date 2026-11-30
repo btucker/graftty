@@ -31,15 +31,46 @@ import os
 final class SurfaceUserdataBox {
     let terminalID: PaneSlotID
     weak var terminalManager: TerminalManager?
+    private let clipboardLock = NSLock()
+    // Nil after retirement starts. Tokens keep a late completion from
+    // consuming a new request that reused the same native address.
+    private var clipboardRequests: [UUID: UnsafeMutableRawPointer]? = [:]
+
     init(terminalID: PaneSlotID, terminalManager: TerminalManager?) {
         self.terminalID = terminalID
         self.terminalManager = terminalManager
+    }
+
+    func registerClipboardRequest(_ state: UnsafeMutableRawPointer) -> UUID? {
+        clipboardLock.withLock {
+            guard clipboardRequests != nil else { return nil }
+            let id = UUID()
+            clipboardRequests?[id] = state
+            return id
+        }
+    }
+
+    func takeClipboardRequest(_ id: UUID) -> UnsafeMutableRawPointer? {
+        clipboardLock.withLock { clipboardRequests?.removeValue(forKey: id) }
+    }
+
+    func retireClipboardRequests() -> [UnsafeMutableRawPointer] {
+        clipboardLock.withLock {
+            guard let clipboardRequests else { return [] }
+            self.clipboardRequests = nil
+            return Array(clipboardRequests.values)
+        }
     }
 }
 
 @Observable @MainActor
 final class MacPagedHistoryPresentation {
     var coordinator: PagedTerminalCoordinator?
+}
+
+@Observable @MainActor
+final class MacDisplayControlPresentation {
+    var canTakeControl = false
 }
 
 protocol SurfaceHandleZmxBackend: AnyObject {
@@ -89,6 +120,9 @@ protocol SurfaceHandleZmxBackend: AnyObject {
     /// would hide.
     func resyncVisibleGrid()
     func takeControl() -> Bool
+    var canTakeDisplayControl: Bool { get }
+    var followerDisplayGrid: DisplayGrid? { get }
+    @MainActor func deferUserInputUntilOwned(reclaim: Bool, _ completion: @escaping @MainActor (Bool) -> Void) -> Bool
     func synchronizeFollowerGrid()
     func close()
     func surfaceWasFreed()
@@ -105,6 +139,9 @@ extension SurfaceHandleZmxBackend {
     func bindAttachmentFailure(_ handler: @escaping (String) -> Void) {}
     func bindAttachmentGrid(_ prepareGrid: @escaping (DisplayGrid?) -> Void) {}
     func bindSourceGrid(_ handler: @escaping (DisplayGrid?) -> Void) {}
+    var canTakeDisplayControl: Bool { false }
+    var followerDisplayGrid: DisplayGrid? { nil }
+    @MainActor func deferUserInputUntilOwned(reclaim: Bool, _ completion: @escaping @MainActor (Bool) -> Void) -> Bool { false }
     func synchronizeFollowerGrid() {}
     func writeWithDeliveryResult(_ data: Data, claimEngagement: Bool) throws -> Bool {
         try write(data, claimEngagement: claimEngagement)
@@ -202,6 +239,7 @@ final class SurfaceHandle {
     private let userdataPointer: UnsafeMutableRawPointer
     private let surfaceFactory: SurfaceHandleGhosttySurfaceFactory
     @MainActor let pagedHistory = MacPagedHistoryPresentation()
+    @MainActor let displayControlPresentation = MacDisplayControlPresentation()
     private let zmxBackend: SurfaceHandleZmxBackend?
     private var wakeBeforeInput: () -> Bool = { true }
     private var wakeBeforeInteraction: () -> Bool = { true }
@@ -460,7 +498,8 @@ final class SurfaceHandle {
         backend?.bindAttachmentGrid { [weak self] grid in
             guard let self else { return }
             self.attachmentGrid = grid
-            self.followerPresentation?.followerGrid = grid ?? self.followerDisplayGrid
+            self.updateDisplayControlPresentation()
+            self.followerPresentation?.followerGrid = self.presentationGrid
             self.followerPresentation?.layout()
         }
         // Bind the surface to the view now that ghostty_surface_new succeeded.
@@ -507,6 +546,9 @@ final class SurfaceHandle {
             surfaceView.hostManagedLayoutNotifier = { [weak self, weak backend] in
                 self?.startZmxBackendIfNeeded()
                 backend?.markLayoutSettled()
+            }
+            surfaceView.deferUserInputUntilOwned = { [weak backend] reclaim, body in
+                MainActor.assumeIsolated { backend?.deferUserInputUntilOwned(reclaim: reclaim, body) ?? false }
             }
             surfaceView.takeDisplayControlNotifier = { [weak self] in
                 self?.takeDisplayControl() ?? false
@@ -671,15 +713,22 @@ final class SurfaceHandle {
             surfaceView.surface = nil
         }
         actionBridge?.unregister(surface, identity: actionIdentity)
+        let userdata = Unmanaged<SurfaceUserdataBox>.fromOpaque(userdataPointer)
+        let pendingClipboardRequests = userdata.takeUnretainedValue().retireClipboardRequests()
         zmxBackend?.close()
+        for state in pendingClipboardRequests { ghostty_surface_deny_clipboard_request(surface, state) }
         surfaceFactory.free(surface)
         zmxBackend?.surfaceWasFreed()
         // Surface is gone, so libghostty won't fire further callbacks against
         // our userdata pointer — safe to release the box.
-        Unmanaged<SurfaceUserdataBox>.fromOpaque(userdataPointer).release()
+        userdata.release()
     }
 
+    private var focusRequestGeneration: UInt64 = 0
+
     func setFocus(_ focused: Bool) {
+        focusRequestGeneration &+= 1
+        let generation = focusRequestGeneration
         ghostty_surface_set_focus(surface, focused)
         // `setFocus(true)` is an authoritative "claim AppKit first
         // responder now" — claim even if another SurfaceNSView already
@@ -694,9 +743,9 @@ final class SurfaceHandle {
         if let window = surfaceView.window {
             window.makeFirstResponder(surfaceView)
         } else {
-            DispatchQueue.main.async { [weak self] in
-                guard let surfaceView = self?.view as? SurfaceNSView,
-                      let window = surfaceView.window else { return }
+            DispatchQueue.main.async { [weak self, weak surfaceView] in
+                guard let self, self.focusRequestGeneration == generation,
+                      let surfaceView, let window = surfaceView.window else { return }
                 window.makeFirstResponder(surfaceView)
             }
         }
@@ -750,13 +799,25 @@ final class SurfaceHandle {
     }
 
     var followerDisplayGrid: DisplayGrid? {
-        guard canTakeDisplayControl(), let displayOwnershipStore, let zmxSessionName else { return nil }
-        return lastPagedGrid ?? displayOwnershipStore.snapshot(sessionName: zmxSessionName).grid
+        if let ownership = localFollowerOwnership {
+            return lastPagedGrid ?? ownership.grid
+        }
+        return zmxBackend?.followerDisplayGrid
     }
 
     var presentationGrid: DisplayGrid? { attachmentGrid ?? followerDisplayGrid }
 
+    private func updateDisplayControlPresentation() {
+        MainActor.assumeIsolated {
+            let canTakeControl = canTakeDisplayControl()
+            if displayControlPresentation.canTakeControl != canTakeControl {
+                displayControlPresentation.canTakeControl = canTakeControl
+            }
+        }
+    }
+
     func synchronizeDisplayOwnership() {
+        updateDisplayControlPresentation()
         followerPresentation?.followerGrid = presentationGrid
         followerPresentation?.layout()
         zmxBackend?.synchronizeFollowerGrid()
@@ -810,12 +871,15 @@ final class SurfaceHandle {
     /// claim runs — accepted: takeControl() fails closed until the backend
     /// is running, and the claim flips this false immediately after.
     func canTakeDisplayControl() -> Bool {
-        guard let displayOwnershipStore,
-              let displayClientID,
-              let zmxSessionName else { return false }
+        localFollowerOwnership != nil || zmxBackend?.canTakeDisplayControl == true
+    }
+
+    private var localFollowerOwnership: DisplayOwnershipSnapshot? {
+        guard let displayOwnershipStore, let displayClientID, let zmxSessionName else { return nil }
         let snapshot = displayOwnershipStore.snapshot(sessionName: zmxSessionName)
-        guard snapshot.ownerClientID != displayClientID else { return false }
-        return !snapshot.isOwnerless || snapshot.epoch > 0
+        guard snapshot.ownerClientID != displayClientID,
+              !snapshot.isOwnerless || snapshot.epoch > 0 else { return nil }
+        return snapshot
     }
 
     /// @spec OWN-2.3
@@ -829,15 +893,22 @@ final class SurfaceHandle {
     /// excluded) nor the emitted-bytes classification can claim for them.
     /// A paste is always an intentional input event, so it may claim.
     ///
-    /// Known limit: under the non-default `clipboard-read = allow` config,
-    /// OSC 52 clipboard reads reach the same callback and would also
-    /// reclaim — accepted, since that config is an explicit opt-in to
-    /// program-initiated clipboard access (the default `ask` drops OSC 52
-    /// before the callback).
+    /// The bridge uses the native dispatch scope to identify explicit paste.
+    /// Clipboard reads from terminal output stay passive.
     @discardableResult func reclaimDisplayControlForPasteIfNeeded() -> Bool {
-        guard wakeBeforeInput() else { return false }
+        guard (view as? SurfaceNSView)?.isReadonly != true, wakeBeforeInput() else { return false }
         guard canTakeDisplayControl() else { return true }
         return takeDisplayControl()
+    }
+
+    @MainActor
+    func prepareClipboardPaste(_ completion: @escaping @MainActor (Bool) -> Void) {
+        guard (view as? SurfaceNSView)?.isReadonly != true else {
+            completion(false)
+            return
+        }
+        if zmxBackend?.deferUserInputUntilOwned(reclaim: true, completion) == true { return }
+        completion(reclaimDisplayControlForPasteIfNeeded())
     }
 
     var needsConfirmQuit: Bool {
@@ -898,8 +969,14 @@ final class SurfaceHandle {
     ///   human Return keypress. Automation paths such as split-with-command
     ///   and send-pane IPC pass `false`; display ownership still decides
     ///   whether zmx receives the bytes.
+    @MainActor
     func pressReturn(claimEngagement: Bool = true) {
         guard wakeBeforeInput() else { return }
+        if claimEngagement,
+           zmxBackend?.deferUserInputUntilOwned(reclaim: true, { [weak self] owned in
+               guard owned, let self, (self.view as? SurfaceNSView)?.isReadonly != true else { return }
+               self.pressReturn()
+           }) == true { return }
         guard let zmxBackend else {
             performPressReturn()
             return
@@ -942,10 +1019,12 @@ final class SurfaceHandle {
     }
 
     func disconnectAttachment() {
+        focusRequestGeneration &+= 1
         zmxBackend?.close()
     }
 
     func requestClose() {
+        focusRequestGeneration &+= 1
         surfaceFactory.requestClose(surface)
     }
 }
@@ -970,9 +1049,13 @@ struct SurfaceNSViewGhosttySurfaceOperations {
     var interpretComposition: @MainActor (SurfaceNSView, NSEvent) -> Void = { view, event in
         view.interpretKeyEvents([event])
     }
-    var key: (ghostty_surface_t, ghostty_input_key_s) -> Bool = { ghostty_surface_key($0, $1) }
+    var key: (ghostty_surface_t, ghostty_input_key_s) -> Bool = { surface, event in
+        GhosttyClipboardRead.withUserInput { ghostty_surface_key(surface, event) }
+    }
     var bindingAction: (ghostty_surface_t, String) -> Bool = { surface, action in
-        action.withCString { ghostty_surface_binding_action(surface, $0, UInt(action.utf8.count)) }
+        GhosttyClipboardRead.withUserInput {
+            action.withCString { ghostty_surface_binding_action(surface, $0, UInt(action.utf8.count)) }
+        }
     }
     var setFocus: (ghostty_surface_t, Bool) -> Void = { ghostty_surface_set_focus($0, $1) }
 
@@ -1100,6 +1183,7 @@ final class SurfaceNSView: NSView {
     var historyScrollChords: () -> [ShortcutChord] = { [] }
     var historyScrollNotifier: (() -> Void)?
     var takeDisplayControlNotifier: (() -> Bool)?
+    var deferUserInputUntilOwned: ((Bool, @escaping @MainActor (Bool) -> Void) -> Bool)?
     /// Whether this pane's session can currently be reclaimed for the Mac —
     /// see `reclaimDisplayControlForUserInputIfNeeded` (OWN-2.2).
     var canTakeDisplayControlNotifier: (() -> Bool)?
@@ -1198,7 +1282,7 @@ final class SurfaceNSView: NSView {
         desiredCursor = cursor
         if let window, window.firstResponder is SurfaceNSView,
            let mouseLoc = window.mouseLocationOutsideOfEventStream as NSPoint?,
-           self.frame.contains(convert(mouseLoc, from: nil)) {
+           bounds.contains(convert(mouseLoc, from: nil)) {
             cursor.set()
         }
     }
@@ -1345,12 +1429,14 @@ final class SurfaceNSView: NSView {
         userInteractionNotifier?()
         window?.makeFirstResponder(self)
         guard let surface else { return }
-        _ = ghostty_surface_mouse_button(
-            surface,
-            GHOSTTY_MOUSE_PRESS,
-            GHOSTTY_MOUSE_MIDDLE,
-            Self.ghosttyMods(from: event.modifierFlags)
-        )
+        GhosttyClipboardRead.withUserInput {
+            _ = ghostty_surface_mouse_button(
+                surface,
+                GHOSTTY_MOUSE_PRESS,
+                GHOSTTY_MOUSE_MIDDLE,
+                Self.ghosttyMods(from: event.modifierFlags)
+            )
+        }
     }
 
     override func otherMouseUp(with event: NSEvent) {
@@ -1471,8 +1557,17 @@ final class SurfaceNSView: NSView {
             return
         }
         if handleAgentCompletionKey(event) { return }
+        if !isReadonly, !event.modifierFlags.contains(.command),
+           deferUserInputUntilOwned?(!event.isARepeat, { [weak self] owned in
+               guard owned, let self, self.surface != nil, !self.isReadonly else { return }
+               self.dispatchTerminalKeyDown(event, deferred: true)
+           }) == true { return }
         reclaimDisplayControlForUserInputIfNeeded(event)
-        if let directInput = Self.hostManagedDirectInput(
+        dispatchTerminalKeyDown(event)
+    }
+
+    private func dispatchTerminalKeyDown(_ event: NSEvent, deferred: Bool = false) {
+        if !deferred, !isReadonly, let directInput = Self.hostManagedDirectInput(
             forKeyCode: event.keyCode,
             modifierFlags: event.modifierFlags
         ), let hostManagedInputWriter {
@@ -1497,7 +1592,7 @@ final class SurfaceNSView: NSView {
             event,
             action: event.isARepeat ? GHOSTTY_ACTION_REPEAT : GHOSTTY_ACTION_PRESS
         )
-        if !handled {
+        if !handled, !deferred {
             super.keyDown(with: event)
         }
     }
@@ -1524,7 +1619,7 @@ final class SurfaceNSView: NSView {
     /// clipboard delivery instead — see
     /// `reclaimDisplayControlForPasteIfNeeded` (OWN-2.3).
     func reclaimDisplayControlForUserInputIfNeeded(_ event: NSEvent) {
-        guard !event.isARepeat,
+        guard !isReadonly, !event.isARepeat,
               !event.modifierFlags.contains(.command),
               canTakeDisplayControlNotifier?() == true else { return }
         _ = takeDisplayControlNotifier?()
@@ -1545,9 +1640,16 @@ final class SurfaceNSView: NSView {
             super.keyUp(with: event)
             return
         }
-        if hostManagedDirectInputKeyCodes.remove(event.keyCode) != nil {
-            return
-        }
+        if !isReadonly, !event.modifierFlags.contains(.command),
+           deferUserInputUntilOwned?(false, { [weak self] owned in
+               guard owned, let self, !self.isReadonly else { return }
+               self.dispatchTerminalKeyUp(event)
+           }) == true { return }
+        dispatchTerminalKeyUp(event)
+    }
+
+    private func dispatchTerminalKeyUp(_ event: NSEvent) {
+        if hostManagedDirectInputKeyCodes.remove(event.keyCode) != nil { return }
         _ = sendKeyEvent(event, action: GHOSTTY_ACTION_RELEASE)
     }
 
@@ -1815,10 +1917,11 @@ final class SurfaceNSView: NSView {
     /// `.urlReadingFileURLsOnly` filters Safari/web link drags out so we
     /// never type `https://…` into the shell on a tab drop.
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        fileURLs(from: sender).isEmpty ? [] : .copy
+        !isReadonly && !fileURLs(from: sender).isEmpty ? .copy : []
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard !isReadonly else { return false }
         let urls = fileURLs(from: sender)
         guard !urls.isEmpty,
               let terminalID,

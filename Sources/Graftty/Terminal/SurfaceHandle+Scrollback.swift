@@ -8,13 +8,23 @@ extension SurfaceHandle: TerminalScrollback {
     /// One row per physical row: a multi-row text read joins soft-wrapped rows,
     /// which would shift every later row index.
     func scrollbackRows(limit: Int) -> ScrollbackRows? {
-        Self.scrollbackRows(surface, total: Int(followerScrollbar.total), limit: limit)
+        Self.scrollbackRows(surface, total: Int(clamping: liveScrollbackTotal), limit: limit)
     }
 
     func firstRowText() -> String? {
         let columns = ghostty_surface_size(surface).columns
-        guard followerScrollbar.total > 0, columns > 0 else { return nil }
+        guard liveScrollbackTotal > 0, columns > 0 else { return nil }
         return Self.screenRow(surface, y: 0, columns: UInt32(columns))
+    }
+
+    private var liveScrollbackTotal: UInt64 {
+        #if GRAFTTY_PAGED_HISTORY
+        var scrollbar = ghostty_action_scrollbar_s()
+        ghostty_surface_read_scrollbar(surface, &scrollbar)
+        return scrollbar.total
+        #else
+        return followerScrollbar.total
+        #endif
     }
 
     func scroll(toRow row: Int) {

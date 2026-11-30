@@ -706,6 +706,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-5.14** When a terminal surface is torn down with output blocked on the app mailbox, the application shall invalidate queued output, drain the mailbox until active output finishes, suppress callbacks to the retiring view, and keep the native surface alive until then.
 
+**TERM-5.15** If terminal recreation fails during Retry, then the application shall keep the pane eligible for another retry and discard the disconnected surface.
+
+**TERM-5.16** When an explicit terminal launch is replaced before its shell becomes ready, the application shall ignore the old launch's timeout and deliver the replacement input once on shell readiness.
+
+**TERM-5.17** When a Mac terminal surface retires, the application shall deny pending native clipboard requests exactly once and reject new requests for that surface.
+
 ### TERM-6.x — Stopping a Worktree
 
 **TERM-6.1** When the user triggers "Stop" on a running worktree, if any terminal surface has a running process, then the application shall display a confirmation dialog before proceeding.
@@ -815,6 +821,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TERM-11.24** When a new zmx session inherits a controlling client's dimensions, the native backend shall start its PTY at those dimensions even if its unmounted host renderer reports another grid.
 
 **TERM-11.25** When a new pane inherits startup dimensions from an existing pane, the application shall use that pane's attached display owner's grid, falling back to its host viewport when it has no owner.
+
+**TERM-11.26** When an authoritative viewport sync supersedes a pending drag resize, the application shall cancel its quiet window so the next resize can be forwarded immediately.
+
+**TERM-11.27** When an engaging write is queued before a Mac follower attaches, the application shall use its startup grid to take control and deliver the write.
+
+**TERM-11.28** When a Mac terminal backend closes while draining its startup input, the application shall discard the rest of the queued input.
 
 ### TERM-12.x — Paged History on Mac and Mobile
 
@@ -961,6 +973,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TERM-12.73** While retained terminal history remains readable, the application shall show checkpoint recovery only after user history interaction at the oldest loaded boundary on Mac and mobile, preserve retained content, and hide the warning when the reader moves away.
 
 **TERM-12.74** If a Mac initial owner resize times out after the user requests history, then the application shall retain that demand and show recovery at the loaded-history boundary.
+
+**TERM-12.75** While a terminal view is detached, the application shall preserve its pending rebuild even if its bounds remain usable.
+
+**TERM-12.76** When a remote Mac types before its first ownership snapshot, the application shall queue that input and allow a fresh takeover after a later ownership change.
+
+**TERM-12.77** While a remote Mac follows another display, the application shall discard native terminal replies that lack user input context without requesting ownership.
+
+**TERM-12.78** When terminal teardown triggers a reentrant rebuild request, the application shall retain it until the active rebuild completes.
+
+**TERM-12.79** While a remote Mac is waiting for display control, the application shall hold native input until the host confirms ownership.
+
+**TERM-12.80** When a remote Mac loses display control or closes, the application shall discard all terminal writes that have yet to reach the socket.
 
 ### TERM-13.x — Native Windows terminal backend
 
@@ -2248,6 +2272,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **OWN-2.13** When the previous follower terminal frame has zero width, the application shall clamp its previous scroll offset to the new canvas bounds.
 
+**OWN-2.14** While a Mac terminal surface is read-only, a key press shall neither reclaim display ownership nor write directly to the session.
+
 ## UPDATE — Self-Update
 
 ### UPDATE-1.x — Install flow
@@ -2630,6 +2656,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.70** If the biometric gate locks or the worktree has no pane layout, then the iPhone detail shall suspend preview terminal transport.
 
+**IOS-4.71** When a mobile client types before its first ownership snapshot, the application shall allow a fresh takeover after a later ownership change.
+
+**IOS-4.72** When a mobile terminal client is released during a suspended socket send, the application shall close the socket and release the client.
+
 ### IOS-5.x — Multi-pane layout
 
 **IOS-5.4** When multiple panes exist, only one pane shall be focused at a time. The keyboard accessory bar and hardware keyboard routing shall deliver input only to the focused pane.
@@ -2740,7 +2770,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-6.44** When a mobile terminal that reserves space for top chrome replaces its screen content without received output, the application shall re-evaluate first-line clearance.
 
-**IOS-6.45** While the window scene of a mobile terminal that reserves space for top chrome is in the background, the application shall not poll its viewport for first-line clearance, and shall resume polling when the scene returns to the foreground.
+**IOS-6.45** While a mobile terminal's window scene is in the background, the application shall pause polling for first-line clearance and additional history until the scene returns to the foreground.
 
 **IOS-6.46** When a two-finger trackpad scroll reaches an iPad terminal, the application shall scroll the terminal and shall not start a pointer-drag text selection.
 
@@ -2749,6 +2779,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-6.48** While a mobile terminal's content is unchanged, the application shall stop presenting frames rather than redraw on every display refresh, and shall present new output when it arrives.
 
 **IOS-6.49** While mobile history requires recovery, the application shall refresh recovery visibility after live output is parsed even if a screen switch leaves scrollbar dimensions unchanged.
+
+**IOS-6.50** When a mobile terminal hardware key invokes a one-shot app shortcut, the application shall deliver the shortcut once and leave hardware repeat stopped.
 
 ### IOS-7.x — Lifecycle
 
@@ -4000,7 +4032,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-11.30** The application shall configure both peers to tolerate high-latency links: a candidate pair shall stop counting as receiving only after ten seconds without inbound traffic, become unwritable (ICE disconnected) only after ten seconds without check responses, and time out (ICE failed) only after thirty seconds without check responses.
 
-**REMOTE-11.31** When a user enables Tailcat on a device, the application shall persist the opt-in for paired remote connections and default to disabled on a new installation.
+**REMOTE-11.31** On a new installation, the application shall enable Tailcat by default for paired remote connections and persist explicit user overrides.
 
 ### REMOTE-12.x — Mac-to-Mac Remote Access
 
@@ -4847,6 +4879,42 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-33.23** If the application cannot save the Tailcat endpoint a direct-SSH runner reports, then it shall keep using direct SSH for that runner.
 
 **REMOTE-33.24** If a runner that supports Tailcat reports no Tailcat endpoint at setup, then the application shall fail setup without saving the runner.
+
+**REMOTE-33.25** When a paired client opens the agent-chat SSH subsystem on DirectSSHHostServer, including after team messaging is configured, the server shall forward the channel to agentChatOpener.
+
+**REMOTE-33.26** When the Mac Tailcat listener fails or the Mac wakes from sleep or regains network connectivity, TailcatMacHost shall retry with exponential backoff (resetting delay after coming up) and restart immediately on wake or network recovery.
+
+**REMOTE-33.27** When a Mac host issues a one-time Tailcat invite and a peer redeems it, the Mac shall trust the peer with its declared device kind and refuse secret reuse or conflicting key takeover for an existing device ID.
+
+**REMOTE-33.28** When a client redeems a HostInvite from either a Mac or Linux host, TailcatInviteClient shall enroll with the client's device kind, pin the host with effectiveHostKind and tailcat: pairing URL, save the Tailcat endpoint, and refuse conflicting saved identities before dialing.
+
+**REMOTE-33.29** If a host is pinned with a tailcat: pairing URL and its Tailcat endpoint is missing or unreachable, then RemoteHostDialer.negotiate shall fail with tailcatUnavailable without falling back to WebRTC signaling.
+
+**REMOTE-33.30** When a mobile client forgets a paired host, RemoteConnectionCoordinator.forget shall clear that host's cached Tailcat endpoint alongside its trust pin.
+
+**REMOTE-33.31** When the user adds a Mac with an invite, the application shall pin and save it as a Mac rather than as a Linux runner.
+
+**REMOTE-33.32** When a host answers a Tailcat endpoint query with no endpoint, the client shall keep its saved Tailcat endpoint rather than delete it.
+
+**REMOTE-33.33** While a WebRTC fallback exists, the client shall give up a Tailcat dial within ten seconds and fall back.
+
+**REMOTE-33.34** If an invite names an iPhone or iPad as its host, then the application shall reject the invite as malformed.
+
+**REMOTE-33.35** When an invite names a Mac or Linux host, the application shall accept it and keep that host kind.
+
+**REMOTE-33.36** When a client redeems an invite for a host it already paired, the application shall keep the saved routes and wake-on-LAN details.
+
+**REMOTE-33.37** If a client redeems an expired invite, then the application shall report that the invite expired without dialing the host.
+
+**REMOTE-33.38** If a host refuses an invite, then the application shall report a readable error and pin nothing.
+
+**REMOTE-33.39** When graftty remote add-runner fails to redeem an invite, the application shall name the host as a Mac or a runner according to the invite.
+
+**REMOTE-33.40** When the Mac's network is already available as its Tailcat listener starts, the application shall not restart that listener.
+
+**REMOTE-33.41** When the user pastes a Mac's invite into Add Remote Mac, the application shall enroll this Mac with the host over Tailcat, then save the host as a Mac reached over Tailcat.
+
+**REMOTE-33.42** If a client cannot read a host's saved Tailcat endpoint, then it shall treat the endpoint as missing rather than fail the connection with the storage error.
 
 ## CHROME — Dedicated Chrome tabs
 

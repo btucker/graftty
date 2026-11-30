@@ -45,6 +45,65 @@ struct DirectSSHLoopbackTests {
         } catch { await client.close(); await server.close(); throw error }
         await client.close(); await server.close()
     }
+
+    @Test("@spec REMOTE-33.25: When a paired client opens the agent-chat SSH subsystem on DirectSSHHostServer, including after team messaging is configured, the server shall forward the channel to agentChatOpener.", .timeLimit(.minutes(1)))
+    func agentChatOpenerSurvivesTeamMessagingOnDirectSSHHostServer() async throws {
+        actor OpenedCapture {
+            var opened: (deviceID: RemoteDeviceID, worktreePath: String, agentID: String)?
+            func record(deviceID: RemoteDeviceID, worktreePath: String, agentID: String) {
+                opened = (deviceID, worktreePath, agentID)
+            }
+        }
+        let capture = OpenedCapture()
+        let f = Fixture(); defer { f.cleanup() }
+        try f.store.add(f.peer(key: f.clientKey))
+        let expectedSnapshot = AgentChatSnapshot(
+            binding: .init(agentID: "agent-1", assignmentID: "assign-1", conversationID: "conv-1")
+        )
+        let server = DirectSSHHostServer(
+            hostKey: f.hostKey,
+            trustedPeerStore: f.store,
+            streamFactory: { _, _ in DirectEchoTerminalStream() },
+            panesStateSubscribe: { _ in .init {} },
+            paneControlMutator: { _ in .ok },
+            agentChatOpener: { deviceID, worktreePath, agentID in
+                await capture.record(deviceID: deviceID, worktreePath: worktreePath, agentID: agentID)
+                return AgentChatConnection(
+                    open: {
+                        let (stream, continuation) = AsyncStream<AgentChatUpdate>.makeStream()
+                        continuation.finish()
+                        return .attached(expectedSnapshot, stream)
+                    },
+                    submit: { _ in .accepted },
+                    answer: { _, _, _ in true }
+                )
+            },
+            displayOwnershipStore: .init()
+        )
+        // Configuring team messaging must not overwrite agentChatOpener.
+        await server.setTeamMessaging(
+            handler: { _, _ in Data() },
+            onConnect: { _, _ in },
+            onDisconnect: { _, _ in }
+        )
+        let client = try f.client()
+        do {
+            let port = try await server.start(host: "127.0.0.1", port: 0)
+            try await client.connect(host: "127.0.0.1", port: port)
+            let chat = try await client.makeAgentChatClient()
+            let feed = await chat.open(worktreePath: "/tmp/wt", agentID: "agent-1")
+            guard case .attached(let received, _) = feed else {
+                Issue.record("Expected attached agent-chat feed over DirectSSHHostServer")
+                await client.close(); await server.close()
+                return
+            }
+            #expect(received == expectedSnapshot)
+            let recorded = await capture.opened
+            #expect(recorded?.worktreePath == "/tmp/wt")
+            #expect(recorded?.agentID == "agent-1")
+        } catch { await client.close(); await server.close(); throw error }
+        await client.close(); await server.close()
+    }
     @Test(.timeLimit(.minutes(1)), arguments: [true, false])
     func replicationOnlyRejectsMobilePeersAndMissingReceiver(configured: Bool) async throws {
         let f = Fixture(); defer { f.cleanup() }

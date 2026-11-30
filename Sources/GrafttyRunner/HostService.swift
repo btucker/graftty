@@ -50,6 +50,7 @@ final class HostService {
     /// `replacingIdentity` is false for an invite, which may only add a device:
     /// it never replaces the key of a device already trusted under that ID.
     nonisolated static func trust(_ request: LinuxHostTrustRequest, publicKeyData: Data, configuration: HostConfiguration,
+                                  kind: RemoteDeviceKind = .mac,
                                   replacingIdentity: Bool = true) throws {
         try request.validate()
         let key = try RemoteIdentityPublicKey(rawRepresentation: publicKeyData)
@@ -57,10 +58,9 @@ final class HostService {
         let id = RemoteDeviceID(value: request.deviceID)
         let existing = try store.get(id: id)
         var capabilities = existing?.capabilities ?? .defaultsAfterPairing
-        // Enrollment over the user's OpenSSH session grants localhost access to this Mac.
-        // Preserve explicit denials and every unrelated permission on an existing peer.
+        // Enrollment grants localhost access; preserve explicit denials and unrelated permissions on an existing peer.
         if capabilities.portTunnel == .askEachTime { capabilities.portTunnel = .allowedLoopback }
-        let peer = TrustedPeer(id: id, kind: .mac, publicKey: key,
+        let peer = TrustedPeer(id: id, kind: kind, publicKey: key,
             displayName: request.displayName, capabilities: capabilities,
             pairedAt: existing?.pairedAt ?? Date(), lastSeenAt: existing?.lastSeenAt)
         if replacingIdentity { try store.upsertAfterPairing(peer) } else { try store.enrollWithoutReplacingIdentity(peer) }
@@ -344,7 +344,7 @@ final class HostService {
                                                 publicKey: key.rawRepresentation.base64EncodedString())
             guard (try? request.validate()) != nil, book.redeem(token.secret),
                   (try? trust(request, publicKeyData: key.rawRepresentation, configuration: configuration,
-                              replacingIdentity: false)) != nil else { return nil }
+                              kind: token.effectiveDeviceKind, replacingIdentity: false)) != nil else { return nil }
             return try? TrustedPeerStore(directory: configuration.identityDirectory).get(id: RemoteDeviceID(value: token.deviceID))
         }
     }

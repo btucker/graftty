@@ -156,6 +156,8 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    deinit { contentTimer?.invalidate() }
+
     private var historyRows: UInt64 {
         guard let scrollbar else { return 0 }
         return scrollbar.total - min(scrollbar.total, scrollbar.len)
@@ -275,8 +277,8 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
         // With scrollback, clearance is off and only a scrollbar callback
         // can change that, so the content update needs no polling then.
         // A backgrounded scene keeps its window but shows nothing (IOS-6.45).
-        if window != nil && (includesAdditionalHistory
-            || (onContentUpdate != nil && !hasScrollback && !isSceneInBackground)) {
+        if window != nil, !isSceneInBackground,
+           includesAdditionalHistory || (onContentUpdate != nil && !hasScrollback) {
             let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] timer in
                 MainActor.assumeIsolated {
                     guard let self else { timer.invalidate(); return }

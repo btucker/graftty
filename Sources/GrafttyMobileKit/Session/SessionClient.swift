@@ -164,29 +164,10 @@ public final class SessionClient {
     nonisolated private let requiresInitialPhysicalViewport: Bool
     nonisolated internal let clock: any Clock
     nonisolated internal let backoffSchedule: [TimeInterval]
-    /// NSLock protects `_ws` and `_wsReadyTask` which are read from
-    /// nonisolated async contexts (`awaitWS`, `sendBinary`)
-    /// while written on @MainActor (`spawnOpenTask`, `stop`).
-    /// `nonisolated(unsafe)` is safe here because all reads and writes
-    /// go through the `stateLock`-guarded accessors; the lock is the
-    /// actual synchronization contract, not Swift's actor isolation.
-    nonisolated private let stateLock = NSLock()
-    @ObservationIgnored
-    nonisolated(unsafe) private var _ws: WebSocketClient?
-    /// Pending open of the current/next WS. `sendBinary` awaits this
-    /// so writes emitted before the factory resolves don't silently drop.
-    /// Replaced on every reconnect; nil while stopped or before `start()` has run.
-    @ObservationIgnored
-    nonisolated(unsafe) private var _wsReadyTask: Task<WebSocketClient?, Never>?
-
-    nonisolated private func currentWS() -> WebSocketClient? { stateLock.withLock { _ws } }
-    nonisolated private func currentWSReadyTask() -> Task<WebSocketClient?, Never>? {
-        stateLock.withLock { _wsReadyTask }
-    }
-    nonisolated private func setWS(_ value: WebSocketClient?) { stateLock.withLock { _ws = value } }
-    nonisolated private func setWSReadyTask(_ value: Task<WebSocketClient?, Never>?) {
-        stateLock.withLock { _wsReadyTask = value }
-    }
+    @ObservationIgnored private var ws: WebSocketClient?
+    // Each open owns the socket until hello completes.
+    @ObservationIgnored private var wsReadyTask: Task<WebSocketClient?, Never>?
+    @ObservationIgnored private var initialViewportWaiter: CheckedContinuation<Void, Never>?
     private var receiveTask: Task<Void, Never>?
     private enum TerminalWrite {
         case frames([Data])
@@ -258,8 +239,12 @@ public final class SessionClient {
 
         private(set) var frames: [Data] = []
         private var byteCount = 0
-        var takeoverBaseEpoch: UInt64?
-        var takeoverRequested = false
+        enum Takeover: Sendable {
+            case awaitingSnapshot
+            case requested(baseEpoch: UInt64)
+        }
+
+        var takeover: Takeover?
 
         mutating func queue(_ data: Data, replacingOverflow: Bool = true) -> Bool {
             guard data.count <= Self.maxBytes else {
@@ -278,8 +263,7 @@ public final class SessionClient {
         mutating func clear() {
             frames.removeAll()
             byteCount = 0
-            takeoverBaseEpoch = nil
-            takeoverRequested = false
+            takeover = nil
         }
 
         mutating func drain() -> [Data] {
@@ -461,7 +445,7 @@ public final class SessionClient {
         paging = PagedTerminalCoordinator(
             renderer: renderer,
             send: { [weak self] request in
-                guard let self, self.usesPagedHistory, let ws = self.currentWS() else {
+                guard self?.usesPagedHistory == true, let ws = self?.ws else {
                     throw URLError(.notConnectedToInternet)
                 }
                 try await ws.send(.text(PagedTerminalEnvelope(request: request).encoded()))
@@ -506,6 +490,13 @@ public final class SessionClient {
     internal func physicalViewportDidBecomeReady(_ viewport: InMemoryTerminalViewport) {
         hasInitialPhysicalViewport = true
         updateViewport(viewport, confirmedPhysicalViewport: true)
+        resumeInitialViewportWaiter()
+    }
+
+    private func resumeInitialViewportWaiter() {
+        let waiter = initialViewportWaiter
+        initialViewportWaiter = nil
+        waiter?.resume()
     }
 
     private func updateViewport(_ viewport: InMemoryTerminalViewport, confirmedPhysicalViewport: Bool) {
@@ -580,34 +571,42 @@ public final class SessionClient {
         // emitted right after `start()` still land).
         let openTask = spawnOpenTask(generation: generation)
         receiveTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            @MainActor func handlePaging(_ event: PagedTerminalEvent) async throws {
+                // Page processing can wait for the next history request to
+                // reach the socket. Only the coordinator needs to stay alive.
+                let paging = self?.paging
+                let grid = try await paging?.handle(event)
+                self?.finishPagingEvent(event, appliedGrid: grid, generation: generation)
+            }
+
             var attempt = 0
             // Wait for the eagerly-spawned open Task to finish so the
             // receive loop sees a coherent `ws` snapshot.
             _ = await openTask.value
-            while self.isCurrentTransport(generation) {
-                if self.connectionState != .live {
-                    self.connectionState = .live
+            while self?.isCurrentTransport(generation) == true {
+                if self?.connectionState != .live {
+                    self?.connectionState = .live
                 }
                 do {
-                    guard let ws = self.currentWS() else {
+                    guard let ws = self?.ws else {
                         throw URLError(.cannotConnectToHost)
                     }
                     var initialReplay = Data()
-                    while self.isCurrentTransport(generation) {
+                    while self?.isCurrentTransport(generation) == true {
                         let frame = try await ws.receive()
                         // A transport implementation may park in a checked
                         // continuation and ignore Task cancellation. Reject a
                         // late frame before it can mutate the preserved
                         // terminal session or ownership state after resume.
-                        guard self.isCurrentTransport(generation) else { return }
+                        guard self?.isCurrentTransport(generation) == true else { return }
                         // Receiving a frame means we're truly connected;
                         // reset the backoff counter so the next failure
                         // starts again at the schedule's first entry.
                         attempt = 0
-                        self.recordActivity()
+                        self?.recordActivity()
                         switch frame {
                         case .binary(let data):
+                            guard let self else { return }
                             guard !self.usesPagedHistory || self.hasPagedCheckpoint else {
                                 throw URLError(.badServerResponse)
                             }
@@ -641,14 +640,15 @@ public final class SessionClient {
                                 }
                             }
                         case .paged(let event):
-                            guard self.usesPagedHistory else { throw URLError(.badServerResponse) }
-                            try await self.receivePagingEvent(event, generation: generation)
+                            guard self?.usesPagedHistory == true else { throw URLError(.badServerResponse) }
+                            try await handlePaging(event)
                         case .text(let text):
-                            if self.usesPagedHistory,
+                            if self?.usesPagedHistory == true,
                                let envelope = try? PagedTerminalEnvelope.parse(text), let event = envelope.event {
-                                try await self.receivePagingEvent(event, generation: generation)
+                                try await handlePaging(event)
                             } else {
-                                guard try await self.receiveTextFrame(text, generation: generation) else { return }
+                                guard let self,
+                                      try await self.receiveTextFrame(text, generation: generation) else { return }
                                 if !initialReplay.isEmpty, self.authoritativeGrid != nil {
                                     guard try await self.receiveNonPagedOutput(initialReplay, generation: generation) else { return }
                                     initialReplay.removeAll()
@@ -662,7 +662,7 @@ public final class SessionClient {
                     // As above, a cancellation-insensitive receive can fail
                     // after a newer transport is already live. In particular,
                     // stale process EOF must not end the resumed client.
-                    guard self.isCurrentTransport(generation) else { return }
+                    guard let self, self.isCurrentTransport(generation) else { return }
                     self.resetImagePaste()
                     self.resetTerminalWrites()
                     NSLog("Graftty terminal channel failed: %@", String(describing: error))
@@ -670,9 +670,10 @@ public final class SessionClient {
                     // Replay failures can leave the SSH channel itself open.
                     // Release it before backoff, including any cached ready task,
                     // so retries cannot strand owners or write to the old channel.
-                    self.currentWS()?.close()
-                    self.setWS(nil)
-                    self.setWSReadyTask(nil)
+                    self.ws?.close()
+                    self.ws = nil
+                    self.wsReadyTask = nil
+                    self.ownershipTransportMode = .pending
                     self.ownershipSnapshot = nil
                     self.clearPendingInput()
                     if error as? PagedTerminalCoordinator.RestoreError == .timedOut {
@@ -687,22 +688,22 @@ public final class SessionClient {
                     }
                     // Network error — fall through to backoff.
                 }
-                guard self.isCurrentTransport(generation) else { return }
-                let delayIndex = min(attempt, self.backoffSchedule.count - 1)
-                let delay = self.backoffSchedule[delayIndex]
+                guard self?.isCurrentTransport(generation) == true,
+                      let schedule = self?.backoffSchedule, let clock = self?.clock else { return }
+                let delay = schedule[min(attempt, schedule.count - 1)]
                 attempt += 1
-                self.connectionState = .reconnecting(attempt: attempt)
+                self?.connectionState = .reconnecting(attempt: attempt)
                 do {
-                    try await self.clock.sleep(for: delay)
+                    try await clock.sleep(for: delay)
                 } catch {
                     return
                 }
-                guard self.isCurrentTransport(generation) else { return }
+                guard self?.isCurrentTransport(generation) == true else { return }
                 // Refresh `wsReadyTask` so outbound writes that fired
                 // during the backoff sleep are released as soon as the
                 // reconnect's WS is in place.
-                let reopenTask = self.spawnOpenTask(generation: generation)
-                _ = await reopenTask.value
+                let reopenTask = self?.spawnOpenTask(generation: generation)
+                _ = await reopenTask?.value
             }
         }
     }
@@ -781,58 +782,44 @@ public final class SessionClient {
         return false
     }
 
-    /// Spawns a `@MainActor` Task that resolves the factory and assigns
-    /// the resulting WS to `self.ws`. Stores the task in `wsReadyTask`
-    /// so outbound writes (via `awaitWS()`) wait on it before sending.
-    /// On factory failure, `self.ws` is left nil; the receive loop
-    /// throws `cannotConnectToHost` and feeds the existing backoff
-    /// path. If `stop()` ran while the factory was pending, the
-    /// freshly-built WS is closed instead of being assigned so it
-    /// doesn't leak past the requested shutdown.
+    /// Outbound writes await this open's hello. A socket that finishes
+    /// opening after suspension is closed before any task can use it.
     @MainActor
     @discardableResult
     private func spawnOpenTask(
         generation: UInt64
     ) -> Task<WebSocketClient?, Never> {
         resetImagePaste()
+        let factory = webSocketFactory
         let task: Task<WebSocketClient?, Never> = Task { @MainActor [weak self] in
-            guard let self else { return nil }
+            await withCheckedContinuation { continuation in
+                guard let self, self.isCurrentTransport(generation), !Task.isCancelled,
+                      self.requiresInitialPhysicalViewport, self.role != .preview,
+                      !self.hasInitialPhysicalViewport else {
+                    continuation.resume()
+                    return
+                }
+                self.initialViewportWaiter = continuation
+            }
+            guard !Task.isCancelled, self?.isCurrentTransport(generation) == true,
+                  let grid = self?.helloGrid() else { return nil }
             do {
-                while self.requiresInitialPhysicalViewport && self.role != .preview && !self.hasInitialPhysicalViewport {
-                    guard self.isCurrentTransport(generation) else { throw CancellationError() }
-                    try await Task.sleep(for: .milliseconds(16))
-                }
-                try Task.checkCancellation()
-                let grid = self.helloGrid()
-                let client = try await self.webSocketFactory(try? DisplayGrid(cols: grid.cols, rows: grid.rows))
-                if !self.isCurrentTransport(generation) {
+                let client = try await factory(try? DisplayGrid(cols: grid.cols, rows: grid.rows))
+                guard let (id, preview, grid) = self?.installSocket(client, generation: generation) else {
                     client.close()
                     return nil
                 }
-                self.displayClientID = Self.makeDisplayClientID()
-                self.ownershipSnapshot = nil
-                self.legacyServerGrid = nil
-                self.legacyEngaged = false
-                self.clearPendingInput()
-                self.ownershipTransportMode = client.supportsWebControlTextFrames ? .webControl : .legacy
-                self.terminalReplay.transportDidOpen()
-                self.usesPagedHistory = client.supportsPagedHistory
-                self.hasPagedCheckpoint = false
-                self.setWS(client)
-                await self.sendHelloIfSupported(on: client)
-                guard self.isCurrentTransport(generation) else {
-                    client.close()
-                    return nil
+                if client.supportsWebControlTextFrames {
+                    await client.sendHello(clientID: id, kind: .ios, role: preview ? .preview : .interactive,
+                                           visible: !preview, cols: Int(grid.cols), rows: Int(grid.rows))
                 }
+                guard self?.isCurrentTransport(generation) == true, !Task.isCancelled else { return nil }
                 return client
             } catch {
-                if self.isCurrentTransport(generation) {
-                    self.setWS(nil)
-                }
                 return nil
             }
         }
-        self.setWSReadyTask(task)
+        wsReadyTask = task
         return task
     }
 
@@ -846,34 +833,40 @@ public final class SessionClient {
         return (DisplayGrid.daemonFallback.cols, DisplayGrid.daemonFallback.rows)
     }
 
-    private func sendHelloIfSupported(on client: WebSocketClient) async {
-        guard client.supportsWebControlTextFrames else { return }
-        let grid = helloGrid()
-        await client.sendHello(
-            clientID: displayClientID,
-            kind: .ios,
-            role: role == .preview ? .preview : .interactive,
-            visible: role != .preview,
-            cols: Int(grid.cols),
-            rows: Int(grid.rows)
-        )
+    private func installSocket(
+        _ client: WebSocketClient,
+        generation: UInt64
+    ) -> (DisplayClientID, Bool, (cols: UInt16, rows: UInt16))? {
+        guard isCurrentTransport(generation), !Task.isCancelled else { return nil }
+        displayClientID = Self.makeDisplayClientID()
+        ownershipSnapshot = nil
+        legacyServerGrid = nil
+        legacyEngaged = false
+        clearPendingInput()
+        ownershipTransportMode = client.supportsWebControlTextFrames ? .webControl : .legacy
+        terminalReplay.transportDidOpen()
+        usesPagedHistory = client.supportsPagedHistory
+        hasPagedCheckpoint = false
+        ws = client
+        return (displayClientID, role == .preview, helloGrid())
     }
 
     @MainActor
     private func startPaceWatchdog() {
         paceWatchdogTask?.cancel()
         paceWatchdogTask = Task { @MainActor [weak self] in
-            while let self, !self.stopped, self.renderPace == .full {
-                let elapsed = self.clock.now.timeIntervalSince(self.lastActivityAt)
+            while self?.stopped == false, self?.renderPace == .full,
+                  let clock = self?.clock, let lastActivityAt = self?.lastActivityAt {
+                let elapsed = clock.now.timeIntervalSince(lastActivityAt)
                 let remaining = Self.renderPaceQuietDelay - elapsed
                 if remaining <= 0 {
-                    self.renderPace = .reduced(
+                    self?.renderPace = .reduced(
                         interval: Self.reducedRenderPaceInterval
                     )
                     return
                 }
                 do {
-                    try await self.clock.sleep(for: remaining)
+                    try await clock.sleep(for: remaining)
                 } catch {
                     return
                 }
@@ -1009,8 +1002,10 @@ public final class SessionClient {
     }
 
     private func startImagePaste(prepare: @escaping @Sendable () async -> Data?) {
+        guard let ready = wsReadyTask else { return }
         let id = UUID()
         let generation = transportGeneration
+        let writeGeneration = terminalWriteGeneration
         imagePasteID = id
         imagePasteError = nil
         imagePasteProgress = 0
@@ -1022,62 +1017,63 @@ public final class SessionClient {
             self.finishImagePaste(id: id, error: "Image paste was not confirmed. Check the prompt before trying again.")
         }
         imagePasteTask = Task { @MainActor [weak self] in
-            guard let self else { return }
             let prepared = await prepare()
-            guard !Task.isCancelled, self.imagePasteID == id, self.isCurrentTransport(generation) else { return }
+            @MainActor func isCurrent() -> Bool {
+                self?.imagePasteID == id
+                    && self?.isCurrentWrite(transport: generation, writeGeneration: writeGeneration) == true
+            }
+            guard isCurrent() else { return }
             guard let data = prepared else {
-                self.finishImagePaste(id: id, error: "This clipboard image could not be prepared for pasting.")
+                self?.finishImagePaste(id: id, error: "This clipboard image could not be prepared for pasting.")
                 return
             }
             guard !data.isEmpty, data.count <= ImagePasteMessage.maxImageBytes else {
-                self.finishImagePaste(id: id, error: "Clipboard images must be no larger than 10 MB as PNG.")
+                self?.finishImagePaste(id: id, error: "Clipboard images must be no larger than 10 MB as PNG.")
                 return
             }
-            guard let ws = await self.awaitWS(for: generation) else {
-                self.finishImagePaste(id: id, error: "Image paste was interrupted. Check the connection.")
+            let ws = await ready.value
+            guard isCurrent() else { return }
+            guard let ws else {
+                self?.finishImagePaste(id: id, error: "Image paste was interrupted. Check the connection.")
                 return
             }
             do {
                 // Wait for ownership and its physical viewport before uploading.
-                for _ in 0..<100 where !self.isOwner || self.awaitingOwnerViewport || self.ownerTransitionResizePending {
-                    try Task.checkCancellation()
+                @MainActor func hasOwnerViewport() -> Bool {
+                    self?.isOwner == true && self?.awaitingOwnerViewport == false
+                        && self?.ownerTransitionResizePending == false
+                }
+                for _ in 0..<100 where !hasOwnerViewport() {
+                    guard isCurrent() else { throw CancellationError() }
                     try await Task.sleep(for: .milliseconds(20))
                 }
-                guard self.isOwner, !self.awaitingOwnerViewport, !self.ownerTransitionResizePending else {
+                guard isCurrent(), hasOwnerViewport() else {
                     throw URLError(.noPermissionsToReadFile)
                 }
                 // The paste barrier already holds subsequent typing. Finish
                 // input accepted before that barrier before starting the upload.
                 // This also includes the promotion resize and its queued input.
-                let epoch = self.ownershipSnapshot?.epoch
-                self.imagePasteEpoch = epoch
-                if let precedingWrites = self.terminalWriteTask { await precedingWrites.value }
-                try Task.checkCancellation()
-                guard self.imagePasteID == id, self.isCurrentTransport(generation), self.isOwner,
-                      self.ownershipSnapshot?.epoch == epoch else {
-                    throw CancellationError()
-                }
+                let epoch = self?.ownershipSnapshot?.epoch
+                self?.imagePasteEpoch = epoch
+                if let precedingWrites = self?.terminalWriteTask { await precedingWrites.value }
                 @MainActor func send(_ message: ImagePasteMessage) async throws {
-                    try Task.checkCancellation()
-                    guard self.imagePasteID == id, self.isCurrentTransport(generation),
-                          self.isOwner, self.ownershipSnapshot?.epoch == epoch else {
-                        throw CancellationError()
-                    }
+                    guard isCurrent(), self?.isOwner == true,
+                          self?.ownershipSnapshot?.epoch == epoch else { throw CancellationError() }
                     try await ws.send(.text(WebControlEnvelope.imagePaste(message).encoded()))
                 }
                 try await send(.begin(id: id, byteCount: data.count))
                 for offset in stride(from: 0, to: data.count, by: ImagePasteMessage.chunkSize) {
                     let end = min(offset + ImagePasteMessage.chunkSize, data.count)
                     try await send(.chunk(id: id, offset: offset, data: data.subdata(in: offset..<end)))
-                    if self.imagePasteID == id { self.imagePasteProgress = Double(end) / Double(data.count) }
+                    if isCurrent() { self?.imagePasteProgress = Double(end) / Double(data.count) }
                 }
                 try await send(.commit(id: id))
             } catch {
                 // A host acknowledgement can arrive before send(commit)
                 // resumes. Once queued input is flushing, that acknowledgement
                 // owns completion even if the earlier send reports an error.
-                guard self.imagePasteID == id, self.imagePasteInputTask == nil else { return }
-                self.finishImagePaste(id: id, error: "Image paste was interrupted. Check the connection and pane control.")
+                guard self?.imagePasteID == id, self?.imagePasteInputTask == nil else { return }
+                self?.finishImagePaste(id: id, error: "Image paste was interrupted. Check the connection and pane control.")
             }
         }
     }
@@ -1089,27 +1085,29 @@ public final class SessionClient {
             imagePasteTimeout?.cancel()
             imagePasteTimeout = nil
         }
-        if error == nil, !imagePasteInput.frames.isEmpty {
+        if error == nil, !imagePasteInput.frames.isEmpty, let ready = wsReadyTask {
             let generation = transportGeneration
+            let writeGeneration = terminalWriteGeneration
             let epoch = imagePasteEpoch
             imagePasteInputTask = Task { @MainActor [weak self] in
-                guard let self else { return }
+                @MainActor func isCurrent() -> Bool {
+                    self?.imagePasteID == id && self?.isOwner == true && self?.ownershipSnapshot?.epoch == epoch
+                        && self?.isCurrentWrite(transport: generation, writeGeneration: writeGeneration) == true
+                }
                 do {
-                    guard let ws = await self.awaitWS(for: generation) else { throw CancellationError() }
+                    guard let ws = await ready.value, isCurrent() else { throw CancellationError() }
                     // Keep the paste barrier active through delivery. Input arriving
                     // while a write suspends joins the next batch in this loop.
-                    while !self.imagePasteInput.frames.isEmpty {
-                        let frames = self.imagePasteInput.drain()
+                    while isCurrent(), let frames = self?.imagePasteInput.drain(), !frames.isEmpty {
                         for frame in frames {
-                            try Task.checkCancellation()
-                            guard self.imagePasteID == id, self.isCurrentTransport(generation),
-                                  self.isOwner, self.ownershipSnapshot?.epoch == epoch else { throw CancellationError() }
+                            guard isCurrent() else { throw CancellationError() }
                             try await ws.send(.binary(frame))
                         }
                     }
-                    self.completeImagePaste(id: id, error: nil)
+                    guard isCurrent() else { throw CancellationError() }
+                    self?.completeImagePaste(id: id, error: nil)
                 } catch {
-                    self.completeImagePaste(id: id, error: "Queued input was discarded because the connection or pane control changed. Check the prompt before continuing.")
+                    self?.completeImagePaste(id: id, error: "Queued input was discarded because the connection or pane control changed. Check the prompt before continuing.")
                 }
             }
             return
@@ -1122,10 +1120,12 @@ public final class SessionClient {
 
     private func completeImagePaste(id: UUID, error: String?) {
         guard imagePasteID == id else { return }
-        if error != nil {
+        if error != nil, let ready = wsReadyTask {
             let generation = transportGeneration
+            let writeGeneration = terminalWriteGeneration
             Task { @MainActor [weak self] in
-                guard let self, let ws = await self.awaitWS(for: generation) else { return }
+                guard let ws = await ready.value,
+                      self?.isCurrentWrite(transport: generation, writeGeneration: writeGeneration) == true else { return }
                 try? await ws.send(.text(WebControlEnvelope.imagePaste(.cancel(id: id)).encoded()))
             }
         }
@@ -1187,6 +1187,8 @@ public final class SessionClient {
         sendControlByte(byte)
     }
 
+    isolated deinit { suspend() }
+
     public func stop() {
         suspend()
     }
@@ -1203,20 +1205,20 @@ public final class SessionClient {
         transportGeneration &+= 1
         receiveTask?.cancel()
         receiveTask = nil
-        currentWSReadyTask()?.cancel()
-        setWSReadyTask(nil)
+        wsReadyTask?.cancel()
+        wsReadyTask = nil
+        resumeInitialViewportWaiter()
         paceWatchdogTask?.cancel()
         paceWatchdogTask = nil
         renderPace = .reduced(interval: Self.reducedRenderPaceInterval)
         clearPendingInput()
-        currentWS()?.close()
-        setWS(nil)
+        ws?.close()
+        ws = nil
         ownershipTransportMode = .pending
         ownershipSnapshot = nil
     }
 
-    private func receivePagingEvent(_ event: PagedTerminalEvent, generation: UInt64) async throws {
-        let appliedGrid = try await self.paging?.handle(event)
+    private func finishPagingEvent(_ event: PagedTerminalEvent, appliedGrid: DisplayGrid?, generation: UInt64) {
         self.tracePagedEvent(event)
         guard self.isCurrentTransport(generation) else { return }
         if case .checkpoint = event, appliedGrid != nil {
@@ -1253,10 +1255,11 @@ public final class SessionClient {
 
     public func forceReconnectNow() {
         guard !stopped, connectionState != .ended else { return }
-        currentWSReadyTask()?.cancel()
-        setWSReadyTask(nil)
-        currentWS()?.close()
-        setWS(nil)
+        wsReadyTask?.cancel()
+        wsReadyTask = nil
+        resumeInitialViewportWaiter()
+        ws?.close()
+        ws = nil
         ownershipTransportMode = .pending
         ownershipSnapshot = nil
         clearPendingInput()
@@ -1277,8 +1280,13 @@ public final class SessionClient {
     }
 
     private func requestTakeControl() {
-        guard !pendingInput.takeoverRequested, !stopped else { return }
+        guard pendingInput.takeover == nil, !stopped, !isOwner else { return }
+        guard let epoch = ownershipSnapshot?.epoch else {
+            pendingInput.takeover = .awaitingSnapshot
+            return
+        }
         let generation = transportGeneration
+        let writeGeneration = terminalWriteGeneration
         // IOS-4.40: while a follower canvas is active the native grid is the
         // leader's, and the last memoized viewport predates the canvas (on
         // device it was a 31x10 pre-layout placeholder that briefly shrank
@@ -1291,25 +1299,15 @@ public final class SessionClient {
         } else {
             grid = helloGrid()
         }
-        pendingInput.takeoverBaseEpoch = ownershipSnapshot?.epoch
-        pendingInput.takeoverRequested = true
+        pendingInput.takeover = .requested(baseEpoch: epoch)
+        let ready = wsReadyTask
+        let clientID = displayClientID
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            guard let ws = await self.awaitWS(for: generation), ws.supportsWebControlTextFrames else {
-                guard self.isCurrentTransport(generation) else { return }
-                // The takeover frame could not be sent (no live owner-aware
-                // socket). Drop the latch so a later keystroke re-requests
-                // instead of queueing input behind a request that never went
-                // out and is never cleared until a reconnect discards it.
-                await MainActor.run { self.pendingInput.takeoverRequested = false }
-                return
-            }
-            await ws.takeControl(
-                clientID: await MainActor.run { self.displayClientID },
-                kind: .ios,
-                cols: Int(grid.cols),
-                rows: Int(grid.rows)
-            )
+            guard let ws = await ready?.value, ws.supportsWebControlTextFrames,
+                  self?.isCurrentWrite(transport: generation, writeGeneration: writeGeneration) == true,
+                  self?.isOwner == false, case .requested(let currentEpoch) = self?.pendingInput.takeover,
+                  currentEpoch == epoch else { return }
+            await ws.takeControl(clientID: clientID, kind: .ios, cols: Int(grid.cols), rows: Int(grid.rows))
         }
     }
 
@@ -1417,7 +1415,7 @@ public final class SessionClient {
     }
 
     private func enqueueTerminalWrites(_ writes: [TerminalWrite]) {
-        guard !stopped else { return }
+        guard !stopped, let ready = wsReadyTask else { return }
         terminalWrites.append(contentsOf: writes)
         guard terminalWriteTask == nil else { return }
         let generation = transportGeneration
@@ -1426,22 +1424,12 @@ public final class SessionClient {
         // async socket send can hop to another executor and suspend. One
         // drain owns all ordinary input until its transport write completes.
         terminalWriteTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                if self.terminalWriteGeneration == writeGeneration {
-                    self.terminalWriteTask = nil
-                    self.terminalWrites.removeAll()
-                }
-            }
+            defer { self?.finishTerminalWrites(generation: writeGeneration) }
             @MainActor func isCurrent() -> Bool {
-                !Task.isCancelled && self.isCurrentTransport(generation)
-                    && self.terminalWriteGeneration == writeGeneration
+                self?.isCurrentWrite(transport: generation, writeGeneration: writeGeneration) == true
             }
-            guard let ws = await self.awaitWS(for: generation), isCurrent() else { return }
-            while !self.terminalWrites.isEmpty {
-                guard isCurrent() else { return }
-                let batch = self.terminalWrites
-                self.terminalWrites.removeAll()
+            guard let ws = await ready.value else { return }
+            while isCurrent(), let batch = self?.drainTerminalWrites(), !batch.isEmpty {
                 for write in batch {
                     guard isCurrent() else { return }
                     switch write {
@@ -1450,17 +1438,17 @@ public final class SessionClient {
                             guard isCurrent() else { return }
                             #if DEBUG
                             if (try? await ws.send(.binary(data))) != nil {
-                                self.diagnosticSentInputFrames &+= 1
-                                self.diagnosticSentMouseReports &+= Self.mouseWheelReports(in: data)
+                                self?.diagnosticSentInputFrames &+= 1
+                                self?.diagnosticSentMouseReports &+= Self.mouseWheelReports(in: data)
                             }
                             #else
                             try? await ws.send(.binary(data))
                             #endif
                         }
                     case let .ownerResize(cols, rows, pixels, epoch):
-                        guard ws.supportsWebControlTextFrames else { continue }
-                        self.diagnosticOwnerResizeRequests &+= 1
-                        await ws.ownerResize(clientID: self.displayClientID, epoch: epoch,
+                        guard ws.supportsWebControlTextFrames, let id = self?.displayClientID else { continue }
+                        self?.diagnosticOwnerResizeRequests &+= 1
+                        await ws.ownerResize(clientID: id, epoch: epoch,
                             cols: Int(cols), rows: Int(rows), pixels: pixels)
                     case let .legacyResize(cols, rows):
                         guard !ws.supportsWebControlTextFrames else { continue }
@@ -1471,20 +1459,20 @@ public final class SessionClient {
         }
     }
 
-    /// Wait for the currently-pending `wsReadyTask` to finish (or
-    /// resolve immediately if `ws` is already set and no reconnect is
-    /// pending). Returns nil if `start()` hasn't run or the factory
-    /// failed.
-    private func awaitWS(for generation: UInt64) async -> WebSocketClient? {
-        guard isCurrentTransport(generation) else { return nil }
-        let client: WebSocketClient?
-        if let pending = currentWSReadyTask() {
-            client = await pending.value
-        } else {
-            client = currentWS()
-        }
-        guard isCurrentTransport(generation) else { return nil }
-        return client
+    private func drainTerminalWrites() -> [TerminalWrite] {
+        let batch = terminalWrites
+        terminalWrites.removeAll()
+        return batch
+    }
+
+    private func finishTerminalWrites(generation: UInt64) {
+        guard terminalWriteGeneration == generation else { return }
+        terminalWriteTask = nil
+        terminalWrites.removeAll()
+    }
+
+    private func isCurrentWrite(transport generation: UInt64, writeGeneration: UInt64) -> Bool {
+        !Task.isCancelled && isCurrentTransport(generation) && terminalWriteGeneration == writeGeneration
     }
 
     internal func handleTextFrame(_ text: String) {
@@ -1537,11 +1525,13 @@ public final class SessionClient {
                 clearPendingInput()
             }
             Self.trace.notice("ownership owner=\(snapshot.ownerClientID?.rawValue ?? "none", privacy: .public) grid=\(snapshot.grid.cols)x\(snapshot.grid.rows) epoch=\(snapshot.epoch) rev=\(snapshot.revision) isOwner=\(self.isOwner) wasOwner=\(wasOwner) canvas=\(self.gridTraceLabel(self.snapshotCanvasGrid), privacy: .public) native=\(self.gridTraceLabel(self.nativeGrid), privacy: .public)")
-            if let id = imagePasteID, let epoch = imagePasteEpoch,
-               !isOwner || snapshot.epoch != epoch {
+            if let id = imagePasteID,
+               (wasOwner && !retainedOwnership)
+                || (imagePasteEpoch.map { !isOwner || snapshot.epoch != $0 } ?? false) {
                 finishImagePaste(id: id, error: "Image paste was interrupted because pane control changed.")
             }
             if isOwner {
+                pendingInput.takeover = nil
                 if !retainedOwnership, wasUsingSnapshotCanvas {
                     // The canvas retains the host's native grid through rotations.
                     // Wait for its release before using a physical owner viewport.
@@ -1558,8 +1548,14 @@ public final class SessionClient {
                     flushPendingInput()
                 }
             } else {
-                if let baseEpoch = pendingInput.takeoverBaseEpoch, snapshot.epoch > baseEpoch {
+                switch pendingInput.takeover {
+                case .awaitingSnapshot:
+                    pendingInput.takeover = nil
+                    requestTakeControl()
+                case .requested(let baseEpoch) where snapshot.epoch > baseEpoch:
                     clearPendingInput()
+                default:
+                    break
                 }
             }
         case .hello, .takeControl, .ownerResize:

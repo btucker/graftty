@@ -114,6 +114,12 @@ final class VoiceDictationController: ObservableObject {
         self.errorLifetime = errorLifetime
     }
 
+    isolated deinit {
+        errorDismissal?.cancel()
+        if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
+        cancel()
+    }
+
     /// A click anywhere in the app dismisses a showing error.
     func handleMouseDown() {
         errorMessage = nil

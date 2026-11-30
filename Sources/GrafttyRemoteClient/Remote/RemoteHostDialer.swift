@@ -13,6 +13,30 @@ import GrafttyTailcat
 /// coordinator. Attempt tracking, eviction and failure policy stay with each
 /// caller.
 public enum RemoteHostDialer {
+    public enum DialError: Error, Sendable, Equatable {
+        case tailcatUnavailable
+    }
+
+    /// How long a Tailcat dial may take when WebRTC can still be tried. A
+    /// Tailcat-only host keeps the transport's full default.
+    public static let tailcatDialTimeoutBeforeFallback: Duration = .seconds(10)
+
+    /// The endpoint to save from a host's reply. A host restarting its
+    /// listener answers nil, so nil never deletes the saved endpoint.
+    /// Reads the Tailcat endpoint saved for a host. Nil where Tailcat is unavailable.
+    public static func keychainTailcatEndpoint(for fingerprint: RemoteIdentityFingerprint) throws -> TailcatEndpoint? {
+        #if canImport(GrafttyTailcat) && canImport(WebRTC)
+        try TailcatCredentials.endpoint(for: fingerprint)
+        #else
+        nil
+        #endif
+    }
+
+    static func learnedTailcatEndpoint(from response: WorktreeManagementResponse?) -> TailcatEndpoint? {
+        guard case .tailcatEndpoint(let endpoint?) = response else { return nil }
+        return endpoint
+    }
+
     /// Orders routing hints for both native clients. Live discovery appears
     /// before persisted metadata; duplicate URLs retain their first kind.
     public static func routingRoutes(
@@ -55,20 +79,28 @@ public enum RemoteHostDialer {
         replacingExistingConnection: Bool,
         allowsWake: Bool,
         preferTailcat: Bool = TailcatPreference.isEnabled(),
+        savedTailcatEndpoint: (RemoteIdentityFingerprint) throws -> TailcatEndpoint? = keychainTailcatEndpoint(for:),
         connectedAt now: () -> Date,
         isolation: isolated (any Actor)? = #isolation,
         checkpoint: () throws -> Void = {}
     ) async throws -> PinnedHost {
         #if canImport(GrafttyTailcat) && canImport(WebRTC)
-        let tailcat = preferTailcat ? link as? RemoteHostConnection : nil
-        if let tailcat, let endpoint = try TailcatCredentials.endpoint(for: pinnedHost.fingerprint) {
-            let connected = try await tailcat.connectTailcat(endpoint)
+        let isTailcatOnly = pinnedHost.pairingURL.scheme?.lowercased() == "tailcat"
+        let tailcat = (preferTailcat || isTailcatOnly) ? link as? RemoteHostConnection : nil
+        // An unreadable Keychain, such as a locked phone, counts as no endpoint.
+        if let tailcat, let endpoint = try? savedTailcatEndpoint(pinnedHost.fingerprint) {
+            let connected = try await tailcat.connectTailcat(
+                endpoint, timeout: isTailcatOnly ? nil : tailcatDialTimeoutBeforeFallback
+            )
             try checkpoint()
             if connected {
                 var refreshed = pinnedHost
                 refreshed.lastConnectedAt = now()
                 return refreshed
             }
+        }
+        if isTailcatOnly {
+            throw DialError.tailcatUnavailable
         }
         #endif
         let offerSDP = try await link.createOfferSDP()
@@ -92,7 +124,7 @@ public enum RemoteHostDialer {
             // stays usable and the next dial can discover a newly enabled host.
             let response = try? await link.sendWorktreeManagement(.tailcatEndpoint)
             try checkpoint()
-            if case .tailcatEndpoint(let endpoint) = response {
+            if let endpoint = learnedTailcatEndpoint(from: response) {
                 try? TailcatCredentials.saveEndpoint(endpoint, for: pinnedHost.fingerprint)
             }
         }

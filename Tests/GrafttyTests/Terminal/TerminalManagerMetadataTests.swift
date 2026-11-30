@@ -280,8 +280,8 @@ struct TerminalManagerMetadataTests {
         )
     }
 
-    @Test("Explicit worktree launch waits for first shell-ready signal and is delivered once")
-    func explicitLaunchWaitsForFirstShellReadySignal() async throws {
+    @Test("@spec TERM-5.16: When an explicit terminal launch is replaced before its shell becomes ready, the application shall ignore the old launch's timeout and deliver the replacement input once on shell readiness.", arguments: [false, true])
+    func explicitLaunchWaitsForFirstShellReadySignal(replaced: Bool) async throws {
         let manager = TerminalManager(socketPath: "/tmp/graftty-test.sock")
         let terminalID = PaneSlotID()
         let backend = FakeSurfaceHandleZmxBackend()
@@ -296,6 +296,18 @@ struct TerminalManagerMetadataTests {
             hostManagedBackend: backend
         ))
         manager.insertSurfaceForTesting(handle, for: terminalID)
+        if replaced {
+            manager.queueInitialInputUntilShellReadyForTesting("old launch", for: terminalID)
+            let started = AsyncStream<Void>.makeStream()
+            let oldDelivery = Task { @MainActor in
+                started.continuation.yield(())
+                return await manager.waitForExplicitInitialInputDelivery(for: terminalID, timeout: 0.1)
+            }
+            var iterator = started.stream.makeAsyncIterator()
+            _ = await iterator.next()
+            manager.discardInitialInput(for: terminalID)
+            #expect(!(await oldDelivery.value))
+        }
         manager.queueInitialInputUntilShellReadyForTesting(
             "claude -- task\r",
             for: terminalID
@@ -313,6 +325,7 @@ struct TerminalManagerMetadataTests {
         await Task.yield()
         #expect(backend.writes.isEmpty)
 
+        if replaced { try await Task.sleep(for: .milliseconds(200)) }
         manager.shellBecameReady(for: terminalID)
         #expect(await delivery.value)
         #expect(backend.writes == [Data("claude -- task\r".utf8)])

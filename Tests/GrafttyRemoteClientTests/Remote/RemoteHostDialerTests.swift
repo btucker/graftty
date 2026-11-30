@@ -62,6 +62,20 @@ struct RemoteHostDialerTests {
         }
     }
 
+    @Test("@spec REMOTE-33.32: When a host answers a Tailcat endpoint query with no endpoint, the client shall keep its saved Tailcat endpoint rather than delete it.")
+    func emptyEndpointReplyKeepsTheSavedEndpoint() {
+        let endpoint = TailcatEndpoint(address: "saved", port: 8801)
+        #expect(RemoteHostDialer.learnedTailcatEndpoint(from: .tailcatEndpoint(endpoint)) == endpoint)
+        #expect(RemoteHostDialer.learnedTailcatEndpoint(from: .tailcatEndpoint(nil)) == nil)
+        #expect(RemoteHostDialer.learnedTailcatEndpoint(from: nil) == nil)
+    }
+
+    @Test("@spec REMOTE-33.33: While a WebRTC fallback exists, the client shall give up a Tailcat dial within ten seconds and fall back.")
+    func tailcatDialBeforeFallbackIsBounded() {
+        #expect(RemoteHostDialer.tailcatDialTimeoutBeforeFallback <= .seconds(10))
+        #expect(RemoteHostDialer.tailcatDialTimeoutBeforeFallback > .zero)
+    }
+
     @Test("negotiate checkpoints after each network step and stamps the pin only after applying the answer")
     func negotiateAppliesAnswerThenRefreshesPin() async throws {
         let fixture = try DialerFixture()

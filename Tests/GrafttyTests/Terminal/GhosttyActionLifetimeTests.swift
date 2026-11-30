@@ -30,6 +30,21 @@ struct GhosttyActionLifetimeTests {
         #expect(deliveries.isEmpty)
     }
 
+    @Test("@spec TERM-5.17: When a Mac terminal surface retires, the application shall deny pending native clipboard requests exactly once and reject new requests for that surface.")
+    func clipboardRetirementWithdrawsPendingRequests() throws {
+        let box = SurfaceUserdataBox(terminalID: PaneSlotID(), terminalManager: nil)
+        let pending = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
+        defer { pending.deallocate() }
+        let first = try #require(box.registerClipboardRequest(pending))
+        #expect(box.takeClipboardRequest(first) == pending)
+        let replacement = try #require(box.registerClipboardRequest(pending))
+
+        #expect(box.retireClipboardRequests() == [pending])
+        #expect(box.takeClipboardRequest(replacement) == nil)
+        #expect(box.retireClipboardRequests().isEmpty)
+        #expect(box.registerClipboardRequest(pending) == nil)
+    }
+
     @Test func replacementAtSameAddressDoesNotReceiveOldAction() async throws {
         let manager = TerminalManager(socketPath: "/tmp/graftty-action-lifetime.sock")
         let id = PaneSlotID()

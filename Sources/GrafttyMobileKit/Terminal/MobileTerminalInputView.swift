@@ -347,13 +347,22 @@ final class MobileTerminalInputView: UITerminalView {
         // Hardware navigation can move the remote cursor outside our software
         // input context. Ghostty still owns all physical-key translation.
         if textContext.markedRange == nil { resetTextContext(notifyingInputSystem: true) }
+        let container = delegate as? TerminalInputContainerView
+        let shortcuts = presses.filter { press in
+            guard let key = press.key else { return false }
+            return container?.applicationShortcut(for: TerminalHardwareKeyEvent(
+                usage: UInt16(key.keyCode.rawValue), characters: key.characters,
+                charactersIgnoringModifiers: key.charactersIgnoringModifiers, modifierFlags: key.modifierFlags
+            )) != nil
+        }
+        if !shortcuts.isEmpty { stopHardwareArrowRepeat() }
         isHandlingHardwarePress = true
         super.pressesBegan(presses, with: event)
         isHandlingHardwarePress = false
         guard isKeyboardInputEnabled, textContext.markedRange == nil else { return }
         // IOS-6.47: any held key repeats, as on a Mac, except a bare modifier
         // or a Command shortcut. The newest press takes over the repeat.
-        for press in presses {
+        for press in presses.subtracting(shortcuts) {
             guard let key = press.key, !key.modifierFlags.contains(.command),
                   !Self.modifierKeys.contains(key.keyCode) else { continue }
             startHardwareArrowRepeat(press)
