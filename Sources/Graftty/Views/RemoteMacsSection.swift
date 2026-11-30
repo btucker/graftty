@@ -298,18 +298,6 @@ struct RemoteMacsSection: View {
     let onAddRemoteMac: () -> Void
     var onSetupLinuxHost: (() -> Void)? = nil
 
-    private var projection: RemoteMacsSidebarProjection {
-        RemoteMacsSidebarProjection.make(
-            savedRemoteMacs: model.savedRemoteMacs,
-            discoveryCandidates: model.discoveryCandidates,
-            worktreePanesByRemote: worktreePanesByRemote,
-            selectedRemoteIdentity: selectedRemoteIdentity,
-            selectedRemoteWorktreePath: selectedRemoteWorktreePath,
-            selectedRemotePaneSessionName: selectedRemotePaneSessionName,
-            connectionState: { model.connectionState(for: $0) }
-        )
-    }
-
     var projectFilter: String? = nil
     var query: String = ""
     var showsMacHierarchy = true
@@ -336,7 +324,6 @@ struct RemoteMacsSection: View {
     }
     /// Renders one row for the merged sidebar instead of whole sections.
     var singleRow: SingleRow? = nil
-    var reportController: SidebarReportController? = nil
     var onDismissRequest: (SidebarWorktreeContext) -> Void = { _ in }
     var contextForWorktree: (WorktreePanes) -> SidebarWorktreeContext = { .init(worktree: $0) }
 
@@ -351,7 +338,7 @@ struct RemoteMacsSection: View {
                 Section {
                     remoteContents
                 } header: {
-                    Text(projection.title).font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: "Remote Hosts").font(.caption).foregroundStyle(.secondary)
                 }
             } else {
                 remoteContents

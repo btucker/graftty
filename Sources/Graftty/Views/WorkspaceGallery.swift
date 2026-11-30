@@ -87,7 +87,7 @@ enum MacGalleryJump {
         }
     }
 
-    /// Resolves a clicked milestone against the agent's scrollback map and scrolls there (LAYOUT-2.283).
+    /// Resolves a clicked milestone against the agent's scrollback map and scrolls there (LAYOUT-2.301).
     static func revealMilestone(_ milestone: AgentMilestone, timeline: WorktreeTimeline?, handle: @escaping @MainActor () -> SurfaceHandle?) {
         guard let timeline else { return }
         let messages = ScrollbackMap.messages(in: timeline)
@@ -138,7 +138,7 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
     let theme: GhosttyTheme
     var purpose: AnyView? = nil
     let onStage: (String) -> Void
-    /// A card's id and clicked milestone (LAYOUT-2.283).
+    /// A card's id and clicked milestone (LAYOUT-2.301).
     var onJumpMilestone: ((String, AgentMilestone) -> Void)? = nil
     let onMove: (String, String, Bool) -> Void
     @ViewBuilder let newAgent: () -> NewAgent

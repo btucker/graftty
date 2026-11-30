@@ -37,7 +37,7 @@ public struct AgentCardRequest: View {
     private func ink(_ opacity: Double) -> Double { AgentSidebarInk.opacity(opacity, isDark: colorScheme == .dark) }
 
     /// A result to review waits as one row until opened, so it never outweighs its card;
-    /// a question needs an answer and stays open (LAYOUT-2.285).
+    /// a question needs an answer and stays open (LAYOUT-2.303).
     public static func foldsToARow(context: SidebarWorktreeContext, session: String) -> Bool {
         content(context: context, session: session) == nil
     }

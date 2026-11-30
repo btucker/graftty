@@ -1,7 +1,7 @@
 import SwiftUI
 import GrafttyProtocol
 
-/// @spec LAYOUT-2.290
+/// @spec LAYOUT-2.307
 /// While the terminal theme is light, the sidebar shall draw its secondary text, card borders and attention labels darker than it does on a dark theme, so they stay readable on a pale background.
 public enum AgentSidebarInk {
     /// Secondary text is the theme's foreground at a reduced opacity. A light theme's foreground is
@@ -38,7 +38,7 @@ enum AgentMilestonePalette {
     }
 }
 
-/// One milestone's line: its node, title, and age or code-change detail (LAYOUT-2.282).
+/// One milestone's line: its node, title, and age or code-change detail (LAYOUT-2.300).
 public struct AgentMilestoneRow: View {
     let step: AgentMilestone
     let maxChurn: Int
@@ -195,7 +195,7 @@ public struct AgentMilestoneRow: View {
     }
 }
 
-/// The steps before an agent's current one, newest first, on the card that is on stage (LAYOUT-2.284).
+/// The steps before an agent's current one, newest first, on the card that is on stage (LAYOUT-2.302).
 public struct AgentMilestoneStepper: View {
     let milestones: [AgentMilestone]
     let foreground: Color
@@ -277,7 +277,7 @@ public struct AgentMilestoneStepper: View {
     }
 }
 
-/// Desktop hover popout for a milestone, spilling over the stage (LAYOUT-2.283).
+/// Desktop hover popout for a milestone, spilling over the stage (LAYOUT-2.301).
 public struct AgentMilestonePopout: View {
     let milestone: AgentMilestone
     let canJump: Bool

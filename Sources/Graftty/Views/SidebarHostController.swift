@@ -244,14 +244,20 @@ final class SidebarHostController: ObservableObject {
         if repos != state.wrappedValue.repos { state.wrappedValue.repos = repos }
     }
 
-    func chooseIcon(for repoID: UUID, state: inout AppState) {
+    func chooseIcon(for repoID: UUID, state: Binding<AppState>,
+                    selectPNG: @MainActor () -> Data? = SidebarHostController.selectIconPNG) {
+        guard let png = selectPNG(),
+              let index = state.wrappedValue.repos.firstIndex(where: { $0.id == repoID }) else { return }
+        state.wrappedValue.repos[index].iconOverride = .image(png)
+        refreshIcons(state.wrappedValue.repos, force: true)
+    }
+
+    private static func selectIconPNG() -> Data? {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg, .ico, .icns]
         guard panel.runModal() == .OK, let url = panel.url,
-              let data = ProjectIconDiscovery.readImageData(at: url), let png = ProjectIconDiscovery.thumbnail(data),
-              let index = state.repos.firstIndex(where: { $0.id == repoID }) else { return }
-        state.repos[index].iconOverride = .image(png)
-        refreshIcons(state.repos, force: true)
+              let data = ProjectIconDiscovery.readImageData(at: url) else { return nil }
+        return ProjectIconDiscovery.thumbnail(data)
     }
 }
 

@@ -64,7 +64,7 @@ struct AgentCardTextTests {
     }
 }
 
-@Suite("@spec LAYOUT-2.284: While an agent is shown as a card, the application shall say in one line under its name what it is doing now, falling back to its role and, for a finished agent, its outcome, and shall list its earlier steps newest first only on the card that is on stage.")
+@Suite("@spec LAYOUT-2.302: While an agent is shown as a card, the application shall say in one line under its name what it is doing now, falling back to its role and, for a finished agent, its outcome, and shall list its earlier steps newest first only on the card that is on stage.")
 struct AgentCardLeadTests {
     private func status(busy: Bool = false, done: Bool = false, result: String? = nil) -> AgentTileStatus {
         AgentTileStatus(needsInput: false, isBusy: busy, isCompleted: done, isCached: false, question: nil, result: result, statusLabel: "Running")
@@ -91,7 +91,7 @@ struct AgentCardLeadTests {
     }
 }
 
-@Suite("@spec LAYOUT-2.286: While the sidebar shows agent cards, the application shall head them with the number of unfinished agents and, when any of them asks or has a result to review, how many wait on the user.")
+@Suite("@spec LAYOUT-2.304: While the sidebar shows agent cards, the application shall head them with the number of unfinished agents and, when any of them asks or has a result to review, how many wait on the user.")
 struct AgentsSectionHeaderTests {
     @Test func countsAgentsAndThoseWaiting() {
         #expect(AgentsSectionHeader.title(agents: 3) == "Agents · 3")
@@ -101,7 +101,7 @@ struct AgentsSectionHeaderTests {
     }
 }
 
-@Suite("@spec LAYOUT-2.288: While an agent has no name of its own, the application shall ask Apple Intelligence on the viewing device for a name of at most four words from the agent's role and terminal title, and shall show the terminal title or starting name until one arrives or when none can be made.")
+@Suite("@spec LAYOUT-2.306: While an agent has no name of its own, the application shall ask Apple Intelligence on the viewing device for a name of at most four words from the agent's role and terminal title, and shall show the terminal title or starting name until one arrives or when none can be made.")
 struct AgentNameSuggestionTests {
     @Test func onlyAnUnnamedAgentWithSomethingToSayIsNamed() {
         #expect(AgentNameSuggestion.prompt(title: "✳ Fix the phone header tests", agentName: "Agent 4", provider: "codex", role: nil)
@@ -139,7 +139,7 @@ struct AgentNameSuggestionTests {
     }
 }
 
-@Suite("@spec LAYOUT-2.290: While the terminal theme is light, the sidebar shall draw its secondary text, card borders and attention labels darker than it does on a dark theme, so they stay readable on a pale background.")
+@Suite("@spec LAYOUT-2.307: While the terminal theme is light, the sidebar shall draw its secondary text, card borders and attention labels darker than it does on a dark theme, so they stay readable on a pale background.")
 struct AgentSidebarInkTests {
     @Test func secondaryTextIsDarkerOnALightTheme() {
         for level in [0.4, 0.42, 0.5, 0.6, 0.7] {

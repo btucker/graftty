@@ -49,7 +49,7 @@ struct MobileGalleryAgent: Identifiable, Equatable {
     }
 }
 
-/// One agent's card on iPad and iPhone (LAYOUT-2.269, LAYOUT-2.282).
+/// One agent's card on iPad and iPhone (LAYOUT-2.269, LAYOUT-2.300).
 struct MobileGalleryTile: View {
     let agent: MobileGalleryAgent
     let isOnStage: Bool
@@ -213,7 +213,7 @@ struct MobileAgentGalleryColumn: View {
         .frame(width: Self.width)
         .background { theme.background.overlay(theme.foreground.opacity(0.03)) }
         .overlay(alignment: .leading) { theme.foreground.opacity(0.08).frame(width: 1) }
-        // The cards follow the terminal theme's lightness, not the system's (LAYOUT-2.290).
+        // The cards follow the terminal theme's lightness, not the system's (LAYOUT-2.307).
         .environment(\.colorScheme, theme.isDark ? .dark : .light)
     }
 }

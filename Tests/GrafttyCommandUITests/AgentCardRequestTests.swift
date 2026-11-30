@@ -5,7 +5,7 @@ import GrafttyProtocol
 
 @MainActor
 struct AgentCardRequestTests {
-    @Test("@spec LAYOUT-2.285: While an agent card has a result to review and no question, the application shall show the result as one row at the card's foot that opens in place, and shall keep a question with its options open.")
+    @Test("@spec LAYOUT-2.303: While an agent card has a result to review and no question, the application shall show the result as one row at the card's foot that opens in place, and shall keep a question with its options open.")
     func aResultToReviewFoldsToARowAndAQuestionStaysOpen() {
         let asks = PaneLayoutNode.leaf(sessionName: "review", title: "review", attentionText: "Ship now?", isBusy: false, attentionSource: .agentStop)
         let quiet = PaneLayoutNode.leaf(sessionName: "lead", title: "lead", attentionText: nil, isBusy: false, attentionSource: nil)

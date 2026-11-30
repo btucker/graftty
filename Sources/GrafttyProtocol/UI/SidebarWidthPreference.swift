@@ -75,18 +75,20 @@ private struct SidebarWidthPersister: ViewModifier {
 
     func body(content: Content) -> some View {
         content.onPreferenceChange(SidebarWidthKey.self) { width in
-            guard enabled else { return }
+            guard enabled, width > 0 else { return }
             scheduleWrite(width)
         }
-        .onChange(of: enabled) { _, _ in
-            cancelPendingWrite?()
-            cancelPendingWrite = nil
-        }
+        .onChange(of: enabled) { _, _ in cancelWrite() }
+        .onDisappear(perform: cancelWrite)
+    }
+
+    private func cancelWrite() {
+        cancelPendingWrite?()
+        cancelPendingWrite = nil
     }
 
     private func scheduleWrite(_ width: Double) {
         cancelPendingWrite?()
-        // `.onChange(of: enabled)` cancels this write if the gate closes.
         cancelPendingWrite = debounce.schedule {
             if binding.wrappedValue != width {
                 binding.wrappedValue = width

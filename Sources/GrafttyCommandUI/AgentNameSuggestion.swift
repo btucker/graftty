@@ -3,7 +3,7 @@ import Foundation
 import FoundationModels
 #endif
 
-/// @spec LAYOUT-2.288
+/// @spec LAYOUT-2.306
 /// While an agent has no name of its own, the application shall ask Apple Intelligence on the viewing device for a name of at most four words from the agent's role and terminal title, and shall show the terminal title or starting name until one arrives or when none can be made.
 public enum AgentNameSuggestion {
     public typealias Generator = @Sendable (String) async throws -> String?

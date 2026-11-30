@@ -25,7 +25,7 @@ public struct AgentCard: View {
     let onHoverMilestone: ((AgentMilestone?) -> Void)?
     let accessory: AnyView?
     let footer: AnyView?
-    /// A name Apple Intelligence made for an agent that has none of its own (LAYOUT-2.288).
+    /// A name Apple Intelligence made for an agent that has none of its own (LAYOUT-2.306).
     @State private var suggestedName: String?
     @Environment(\.colorScheme) private var colorScheme
     private func ink(_ opacity: Double) -> Double { AgentSidebarInk.opacity(opacity, isDark: colorScheme == .dark) }
@@ -60,7 +60,7 @@ public struct AgentCard: View {
         return "Started by \(startedBy)"
     }
 
-    /// What the card says under the agent's name (LAYOUT-2.284): a finished agent's outcome, else
+    /// What the card says under the agent's name (LAYOUT-2.302): a finished agent's outcome, else
     /// the agent's current step, else its role, so a card always says something in one line.
     public enum Lead: Equatable {
         case step(AgentMilestone)
@@ -316,7 +316,7 @@ public enum AgentCardTree {
     }
 }
 
-/// @spec LAYOUT-2.286
+/// @spec LAYOUT-2.304
 /// The line between the worktree's panel and its agent cards: how many agents, and how many wait on the user.
 public struct AgentsSectionHeader: View {
     let agents: Int
