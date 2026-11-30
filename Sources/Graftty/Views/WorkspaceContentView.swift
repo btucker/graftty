@@ -101,17 +101,12 @@ struct WorkspaceContentView: View {
         WorkspaceGallery(tiles: galleryAgents.map(tileModel), theme: theme,
             purpose: attentionContext?.brief.map { AnyView(WorktreePurposeBlock(brief: $0, foreground: theme.foreground)) },
             onStage: { id in slot(id).map(stageAgent) },
-            onJump: { id, eventID in
+            onJump: { id, eventID, offset in
                 guard let slot = slot(id) else { return }
                 stageAgent(slot)
-                MacGalleryJump.reveal(eventID, timeline: agentScrollbackMaps[slot]?.timeline) { [terminalManager] in
+                MacGalleryJump.reveal(eventID, offset: offset, timeline: agentScrollbackMaps[slot]?.timeline) { [terminalManager] in
                     terminalManager.handle(for: slot)
                 }
-            },
-            onJumpToRow: { id, row in
-                guard let slot = slot(id) else { return }
-                stageAgent(slot)
-                terminalManager.handle(for: slot)?.scrollbackMapModel.scroll(toRow: row)
             },
             onMove: { source, target, after in
                 guard let source = slot(source), let target = slot(target) else { return }

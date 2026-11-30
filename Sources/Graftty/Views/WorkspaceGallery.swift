@@ -140,17 +140,18 @@ struct WorkspaceRightColumn<Gallery: View>: View {
 enum MacGalleryJump {
     private static var task: Task<Void, Never>?
 
-    static func reveal(_ eventID: String, timeline: WorktreeTimeline?, handle: @escaping @MainActor () -> SurfaceHandle?) {
+    /// `offset` is rows past the message, for a landmark between two messages (CONTEXT-100).
+    static func reveal(_ eventID: String, offset: Int = 0, timeline: WorktreeTimeline?, handle: @escaping @MainActor () -> SurfaceHandle?) {
         let messages = timeline.map(ScrollbackMap.messages(in:)) ?? []
         task?.cancel()
         task = Task {
             _ = await StagedMessageReveal.reveal {
                 guard let handle = handle() else { return false }
-                if let row = handle.scrollbackMapModel.map?.row(for: eventID) {
-                    handle.scrollbackMapModel.scroll(toRow: row)
-                    return true
-                }
-                return await handle.reveal(eventID: eventID, messages: messages)
+                var row = handle.scrollbackMapModel.map?.row(for: eventID)
+                if row == nil { row = await handle.scrollbackMap(for: messages)?.row(for: eventID) }
+                guard let row else { return false }
+                handle.scroll(toRow: row + offset)
+                return true
             }
         }
     }
@@ -184,10 +185,8 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
     let theme: GhosttyTheme
     var purpose: AnyView? = nil
     let onStage: (String) -> Void
-    /// A card's id and the event ID of the message clicked on its map.
-    let onJump: (String, String) -> Void
-    /// A card's id and the scrollback row of the landmark clicked on its map.
-    var onJumpToRow: (String, Int) -> Void = { _, _ in }
+    /// A card's id, the event ID of the message to find, and the rows past it to scroll.
+    let onJump: (String, String, Int) -> Void
     let onMove: (String, String, Bool) -> Void
     @ViewBuilder let newAgent: () -> NewAgent
     @ViewBuilder let tileMenu: (String) -> TileMenu
@@ -285,7 +284,7 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
     /// A click on a message or landmark stages the agent and goes there; anywhere else only stages it.
     private func select(_ id: String) {
         guard let block = hovered?.card == id ? hovered?.block : nil else { return onStage(id) }
-        if case .forge = block.kind { onJumpToRow(id, block.row) } else { onJump(id, block.id) }
+        onJump(id, block.anchor.eventID, block.anchor.offset)
     }
 }
 

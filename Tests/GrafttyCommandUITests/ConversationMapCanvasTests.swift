@@ -70,6 +70,19 @@ struct ConversationMapForgeTests {
         #expect(!blocks.contains { $0.id == early.id.uuidString })
         #expect(ConversationMapLayout.block(at: CGPoint(x: 50, y: line.lines[0].midY), in: blocks)?.id == push.id.uuidString)
     }
+
+    @Test("@spec CONTEXT-100: When a user clicks a pull request landmark on the card of an agent, the application shall find the message before the landmark in the staged terminal and scroll the same number of rows past it, so the jump still lands after staging mounts or resizes the terminal.")
+    func aLandmarkJumpIsAnchoredToTheMessageBeforeIt() throws {
+        let map = ScrollbackMap(totalRows: 1000, marks: [.init(row: 900, kind: .peer, eventID: "reply"), .init(row: 990, kind: .input, eventID: "you")])
+        let entries = ["reply": ScrollbackMapEntry(kind: .peer, text: "done", timestamp: 1_000, sender: nil),
+                       "you": ScrollbackMapEntry(kind: .input, text: "next", timestamp: 2_000, sender: nil)]
+        let push = event(at: 1_500)
+        let blocks = ConversationMapLayout.blocks(map: map, entries: entries, forge: [push], size: CGSize(width: 220, height: 300))
+        let line = try #require(blocks.first { $0.id == push.id.uuidString })
+        #expect(line.row == 945)
+        #expect(line.anchor == .init(eventID: "reply", offset: 45))
+        #expect(blocks.first { $0.id == "you" }?.anchor == .init(eventID: "you", offset: 0))
+    }
 }
 
 @Suite("@spec CONTEXT-95: While the rail on an open terminal is shown, the application shall draw each pull request landmark recorded after the agent's first timed message as a line across the strip at its place in time, and mark a failed check result on it.")

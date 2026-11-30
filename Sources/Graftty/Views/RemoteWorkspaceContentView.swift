@@ -127,16 +127,12 @@ struct RemoteWorkspaceContentView: View {
         WorkspaceGallery(tiles: galleryAgents.map(tileModel), theme: terminalManager.theme,
             purpose: context.brief.map { AnyView(WorktreePurposeBlock(brief: $0, foreground: terminalManager.theme.foreground)) },
             onStage: stage,
-            onJump: { session, eventID in
+            onJump: { session, eventID, offset in
                 stage(session)
                 let slot = slot(session)
-                MacGalleryJump.reveal(eventID, timeline: slot.flatMap { agentScrollbackMaps[$0] }?.timeline) { [terminalManager] in
+                MacGalleryJump.reveal(eventID, offset: offset, timeline: slot.flatMap { agentScrollbackMaps[$0] }?.timeline) { [terminalManager] in
                     slot.flatMap(terminalManager.handle(for:))
                 }
-            },
-            onJumpToRow: { session, row in
-                stage(session)
-                slot(session).flatMap(terminalManager.handle(for:))?.scrollbackMapModel.scroll(toRow: row)
             },
             onMove: { source, target, after in _ = workspace?.moveTile(source, relativeTo: target, after: after) },
             newAgent: {

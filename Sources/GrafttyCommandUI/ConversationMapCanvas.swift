@@ -8,11 +8,20 @@ public struct ConversationMapBlock: Equatable, Identifiable {
     /// The timeline event id, or the forge event's id.
     public let id: String
     public let kind: Kind
-    /// The scrollback row a jump goes to.
+    /// The scrollback row the block is drawn at.
     public let row: Int
+    /// Where a jump goes. Rows change when staging resizes a terminal, so a jump
+    /// finds a message again and counts rows from it (CONTEXT-100).
+    public let anchor: Anchor
     /// The pointer target: the block's lines plus a little slack.
     public let frame: CGRect
     public let lines: [CGRect]
+
+    public struct Anchor: Equatable, Sendable {
+        public let eventID: String
+        public let offset: Int
+        public init(eventID: String, offset: Int) { self.eventID = eventID; self.offset = offset }
+    }
 }
 
 /// @spec CONTEXT-93
@@ -57,13 +66,16 @@ public enum ConversationMapLayout {
             }
             let kind: ConversationMapBlock.Kind = entry.kind == .input ? .input : entry.isIncomingPeer ? .incoming : .reply
             let frame = CGRect(x: 0, y: y - 1, width: size.width, height: CGFloat(count) * linePitch + 1)
-            return ConversationMapBlock(id: mark.eventID, kind: kind, row: mark.row, frame: frame, lines: lines)
+            return ConversationMapBlock(id: mark.eventID, kind: kind, row: mark.row,
+                                        anchor: .init(eventID: mark.eventID, offset: 0), frame: frame, lines: lines)
         }
-        let timed = map.marks.compactMap { mark in entries[mark.eventID]?.timestamp.map { (row: mark.row, timestamp: $0) } }
+        let timed = map.marks.compactMap { mark in entries[mark.eventID]?.timestamp.map { (mark: mark, timestamp: $0) } }
         for event in forge {
-            guard let row = forgeRow(for: event, marks: timed) else { continue }
+            guard let row = forgeRow(for: event, marks: timed.map { ($0.mark.row, $0.timestamp) }),
+                  let before = timed.filter({ $0.timestamp <= event.timestamp }).max(by: { $0.timestamp < $1.timestamp })?.mark else { continue }
             let y = layout.y(forRow: row).rounded() - 1
             blocks.append(ConversationMapBlock(id: event.id.uuidString, kind: .forge(failed: event.checksFailed), row: row,
+                anchor: .init(eventID: before.eventID, offset: row - before.row),
                 frame: CGRect(x: 0, y: y - 3, width: size.width, height: 7),
                 lines: [CGRect(x: 0, y: y, width: size.width, height: 1)]))
         }
