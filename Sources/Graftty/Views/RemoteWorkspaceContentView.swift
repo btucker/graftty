@@ -60,7 +60,7 @@ struct RemoteWorkspaceContentView: View {
     /// AGENT-6.187: only this viewer's saved layout changes. Nothing is sent to the host.
     private func setView(_ session: String, chat: Bool) {
         workspace?.setShowsChat(chat, for: session)
-        select(session)
+        stage(session)  // LAYOUT-2.278
     }
     private func chatContent(_ session: String) -> AnyView? {
         guard showsChat(session), let agent = chatAgent(session), let connection = chatConnection(agent.id) else { return nil }

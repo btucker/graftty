@@ -389,12 +389,8 @@ struct WorkspaceContentView: View {
         var entry = worktree
         WorkspaceChatSwitch.setView(chat: chat, slot: slot, in: &entry)
         worktree = entry
-        if showsChat(slot) {
-            clearFocus()
-        } else if worktree.splitTree.containsLeaf(slot) {
-            onFocusTerminal(slot)
-            onActivateTerminal(slot)
-        }
+        // LAYOUT-2.278: a card's switch may belong to an agent that is off stage.
+        stageAgent(slot)
     }
     private func chatContent(_ slot: PaneSlotID) -> AnyView? {
         guard showsChat(slot), let chatService, let agent = agent(slot) else { return nil }

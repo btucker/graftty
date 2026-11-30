@@ -253,7 +253,7 @@ struct MultiPaneDetailView: View {
     /// AGENT-6.187: only this device's saved layout changes. Nothing is sent to the host.
     private func setShowsChat(_ value: Bool, for session: String) {
         mutate { $0.setShowsChat(value, for: session) }
-        onSelectPane(session)
+        stageSession(session)  // LAYOUT-2.278
     }
 
     /// A stage pane's slim header: in a split stage it names the pane and lets
