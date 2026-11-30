@@ -228,7 +228,7 @@ struct AgentMilestonePaletteTests {
     }
 }
 
-@Suite("@spec LAYOUT-2.309: While an agent is working or asking, the application shall draw the same halo round its card in the sidebar as round its logo in the worktree's logo stack: blue and pulsing while it works, orange while it asks, and none otherwise.")
+@Suite("@spec LAYOUT-2.309: While an agent is working or asking, the application shall draw a halo round its card in the sidebar in the colour of the one round its logo in the worktree's logo stack, blue while it works and orange while it asks, steady on the card and none otherwise.")
 struct AgentStatusHaloTests {
     @Test(arguments: [true, false])
     func theHaloFollowsTheAgentsState(isDark: Bool) {

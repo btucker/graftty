@@ -536,7 +536,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.308** While the sidebar shows an agent's steps, the application shall colour them as the terminal's scrollback rail colours its marks: the rail's orange for the user's own prompts, the rail's teal for the agent's steps, red for failed checks, and green only for code changes.
 
-**LAYOUT-2.309** While an agent is working or asking, the application shall draw the same halo round its card in the sidebar as round its logo in the worktree's logo stack: blue and pulsing while it works, orange while it asks, and none otherwise.
+**LAYOUT-2.309** While an agent is working or asking, the application shall draw a halo round its card in the sidebar in the colour of the one round its logo in the worktree's logo stack, blue while it works and orange while it asks, steady on the card and none otherwise.
 
 **LAYOUT-2.310** While the pointer rests on an agent's logo in a worktree's logo stack on Mac, the application shall show that agent's card, with its earlier steps and any request, in a popover beside the logo.
 
