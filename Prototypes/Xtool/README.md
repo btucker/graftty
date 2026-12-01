@@ -49,9 +49,11 @@ signing credentials.
 
 ## Run portable Swift tests
 
-Use the same image to run Swift tests for the Linux host. Replace the filter
-to select other portable tests. SwiftPM and the native build tools cache their
-outputs in a Docker volume.
+Run the tests from a second checkout of the same branch. SwiftPM rewrites
+`Package.resolved` for the Linux graph, which removes pins that the iOS check
+uses. Reuse the Docker image and replace the filter to select other portable
+tests. SwiftPM and the native build tools cache their outputs in a Docker
+volume.
 
 ```sh
 docker run --rm --init \
