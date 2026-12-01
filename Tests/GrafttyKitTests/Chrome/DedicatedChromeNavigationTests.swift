@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import Foundation
 import GrafttyProtocol
 import ImageIO
@@ -39,8 +40,10 @@ struct DedicatedChromeNavigationTests {
     @Test("@spec CHROME-1.17: When a high-entropy page produces an oversized JPEG at an allowed host viewport, the application shall provide a frame within 512 KiB without changing its CSS dimensions and allow input after that fresh frame.", .timeLimit(.minutes(1)))
     func compressesHighEntropyFrameAtMaximumViewport() async throws {
         try await withPage { backend, port in
-            let launched = try await backend.perform(.launch(url: "http://127.0.0.1:\(port)/noise"), authorize: { true })
+            let url = "http://127.0.0.1:\(port)/noise"
+            let launched = try await backend.perform(.launch(url: url), authorize: { true })
             let tab = try #require(launched.selectedTabID)
+            try await expectValue("document.readyState + ' ' + location.href", equals: "complete \(url)", backend: backend)
             let resized = try await backend.perform(.viewport(tabID: tab, width: 1024, height: 1464), authorize: { true })
             let before = try await waitForFrame(tab, width: 1024, height: 1464, viewportID: resized.viewportID, backend: backend)
             let originalBytes = try await backend.evaluateForTesting("""
@@ -57,20 +60,21 @@ struct DedicatedChromeNavigationTests {
                 pixels.data[i+2] = (seed >>> 16) & 255; pixels.data[i+3] = 255;
               }
               ctx.putImageData(pixels, 0, 0);
+              ctx.fillStyle = '#00ff00';
+              ctx.fillRect(canvas.width / 2 - 16, canvas.height / 2 - 16, 32, 32);
               canvas.onclick = () => window.noiseHits = (window.noiseHits || 0) + 1;
               return atob(canvas.toDataURL('image/jpeg', 0.65).split(',')[1]).length;
             })()
             """)
             #expect(Int(originalBytes) ?? 0 > ChromeTabFrame.maximumJPEGBytes)
             print("High-entropy canvas source JPEG bytes:", originalBytes)
-            var frame = before
-            for _ in 0..<60 {
-                frame = try #require(try await backend.perform(.frame(tabID: tab), authorize: { true }).frame)
-                if frame.sequence > before.sequence { break }
-                try await Task.sleep(for: .milliseconds(50))
+            // Chrome can emit more frames of the original page while the canvas paint is pending.
+            let frame = try await waitForFrame(tab, width: 1024, height: 1464, viewportID: resized.viewportID, backend: backend) { frame in
+                guard frame.sequence > before.sequence, let bitmap = NSBitmapImageRep(data: frame.jpeg),
+                      let center = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB)
+                else { return false }
+                return center.greenComponent > 0.8 && center.redComponent < 0.2 && center.blueComponent < 0.2
             }
-            #expect(frame.sequence > before.sequence)
-            #expect(frame.jpeg != before.jpeg)
             #expect(frame.jpeg.count <= ChromeTabFrame.maximumJPEGBytes)
             #expect(frame.width == 1024 && frame.height == 1464)
             let source = try #require(CGImageSourceCreateWithData(frame.jpeg as CFData, nil))
@@ -219,16 +223,20 @@ struct DedicatedChromeNavigationTests {
     }
 }
 
-private func waitForFrame(_ tab: String, width: Int, height: Int, viewportID: UInt64?, backend: DedicatedChromeBackend) async throws -> ChromeTabFrame {
+private func waitForFrame(
+    _ tab: String, width: Int, height: Int, viewportID: UInt64?, backend: DedicatedChromeBackend,
+    matching: (ChromeTabFrame) -> Bool = { _ in true }
+) async throws -> ChromeTabFrame {
     var latest: ChromeTabFrame?
     for _ in 0..<60 {
         latest = try await backend.perform(.frame(tabID: tab), authorize: { true }).frame
-        if let latest, latest.width == width, latest.height == height, latest.viewportID == viewportID { return latest }
+        if let latest, latest.width == width, latest.height == height, latest.viewportID == viewportID, matching(latest) { return latest }
         try await Task.sleep(for: .milliseconds(50))
     }
     let frame = try #require(latest)
     #expect(frame.width == width && frame.height == height)
     #expect(frame.viewportID == viewportID)
+    try #require(matching(frame), "Timed out waiting for the expected page content in the Chrome frame")
     return frame
 }
 
