@@ -137,5 +137,27 @@ struct AgentStatusPulseTests {
         #expect(steady > 10)
         #expect(abs(pulsing - steady) <= steady / 4, "pulsing \(pulsing), steady \(steady)")
     }
+
+    @Test("@spec PERF-1.35: While a pull request's CI checks are pending, the application shall animate the pending indicator without a SwiftUI update or layout pass per frame, so the main thread stays free for keyboard input.")
+    func pendingPRBadgeDoesNotLayOutEveryFrame() async throws {
+        let badge = PRBadge(number: 921, state: .open, checks: .pending, url: URL(string: "https://example.com/pull/921")!)
+        let view = HStack {
+            SidebarPRBadge(badge: badge)
+            Text("branch")
+        }
+        let (passes, animated) = try await layoutPasses(view, over: .milliseconds(600))
+        #expect(passes < 10, "layout passes: \(passes)")
+        #expect(animated, "pending PR badge still fades on a Core Animation layer")
+    }
+
+    @Test("Pending PR badge renders at the same width when pulsing as when steady")
+    func pendingPRBadgeSizeMatchesSteady() async throws {
+        let pending = PRBadge(number: 921, state: .open, checks: .pending, url: URL(string: "https://example.com/pull/921")!)
+        let steady = PRBadge(number: 921, state: .open, checks: .success, url: URL(string: "https://example.com/pull/921")!)
+        let pendingHost = NSHostingView(rootView: SidebarPRBadge(badge: pending))
+        let steadyHost = NSHostingView(rootView: SidebarPRBadge(badge: steady))
+        #expect(abs(pendingHost.fittingSize.width - steadyHost.fittingSize.width) < 2)
+        #expect(pendingHost.fittingSize.width > 20)
+    }
 }
 #endif

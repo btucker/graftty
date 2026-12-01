@@ -88,13 +88,26 @@ public final class ZmxLauncher: Sendable {
         ZmxLauncher.sessionName(for: sessionID)
     }
 
+    private static let lowercaseHex: [UInt8] = Array("0123456789abcdef".utf8)
+    private static let sessionPrefix: [UInt8] = Array("graftty-".utf8)
+
     /// Temporary compatibility overload for integration tests and callers
     /// not yet migrated to `PaneSessionID`.
     public static func sessionName(for paneID: UUID) -> String {
-        let hex = paneID.uuidString
-            .replacingOccurrences(of: "-", with: "")
-            .lowercased()
-        return "graftty-\(hex.prefix(8))"
+        let u = paneID.uuid
+        return String(unsafeUninitializedCapacity: 16) { buffer in
+            for i in 0..<8 { buffer[i] = Self.sessionPrefix[i] }
+            let hex = Self.lowercaseHex
+            buffer[8]  = hex[Int(u.0 >> 4)]
+            buffer[9]  = hex[Int(u.0 & 0x0f)]
+            buffer[10] = hex[Int(u.1 >> 4)]
+            buffer[11] = hex[Int(u.1 & 0x0f)]
+            buffer[12] = hex[Int(u.2 >> 4)]
+            buffer[13] = hex[Int(u.2 & 0x0f)]
+            buffer[14] = hex[Int(u.3 >> 4)]
+            buffer[15] = hex[Int(u.3 & 0x0f)]
+            return 16
+        }
     }
 
     /// Instance overload for callers that already hold a launcher.

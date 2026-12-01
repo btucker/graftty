@@ -3,7 +3,7 @@ import Foundation
 import GhosttyKit
 import GrafttyKit
 
-final class NativePtySession {
+final class NativePtySession: @unchecked Sendable {
     typealias Spawner = (
         _ argv: [String],
         _ env: [String: String],

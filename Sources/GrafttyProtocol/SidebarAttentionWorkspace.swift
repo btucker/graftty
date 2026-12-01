@@ -92,21 +92,46 @@ public struct SidebarAttentionWorkspace: Codable, Sendable, Equatable {
         let live = SidebarProjection.activity(worktrees)
         merge(live)
         let liveByID = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for worktree in worktrees {
-            guard availableProjectIDs.contains(SidebarProjection.projectID(worktree)),
-                  let sidebar = worktree.sidebar, sidebar.unreadAgentNotices != nil else { continue }
-            let prefix = sidebar.id + ":notice:"
-            dismissed = dismissed.filter { !$0.key.hasPrefix(prefix) || liveByID[$0.key] != nil }
+        if !dismissed.isEmpty {
+            for worktree in worktrees {
+                guard availableProjectIDs.contains(SidebarProjection.projectID(worktree)),
+                      let sidebar = worktree.sidebar, sidebar.unreadAgentNotices != nil else { continue }
+                let prefix = sidebar.id + ":notice:"
+                dismissed = dismissed.filter { !$0.key.hasPrefix(prefix) || liveByID[$0.key] != nil }
+            }
+        }
+        guard !items.isEmpty else { return }
+        // Fast O(1) path lookup preserves first-match semantics when the path's
+        // worktree itself matches, falling back to a zero-allocation scan only
+        // when a worktree moved paths or shares a path across hosts.
+        var firstIndexByPath: [String: Int] = [:]
+        firstIndexByPath.reserveCapacity(worktrees.count)
+        for (idx, wt) in worktrees.enumerated() where firstIndexByPath[wt.path] == nil {
+            firstIndexByPath[wt.path] = idx
+        }
+        @inline(__always)
+        func matches(_ item: SidebarActivityItem, _ wt: WorktreePanes) -> Bool {
+            if let stableID = wt.sidebar?.id {
+                let itemUTF8 = item.id.utf8
+                let stableUTF8 = stableID.utf8
+                guard itemUTF8.count >= stableUTF8.count, itemUTF8.starts(with: stableUTF8) else { return false }
+                if itemUTF8.count == stableUTF8.count { return true }
+                return itemUTF8[itemUTF8.index(itemUTF8.startIndex, offsetBy: stableUTF8.count)] == 0x3A // ':'
+            }
+            return item.worktreeID == wt.path
         }
         var deletedIDs: Set<String> = []
         for index in items.indices {
             let item = items[index]
-            guard let worktree = worktrees.first(where: {
-                if let stableID = $0.sidebar?.id {
-                    return item.id == stableID || item.id.hasPrefix(stableID + ":")
-                }
-                return item.worktreeID == $0.path
-            }) else {
+            let matchedWorktree: WorktreePanes?
+            if let fastIdx = firstIndexByPath[item.worktreeID],
+               worktrees[fastIdx].sidebar?.id != nil,
+               matches(item, worktrees[fastIdx]) {
+                matchedWorktree = worktrees[fastIdx]
+            } else {
+                matchedWorktree = worktrees.first(where: { matches(item, $0) })
+            }
+            guard let worktree = matchedWorktree else {
                 if availableProjectIDs.contains(item.projectID) { deletedIDs.insert(item.id) }
                 continue // Offline and incomplete snapshots do not remove cards.
             }

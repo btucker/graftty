@@ -2392,7 +2392,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-3.5** While a worktree's PR/MR is open, the forge-specific reference sidebar badge text shall be colored to reflect CI state, overriding the open-state green: red (matching the breadcrumb PR-button failure dot, RGB ~0.97/0.32/0.29) when the latest checks verdict is `failure`, orange (matching the pending dot, RGB ~0.82/0.60/0.13) when the verdict is `pending`. The pending indicator shall pulse only while Reduce Motion is off. A `success` or absent (`none`) verdict shall keep the open-state green so repos without CI do not lose the open-vs-merged signal. While the PR is merged, the badge shall remain purple regardless of the CI verdict, since CI status on a merged PR is stale and would distract from the actionable signal on still-open PRs.
 
-**PR-3.6** While Reduce Motion is enabled, the application shall display the pending CI indicator at a steady opacity.
+**PR-3.6** While Reduce Motion is enabled, the application shall display the pending CI indicator at a steady opacity. @spec PERF-1.35 Pending CI indicators animate on a Core Animation layer so they never drive a per-frame SwiftUI update or AppKit layout pass on the main thread.
 
 ### PR-4.x — Host Detection
 
@@ -6225,6 +6225,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERF-1.33** While the main thread is busy, the application shall keep parsing a paged terminal's live output, so echo of typed input never waits for a main-thread turn.
 
 **PERF-1.34** While agents work and nothing the sidebar shows changes, the application shall not lay the sidebar's worktree column out again, so the main thread stays free for keyboard input.
+
+**PERF-1.35** While a pull request's CI checks are pending, the application shall animate the pending indicator without a SwiftUI update or layout pass per frame, so the main thread stays free for keyboard input.
+
+**PERF-1.36** While the main thread is busy, a local terminal using the legacy PTY fallback shall still forward typed input to its PTY in order without waiting for a main-thread turn.
+
+**PERF-1.37** When key presses reach an already-awake local worktree while no new worktree has been suspended, the application shall record input wake admission without scanning AppState worktrees or publishing unchanged sleep paths.
+
+**PERF-1.38** While only one local worktree's live inputs change, the sidebar row projection cache shall re-project only the affected worktree and produce rows identical to the uncached projection.
 
 ## PORTS — PORTS
 

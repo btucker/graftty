@@ -116,22 +116,71 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
     /// The first sentence of the prompt this agent was launched with, as a role until it reports one.
     public var launchRole: String? {
         guard let prompt = initialPrompt, !prompt.hasPrefix(WorktreeAgentLaunchCommand.bootstrapPrompt),
-              let line = Self.firstNonEmptyLine(prompt)
+              let line = Self.firstNonEmptyLinePrefix(prompt, maxLength: AgentRole.maximumLength)
         else { return nil }
-        let sentence = line.range(of: ". ").map { String(line[..<$0.upperBound]).trimmingCharacters(in: .whitespaces) } ?? line
+        let sentence = Self.firstSentence(in: line)
         return AgentRole.valid(String(sentence.prefix(AgentRole.maximumLength)))
     }
-    /// Stops at the first non-empty line. Sidebar projections read
-    /// `launchRole` for every agent, and prompts can be long.
-    private static func firstNonEmptyLine(_ text: String) -> String? {
-        var rest = text[...]
-        while !rest.isEmpty {
-            let end = rest.firstIndex(where: \.isNewline) ?? rest.endIndex
-            let line = rest[..<end].trimmingCharacters(in: .whitespaces)
-            if !line.isEmpty { return line }
-            rest = end == rest.endIndex ? "" : rest[rest.index(after: end)...]
+    /// Stops at the first non-empty line without scanning past `maxLength` characters.
+    /// Sidebar projections read `launchRole` for every agent, and prompts can be long.
+    private static func firstNonEmptyLinePrefix(_ text: String, maxLength: Int) -> Substring? {
+        let scalars = text.unicodeScalars
+        var index = scalars.startIndex
+        while index < scalars.endIndex {
+            // Skip horizontal whitespace at start of line.
+            while index < scalars.endIndex, Self.isHorizontalWhitespace(scalars[index]) {
+                scalars.formIndex(after: &index)
+            }
+            if index == scalars.endIndex { return nil }
+            if Self.isNewline(scalars[index]) {
+                scalars.formIndex(after: &index)
+                continue
+            }
+            let lineStart = index
+            var lineEnd = index
+            var nonWhitespaceEnd = index
+            var scannedScalars = 0
+            // One character can span multiple scalars; cap well above maxLength
+            // so normal multi-kilobyte prompts stop early while preserving full
+            // grapheme clusters up to maxLength.
+            let scalarBudget = maxLength * 4 + 4
+            while lineEnd < scalars.endIndex, !Self.isNewline(scalars[lineEnd]) {
+                let s = scalars[lineEnd]
+                scalars.formIndex(after: &lineEnd)
+                if !Self.isHorizontalWhitespace(s) { nonWhitespaceEnd = lineEnd }
+                scannedScalars += 1
+                if scannedScalars >= scalarBudget { break }
+            }
+            return text[lineStart..<nonWhitespaceEnd]
         }
         return nil
+    }
+
+    private static func firstSentence(in line: Substring) -> Substring {
+        let utf8 = line.utf8
+        var i = utf8.startIndex
+        while i < utf8.endIndex {
+            if utf8[i] == 0x2E { // '.'
+                let next = utf8.index(after: i)
+                if next < utf8.endIndex, utf8[next] == 0x20 { // ' '
+                    return line[..<next]
+                }
+            }
+            utf8.formIndex(after: &i)
+        }
+        return line
+    }
+
+    private static func isNewline(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029: true
+        default: false
+        }
+    }
+
+    private static func isHorizontalWhitespace(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar.value == 0x20 || scalar.value == 0x09 { return true }
+        return scalar.value >= 0x80 && scalar.properties.generalCategory == .spaceSeparator
     }
     public var launchOperationID: String?
     public var launchAssignmentID: UUID?

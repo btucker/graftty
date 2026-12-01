@@ -1,3 +1,4 @@
+import GrafttyProtocol
 import Testing
 @testable import GrafttyKit
 
@@ -14,5 +15,14 @@ struct ManagedAgentLaunchRoleTests {
         #expect(role("Fix the sidebar\n\nmore") == "Fix the sidebar")
         #expect(role("\n\n   \n") == nil)
         #expect(role(nil) == nil)
+        let longLine = String(repeating: "a", count: 2000) + ". Trailing sentence"
+        #expect(role(longLine) == String(repeating: "a", count: AgentRole.maximumLength))
+        #expect(AgentTextPreview.prefix("hello", bytes: 256) == "hello")
+        #expect(AgentTextPreview.prefix("hello", bytes: 0) == "")
+        #expect(AgentTextPreview.prefix("hello", bytes: -5) == "")
+        #expect(AgentTextPreview.prefix("a🌍b", bytes: 1) == "a")
+        #expect(AgentTextPreview.prefix("a🌍b", bytes: 4) == "a")
+        #expect(AgentTextPreview.prefix("a🌍b", bytes: 5) == "a🌍")
+        #expect(AgentTextPreview.prefix("a🌍b", bytes: 6) == "a🌍b")
     }
 }

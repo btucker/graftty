@@ -312,17 +312,105 @@ final class SidebarLocalWorktreeMetadataCache {
     }
 }
 
+/// @spec PERF-1.38
+/// Per-worktree cache for local sidebar `WorktreePanes` projections so a live
+/// title, liveness, PR badge, or state change in one worktree re-projects only
+/// that worktree rather than every row in every repository.
+@MainActor
+final class SidebarLocalWorktreeRowCache {
+    private struct Key: Equatable {
+        let entry: WorktreeEntry
+        let repoID: UUID
+        let repoDisplayName: String
+        let repoPath: String
+        let owner: WorktreeOrigin
+        let displayName: String
+        let folders: [SidebarWorktreeHierarchy.Folder]?
+        let prBadge: PRBadge?
+        let leafTitles: [String?]
+        let leafLiveness: [AgentLiveness?]
+    }
+
+    typealias Builder = @MainActor (
+        _ wt: WorktreeEntry,
+        _ repo: RepoEntry,
+        _ owner: WorktreeOrigin,
+        _ displayName: String,
+        _ titles: [PaneSlotID: String],
+        _ liveness: [String: AgentLiveness],
+        _ prBadge: PRBadge?,
+        _ folders: [SidebarWorktreeHierarchy.Folder]?
+    ) -> WorktreePanes
+
+    private var entries: [UUID: (key: Key, row: WorktreePanes)] = [:]
+    private let build: Builder
+
+    init(build: @escaping Builder = { wt, repo, owner, displayName, titles, liveness, prBadge, folders in
+        sidebarLocalWorktree(wt, repo: repo, owner: owner, displayName: displayName,
+                             titles: titles, liveness: liveness, prBadge: prBadge, folders: folders)
+    }) {
+        self.build = build
+    }
+
+    func retainWorktrees(in repos: [RepoEntry]) {
+        guard !entries.isEmpty else { return }
+        var liveIDs: Set<UUID> = []
+        for repo in repos {
+            for worktree in repo.worktrees { liveIDs.insert(worktree.id) }
+        }
+        if entries.count != liveIDs.count || entries.keys.contains(where: { !liveIDs.contains($0) }) {
+            entries = entries.filter { liveIDs.contains($0.key) }
+        }
+    }
+
+    func row(for wt: WorktreeEntry, in repo: RepoEntry, owner: WorktreeOrigin,
+             displayName: String, titles: [PaneSlotID: String], liveness: [String: AgentLiveness],
+             prBadge: PRBadge?, folders: [SidebarWorktreeHierarchy.Folder]?) -> WorktreePanes {
+        let leaves = wt.splitTree.allLeaves
+        let leafTitles = titles.isEmpty ? [String?](repeating: nil, count: leaves.count) : leaves.map { titles[$0] }
+        let leafLiveness: [AgentLiveness?]
+        if liveness.isEmpty {
+            leafLiveness = [AgentLiveness?](repeating: nil, count: leaves.count)
+        } else {
+            leafLiveness = leaves.map { slot in
+                guard let session = wt.paneSessions[slot] else { return nil }
+                return liveness[ZmxLauncher.sessionName(for: session)]
+            }
+        }
+        let key = Key(
+            entry: wt,
+            repoID: repo.id,
+            repoDisplayName: repo.displayName,
+            repoPath: repo.path,
+            owner: owner,
+            displayName: displayName,
+            folders: folders,
+            prBadge: prBadge,
+            leafTitles: leafTitles,
+            leafLiveness: leafLiveness
+        )
+        if let cached = entries[wt.id], cached.key == key {
+            return cached.row
+        }
+        let projected = build(wt, repo, owner, displayName, titles, liveness, prBadge, folders)
+        entries[wt.id] = (key, projected)
+        return projected
+    }
+}
+
 /// Uses the same `WorktreePanes(entry:repo:inputs:)` projection as the published snapshot.
 @MainActor
 func sidebarLocalWorktrees(state: AppState, owner: WorktreeOrigin,
                           titles: [PaneSlotID: String], liveness: [String: AgentLiveness], prBadges: [String: PRBadge] = [:],
                           metadataCache: SidebarLocalWorktreeMetadataCache? = nil,
+                          rowCache: SidebarLocalWorktreeRowCache? = nil,
                           defaultBranch: (RepoEntry) -> String? = { $0.defaultBranchHint }) -> [WorktreePanes] {
     metadataCache?.retainRepositories(state.repos)
+    rowCache?.retainWorktrees(in: state.repos)
     return state.repos.flatMap { repo in
         sidebarLocalWorktrees(SidebarHostNavigation.displayedWorktrees(in: repo), in: repo, owner: owner,
                               titles: titles, liveness: liveness, prBadge: { prBadges[$0] },
-                              metadataCache: metadataCache, defaultBranch: defaultBranch)
+                              metadataCache: metadataCache, rowCache: rowCache, defaultBranch: defaultBranch)
     }
 }
 
@@ -343,13 +431,21 @@ func sidebarLocalWorktree(atPath path: String, state: AppState, owner: WorktreeO
 private func sidebarLocalWorktrees(_ worktrees: [WorktreeEntry], in repo: RepoEntry, owner: WorktreeOrigin,
                                    titles: [PaneSlotID: String], liveness: [String: AgentLiveness],
                                    prBadge: (String) -> PRBadge?, metadataCache: SidebarLocalWorktreeMetadataCache? = nil,
+                                   rowCache: SidebarLocalWorktreeRowCache? = nil,
                                    defaultBranch: (RepoEntry) -> String?) -> [WorktreePanes] {
     let branch = defaultBranch(repo)
     let metadata = metadataCache?.metadata(for: repo, defaultBranch: branch)
         ?? SidebarLocalWorktreeMetadata(repo: repo, defaultBranch: branch)
     return worktrees.map { wt in
-        sidebarLocalWorktree(wt, repo: repo, owner: owner, displayName: metadata.labels[wt.id] ?? "",
-                             titles: titles, liveness: liveness, prBadge: prBadge(wt.path), folders: metadata.ancestry[wt.id])
+        let displayName = metadata.labels[wt.id] ?? ""
+        let badge = prBadge(wt.path)
+        let folders = metadata.ancestry[wt.id]
+        if let rowCache {
+            return rowCache.row(for: wt, in: repo, owner: owner, displayName: displayName,
+                                titles: titles, liveness: liveness, prBadge: badge, folders: folders)
+        }
+        return sidebarLocalWorktree(wt, repo: repo, owner: owner, displayName: displayName,
+                                    titles: titles, liveness: liveness, prBadge: badge, folders: folders)
     }
 }
 

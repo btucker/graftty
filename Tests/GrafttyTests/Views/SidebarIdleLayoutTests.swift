@@ -26,11 +26,12 @@ struct SidebarIdleLayoutTests {
         let repo = RepoEntry(path: "/repo", displayName: "repo",
             worktrees: ["one", "two", "three"].map { WorktreeEntry(path: "/repo/\($0)", branch: $0, state: .running) })
         state.repos = [repo]
+        let pendingBadge = PRBadge(number: 921, state: .open, checks: .pending, url: URL(string: "https://example.com/pull/921")!)
         func block(_ worktree: WorktreeEntry) -> some View {
             var block = WorktreeBlock(worktree: worktree, repoID: repo.id, isActive: false, theme: theme,
                 appState: .constant(state), reorderingEnabled: true, onSelect: {}, menu: { _ in NSMenu() }) {
                 WorktreeRow(entry: worktree, isActive: false, displayName: worktree.branch, isMainCheckout: false,
-                    theme: theme, stats: nil, baseRef: nil, prBadge: nil).frame(minHeight: 24)
+                    theme: theme, stats: nil, baseRef: nil, prBadge: pendingBadge).frame(minHeight: 24)
             } status: {
                 EmptyView()
             }

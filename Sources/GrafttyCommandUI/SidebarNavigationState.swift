@@ -227,16 +227,34 @@ private final class SidebarAttentionStorage {
     func retainReports(_ items: [SidebarActivityItem], worktrees: [WorktreePanes]? = nil,
                                authoritativeProjectIDs: Set<String> = []) {
         var next = retainedReports
-        for item in items where item.agentStop != nil && (item.agentStop?.notice == nil || item.id.hasSuffix(":stop")) {
-            if let index = next.firstIndex(where: { $0.id == item.id }) {
-                if item.agentStop!.timestamp >= (next[index].agentStop?.timestamp ?? -.infinity) { next[index] = item }
-            } else { next.append(item) }
+        var indexByID: [String: Int] = [:]
+        indexByID.reserveCapacity(next.count)
+        for (index, item) in next.enumerated() where indexByID[item.id] == nil {
+            indexByID[item.id] = index
         }
-        if let worktrees {
-            next.removeAll { item in
-                authoritativeProjectIDs.contains(item.projectID) && !worktrees.contains {
-                    SidebarWorktreeContext.matchesRetainedReport(item, worktree: $0)
+        for item in items where item.agentStop != nil && (item.agentStop?.notice == nil || item.id.hasSuffix(":stop")) {
+            if let index = indexByID[item.id] {
+                if item.agentStop!.timestamp >= (next[index].agentStop?.timestamp ?? -.infinity) { next[index] = item }
+            } else {
+                indexByID[item.id] = next.count
+                next.append(item)
+            }
+        }
+        if let worktrees, !next.isEmpty, !authoritativeProjectIDs.isEmpty {
+            var stopIDs: Set<String> = []
+            stopIDs.reserveCapacity(worktrees.count)
+            var fallbackPathsByProject: [String: Set<String>] = [:]
+            for worktree in worktrees {
+                if let id = worktree.sidebar?.id {
+                    stopIDs.insert(id + ":stop")
+                } else {
+                    fallbackPathsByProject[SidebarProjection.projectID(worktree), default: []].insert(worktree.path)
                 }
+            }
+            next.removeAll { item in
+                guard authoritativeProjectIDs.contains(item.projectID) else { return false }
+                if stopIDs.contains(item.id) { return false }
+                return fallbackPathsByProject[item.projectID]?.contains(item.worktreeID) != true
             }
         }
         guard next != retainedReports else { return }

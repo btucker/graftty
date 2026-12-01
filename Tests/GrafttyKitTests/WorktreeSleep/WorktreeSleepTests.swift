@@ -159,6 +159,42 @@ struct WorktreeSleepTests {
         #expect(!coordinator.isSleeping(path: "/a"))
         #expect(fake.journal.isEmpty)
     }
+
+    @Test("Wake summary tracks suspension generations, awake fast paths, and fail-closed wake errors")
+    func wakeSummaryTracksSuspensionsAndFailures() {
+        let fake = SleepFake()
+        let coordinator = fake.coordinator()
+
+        let initial = coordinator.suspensionState(forPath: "/a")
+        #expect(!initial.isSleeping && !initial.hasAnySuspended && initial.suspendGeneration == 0)
+
+        let awakeWake = coordinator.wakeWithSummary(path: "/a")
+        #expect(awakeWake.succeeded && !awakeWake.hadSuspended && !awakeWake.hasAnySuspended)
+        #expect(coordinator.lastInteractionUptime(path: "/a") != nil)
+
+        #expect(coordinator.suspend(path: "/b", processes: fake.samples, recheck: { true }))
+        let afterSuspendA = coordinator.suspensionState(forPath: "/a")
+        let afterSuspendB = coordinator.suspensionState(forPath: "/b")
+        #expect(!afterSuspendA.isSleeping && afterSuspendA.hasAnySuspended && afterSuspendA.suspendGeneration > 0)
+        #expect(afterSuspendB.isSleeping && afterSuspendB.hasAnySuspended && afterSuspendB.suspendGeneration == afterSuspendA.suspendGeneration)
+
+        // Waking an awake sibling while another worktree sleeps does not clear the other suspension.
+        let siblingWake = coordinator.wakeWithSummary(path: "/a")
+        #expect(siblingWake.succeeded && !siblingWake.hadSuspended && siblingWake.hasAnySuspended)
+        #expect(siblingWake.suspendGeneration == afterSuspendA.suspendGeneration)
+        #expect(coordinator.isSleeping(path: "/b"))
+
+        // Fail-closed wake on sleeping worktree reports hadSuspended = true and succeeded = false.
+        fake.canPersist = false
+        let failedWake = coordinator.wakeWithSummary(path: "/b")
+        #expect(!failedWake.succeeded && failedWake.hadSuspended && failedWake.hasAnySuspended)
+
+        // Successful wake clears the suspended path.
+        fake.canPersist = true
+        let resumed = coordinator.wakeWithSummary(path: "/b")
+        #expect(resumed.succeeded && resumed.hadSuspended && !resumed.hasAnySuspended)
+        #expect(!coordinator.isSleeping(path: "/b"))
+    }
 }
 
 private final class SleepFake {

@@ -82,10 +82,18 @@ public final class WorktreeSleepCoordinator: @unchecked Sendable {
     private let persist: ([SuspendedSleepProcess]) -> Bool
     private let recoveryReady: () -> Bool
     private let identityExists: (SleepProcessIdentity) -> Bool?
+    public struct WakeSummary: Sendable {
+        public let succeeded: Bool
+        public let hadSuspended: Bool
+        public let hasAnySuspended: Bool
+        public let suspendGeneration: UInt64
+    }
+
     private var records: [SuspendedSleepProcess] = []
     private var resumedPendingSave: Set<SuspendedSleepProcess> = []
     private var sessionPaths: [String: String] = [:]
     private var generation: UInt64 = 0
+    private var suspendGeneration: UInt64 = 0
     private var lastInteraction: [String: TimeInterval] = [:]
     private var lastInputBoundaries: [String: TimeInterval] = [:]
 
@@ -133,6 +141,11 @@ public final class WorktreeSleepCoordinator: @unchecked Sendable {
         return records.contains { $0.path == path }
     }
 
+    public func suspensionState(forPath path: String) -> (isSleeping: Bool, hasAnySuspended: Bool, suspendGeneration: UInt64) {
+        lock.lock(); defer { lock.unlock() }
+        return (records.contains { $0.path == path }, !records.isEmpty, suspendGeneration)
+    }
+
     public func suspend(path: String, processes: [SleepProcessSample], recheck: () -> Bool) -> Bool {
         lock.lock(); defer { lock.unlock() }
         let startingGeneration = generation
@@ -156,6 +169,7 @@ public final class WorktreeSleepCoordinator: @unchecked Sendable {
             let next = records + [entry]
             guard persist(next) else { _ = wake(path: path); return false }
             records = next
+            suspendGeneration &+= 1
             guard signal(sample.identity, true) else {
                 // A failed kill cannot have stopped this process. Do not send
                 // SIGCONT to it in rollback, including externally stopped jobs.
@@ -188,10 +202,17 @@ public final class WorktreeSleepCoordinator: @unchecked Sendable {
     }
 
     @discardableResult public func wake(path: String) -> Bool {
+        wakeWithSummary(path: path).succeeded
+    }
+
+    @discardableResult public func wakeWithSummary(path: String) -> WakeSummary {
         lock.lock(); defer { lock.unlock() }
         generation &+= 1
         lastInteraction[path] = ProcessInfo.processInfo.systemUptime
-        guard records.contains(where: { $0.path == path }) else { return true }
+        guard records.contains(where: { $0.path == path }) else {
+            return WakeSummary(succeeded: true, hadSuspended: false,
+                               hasAnySuspended: !records.isEmpty, suspendGeneration: suspendGeneration)
+        }
         var retained: [SuspendedSleepProcess] = []
         for entry in records {
             guard entry.path == path else { retained.append(entry); continue }
@@ -204,10 +225,15 @@ public final class WorktreeSleepCoordinator: @unchecked Sendable {
             if signal(entry.identity, false) { resumedPendingSave.insert(entry) }
             else { retained.append(entry) }
         }
-        guard persist(retained) else { return false }
+        guard persist(retained) else {
+            return WakeSummary(succeeded: false, hadSuspended: true,
+                               hasAnySuspended: !records.isEmpty, suspendGeneration: suspendGeneration)
+        }
         records = retained
         resumedPendingSave.formIntersection(Set(retained))
-        return !isSleeping(path: path)
+        let stillSleeping = records.contains { $0.path == path }
+        return WakeSummary(succeeded: !stillSleeping, hadSuspended: true,
+                           hasAnySuspended: !records.isEmpty, suspendGeneration: suspendGeneration)
     }
 
     @discardableResult public func wakeAll() -> Bool {

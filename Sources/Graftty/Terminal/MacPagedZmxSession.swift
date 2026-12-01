@@ -338,14 +338,31 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
             }
             try fallback.start()
             let requiresReceipt = env["GRAFTTY_STARTUP_RECEIPT"] != nil
-            Task { @MainActor [weak self] in await self?.acknowledgeLegacyStartup(requiresReceipt: requiresReceipt) }
-            for await command in commands {
-                guard !Task.isCancelled, isRunning else { break }
-                switch command {
-                case .input(let data): try fallback.write(data)
-                case .resize(let size): try fallback.resize(windowSize: size)
-                case .restored: break
+            let startupAck = Task { @MainActor [weak self] in await self?.acknowledgeLegacyStartup(requiresReceipt: requiresReceipt) }
+            defer { startupAck.cancel() }
+            // PERF-1.36: pump legacy PTY writes and resizes off the main actor,
+            // matching the paged command pump (PERF-1.31) so fresh local shells
+            // never wait for a main-thread turn or block main on PTY I/O.
+            let sender = PagedCommandPump.start(
+                commands: commands,
+                isRestored: { true },
+                send: { [weak self] data in
+                    guard self?.isRunning == true else { return }
+                    try fallback.write(data)
+                },
+                resize: { [weak self] size in
+                    guard self?.isRunning == true else { return }
+                    try fallback.resize(windowSize: size)
+                },
+                failed: { [weak self] error in
+                    self?.reportFailure("Terminal connection failed: \(error). Reconnect to resume the session.")
                 }
+            )
+            defer { sender.cancel() }
+            await withTaskCancellationHandler {
+                await sender.value
+            } onCancel: {
+                sender.cancel()
             }
         } catch { reportFailure("Terminal connection failed: \(error). Reconnect to resume the session.") }
     }
