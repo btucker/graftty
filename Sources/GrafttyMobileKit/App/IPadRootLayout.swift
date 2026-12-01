@@ -143,6 +143,9 @@ public struct IPadRootLayout: View {
                     },
                     onNewTerminal: createDrawerTerminal,
                     onNavigateHistory: navigateHistory,
+                    onOpenNextPending: {
+                        Self.openNextPendingWorktree(appState: appState, liveRows: feed?.state.liveRows ?? [])
+                    },
                     canSelectPane: { session in
                         selectionGeneration == explicitSelectionGeneration
                             && appState.selectedHostId == displayedHostID
@@ -311,6 +314,16 @@ public struct IPadRootLayout: View {
         appState.select(hostID: appState.selectedHostId,
                         worktreePath: worktree?.path ?? appState.selectedWorktreePath,
                         paneID: leaf.sessionName, requestsTerminalFocus: true)
+    }
+
+    /// The dot reflects every live host (IPadWorktreeFeed), so its tap searches
+    /// them all. The sidebar list stays alive while hidden and opens the route.
+    @discardableResult
+    static func openNextPendingWorktree(appState: IPadAppState, liveRows: [WorktreePanes]) -> SidebarActivityItem? {
+        MobilePaneAttention.open(worktrees: liveRows,
+            projects: SidebarProjection.projects(liveRows),
+            navigation: appState.sidebarNavigation,
+            currentWorktree: appState.selectedWorktreePath)
     }
 
     static func applyBackToWorktrees(appState: IPadAppState) {
@@ -772,6 +785,7 @@ struct IPadDetailColumn: View {
     let onBackToWorktrees: () -> Void
     var onNewTerminal: () -> Void = {}
     var onNavigateHistory: (Bool) -> Void = { _ in }
+    var onOpenNextPending: () -> Void = {}
     var canSelectPane: (String) -> Bool = { _ in true }
     @State private var identityHeight: CGFloat = 0
     @State private var detailWidth: CGFloat = 0
@@ -797,12 +811,7 @@ struct IPadDetailColumn: View {
                 // reserve a dead leading slot when no attention is set.
                 if shouldShowAttentionDot {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            MobilePaneAttention.open(worktrees: appState.latestWorktrees,
-                                projects: SidebarProjection.projects(appState.latestWorktrees),
-                                navigation: appState.sidebarNavigation,
-                                currentWorktree: appState.selectedWorktreePath)
-                        } label: {
+                        Button(action: onOpenNextPending) {
                             Circle().fill(Color.red).frame(width: 8, height: 8)
                                 .frame(minWidth: 44, minHeight: 44)
                         }
