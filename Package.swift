@@ -20,42 +20,29 @@ let package = Package(
 )
 #else
 let repositoryRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-#if os(macOS)
-let tailcatTargets: [Target] = [
-    .binaryTarget(name: "CTailcat", path: ".deps/Tailcat.xcframework"),
-    .target(name: "GrafttyTailcat", dependencies: ["CTailcat", "GrafttyProtocol"],
-            path: "Sources/GrafttyTailcat", linkerSettings: [
-                .linkedFramework("Security"), .linkedFramework("CoreFoundation"), .linkedLibrary("resolv")
-            ])
-]
-let tailcatDependencies: [Target.Dependency] = ["GrafttyTailcat"]
-// libghostty is built from the pinned Ghostty commit and the patch series in
-// deps/ghostty by `scripts/deps prepare`, which links it into .deps/ and
-// records its input key (see deps/README.md). scripts/swiftpm and bundle.sh
-// prepare it automatically; Xcode users run `scripts/deps prepare --platforms
-// macos,ios` once. The key plus the header's modification time also form a
-// compiler definition that changes Clang's module context hash, so a rebuilt
-// header never meets a stale libghostty.pcm.
-let rendererIdentity: String = {
-    let deps = repositoryRoot.appendingPathComponent(".deps")
-    guard let line = try? String(contentsOf: deps.appendingPathComponent("ghostty.key"), encoding: .utf8),
-          let key = line.split(separator: " ").first, key.count == 64 else {
-        fatalError("libghostty is not prepared. Run scripts/deps prepare (add --platforms macos,ios for Xcode).")
-    }
-    let header = deps.appendingPathComponent("GhosttyKit.xcframework/macos-arm64_x86_64/Headers/libghostty/ghostty.h")
-    let modified = (try? header.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-    return key.prefix(32) + "_" + String(Int(modified?.timeIntervalSince1970 ?? 0))
-}()
-let rendererSettings: [SwiftSetting] = [
-    .unsafeFlags(["-Xcc", "-DGRAFTTY_RENDERER_" + rendererIdentity]),
-    .define("GRAFTTY_PAGED_HISTORY"),
-]
+#if os(Linux)
+// xtool evaluates the manifest on the build host even when targeting iOS.
+let isDarwinCrossBuild = ProcessInfo.processInfo.environment["GRAFTTY_DARWIN_CROSS_BUILD"] == "1"
+let isLinux = !isDarwinCrossBuild
 #else
-let rendererSettings: [SwiftSetting] = []
-// The runner links Tailcat's C archive, built from the same pin as the Apple
-// xcframework by `scripts/deps prepare tailcat`.
-let tailcatLibrary = repositoryRoot.appendingPathComponent(".deps/tailcat-linux")
+let isDarwinCrossBuild = false
+let isLinux = false
+#endif
+
+let tailcatDependencies: [Target.Dependency] = ["GrafttyTailcat"]
 let tailcatTargets: [Target] = {
+    if !isLinux {
+        return [
+            .binaryTarget(name: "CTailcat", path: ".deps/Tailcat.xcframework"),
+            .target(name: "GrafttyTailcat", dependencies: ["CTailcat", "GrafttyProtocol"],
+                    path: "Sources/GrafttyTailcat", linkerSettings: [
+                        .linkedFramework("Security"), .linkedFramework("CoreFoundation"), .linkedLibrary("resolv")
+                    ])
+        ]
+    }
+    // The runner links Tailcat's C archive, built from the same pin as the
+    // Apple xcframework by `scripts/deps prepare tailcat`.
+    let tailcatLibrary = repositoryRoot.appendingPathComponent(".deps/tailcat-linux")
     guard FileManager.default.fileExists(atPath: tailcatLibrary.appendingPathComponent("libtailcat.a").path) else {
         fatalError("Tailcat is not prepared. Run scripts/deps prepare tailcat.")
     }
@@ -67,8 +54,30 @@ let tailcatTargets: [Target] = {
                 ]),
     ]
 }()
-let tailcatDependencies: [Target.Dependency] = ["GrafttyTailcat"]
-#endif
+
+// libghostty is built from the pinned Ghostty commit and the patch series in
+// deps/ghostty by `scripts/deps prepare`, which links it into .deps/ and
+// records its input key (see deps/README.md). scripts/swiftpm and bundle.sh
+// prepare it automatically; Xcode users run `scripts/deps prepare --platforms
+// macos,ios` once. The key plus the header's modification time also form a
+// compiler definition that changes Clang's module context hash, so a rebuilt
+// header never meets a stale libghostty.pcm.
+let rendererSettings: [SwiftSetting] = {
+    guard !isLinux else { return [] }
+    let deps = repositoryRoot.appendingPathComponent(".deps")
+    guard let line = try? String(contentsOf: deps.appendingPathComponent("ghostty.key"), encoding: .utf8),
+          let key = line.split(separator: " ").first, key.count == 64 else {
+        fatalError("libghostty is not prepared. Run scripts/deps prepare (add --platforms macos,ios for Xcode).")
+    }
+    let slice = isDarwinCrossBuild ? "ios-arm64" : "macos-arm64_x86_64"
+    let header = deps.appendingPathComponent("GhosttyKit.xcframework/\(slice)/Headers/libghostty/ghostty.h")
+    let modified = (try? header.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    let rendererIdentity = key.prefix(32) + "_" + String(Int(modified?.timeIntervalSince1970 ?? 0))
+    return [
+        .unsafeFlags(["-Xcc", "-DGRAFTTY_RENDERER_" + rendererIdentity]),
+        .define("GRAFTTY_PAGED_HISTORY"),
+    ]
+}()
 // GhosttyKit and GhosttyTerminal came from Lakr233/libghostty-spm (MIT; see
 // deps/ghostty/LICENSE-libghostty-spm). They keep its Swift 6 settings.
 let ghosttySwiftSettings: [SwiftSetting] = [
@@ -88,20 +97,12 @@ let strictWarnings: [SwiftSetting] = [
     .unsafeFlags(["-warnings-as-errors"], .when(configuration: .debug)),
 ] + rendererSettings
 
-#if os(Linux)
-let isLinux = true
-let containerProcessDependencies: [Target.Dependency] = [.product(name: "Subprocess", package: "swift-subprocess")]
-let appleDependencies: [Package.Dependency] = []
-let appleKitDependencies: [Target.Dependency] = []
-#else
-let isLinux = false
-let containerProcessDependencies: [Target.Dependency] = []
-let appleDependencies: [Package.Dependency] = [
+let containerProcessDependencies: [Target.Dependency] = isLinux ? [.product(name: "Subprocess", package: "swift-subprocess")] : []
+let appleDependencies: [Package.Dependency] = isLinux ? [] : [
     .package(url: "https://github.com/Lakr233/DisplayLink.git", from: "3.0.1"),
     .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
 ]
-let appleKitDependencies: [Target.Dependency] = [.product(name: "Sparkle", package: "Sparkle")]
-#endif
+let appleKitDependencies: [Target.Dependency] = isLinux ? [] : [.product(name: "Sparkle", package: "Sparkle")]
 let cryptoDependencies: [Target.Dependency] = [.product(name: "Crypto", package: "swift-crypto")]
 let linuxKitExclusions = ["Updater", "Editor", "Model/PNGThumbnail.swift",
                           "Ports/PortBindingsModel.swift"]
@@ -394,11 +395,12 @@ let package = Package(
         .target(
             name: "GhosttyTerminal",
             dependencies: ["GhosttyKit", .product(name: "DisplayLink", package: "DisplayLink")],
+            // xtool on Linux cannot compile string catalogs.
+            exclude: isDarwinCrossBuild ? ["Resources/Localizable.xcstrings"] : [],
             resources: [
                 .copy("Resources/Ghostty"),
                 .copy("Resources/terminfo"),
-                .process("Resources/Localizable.xcstrings"),
-            ],
+            ] + (isDarwinCrossBuild ? [] : [.process("Resources/Localizable.xcstrings")]),
             swiftSettings: ghosttySwiftSettings
         ),
         .testTarget(
