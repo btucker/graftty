@@ -108,6 +108,25 @@ struct TailcatHostDialerTests {
         #expect(mismatchAttempts.values == ["dial"])
     }
 
+    @Test("dial runs its connection factory and checkpoints on the caller's actor")
+    @MainActor
+    func dialRunsCallbacksOnCallersActor() async throws {
+        let fixture = try DialerFixture()
+        var threads: [String: Bool] = [:]
+        _ = try await TailcatHostDialer.dial(
+            makeConnection: {
+                threads["makeConnection"] = Thread.isMainThread
+                return ScriptedDirectLink()
+            },
+            pinnedHost: fixture.pinnedHost,
+            allowsWake: false,
+            savedTailcatEndpoint: { _ in fixture.endpoint },
+            dialEndpoint: { _, _ in },
+            checkpoint: { threads["checkpoint"] = Thread.isMainThread }
+        )
+        #expect(threads == ["makeConnection": true, "checkpoint": true])
+    }
+
     @Test("persistRefreshedPin rethrows a revoked pin without reporting it and reports other store failures")
     func persistRefreshedPinSemantics() throws {
         let fixture = try DialerFixture()

@@ -98,11 +98,6 @@ cp "$BIN_DIR/graftty-cli" "$APP/Contents/Helpers/graftty"
 
 echo "→ copy dynamic frameworks"
 ditto "$BIN_DIR/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
-# WebRTC ships as a binary XCFramework via stasel/WebRTC. The Mac
-# binary links it (the iPad-pairing path on GrafttyKit). Without this
-# copy the app dies on launch with `Library not loaded:
-# @rpath/WebRTC.framework/WebRTC` — how v0.1.5 shipped broken.
-ditto "$BIN_DIR/WebRTC.framework" "$APP/Contents/Frameworks/WebRTC.framework"
 
 FRAMEWORK_RPATH="@executable_path/../Frameworks"
 for executable in "$APP/Contents/MacOS/Graftty" "$APP/Contents/Helpers/graftty"; do
@@ -190,10 +185,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <string>Graftty recognizes your speech to enter terminal text and respond to the spoken Send prompt command.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Graftty uses the local network to discover and connect to your other Macs.</string>
-    <key>NSBonjourServices</key>
-    <array>
-      <string>_graftty._tcp</string>
-    </array>
     <key>NSAppTransportSecurity</key>
     <dict>
       <key>NSAllowsLocalNetworking</key>
@@ -283,7 +274,6 @@ codesign "${SIGN_OPTS[@]}" ${SPARKLE_PRESERVE:+$SPARKLE_PRESERVE} "$APP/Contents
 codesign "${SIGN_OPTS[@]}" ${SPARKLE_PRESERVE:+$SPARKLE_PRESERVE} "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app"
 codesign "${SIGN_OPTS[@]}" ${SPARKLE_PRESERVE:+$SPARKLE_PRESERVE} "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate"
 codesign "${SIGN_OPTS[@]}" "$APP/Contents/Frameworks/Sparkle.framework"
-codesign "${SIGN_OPTS[@]}" "$APP/Contents/Frameworks/WebRTC.framework"
 codesign "${SIGN_OPTS[@]}" "$APP/Contents/Helpers/zmx"
 codesign "${SIGN_OPTS[@]}" "$APP/Contents/Helpers/graftty"
 codesign "${SIGN_OPTS[@]}" --entitlements "$ENTITLEMENTS_FILE" "$APP/Contents/MacOS/Graftty"
@@ -308,7 +298,6 @@ trap - EXIT
 
 echo "→ verify dynamic framework linkage"
 test -e "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"
-test -e "$APP/Contents/Frameworks/WebRTC.framework/Versions/A/WebRTC"
 for executable in "$APP/Contents/MacOS/Graftty" "$APP/Contents/Helpers/graftty"; do
   otool -l "$executable" | grep -q "$FRAMEWORK_RPATH"
 done

@@ -608,9 +608,12 @@ extension GrafttyApp {
 }
 
 extension GrafttyApp {
-    /// Builds the paired-device `WebRTCHostAgentPool` and the channel
-    /// callbacks every agent in it shares: panes-state subscriptions, pane
-    /// control, worktree management, and the Chrome tab broker.
+    typealias HostStreamServerFactory = @Sendable () async -> DirectSSHHostServer
+
+    /// Builds the factory for the Tailcat host's `DirectSSHHostServer` and the
+    /// channel callbacks every server it makes shares: panes-state
+    /// subscriptions, pane control, worktree management, and the Chrome tab
+    /// broker.
     ///
     /// `panesStateSubscribe` / `panesStateV2Subscribe`: rebuild their
     /// snapshots (local panes, plus relayed remote panes for V2) when
@@ -621,8 +624,6 @@ extension GrafttyApp {
     /// the same `splitPane` / `closePane` static methods the Mac sidebar
     /// context menu drives. `swap` returns `unsupported` — no native
     /// implementation exists yet; tracked as a post-R5 follow-up.
-    typealias HostStreamServerFactory = @Sendable () async -> DirectSSHHostServer
-
     static func makeHostStreamServerFactory(
         hostKey: Curve25519.Signing.PrivateKey,
         appState appStateBinding: Binding<AppState>,

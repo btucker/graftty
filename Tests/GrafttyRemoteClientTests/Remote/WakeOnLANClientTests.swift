@@ -120,6 +120,27 @@ struct WakeOnLANClientTests {
     }
 
     @Test
+    func doesNotRetryAuthenticationRejection() async throws {
+        let fixture = try Fixture()
+        let events = Events()
+        await #expect(throws: DirectSSHHostConnection.ConnectionError.authenticationRejected) {
+            _ = try await TailcatHostDialer.dial(
+                makeConnection: { StubWakeLink() },
+                pinnedHost: fixture.pinnedHost(),
+                allowsWake: true,
+                savedTailcatEndpoint: { _ in fixture.endpoint },
+                dialEndpoint: { _, _ in
+                    _ = await events.dial()
+                    throw DirectSSHHostConnection.ConnectionError.authenticationRejected
+                },
+                wake: { _ in true },
+                wakeRetryDelay: { await events.record("delay") }
+            )
+        }
+        #expect(await events.values == ["dial"])
+    }
+
+    @Test
     func cancellationStopsWakeRetries() async throws {
         let fixture = try Fixture()
         let events = Events()

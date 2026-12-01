@@ -48,7 +48,11 @@ public enum TailcatHostDialer {
     /// host's pinned identity, sends Wake-on-LAN magic packets before dialing
     /// and retries up to 3 attempts with `wakeRetryDelay` so a sleeping Mac
     /// has time to wake. `allowsWake` has no default: background dials must
-    /// never wake a sleeping host.
+    /// never wake a sleeping host. A host-key mismatch or a rejected client
+    /// key ends the dial without a retry.
+    ///
+    /// `makeConnection` and `checkpoint` run on the caller's actor, so they
+    /// may read its state to stop a superseded attempt.
     public static func dial<Link: DirectHostLink>(
         makeConnection: () -> Link,
         pinnedHost: PinnedHost,
@@ -58,6 +62,7 @@ public enum TailcatHostDialer {
         wake: Wake = TailcatHostDialer.defaultWake,
         wakeRetryDelay: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) },
         connectedAt now: () -> Date = { Date() },
+        isolation: isolated (any Actor)? = #isolation,
         checkpoint: () throws -> Void = {}
     ) async throws -> (connection: Link, refreshedPin: PinnedHost) {
         try await dialLink(
@@ -70,6 +75,7 @@ public enum TailcatHostDialer {
             wake: wake,
             wakeRetryDelay: wakeRetryDelay,
             connectedAt: now,
+            isolation: isolation,
             checkpoint: checkpoint
         )
     }
@@ -83,6 +89,7 @@ public enum TailcatHostDialer {
         wake: Wake = TailcatHostDialer.defaultWake,
         wakeRetryDelay: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) },
         connectedAt now: () -> Date = { Date() },
+        isolation: isolated (any Actor)? = #isolation,
         checkpoint: () throws -> Void = {}
     ) async throws -> (connection: any DirectHostLink, refreshedPin: PinnedHost) {
         try await dialLink(
@@ -95,6 +102,7 @@ public enum TailcatHostDialer {
             wake: wake,
             wakeRetryDelay: wakeRetryDelay,
             connectedAt: now,
+            isolation: isolation,
             checkpoint: checkpoint
         )
     }
@@ -109,6 +117,7 @@ public enum TailcatHostDialer {
         wake: Wake,
         wakeRetryDelay: @Sendable () async throws -> Void,
         connectedAt now: () -> Date,
+        isolation: isolated (any Actor)?,
         checkpoint: () throws -> Void
     ) async throws -> (connection: Link, refreshedPin: PinnedHost) {
         // An unreadable Keychain, such as a locked phone, counts as no endpoint.
@@ -147,6 +156,10 @@ public enum TailcatHostDialer {
             } catch let error as PinnedHostKeyError {
                 await closeConnection(connection)
                 throw error
+            } catch DirectSSHHostConnection.ConnectionError.authenticationRejected {
+                // The host no longer trusts this client; waiting won't change that.
+                await closeConnection(connection)
+                throw DirectSSHHostConnection.ConnectionError.authenticationRejected
             } catch {
                 await closeConnection(connection)
                 lastError = error

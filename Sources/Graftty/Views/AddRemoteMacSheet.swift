@@ -77,6 +77,9 @@ struct AddRemoteMacSheet: View {
     }
 
     private func redeemInvite() {
+        // Return reaches both the field's onSubmit and the default button;
+        // an invite is single-use, so redeem it once.
+        guard !isRedeemingInvite else { return }
         let text = inviteText
         inviteError = nil
         isRedeemingInvite = true

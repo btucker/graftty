@@ -90,6 +90,77 @@ struct RemoteMacConnectionRegistryTests {
         #expect(updatedPin.value?.lastConnectedAt != nil)
     }
 
+    @Test("@spec REMOTE-2.13: When the Mac application connects to a paired Mac host, it shall request the host's separately signed wake addresses and save them with the refreshed pin before reporting the connection ready.", .timeLimit(.minutes(1)))
+    func connectSavesSignedWakeAddressesBeforeReturning() async throws {
+        let (remote, pinned, advertisement) = try wakeableMacFixture()
+        // The reply lags so a write made after connect returns is observable.
+        let connection = FakeRemoteMacHostConnection(
+            wakeOnLAN: FakeWakeOnLANDriver(advertisement: advertisement, delay: .milliseconds(300))
+        )
+        let updatedPin = CapturedPinnedHost()
+        let registry = makeRegistry(
+            pinnedHostProvider: { _ in pinned },
+            pinnedHostUpdater: { updatedPin.record($0) },
+            directConnectionFactory: { _, _ in connection }
+        )
+
+        _ = try await registry.connect(to: remote)
+
+        #expect(updatedPin.value?.wakeOnLAN == advertisement)
+        await registry.disconnectAndWait(identity: RemoteMacIdentity(remote))
+    }
+
+    @Test("A connect cancelled during the wake-address query saves no pin metadata", .timeLimit(.minutes(1)))
+    func cancelledDuringWakeQuerySavesNothing() async throws {
+        let (remote, pinned, advertisement) = try wakeableMacFixture()
+        let started = RemoteMacTestEvents<Void>()
+        let connection = FakeRemoteMacHostConnection(
+            wakeOnLAN: FakeWakeOnLANDriver(advertisement: advertisement, delay: .seconds(30), started: started)
+        )
+        let updatedPin = CapturedPinnedHost()
+        let registry = makeRegistry(
+            pinnedHostProvider: { _ in pinned },
+            pinnedHostUpdater: { updatedPin.record($0) },
+            directConnectionFactory: { _, _ in connection }
+        )
+
+        let attempt = Task { try await registry.connect(to: remote) }
+        _ = await started.next()
+        attempt.cancel()
+        _ = try? await attempt.value
+
+        #expect(updatedPin.value == nil)
+        #expect(registry.activeConnectionCount == 0)
+    }
+
+    private func wakeableMacFixture() throws -> (RemoteMac, PinnedHost, WakeOnLANAdvertisement) {
+        let hostKey = Curve25519.Signing.PrivateKey()
+        let hostPublicKey = try RemoteIdentityPublicKey(rawRepresentation: hostKey.publicKey.rawRepresentation)
+        let remote = RemoteMac(
+            id: RemoteDeviceID(value: "studio-mac"),
+            label: "Studio Mac",
+            fingerprint: RemoteIdentityFingerprint(of: hostPublicKey),
+            transport: .tailcat
+        )
+        let pinned = PinnedHost(
+            id: remote.id, kind: .mac, publicKey: hostPublicKey, displayName: remote.label,
+            pinnedAt: Date(timeIntervalSince1970: 1_700_000_000), pairingURL: URL(string: "tailcat:")!
+        )
+        let advertisement = try WakeOnLANAdvertisement(
+            hostDeviceID: remote.id,
+            targets: [WakeOnLANTarget(macAddress: "02:00:5e:00:53:01", ipv4Address: "192.168.1.20")],
+            signingKey: hostKey
+        )
+        return (remote, pinned, advertisement)
+    }
+
+    @Test("An unreachable Tailcat host error tells the user how to recover")
+    func runnerUnreachableExplainsRecovery() throws {
+        let error = RemoteMacConnectionRegistry.ConnectionError.runnerUnreachable(RemoteMacIdentity(try makeRemoteMac()))
+        #expect(error.localizedDescription.contains("invite"))
+        #expect(!error.localizedDescription.contains("error 0"))
+    }
+
     @Test("""
     @spec REMOTE-12.6: While connection setup or a live connection already \
     exists for a Remote Mac identity, repeated connect requests shall reuse \
@@ -935,17 +1006,25 @@ private actor FakeRemoteMacHostConnection: RemoteHostLinkFake, DirectHostLink {
     private var currentState: RemoteHostConnectionState = .connected
     private var stateHandler: (@Sendable (RemoteHostConnectionState) -> Void)?
     private var nextStateReadGate: RemoteMacStateReadGate?
+    private let wakeOnLAN: FakeWakeOnLANDriver?
 
     init(
         dialGate: DialGate? = nil,
         snapshotEmitter: RemoteMacSnapshotEmitter? = nil,
         paneCloseEmitter: RemoteMacPaneCloseEmitter? = nil,
-        closePanesDuringOpenReason: String? = nil
+        closePanesDuringOpenReason: String? = nil,
+        wakeOnLAN: FakeWakeOnLANDriver? = nil
     ) {
         self.dialGate = dialGate
         self.snapshotEmitter = snapshotEmitter
         self.paneCloseEmitter = paneCloseEmitter
         self.closePanesDuringOpenReason = closePanesDuringOpenReason
+        self.wakeOnLAN = wakeOnLAN
+    }
+
+    func makeWorktreeManagementDriver() async throws -> any WorktreeManagementChannelDriver {
+        guard let wakeOnLAN else { throw RemoteHostLinkChannelUnavailable() }
+        return wakeOnLAN
     }
 
     var dialCallCount: Int { dialCalls }
@@ -1007,6 +1086,24 @@ private actor FakeRemoteMacHostConnection: RemoteHostLinkFake, DirectHostLink {
         currentState = .closed
         stateHandler?(.closed)
     }
+}
+
+/// Answers only the Wake-on-LAN query, after `delay`, with `advertisement`.
+private struct FakeWakeOnLANDriver: WorktreeManagementChannelDriver {
+    let advertisement: WakeOnLANAdvertisement
+    let delay: Duration
+    var started: RemoteMacTestEvents<Void>?
+
+    func open() async throws {}
+
+    func send(_ request: WorktreeManagementRequest) async throws -> WorktreeManagementResponse {
+        guard case .wakeOnLAN = request else { throw RemoteHostLinkChannelUnavailable() }
+        started?.send(())
+        try await Task.sleep(for: delay)
+        return .wakeOnLAN(advertisement)
+    }
+
+    func close() {}
 }
 
 private final class FakePanesStateDriver: PanesStateSubscriptionDriver, @unchecked Sendable {

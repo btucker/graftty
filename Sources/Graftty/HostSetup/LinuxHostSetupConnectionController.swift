@@ -29,7 +29,7 @@ struct LinuxHostSetupConnectionController {
         let endpoint = try DirectSSHEndpoint(host: result.openSSH.hostname, port: result.identity.port)
         let known = model.savedRemoteMacs.filter {
             $0.id.value == result.identity.deviceID
-                || ($0.transport == .directSSH && $0.directEndpoint?.host.lowercased() == endpoint.host.lowercased() && $0.directEndpoint?.port == endpoint.port)
+                || ($0.directEndpoint?.host.lowercased() == endpoint.host.lowercased() && $0.directEndpoint?.port == endpoint.port)
         }.map(RemoteMacIdentity.init)
         let prepared = try accept(result, kind: .linux, knownRemotes: known)
         if let tailcat = result.identity.tailcatEndpoint {

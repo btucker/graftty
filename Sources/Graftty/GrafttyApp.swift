@@ -1208,7 +1208,8 @@ struct GrafttyApp: App {
         case .disabled:
             return "Paired-device access is disabled in this Graftty configuration."
         case .hostAgentUnavailable:
-            return "Paired-device access is unavailable because the Tailcat host could not start."
+            // Thrown only when the host signing key did not load at launch.
+            return "Paired-device access is unavailable because Graftty could not load this Mac's host identity key. Restart Graftty to try again."
         case .deviceIDUnavailable(let underlying):
             return """
             Paired-device access is unavailable because Graftty could not \

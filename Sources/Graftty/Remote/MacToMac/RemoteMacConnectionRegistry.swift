@@ -133,13 +133,24 @@ final class RemoteMacConnectionRegistry {
             })
     }
 
-    enum ConnectionError: Error, Equatable, Sendable {
+    enum ConnectionError: Error, Equatable, Sendable, LocalizedError {
         /// A Tailcat host with no saved endpoint, or one that could not be dialed.
         case runnerUnreachable(RemoteMacIdentity)
         case missingDirectEndpoint(RemoteMacIdentity)
         case notConnected(RemoteMacIdentity)
         case paneEnvironmentUnavailable(RemoteMacIdentity)
         case connectionTerminated(RemoteMacIdentity)
+
+        var errorDescription: String? {
+            switch self {
+            case .runnerUnreachable:
+                // Hosts paired before Tailcat have no saved endpoint (REMOTE-33.43).
+                return "Graftty couldn't reach this host over Tailcat. Check that it is running and online. "
+                    + "If it was paired before Tailcat, copy a new invite from the host and pair again."
+            case .missingDirectEndpoint, .notConnected, .paneEnvironmentUnavailable, .connectionTerminated:
+                return nil
+            }
+        }
     }
 
     private struct ForwardKey: Hashable {
@@ -489,7 +500,7 @@ final class RemoteMacConnectionRegistry {
         }
 
         let connection: any DirectHostLink
-        let refreshedPinnedHost: PinnedHost
+        var refreshedPinnedHost: PinnedHost
         switch remoteMac.transport {
         case .directSSH:
             guard let endpoint = remoteMac.directEndpoint else { throw ConnectionError.missingDirectEndpoint(identity) }
@@ -573,22 +584,19 @@ final class RemoteMacConnectionRegistry {
                 throw ConnectionError.paneEnvironmentUnavailable(identity)
             }
             if let pinnedHostUpdater {
+                // Saved before connect returns, so the model's wakeable-host
+                // refresh right after it already sees a just-paired Mac.
+                if refreshedPinnedHost.kind == .mac {
+                    let advertisement = await TailcatHostDialer.queryWakeOnLAN(on: connection, pinnedHost: refreshedPinnedHost)
+                    // A cancelled query also returns nil; never save for a stale attempt.
+                    try ensureCurrentAttempt(attemptID, identity: identity)
+                    if let advertisement { refreshedPinnedHost.wakeOnLAN = advertisement }
+                }
                 try TailcatHostDialer.persistRefreshedPin(refreshedPinnedHost, using: pinnedHostUpdater) { error in
                     NSLog(
                         "[Graftty] connected to remote host, but could not persist metadata: %@",
                         String(describing: error)
                     )
-                }
-                if refreshedPinnedHost.kind == .mac {
-                    let updater = pinnedHostUpdater
-                    let pin = refreshedPinnedHost
-                    Task {
-                        if let advertisement = await TailcatHostDialer.queryWakeOnLAN(on: connection, pinnedHost: pin) {
-                            var updated = pin
-                            updated.wakeOnLAN = advertisement
-                            try? updater(updated)
-                        }
-                    }
                 }
             }
 
