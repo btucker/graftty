@@ -1174,6 +1174,17 @@ final class TerminalManager: ObservableObject {
         }
     }
 
+    /// PERF-1.30: input reaches a pane on every key press. A pane already
+    /// marked visible only needs waking; the grid reconcile and full repaint
+    /// in `setVisible` are for a pane becoming visible.
+    func markVisibleForInput(_ terminalID: PaneSlotID) {
+        if surfaces[terminalID]?.isVisible == true {
+            _ = wakePane(terminalID)
+            return
+        }
+        setVisible(true, for: terminalID)
+    }
+
     @discardableResult
     func takeDisplayControl(for terminalID: PaneSlotID) -> Bool {
         guard wakePane(terminalID) else { return false }

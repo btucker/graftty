@@ -173,8 +173,8 @@ public struct AgentMilestoneRow: View {
             else { ring(stroke: foreground.opacity(ink(0.5)), fill: background) }
         case .liveWorking:
             ZStack {
-                AgentStatusPulse(reduceMotion: reduceMotion) { opacity in
-                    Circle().fill(blue.opacity(0.32 * opacity)).frame(width: 14, height: 14)
+                AgentStatusPulse(reduceMotion: reduceMotion) {
+                    Circle().fill(blue.opacity(0.32)).frame(width: 14, height: 14)
                 }
                 Circle().fill(blue).frame(width: 9, height: 9)
             }

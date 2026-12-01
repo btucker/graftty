@@ -7,7 +7,7 @@ import GrafttyProtocol
 /// Tries screen-first attachment to an existing daemon. A new shell or an old
 /// daemon still uses the normal PTY spawn, before any snapshot is installed.
 final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
-    private enum Command { case input(Data), resize(PtyProcess.WindowSize), restored }
+    private typealias Command = PagedCommandPump.Command
     private let lock = NSLock()
     private let surface: MacPagedSurface
     private let configuration: ZmxSpawnConfiguration
@@ -258,51 +258,33 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
             startupCheck = nil
         }
         defer { startupCheck?.cancel() }
-        let sender = Task {
-            var pendingSize: PtyProcess.WindowSize?
-            for await command in commands {
-                guard !Task.isCancelled else { return }
-                do {
-                    let restored = self.isRestored
-                    if restored, let size = pendingSize {
-                        try stream.resize(windowSize: size)
-                        pendingSize = nil
-                    }
-                    switch command {
-                    case .input(let data): try await stream.send(data)
-                    case .resize(let size):
-                        if !restored { pendingSize = size }
-                        else { try stream.resize(windowSize: size) }
-                    case .restored:
-                        break
-                    }
-                } catch {
-                    reportFailure("Terminal connection failed: \(error)")
-                    await stream.close()
-                    return
-                }
+        // PERF-1.31: the pump runs off the main actor, so typed input reaches
+        // the socket even while SwiftUI holds the main thread.
+        let sender = PagedCommandPump.start(
+            commands: commands,
+            isRestored: { [weak self] in self?.isRestored ?? false },
+            send: { try await stream.send($0) },
+            resize: { try stream.resize(windowSize: $0) },
+            failed: { [weak self] error in
+                self?.reportFailure("Terminal connection failed: \(error)")
+                await stream.close()
             }
-        }
+        )
         defer { sender.cancel() }
-        var receivedExit = false
-        do {
-            while let event = await events.next() {
-                try Task.checkCancellation()
-                switch event {
-                case .output(let bytes): try await surface.writeAndWait(bytes)
-                case .ended(let status):
-                    receivedExit = true
-                    await reportExit(status: status)
-                    await stream.close()
-                    return
-                default: try await attachment.handle(event)
-                }
-            }
-        } catch {
+        // PERF-1.33: output is parsed without a main-actor turn per chunk;
+        // only checkpoints, grids and pages hop to main.
+        let outcome = await PagedEventPump.run(events,
+            writeOutput: { [surface] in try await surface.writeAndWait($0) },
+            handle: { try await attachment.handle($0) })
+        switch outcome {
+        case .ended(let status):
+            await reportExit(status: status)
+        case .failed(let error):
             // Never mix a legacy replay into an installed checkpoint.
-            if !Task.isCancelled { receivedExit = true; reportFailure("Terminal restoration failed: \(error)") }
+            if !Task.isCancelled { reportFailure("Terminal restoration failed: \(error)") }
+        case .interrupted:
+            if !Task.isCancelled { reportFailure("Terminal connection was interrupted.") }
         }
-        if !receivedExit, !Task.isCancelled { reportFailure("Terminal connection was interrupted.") }
         await stream.close()
     }
 

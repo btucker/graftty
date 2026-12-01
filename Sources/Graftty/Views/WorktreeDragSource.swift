@@ -52,6 +52,11 @@ struct WorktreeDragSourceOverlay: NSViewRepresentable {
 
 final class WorktreeDragSourceView: SidebarRowDragSourceView {
     var payload: TransferableWorktreeMove? {
-        didSet { pasteboardWriter = payload.flatMap(WorktreeDragPasteboardWriter.init) }
+        // PERF-1.32: SwiftUI updates this on every layout pass; encode only
+        // when the payload changes.
+        didSet {
+            guard payload != oldValue else { return }
+            pasteboardWriter = payload.flatMap(WorktreeDragPasteboardWriter.init)
+        }
     }
 }

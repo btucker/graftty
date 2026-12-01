@@ -6214,6 +6214,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.28** When local sidebar metadata inputs change or a repository is removed, the application shall invalidate the affected cached metadata and preserve the uncached projection's labels, folders, identities, membership, and ordering.
 
+**PERF-1.29** While a working agent's status pulses, the application shall animate the pulse without a SwiftUI update or layout pass per frame, so the main thread stays free for keyboard input.
+
+**PERF-1.30** When a key press reaches a pane that is already visible, the application shall neither resynchronize the pane's grid nor force a full repaint; it shall do both only when a key press reaches a pane not yet marked visible.
+
+**PERF-1.31** While the main thread is busy, the application shall still forward a paged terminal's typed input to its zmx stream, so keystrokes never wait for a main-thread turn.
+
+**PERF-1.32** When a sidebar row is laid out again with an unchanged drag payload, the application shall reuse the row's encoded pasteboard data instead of encoding it again.
+
+**PERF-1.33** While the main thread is busy, the application shall keep parsing a paged terminal's live output, so echo of typed input never waits for a main-thread turn.
+
+**PERF-1.34** While agents work and nothing the sidebar shows changes, the application shall not lay the sidebar's worktree column out again, so the main thread stays free for keyboard input.
+
 ## PORTS — PORTS
 
 ### PORTS-1.x

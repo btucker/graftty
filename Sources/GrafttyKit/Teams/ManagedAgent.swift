@@ -116,10 +116,22 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
     /// The first sentence of the prompt this agent was launched with, as a role until it reports one.
     public var launchRole: String? {
         guard let prompt = initialPrompt, !prompt.hasPrefix(WorktreeAgentLaunchCommand.bootstrapPrompt),
-              let line = prompt.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: { !$0.isEmpty })
+              let line = Self.firstNonEmptyLine(prompt)
         else { return nil }
         let sentence = line.range(of: ". ").map { String(line[..<$0.upperBound]).trimmingCharacters(in: .whitespaces) } ?? line
         return AgentRole.valid(String(sentence.prefix(AgentRole.maximumLength)))
+    }
+    /// Stops at the first non-empty line. Sidebar projections read
+    /// `launchRole` for every agent, and prompts can be long.
+    private static func firstNonEmptyLine(_ text: String) -> String? {
+        var rest = text[...]
+        while !rest.isEmpty {
+            let end = rest.firstIndex(where: \.isNewline) ?? rest.endIndex
+            let line = rest[..<end].trimmingCharacters(in: .whitespaces)
+            if !line.isEmpty { return line }
+            rest = end == rest.endIndex ? "" : rest[rest.index(after: end)...]
+        }
+        return nil
     }
     public var launchOperationID: String?
     public var launchAssignmentID: UUID?
