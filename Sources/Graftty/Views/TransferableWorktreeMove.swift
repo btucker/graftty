@@ -9,7 +9,7 @@ import GrafttyKit
 /// Drag-payload for reordering worktree rows inside one sidebar repo
 /// section. Kept separate from `TransferablePaneSlotID` so pane moves
 /// and worktree moves cannot share a decoded payload.
-struct TransferableWorktreeMove: Codable, Transferable {
+struct TransferableWorktreeMove: Codable, Equatable, Transferable {
     static let contentType = UTType(exportedAs: "com.graftty.sidebar-worktree-move", conformingTo: .data)
 
     let repoID: RepoEntry.ID
@@ -189,8 +189,8 @@ struct WorktreeReorderTarget: ViewModifier {
         appState.repos.first { $0.id == repoID }?.worktrees.first { $0.id == worktreeID }
     }
     private var canDrag: Bool {
-        guard isEnabled, let worktree,
-              let repo = appState.repos.first(where: { $0.id == repoID }) else { return false }
+        guard isEnabled, let repo = appState.repos.first(where: { $0.id == repoID }),
+              let worktree = repo.worktrees.first(where: { $0.id == worktreeID }) else { return false }
         return Self.canDrag(worktree, in: repo, isEnabled: isEnabled)
     }
     private var allowsReordering: Bool {
@@ -200,10 +200,13 @@ struct WorktreeReorderTarget: ViewModifier {
     }
 
     private func dragSource(_ content: Content) -> some View {
-        content.overlayPreferenceValue(WorktreeControlAnchors.self) { anchors in
+        // Resolved once per body, not in the geometry closure that every
+        // scroll and layout commit re-runs.
+        let payload = canDrag ? TransferableWorktreeMove(repoID: repoID, worktreeID: worktreeID) : nil
+        return content.overlayPreferenceValue(WorktreeControlAnchors.self) { anchors in
             GeometryReader { proxy in
                 WorktreeDragSourceOverlay(
-                    payload: canDrag ? TransferableWorktreeMove(repoID: repoID, worktreeID: worktreeID) : nil,
+                    payload: payload,
                     excludedRects: anchors.values.map { proxy[$0] },
                     onClick: onSelect)
             }

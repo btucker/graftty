@@ -141,10 +141,9 @@ public struct AgentLogoStack: View {
             .background(Circle().fill(tint ?? Color.primary.opacity(isDark ? 0.18 : 0.1)).background(Circle().fill(background)))
             .overlay {
                 if let haloColor {
-                    AgentStatusPulse(reduceMotion: reduceMotion || logo.status.dot == .asking) { opacity in
+                    AgentStatusPulse(reduceMotion: reduceMotion || logo.status.dot == .asking) {
                         // A plain ring: a glow blurs a mark this small.
                         Circle().strokeBorder(haloColor, lineWidth: 1.5)
-                            .opacity(opacity)
                     }
                 } else {
                     Circle().strokeBorder(background, lineWidth: 1.5)
