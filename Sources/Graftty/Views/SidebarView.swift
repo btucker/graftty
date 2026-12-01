@@ -90,7 +90,6 @@ struct SidebarView: View {
     /// The row last selected in each merged project. Paths alone can repeat across hosts.
     @State private var rememberedRowIDs: [String: String] = [:]
     @State private var collapsedMergedFolders: Set<String> = []
-    @State private var rankRepairs = ProjectRankRepairTracker()
     @ObservedObject private var iconStore = SidebarHostController.shared
     @State private var projects: [SidebarProject] = []
     // Non-observable caches: filling them during body evaluation must not publish.
@@ -188,7 +187,7 @@ struct SidebarView: View {
         if iconStore.multiHostOriginKeys != shared { iconStore.multiHostOriginKeys = shared }
         let next = selected ?? fallback
         if navigation.selectedProjectID != next { navigation.selectedProjectID = next }
-        write(rankRepairs.due(ProjectMerge.repairs(merged.projects, isReachable: { $0.isAvailable && isReachable(host: $0.owner?.deviceID) })))
+        write(iconStore.dueRankRepairs(ProjectMerge.repairs(merged.projects, isReachable: { $0.isAvailable && isReachable(host: $0.owner?.deviceID) })))
         iconStore.remoteIconCache.reconcile(remote.projects)
         for project in remote.projects where project.isAvailable {
             guard let revision = project.iconRevision else { continue }
@@ -257,11 +256,10 @@ struct SidebarView: View {
            let member = project.members.first(where: { $0.id == lastUsedHost(project) }) ?? project.members.first(where: { $0.rank != nil }),
            let mac = remoteMacsModel.savedRemoteMacs.first(where: { $0.id == member.owner?.deviceID }) {
             Task { @MainActor in
-                do {
-                    try await remoteMacsModel.wake(mac)
-                    write(merged.projectMove(id: id, target: target, after: after, changedAt: Date().timeIntervalSinceReferenceDate,
-                                             isReachable: { $0.id == member.id }))
-                } catch { navigationError = "\(mac.label) didn't respond, so the project stayed in place." }
+                let writes = await SidebarMergedRows.projectMoveAfterWaking(id: id, target: target, after: after, member: member,
+                    wake: { (try? await remoteMacsModel.wake(mac)) != nil }, current: { mergedSidebar })
+                guard let writes else { navigationError = "\(mac.label) didn't respond, so the project stayed in place."; return }
+                write(writes)
             }
             return
         }

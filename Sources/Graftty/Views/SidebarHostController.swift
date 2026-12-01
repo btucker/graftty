@@ -12,6 +12,14 @@ final class SidebarHostController: ObservableObject {
     private var originKeysChecked: [String: Date] = [:]
     /// Origins whose project lives on more than one host right now.
     @Published var multiHostOriginKeys: Set<String> = []
+    /// One tracker for every window, so each repair goes out once however
+    /// many sidebars report it.
+    private var rankRepairs = ProjectRankRepairTracker()
+
+    func dueRankRepairs(_ repairs: [(member: SidebarProject, rank: String, changedAt: Double)])
+        -> [(member: SidebarProject, rank: String, changedAt: Double)] {
+        rankRepairs.due(repairs)
+    }
     /// The process-wide origin of local projects (also `GrafttyApp`'s
     /// `localWorktreeOrigin`). It must exist synchronously, so it is the one
     /// caller that still falls back to a non-persisted ID; remote identity

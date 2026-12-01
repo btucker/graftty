@@ -806,11 +806,11 @@ public struct WorktreeListContent: View {
         // stored, so wake one; it only moves once that host has it.
         if project.availability == .wakeable, let member = project.members.first(where: { $0.rank != nil }), let host = feed.host(for: member) {
             Task { @MainActor in
-                guard await feed.wake(host) else {
+                guard let writes = await SidebarMergedRows.projectMoveAfterWaking(id: id, target: target, after: after, member: member,
+                        wake: { await feed.wake(host) }, current: { self.merged }) else {
                     showErrorToast("\(host.label) didn't respond, so the project stayed in place.")
                     return
                 }
-                let writes = self.merged.projectMove(id: id, target: target, after: after, changedAt: Date().timeIntervalSinceReferenceDate, isReachable: { $0.id == member.id })
                 performOrderMutations(writes.map { (host, .setProjectRank(repositoryID: $0.member.repositoryID, rank: $0.rank, changedAt: $0.changedAt)) })
             }
             return

@@ -174,6 +174,30 @@ struct SidebarMergedMoveTests {
         let plan = rows.projectMove(id: "origin:k/two", target: "origin:k/one", after: false, changedAt: 50, isReachable: { $0.id == "two-m" })
         #expect(plan.map(\.member.id) == ["two-m"])
     }
+    @Test("@spec LAYOUT-2.312: When a project whose hosts are all asleep is moved, the application shall wake one host and place the project using the ranks reported after the wake, not the ranks from before it.")
+    func sleepingProjectMoveUsesRanksReportedAfterWaking() async throws {
+        let stale = railMerged([project("one", box, key: "k/one", rank: "a"), project("two", box, key: "k/two", rank: "b"),
+                                project("three", box, key: "k/three", rank: "c")])
+        // While the host slept, another device moved "three" far down.
+        let fresh = railMerged([project("one", box, key: "k/one", rank: "a"), project("two", box, key: "k/two", rank: "b"),
+                                project("three", box, key: "k/three", rank: "y")])
+        var current = stale
+        let member = try #require(stale.project(id: "origin:k/two")?.members.first)
+        let plan = await SidebarMergedRows.projectMoveAfterWaking(id: "origin:k/two", target: "origin:k/three", after: true,
+            member: member, wake: { current = fresh; return true }, current: { current }, now: { 50 })
+        #expect(plan?.map(\.member.id) == ["two"])
+        #expect((plan?.first?.rank ?? "") > "y")
+        let failed = await SidebarMergedRows.projectMoveAfterWaking(id: "origin:k/two", target: "origin:k/three", after: true,
+            member: member, wake: { false }, current: { current }, now: { 50 })
+        #expect(failed == nil)
+    }
+    @Test("@spec LAYOUT-2.313: While several Mac windows show the sidebar, the application shall send each project rank repair to its host once, not once per window.")
+    @MainActor func windowsShareRankRepairs() {
+        let controller = SidebarHostController()
+        let repair = (member: project("b", box, key: "k/a", rank: "c", at: 1), rank: "d", changedAt: 5.0)
+        #expect(controller.dueRankRepairs([repair]).count == 1, "first window")
+        #expect(controller.dueRankRepairs([repair]).isEmpty, "second window")
+    }
     @Test func repairCopiesNewestOnce() {
         var tracker = ProjectRankRepairTracker()
         let member = project("b", box, key: "k/a", rank: "c", at: 1)
