@@ -542,6 +542,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.311** While a worktree's name is longer than the agents column is wide, the application shall keep the new-agent tile within the column and shorten the name in it, so the column's content never spills over the stage or past the window.
 
+**LAYOUT-2.312** When a project whose hosts are all asleep is moved, the application shall wake one host and place the project using the ranks reported after the wake, not the ranks from before it.
+
+**LAYOUT-2.313** While several Mac windows show the sidebar, the application shall send each project rank repair to its host once, not once per window.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Repository", the application shall present a standard macOS open panel for selecting a directory.
@@ -5113,6 +5117,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### PREVIEW-3.x
 
 **PREVIEW-3.1** When an agent session starts, the application shall instruct agents to explain visually useful material with self-contained HTML and deliver it through graftty preview.
+
+### PREVIEW-4.x
+
+**PREVIEW-4.2** While several controls show one worktree's open resources, such as a preview button and a preview window, or each mobile pane's browser button and the worktree preview menu, the application shall poll the host for that worktree's resources once per interval, listing at once when another control appears, and shall stop polling when the last control goes away.
 
 ## AGENT — AGENT
 

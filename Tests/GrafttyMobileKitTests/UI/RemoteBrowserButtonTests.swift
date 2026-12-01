@@ -92,6 +92,12 @@ struct RemoteBrowserButtonTests {
         }
         #expect(!controls[0].accessibilityTraits.contains(.notEnabled))
         if hasLatest {
+            // Preview opens the latest file once the first listing arrives.
+            try await waitUntil("latest pane preview listed") {
+                accessibilityObjects(in: fixture.host.view).contains {
+                    $0.accessibilityLabel == "Preview" && $0.accessibilityValue?.isEmpty == false
+                }
+            }
             try activateImages(in: fixture.host.view)
             try await waitUntil("preview opened from unified group") { quickLook(in: fixture.host.presentedViewController) != nil }
         }

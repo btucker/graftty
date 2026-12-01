@@ -2,11 +2,14 @@ import AppKit
 import SwiftUI
 import GrafttyKit
 import GrafttyProtocol
+import GrafttyCommandUI
 
 /// Each worktree reuses a standard document window. Agent delivery never makes it key.
 @MainActor
 final class FilePreviewWindows: ObservableObject {
     static let shared = FilePreviewWindows(history: .shared, inline: .shared)
+    /// One listing poll per worktree for the toolbar button and the window.
+    let offerPolls = ResourceOfferPolls()
     private let history: FilePreviewHistory
     private let inline: ImagePreviewStore
     @Published private(set) var theme: GhosttyTheme = .fallback
@@ -298,16 +301,13 @@ private struct FilePreviewWindowContent: View {
                         onInteraction: { _ in }, isWindowed: true, theme: windows.theme, navigation: navigation)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .task(id: model.entry.worktreePath) {
-                while !Task.isCancelled {
-                    do {
-                        if case .offers(let offers) = try await request(.list) {
-                            try Task.checkCancellation()
-                            catalog = RemoteOpenOffer.previewCollections(in: offers)
-                            windows.syncCatalog(catalog, worktreePath: model.entry.worktreePath) { try await self.request($0) }
-                        }
-                    } catch { if Task.isCancelled { return } }
-                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
-                }
+                // The toolbar's preview button for this worktree shares this poll.
+                await windows.offerPolls.watch(model.entry.worktreePath) { try ResourceOfferPolls.offers(in: await request(.list)) }
+            }
+            .onChange(of: windows.offerPolls.snapshots[model.entry.worktreePath], initial: true) { _, snapshot in
+                guard let snapshot else { return }
+                catalog = RemoteOpenOffer.previewCollections(in: snapshot.offers)
+                windows.syncCatalog(catalog, worktreePath: model.entry.worktreePath) { try await self.request($0) }
             }
             .task(id: pendingDownload?.id) { [download = pendingDownload] in
                 guard let download else { return }
