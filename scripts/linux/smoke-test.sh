@@ -26,6 +26,9 @@ export GRAFTTY_STATE_DIR=/tmp/graftty-state
 export GRAFTTY_SOCK=/tmp/graftty-socket/graftty.sock
 graftty-runner setup --json --runtime-directory /tmp/graftty-socket
 # Runtime linkage was checked before adding Git for the fixture repository.
+# Match CI's reachable Ubuntu mirror while preserving ARM's ports URI and
+# Ubuntu's signing keys. The fresh image has no CA bundle until apt installs it.
+sed -E -i.bak 's#http://(archive|security)\.ubuntu\.com/ubuntu/#http://azure.archive.ubuntu.com/ubuntu/#g' /etc/apt/sources.list.d/ubuntu.sources
 # Bound apt so a mirror stall fails fast with a diagnostic instead of
 # consuming the job timeout in silence (#571). apt's own per-connection
 # timeout defaults to 120 s, so it is lowered well below the outer bound;

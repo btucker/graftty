@@ -5,7 +5,9 @@ LABEL org.opencontainers.image.title="graftty-runner" \
       org.opencontainers.image.source="https://github.com/btucker/graftty" \
       org.opencontainers.image.licenses="MIT"
 
-RUN apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update \
+# Use CI's reachable x86 mirror; ARM's ports URI and signing keys stay intact.
+RUN sed -E -i.bak 's#http://(archive|security)\.ubuntu\.com/ubuntu/#http://azure.archive.ubuntu.com/ubuntu/#g' /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update \
     && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends \
         bash ca-certificates curl git openssh-client tini \
     && rm -rf /var/lib/apt/lists/* \

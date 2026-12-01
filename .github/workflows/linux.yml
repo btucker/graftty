@@ -36,6 +36,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install build tools
         run: |
+          # The default x86 Ubuntu mirrors stall on hosted runners; the Azure
+          # mirror serves the same signed indexes. Leave ARM's ports URI alone.
+          sed -E -i.bak 's#http://(archive|security)\.ubuntu\.com/ubuntu/#http://azure.archive.ubuntu.com/ubuntu/#g' /etc/apt/sources.list.d/ubuntu.sources
           # Retry the whole update if a mirror stall outlasts apt's per-file
           # retries. Each attempt stays bounded and requires every index.
           apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=20)

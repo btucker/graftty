@@ -954,6 +954,17 @@ class BuildToolsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             tools = Path(directory)
             log = tools / "calls"
+            log.touch()
+            sources = tools / "ubuntu.sources"
+            sources.write_text("URIs: http://archive.ubuntu.com/ubuntu/\n"
+                               "URIs: http://security.ubuntu.com/ubuntu/\n"
+                               "URIs: http://ports.ubuntu.com/ubuntu-ports/\n"
+                               "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n")
+            (tools / "sed").write_text(f"#!{sys.executable}\n" + f"""
+import subprocess, sys
+assert sys.argv[-1] == '/etc/apt/sources.list.d/ubuntu.sources', sys.argv
+sys.exit(subprocess.call([{shutil.which('sed')!r}, *sys.argv[1:-1], {str(sources)!r}]))
+""")
             # Simulate timeout(1) killing apt, without network access or root.
             (tools / "timeout").write_text(f"#!{sys.executable}\n" + f"""
 from pathlib import Path
@@ -966,7 +977,7 @@ sys.exit((124 if calls.count('update') < {update_failures} else 0)
          if operation == 'update' else {install_status})
 """)
             (tools / "sleep").write_text("#!/bin/sh\nexit 0\n")
-            for tool in ("timeout", "sleep"):
+            for tool in ("timeout", "sleep", "sed"):
                 (tools / tool).chmod(0o755)
             (tools / "scripts/linux").mkdir(parents=True)
             zig = tools / "scripts/linux/install-zig.sh"
@@ -976,25 +987,33 @@ sys.exit((124 if calls.count('update') < {update_failures} else 0)
                                     env={**os.environ, "PATH": str(tools) + os.pathsep + os.environ["PATH"],
                                          "GITHUB_PATH": str(tools / "github-path")},
                                     capture_output=True, text=True, timeout=10)
-            return result, log.read_text().splitlines()
+            return result, log.read_text().splitlines(), sources.read_text()
+
+    def test_ubuntu_mirror_keeps_arm_sources_and_signing_keys(self):
+        result, _, sources = self.run_install_step()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sources, "URIs: http://azure.archive.ubuntu.com/ubuntu/\n"
+                                 "URIs: http://azure.archive.ubuntu.com/ubuntu/\n"
+                                 "URIs: http://ports.ubuntu.com/ubuntu-ports/\n"
+                                 "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n")
 
     def test_update_timeout_is_retried_before_installing(self):
-        result, calls = self.run_install_step(update_failures=1)
+        result, calls, _ = self.run_install_step(update_failures=1)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, ["update", "update", "install"])
 
     def test_repeated_update_failure_stops_before_installing(self):
-        result, calls = self.run_install_step(update_failures=10)
+        result, calls, _ = self.run_install_step(update_failures=10)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(calls, ["update"] * 3)
 
     def test_successful_update_is_not_repeated(self):
-        result, calls = self.run_install_step()
+        result, calls, _ = self.run_install_step()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, ["update", "install"])
 
     def test_install_failure_is_not_swallowed(self):
-        result, calls = self.run_install_step(install_status=100)
+        result, calls, _ = self.run_install_step(install_status=100)
         self.assertEqual(result.returncode, 100, result.stderr)
         self.assertEqual(calls, ["update", "install"])
 
