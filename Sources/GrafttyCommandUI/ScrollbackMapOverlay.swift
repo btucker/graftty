@@ -832,12 +832,12 @@ public final class ScrollbackMapModel: ObservableObject {
             try? await Task.sleep(for: debounce)
             guard !Task.isCancelled, let self, let terminal = self.terminal else { return }
             let firstRow = terminal.firstRowText()
-            let snapshot = terminal.scrollbackRows(limit: ScrollbackMap.readLimit)
+            let decode = terminal.captureScrollback(limit: ScrollbackMap.readLimit)
             let messages = self.messages, recovery = self.recovery, capturedEntries = self.capturedEntries
-            let (map, entries) = await Task.detached(priority: .userInitiated) { () -> (ScrollbackMap?, [String: ScrollbackMapEntry]) in
-                guard let snapshot else { return (nil, [:]) }
+            let worker = Task.detached(priority: .userInitiated) { () -> (ScrollbackMap?, [String: ScrollbackMapEntry]) in
+                guard !Task.isCancelled, let snapshot = decode(), !Task.isCancelled else { return (nil, [:]) }
                 let captured = ScrollbackMap.locate(messages, in: snapshot)
-                guard let recovery else { return (captured, capturedEntries) }
+                guard let recovery, !Task.isCancelled else { return (captured, capturedEntries) }
                 let timeline = recovery.load?()
                 let saved = timeline.map(ScrollbackMap.messages(in:)) ?? []
                 var entries = capturedEntries.merging(timeline.map(ScrollbackMapEntry.entries(in:)) ?? [:]) { captured, _ in captured }
@@ -862,10 +862,13 @@ public final class ScrollbackMapModel: ObservableObject {
                     }
                 }
                 return (ScrollbackMap(totalRows: snapshot.totalRows, marks: Array(marksByRow.values)), entries)
-            }.value
+            }
+            let (map, entries) = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: { worker.cancel() }
             guard !Task.isCancelled else { return }
             let userCount = map?.marks.count { $0.kind == .input } ?? 0
-            scrollbackLog.debug("Scan read \(snapshot?.rows.count ?? 0) rows and found \(userCount) user marks among \(map?.marks.count ?? 0) total.")
+            scrollbackLog.debug("Scan found \(userCount) user marks among \(map?.marks.count ?? 0) total.")
             self.entries = entries
             self.map = map
             self.scannedFirstRow = firstRow

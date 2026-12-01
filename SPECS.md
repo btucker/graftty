@@ -720,6 +720,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-5.17** When a Mac terminal surface retires, the application shall deny pending native clipboard requests exactly once and reject new requests for that surface.
 
+**TERM-5.18** When a Mac terminal closes during a blocked PTY write or resize, the application shall terminate the attach process without waiting for the operation and keep the master descriptor open until the operation completes.
+
 ### TERM-6.x — Stopping a Worktree
 
 **TERM-6.1** When the user triggers "Stop" on a running worktree, if any terminal surface has a running process, then the application shall display a confirmation dialog before proceeding.
@@ -2392,7 +2394,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-3.5** While a worktree's PR/MR is open, the forge-specific reference sidebar badge text shall be colored to reflect CI state, overriding the open-state green: red (matching the breadcrumb PR-button failure dot, RGB ~0.97/0.32/0.29) when the latest checks verdict is `failure`, orange (matching the pending dot, RGB ~0.82/0.60/0.13) when the verdict is `pending`. The pending indicator shall pulse only while Reduce Motion is off. A `success` or absent (`none`) verdict shall keep the open-state green so repos without CI do not lose the open-vs-merged signal. While the PR is merged, the badge shall remain purple regardless of the CI verdict, since CI status on a merged PR is stale and would distract from the actionable signal on still-open PRs.
 
-**PR-3.6** While Reduce Motion is enabled, the application shall display the pending CI indicator at a steady opacity. @spec PERF-1.35 Pending CI indicators animate on a Core Animation layer so they never drive a per-frame SwiftUI update or AppKit layout pass on the main thread.
+**PR-3.6** While Reduce Motion is enabled, the application shall display the pending CI indicator at a steady opacity.
 
 ### PR-4.x — Host Detection
 
@@ -6233,6 +6235,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERF-1.37** When key presses reach an already-awake local worktree while no new worktree has been suspended, the application shall record input wake admission without scanning AppState worktrees or publishing unchanged sleep paths.
 
 **PERF-1.38** While only one local worktree's live inputs change, the sidebar row projection cache shall re-project only the affected worktree and produce rows identical to the uncached projection.
+
+**PERF-1.39** When the Mac builds a map of terminal history, the application shall decode captured scrollback rows off the main thread so typing can continue.
 
 ## PORTS — PORTS
 

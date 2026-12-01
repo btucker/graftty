@@ -64,8 +64,8 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
             workingDirectory: configuration.workingDirectory, initialSize: initialSize,
             writeToSurface: { [weak self] in self?.surface.write($0) },
             processExited: { [weak self] _, status in
-                // NativePtySession holds its I/O lock during this callback.
-                // Querying the daemon here would also block pane teardown.
+                // close() drains this callback before releasing the surface.
+                // Query the daemon separately so it cannot delay pane teardown.
                 DispatchQueue.global(qos: .utility).async { [weak self] in
                     self?.legacyAttachmentExited(status: status)
                 }

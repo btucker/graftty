@@ -46,9 +46,6 @@ extension PRInfo.Mergeable {
 
 /// @spec PR-3.6
 /// While Reduce Motion is enabled, the application shall display the pending CI indicator at a steady opacity.
-/// @spec PERF-1.35
-/// Pending CI indicators animate on a Core Animation layer so they never drive
-/// a per-frame SwiftUI update or AppKit layout pass on the main thread.
 public struct PulseIfPending: ViewModifier {
     let isPending: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -56,7 +53,9 @@ public struct PulseIfPending: ViewModifier {
     public init(isPending: Bool) { self.isPending = isPending }
 
     public func body(content: Content) -> some View {
-        AgentStatusPulse(reduceMotion: !isPending || reduceMotion, minOpacity: 0.5, period: 2.4) {
+        // PERF-1.35: animate pending CI indicators on a Core Animation layer so
+        // they never drive a per-frame SwiftUI update or AppKit layout pass.
+        AgentStatusPulse(reduceMotion: !isPending || reduceMotion, minOpacity: 0.5, period: 1.2) {
             content
         }
     }

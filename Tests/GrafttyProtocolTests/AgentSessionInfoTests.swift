@@ -101,3 +101,17 @@ struct AgentSessionInfoTests {
         #expect(panes([first, second]).primaryAgentID == "first")
     }
 }
+
+@Suite struct AgentTextPreviewTests {
+    @Test func prefixRespectsUTF8ScalarBoundariesAndLimits() {
+        #expect(AgentTextPreview.prefix("hello", bytes: 256) == "hello")
+        #expect(AgentTextPreview.prefix("hello", bytes: 5) == "hello")
+        #expect(AgentTextPreview.prefix("hello", bytes: 0) == "")
+        #expect(AgentTextPreview.prefix("hello", bytes: -5) == "")
+        #expect(AgentTextPreview.prefix("a🌍b", bytes: 1) == "a")
+        #expect(AgentTextPreview.prefix("a🌍b", bytes: 4) == "a")
+        #expect(AgentTextPreview.prefix("a🌍b", bytes: 5) == "a🌍")
+        #expect(AgentTextPreview.prefix("a🌍b", bytes: 6) == "a🌍b")
+        #expect(AgentTextPreview.prefix("🌍", bytes: 3) == "")
+    }
+}

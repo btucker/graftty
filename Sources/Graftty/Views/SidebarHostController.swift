@@ -318,7 +318,7 @@ final class SidebarLocalWorktreeMetadataCache {
 /// that worktree rather than every row in every repository.
 @MainActor
 final class SidebarLocalWorktreeRowCache {
-    private struct Key: Equatable {
+    private struct CachedRow {
         let entry: WorktreeEntry
         let repoID: UUID
         let repoDisplayName: String
@@ -327,8 +327,47 @@ final class SidebarLocalWorktreeRowCache {
         let displayName: String
         let folders: [SidebarWorktreeHierarchy.Folder]?
         let prBadge: PRBadge?
+        let leafSlots: [PaneSlotID]
+        let leafSessionNames: [String?]
         let leafTitles: [String?]
         let leafLiveness: [AgentLiveness?]
+        let row: WorktreePanes
+
+        func matches(
+            entry: WorktreeEntry,
+            repo: RepoEntry,
+            owner: WorktreeOrigin,
+            displayName: String,
+            folders: [SidebarWorktreeHierarchy.Folder]?,
+            prBadge: PRBadge?,
+            titles: [PaneSlotID: String],
+            liveness: [String: AgentLiveness]
+        ) -> Bool {
+            guard self.repoID == repo.id,
+                  self.displayName == displayName,
+                  self.prBadge == prBadge,
+                  self.repoDisplayName == repo.displayName,
+                  self.repoPath == repo.path,
+                  self.owner == owner,
+                  self.folders == folders,
+                  self.entry == entry else {
+                return false
+            }
+            for index in leafSlots.indices {
+                let currentTitle = titles.isEmpty ? nil : titles[leafSlots[index]]
+                if leafTitles[index] != currentTitle { return false }
+                let currentLiveness: AgentLiveness?
+                if liveness.isEmpty {
+                    currentLiveness = nil
+                } else if let sessionName = leafSessionNames[index] {
+                    currentLiveness = liveness[sessionName]
+                } else {
+                    currentLiveness = nil
+                }
+                if leafLiveness[index] != currentLiveness { return false }
+            }
+            return true
+        }
     }
 
     typealias Builder = @MainActor (
@@ -342,7 +381,7 @@ final class SidebarLocalWorktreeRowCache {
         _ folders: [SidebarWorktreeHierarchy.Folder]?
     ) -> WorktreePanes
 
-    private var entries: [UUID: (key: Key, row: WorktreePanes)] = [:]
+    private var entries: [UUID: CachedRow] = [:]
     private let build: Builder
 
     init(build: @escaping Builder = { wt, repo, owner, displayName, titles, liveness, prBadge, folders in
@@ -366,18 +405,19 @@ final class SidebarLocalWorktreeRowCache {
     func row(for wt: WorktreeEntry, in repo: RepoEntry, owner: WorktreeOrigin,
              displayName: String, titles: [PaneSlotID: String], liveness: [String: AgentLiveness],
              prBadge: PRBadge?, folders: [SidebarWorktreeHierarchy.Folder]?) -> WorktreePanes {
-        let leaves = wt.splitTree.allLeaves
-        let leafTitles = titles.isEmpty ? [String?](repeating: nil, count: leaves.count) : leaves.map { titles[$0] }
-        let leafLiveness: [AgentLiveness?]
-        if liveness.isEmpty {
-            leafLiveness = [AgentLiveness?](repeating: nil, count: leaves.count)
-        } else {
-            leafLiveness = leaves.map { slot in
-                guard let session = wt.paneSessions[slot] else { return nil }
-                return liveness[ZmxLauncher.sessionName(for: session)]
-            }
+        if let cached = entries[wt.id],
+           cached.matches(entry: wt, repo: repo, owner: owner, displayName: displayName,
+                          folders: folders, prBadge: prBadge, titles: titles, liveness: liveness) {
+            return cached.row
         }
-        let key = Key(
+        let leaves = wt.splitTree.allLeaves
+        let leafSessionNames = leaves.map { wt.paneSessions[$0].map(ZmxLauncher.sessionName(for:)) }
+        let leafTitles = titles.isEmpty ? [String?](repeating: nil, count: leaves.count) : leaves.map { titles[$0] }
+        let leafLiveness: [AgentLiveness?] = liveness.isEmpty
+            ? [AgentLiveness?](repeating: nil, count: leaves.count)
+            : leafSessionNames.map { $0.flatMap { liveness[$0] } }
+        let projected = build(wt, repo, owner, displayName, titles, liveness, prBadge, folders)
+        entries[wt.id] = CachedRow(
             entry: wt,
             repoID: repo.id,
             repoDisplayName: repo.displayName,
@@ -386,14 +426,12 @@ final class SidebarLocalWorktreeRowCache {
             displayName: displayName,
             folders: folders,
             prBadge: prBadge,
+            leafSlots: leaves,
+            leafSessionNames: leafSessionNames,
             leafTitles: leafTitles,
-            leafLiveness: leafLiveness
+            leafLiveness: leafLiveness,
+            row: projected
         )
-        if let cached = entries[wt.id], cached.key == key {
-            return cached.row
-        }
-        let projected = build(wt, repo, owner, displayName, titles, liveness, prBadge, folders)
-        entries[wt.id] = (key, projected)
         return projected
     }
 }
@@ -455,9 +493,9 @@ private func sidebarLocalWorktrees(_ worktrees: [WorktreeEntry], in repo: RepoEn
 @MainActor
 func sidebarLocalWorktree(_ wt: WorktreeEntry, repo: RepoEntry, owner: WorktreeOrigin,
                           displayName: String, titles: [PaneSlotID: String], liveness: [String: AgentLiveness],
-                          prBadge: PRBadge?, folders: [SidebarWorktreeHierarchy.Folder]? = nil, ports: [WorktreePort] = []) -> WorktreePanes {
+                          prBadge: PRBadge?, folders: [SidebarWorktreeHierarchy.Folder]? = nil) -> WorktreePanes {
     WorktreePanes(entry: wt, repo: repo, inputs: WorktreeRowInputs(
         origin: owner, projectID: "\(owner.deviceID.value):\(repo.id.uuidString)", displayName: displayName,
         folders: folders, prBadge: prBadge, paneTitles: titles, liveness: liveness,
-        includeLayoutWhenStopped: true, ports: ports))
+        includeLayoutWhenStopped: true))
 }

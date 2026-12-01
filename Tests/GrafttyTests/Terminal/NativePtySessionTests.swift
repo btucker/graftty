@@ -203,98 +203,78 @@ struct NativePtySessionTests {
         }
     }
 
-    @Test func closeWaitsForInFlightWriteBeforeClosingFD() throws {
-        let writerEntered = DispatchSemaphore(value: 0)
-        let allowWriterToFinish = DispatchSemaphore(value: 0)
-        let closeStartedDuringWrite = LockedCounter()
+    @Test("@spec TERM-5.18: When a Mac terminal closes during a blocked PTY write or resize, the application shall terminate the attach process without waiting for the operation and keep the master descriptor open until the operation completes.",
+          arguments: [false, true])
+    func closeDuringBlockedIO(resize: Bool) throws {
+        let operationEntered = DispatchSemaphore(value: 0)
+        let releaseOperation = DispatchSemaphore(value: 0)
+        let descriptorOpen = LockedRecorder<Bool>()
+        let childSignalled = LockedCounter()
+        let descriptorClosed = DispatchSemaphore(value: 0)
+        let blockOperation: (Int32) -> Void = { fd in
+            operationEntered.signal()
+            releaseOperation.wait()
+            descriptorOpen.append(fcntl(fd, F_GETFD) != -1)
+        }
         let session = NativePtySession(
-            argv: ["/bin/sh", "-c", "sleep 2"],
-            env: [:],
-            workingDirectory: nil,
-            writeToSurface: { _ in },
-            processExited: { _, _ in },
-            spawnFailed: { _ in },
-            writer: { _, _, _ in
-                writerEntered.signal()
-                _ = allowWriterToFinish.wait(timeout: .now() + 2)
-            },
+            argv: ["/bin/cat"], env: [:], workingDirectory: nil,
+            writeToSurface: { _ in }, processExited: { _, _ in }, spawnFailed: { _ in },
+            writer: { fd, _, _ in blockOperation(fd) },
+            resizer: { fd, _ in blockOperation(fd) },
             closer: { spawned in
-                _ = closeStartedDuringWrite.increment()
-                Self.terminateChildOnly(spawned)
+                _ = kill(spawned.pid, SIGTERM)
+                _ = childSignalled.increment()
+            },
+            fdCloser: { fd in
+                _ = close(fd)
+                descriptorClosed.signal()
             }
         )
-
         try session.start()
-
-        let writeGroup = DispatchGroup()
-        writeGroup.enter()
+        defer { session.close() }
         Self.runOnDedicatedThread {
-            try? session.write(Data("x".utf8))
-            writeGroup.leave()
+            if resize { try? session.resize(cols: 80, rows: 24) }
+            else { try? session.write(Data("x".utf8)) }
         }
-
-        #expect(writerEntered.wait(timeout: .now() + 2) == .success)
-
-        let closeGroup = DispatchGroup()
-        closeGroup.enter()
+        defer { releaseOperation.signal() }
+        try #require(operationEntered.wait(timeout: .now() + 5) == .success)
+        let closeReturned = DispatchSemaphore(value: 0)
         Self.runOnDedicatedThread {
             session.close()
-            closeGroup.leave()
+            closeReturned.signal()
         }
 
-        Thread.sleep(forTimeInterval: 0.1)
-        #expect(closeStartedDuringWrite.value() == 0)
-        allowWriterToFinish.signal()
-
-        #expect(writeGroup.wait(timeout: .now() + 2) == .success)
-        #expect(closeGroup.wait(timeout: .now() + 2) == .success)
+        #expect(closeReturned.wait(timeout: .now() + 2) == .success)
+        #expect(childSignalled.value() == 1)
+        releaseOperation.signal()
+        #expect(descriptorClosed.wait(timeout: .now() + 5) == .success)
+        #expect(descriptorOpen.values() == [true])
     }
 
-    @Test func closeWaitsForInFlightResizeBeforeClosingFD() throws {
-        let resizeEntered = DispatchSemaphore(value: 0)
-        let allowResizeToFinish = DispatchSemaphore(value: 0)
-        let closeStartedDuringResize = LockedCounter()
+    @Test func closeDrainsInFlightProcessExitCallback() throws {
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
         let session = NativePtySession(
-            argv: ["/bin/sh", "-c", "sleep 2"],
-            env: [:],
-            workingDirectory: nil,
+            argv: ["/usr/bin/true"], env: [:], workingDirectory: nil,
             writeToSurface: { _ in },
-            processExited: { _, _ in },
-            spawnFailed: { _ in },
-            resizer: { _, _ in
-                resizeEntered.signal()
-                _ = allowResizeToFinish.wait(timeout: .now() + 2)
-            },
-            closer: { spawned in
-                _ = closeStartedDuringResize.increment()
-                Self.terminateChildOnly(spawned)
-            }
+            processExited: { _, _ in entered.signal(); release.wait() },
+            spawnFailed: { _ in }
         )
-
         try session.start()
-
-        let resizeGroup = DispatchGroup()
-        resizeGroup.enter()
+        defer { session.close() }
+        defer { release.signal() }
+        try #require(entered.wait(timeout: .now() + 5) == .success)
+        let closeStarted = DispatchSemaphore(value: 0)
+        let closeReturned = DispatchSemaphore(value: 0)
         Self.runOnDedicatedThread {
-            try? session.resize(cols: 80, rows: 24)
-            resizeGroup.leave()
-        }
-
-        #expect(resizeEntered.wait(timeout: .now() + 2) == .success)
-
-        let closeGroup = DispatchGroup()
-        closeGroup.enter()
-        Self.runOnDedicatedThread {
+            closeStarted.signal()
             session.close()
-            closeGroup.leave()
+            closeReturned.signal()
         }
-
-        Thread.sleep(forTimeInterval: 0.1)
-        #expect(closeStartedDuringResize.value() == 0)
-        allowResizeToFinish.signal()
-
-        #expect(resizeGroup.wait(timeout: .now() + 2) == .success)
-        #expect(closeGroup.wait(timeout: .now() + 2) == .success)
+        try #require(closeStarted.wait(timeout: .now() + 5) == .success)
+        #expect(closeReturned.wait(timeout: .now() + 0.1) == .timedOut)
+        release.signal()
+        #expect(closeReturned.wait(timeout: .now() + 5) == .success)
     }
 
     @Test("""

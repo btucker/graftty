@@ -116,71 +116,17 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
     /// The first sentence of the prompt this agent was launched with, as a role until it reports one.
     public var launchRole: String? {
         guard let prompt = initialPrompt, !prompt.hasPrefix(WorktreeAgentLaunchCommand.bootstrapPrompt),
-              let line = Self.firstNonEmptyLinePrefix(prompt, maxLength: AgentRole.maximumLength)
+              let start = prompt.unicodeScalars.firstIndex(where: { !CharacterSet.whitespacesAndNewlines.contains($0) })
         else { return nil }
-        let sentence = Self.firstSentence(in: line)
-        return AgentRole.valid(String(sentence.prefix(AgentRole.maximumLength)))
-    }
-    /// Stops at the first non-empty line without scanning past `maxLength` characters.
-    /// Sidebar projections read `launchRole` for every agent, and prompts can be long.
-    private static func firstNonEmptyLinePrefix(_ text: String, maxLength: Int) -> Substring? {
-        let scalars = text.unicodeScalars
-        var index = scalars.startIndex
-        while index < scalars.endIndex {
-            // Skip horizontal whitespace at start of line.
-            while index < scalars.endIndex, Self.isHorizontalWhitespace(scalars[index]) {
-                scalars.formIndex(after: &index)
-            }
-            if index == scalars.endIndex { return nil }
-            if Self.isNewline(scalars[index]) {
-                scalars.formIndex(after: &index)
-                continue
-            }
-            let lineStart = index
-            var lineEnd = index
-            var nonWhitespaceEnd = index
-            var scannedScalars = 0
-            // One character can span multiple scalars; cap well above maxLength
-            // so normal multi-kilobyte prompts stop early while preserving full
-            // grapheme clusters up to maxLength.
-            let scalarBudget = maxLength * 4 + 4
-            while lineEnd < scalars.endIndex, !Self.isNewline(scalars[lineEnd]) {
-                let s = scalars[lineEnd]
-                scalars.formIndex(after: &lineEnd)
-                if !Self.isHorizontalWhitespace(s) { nonWhitespaceEnd = lineEnd }
-                scannedScalars += 1
-                if scannedScalars >= scalarBudget { break }
-            }
-            return text[lineStart..<nonWhitespaceEnd]
+        // The sidebar needs only the first 80 characters, even on an unbroken prompt line.
+        var end = start
+        for _ in 0..<AgentRole.maximumLength {
+            guard end < prompt.endIndex, !prompt[end].isNewline else { break }
+            prompt.formIndex(after: &end)
         }
-        return nil
-    }
-
-    private static func firstSentence(in line: Substring) -> Substring {
-        let utf8 = line.utf8
-        var i = utf8.startIndex
-        while i < utf8.endIndex {
-            if utf8[i] == 0x2E { // '.'
-                let next = utf8.index(after: i)
-                if next < utf8.endIndex, utf8[next] == 0x20 { // ' '
-                    return line[..<next]
-                }
-            }
-            utf8.formIndex(after: &i)
-        }
-        return line
-    }
-
-    private static func isNewline(_ scalar: Unicode.Scalar) -> Bool {
-        switch scalar.value {
-        case 0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029: true
-        default: false
-        }
-    }
-
-    private static func isHorizontalWhitespace(_ scalar: Unicode.Scalar) -> Bool {
-        if scalar.value == 0x20 || scalar.value == 0x09 { return true }
-        return scalar.value >= 0x80 && scalar.properties.generalCategory == .spaceSeparator
+        let line = prompt[start..<end]
+        let sentenceEnd = line.range(of: ". ")?.upperBound ?? line.endIndex
+        return AgentRole.valid(String(line[..<sentenceEnd]))
     }
     public var launchOperationID: String?
     public var launchAssignmentID: UUID?

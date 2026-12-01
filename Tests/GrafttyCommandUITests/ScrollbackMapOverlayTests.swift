@@ -915,6 +915,35 @@ struct ScrollbackMapTileRailTests {
 @MainActor
 @Suite("@spec CONTEXT-38: While the agent pane is visible, the application shall rebuild its scrollback map after about a second without timeline or scrollback size changes, ignore scroll-only viewport changes, rescan when a check every five seconds finds that the oldest scrollback row changed because output at the scrollback limit evicted rows, and not scan the scrollback while the pane is hidden.")
 struct ScrollbackMapRebuildTests {
+    @Test("@spec PERF-1.39: When the Mac builds a map of terminal history, the application shall decode captured scrollback rows off the main thread so typing can continue.")
+    func decodesCapturedScrollbackOffMain() async {
+        final class Terminal: TerminalScrollback {
+            func firstRowText() -> String? { nil }
+            func scroll(toRow row: Int) {}
+            func scrollbackRows(limit: Int) -> ScrollbackRows? {
+                Issue.record("The map requested synchronous row decoding")
+                return nil
+            }
+            func captureScrollback(limit: Int) -> @Sendable () -> ScrollbackRows? {
+                let snapshot = ScrollbackRows(rows: sampleRows(), firstRow: 0, totalRows: 600)
+                return {
+                    #expect(!Thread.isMainThread)
+                    return snapshot
+                }
+            }
+        }
+        let terminal = Terminal()
+        let timeline = sampleTimeline()
+        let model = ScrollbackMapModel(terminal: terminal, debounce: .zero)
+        defer { model.setVisible(false) }
+        model.update(timeline: timeline)
+        model.setVisible(true)
+        await waitUntil { model.map != nil }
+        #expect(model.map?.marks.count == 3)
+        let jumpMap = await terminal.scrollbackMap(for: ScrollbackMap.messages(in: timeline))
+        #expect(jumpMap?.marks == model.map?.marks)
+    }
+
     @Test("@spec CONTEXT-57.10: When a quiet agent terminal becomes readable or installs same-sized history, the application shall locate its existing messages without waiting for another prompt.")
     func quietTerminalBecomesReadable() async throws {
         let terminal = FakeScrollback(rows: sampleRows())

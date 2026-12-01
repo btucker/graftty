@@ -3,6 +3,27 @@ import Testing
 @testable import GrafttyProtocol
 
 struct SidebarNavigationTests {
+    @Test func retainedAttentionUsesTheFirstMatchingWorktreeAcrossPathsAndUnicodeSpellings() {
+        let item = SidebarActivityItem(id: "/café:stable:stop", projectID: "project", worktreeID: "/original",
+            paneID: nil, projectName: "Project", worktreeName: "original", title: "Review",
+            occurrence: .init(timestamp: .now, text: "Review", source: .userNotify), isBusy: false)
+        func row(path: String, stableID: String?) -> WorktreePanes {
+            WorktreePanes(path: path, displayName: path, repoDisplayName: "Project", displayBranch: "feature",
+                state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+                layout: nil, sidebar: stableID.map { .init(id: $0, projectID: "project") })
+        }
+        let moved = row(path: "/moved", stableID: "/cafe\u{301}:stable")
+        let original = row(path: "/original", stableID: "/café:stable")
+        let legacy = row(path: "/original", stableID: nil)
+        for rows in [[moved], [moved, original], [legacy, moved], [moved, legacy]] {
+            var workspace = SidebarAttentionWorkspace()
+            workspace.merge([item])
+            workspace.reconcile(worktrees: rows, availableProjectIDs: ["project"])
+            #expect(workspace.items.first?.worktreeID == rows[0].path)
+            #expect(workspace.items.first?.projectID == SidebarProjection.projectID(rows[0]))
+        }
+    }
+
     @Test func stopResumesOnlyOnProgressFromItsOwnSession() {
         let stoppedAt = Date(timeIntervalSinceReferenceDate: 100)
         let keyed = SidebarAgentStop(agentName: "Codex", stoppedAt: stoppedAt, providerSessionKey: "codex:one")

@@ -49,11 +49,13 @@ final class SidebarPRBadgeInteractionTests: XCTestCase {
     /// @spec PR-3.3: When the user clicks a forge-specific PR/MR reference sidebar badge, the application shall open its URL in the system browser without triggering the row's worktree-selection action.
     func testBadgeClickDoesNotSelectWorktree() throws {
         for url in ["https://github.com/btucker/graftty/pull/5000", "https://gitlab.corp.example/team/graftty/-/merge_requests/5000"] {
-            try verifyBadgeClick(urlString: url)
+            for checks in [PRInfo.Checks.success, PRInfo.Checks.pending] {
+                try verifyBadgeClick(urlString: url, checks: checks)
+            }
         }
     }
 
-    private func verifyBadgeClick(urlString: String) throws {
+    private func verifyBadgeClick(urlString: String, checks: PRInfo.Checks) throws {
         let url = try XCTUnwrap(URL(string: urlString))
         var openedURLs: [URL] = []
         var selections = 0
@@ -69,7 +71,7 @@ final class SidebarPRBadgeInteractionTests: XCTestCase {
         ) {
             WorktreeRow(entry: worktree, isActive: false, displayName: "feature", isMainCheckout: false,
                         theme: .fallback, stats: nil, baseRef: nil,
-                        prBadge: PRBadge(number: 5000, state: .open, checks: .success, url: url))
+                        prBadge: PRBadge(number: 5000, state: .open, checks: checks, url: url))
                 .frame(height: 44)
         } status: { EmptyView() }
         .environment(\.openURL, OpenURLAction { openedURLs.append($0); return .handled })
@@ -89,7 +91,7 @@ final class SidebarPRBadgeInteractionTests: XCTestCase {
         XCTAssertTrue(dragView.hitTest(try XCTUnwrap(dragView.superview).convert(badgePoint, from: nil), event: badgePress) == nil)
         // Validate the exact production URL action separately from hit testing.
         // SwiftUI's mouse tracking requires a real application event loop.
-        SidebarPRBadge(badge: PRBadge(number: 5000, state: .open, checks: .success, url: url))
+        SidebarPRBadge(badge: PRBadge(number: 5000, state: .open, checks: checks, url: url))
             .open(using: { openedURLs.append($0) })
         XCTAssertTrue(openedURLs == [url])
         XCTAssertTrue(selections == 0)
