@@ -677,11 +677,6 @@ private struct RootFeedObserver: ViewModifier {
     let isReady: Bool
     let isRegular: Bool
 
-    private struct Key: Hashable {
-        let hosts: [Host]
-        let isReady: Bool
-    }
-
     func body(content: Content) -> some View {
         content
             // Before the first frame's layout settles, so the root isn't briefly
@@ -694,7 +689,9 @@ private struct RootFeedObserver: ViewModifier {
                     appState.latestWorktrees = []
                 }
             }
-            .task(id: Key(hosts: hostStore.hosts, isReady: isReady)) {
+            // Host changes reach the feed through setHosts above, which
+            // leaves unchanged hosts' streams open (IOS-10.13).
+            .task(id: isReady) {
                 await hostStore.loadIfNeeded()
                 feed.setHosts(hostStore.hosts)
                 guard isReady else { return }

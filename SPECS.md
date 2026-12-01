@@ -2876,6 +2876,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-10.12** While Low Power Mode is on, the application shall draw the worktree header wash without its blurred smear, keeping the watermark and gradient.
 
+**IOS-10.13** While the mobile feed is observing paired hosts, when the host list changes, the application shall start observing only added hosts and stop only removed ones, leaving every other host's stream open even when its label or last-used time changes.
+
 ### IOS-11.x
 
 **IOS-11.1** When the user presses and holds terminal text on mobile, the application shall select the word under the press, show a handle at each end of the selection, and present an edit menu containing Copy, Select All, and Paste when the clipboard holds text or an image, without synthesizing mouse input.
