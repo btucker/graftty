@@ -106,6 +106,14 @@ jobs:
 
           security find-identity -v -p codesigning "$KEYCHAIN"
 
+      # Tailcat's Apple build uses Go from PATH. Use the same pin as the
+      # Linux runner so a cold hosted runner can build it too.
+      - name: Set up Go for Tailcat
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: deps/go/VERSION
+          cache: false
+
       - name: Build native dependencies from source
         # Releases never reuse a cached libghostty or zmx: build both from the
         # tag's pins and patches, and publish the input and output hashes.
