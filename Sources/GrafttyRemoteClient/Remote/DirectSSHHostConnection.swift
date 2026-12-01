@@ -245,7 +245,7 @@ public actor DirectSSHHostConnection {
         guard !state.isTerminal, state != next else { return }
         state = next; onStateChange?(next)
     }
-    public enum ConnectionError: Error { case notIdle, invalidEndpoint, notConnected, timedOut, authenticationRejected }
+    public enum ConnectionError: Error, Equatable, Sendable { case notIdle, invalidEndpoint, notConnected, timedOut, authenticationRejected }
 }
 
 private final class DirectSSHAuthenticationHandler: ChannelInboundHandler, Sendable {

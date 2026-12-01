@@ -22,7 +22,6 @@ extension RemoteDeviceKind {
 /// Device Pairing settings-pane section. Pairing is initiated from the
 /// client so Settings only explains that flow and manages established trust.
 struct PairedDevicesSection: View {
-    @ObservedObject var pairingCoordinator: RemoteMacHostPairingCoordinator
     let trustedPeerStore: TrustedPeerStore
     /// Same instance `WebRTCHostAgent` registers its live SSH connection
     /// into (REMOTE-3.1). `remove(_:)` revokes here right after a
@@ -30,7 +29,7 @@ struct PairedDevicesSection: View {
     /// drops immediately instead of surviving until its next userauth
     /// attempt fails.
     let sshConnectionRegistry: SSHConnectionRegistry
-    var makeTailcatInvite: (() -> String?)? = nil
+    var makeTailcatInvite: (() throws -> String?)? = nil
 
     @State private var peers: [TrustedPeer] = []
     @State private var listError: String?
@@ -52,7 +51,11 @@ struct PairedDevicesSection: View {
             if let makeTailcatInvite {
                 HStack(spacing: 8) {
                     Button(copiedInvite ? "Copied Tailcat Invite" : "Copy Tailcat Invite") {
-                        if let invite = makeTailcatInvite() {
+                        do {
+                            guard let invite = try makeTailcatInvite() else {
+                                listError = "Tailcat listener is still starting. Try again in a moment."
+                                return
+                            }
                             Pasteboard.copy(invite)
                             copiedInvite = true
                             listError = nil
@@ -60,14 +63,13 @@ struct PairedDevicesSection: View {
                                 try? await Task.sleep(for: .seconds(3))
                                 copiedInvite = false
                             }
-                        } else {
-                            listError = "Tailcat listener is still starting. Try again in a moment."
+                        } catch {
+                            listError = error.localizedDescription
                         }
                     }
                     .buttonStyle(.bordered)
                 }
             }
-            errorText(pairingCoordinator.startupError)
             errorText(listError)
             if peers.isEmpty {
                 Text("No paired devices yet.")

@@ -25,12 +25,10 @@ struct MainWindow: View {
     let remoteBranchStore: RemoteBranchStore
     let worktreeMonitor: WorktreeMonitor
     let teamEventDispatcher: TeamEventDispatcher
-    @ObservedObject var hostPairingCoordinator: RemoteMacHostPairingCoordinator
     @ObservedObject private var iconStore = SidebarHostController.shared
     @ObservedObject private var previewWindows = FilePreviewWindows.shared
     @ObservedObject var remoteMacsModel: RemoteMacsModel
     let appStateChanges: AppStateChanges
-    let makeRemoteMacPairingDriver: () throws -> AddRemoteMacPairingDriving
 
     @EnvironmentObject private var updaterController: UpdaterController
     @Environment(\.agentWorkspaceRequest) private var agentWorkspaceRequest
@@ -85,10 +83,8 @@ struct MainWindow: View {
         remoteBranchStore: RemoteBranchStore,
         worktreeMonitor: WorktreeMonitor,
         teamEventDispatcher: TeamEventDispatcher,
-        hostPairingCoordinator: RemoteMacHostPairingCoordinator,
         remoteMacsModel: RemoteMacsModel,
-        appStateChanges: AppStateChanges,
-        makeRemoteMacPairingDriver: @escaping () throws -> AddRemoteMacPairingDriving
+        appStateChanges: AppStateChanges
     ) {
         _appState = appState
         self.terminalManager = terminalManager
@@ -103,17 +99,15 @@ struct MainWindow: View {
         self.remoteBranchStore = remoteBranchStore
         self.worktreeMonitor = worktreeMonitor
         self.teamEventDispatcher = teamEventDispatcher
-        self.hostPairingCoordinator = hostPairingCoordinator
         self.remoteMacsModel = remoteMacsModel
         self.appStateChanges = appStateChanges
-        self.makeRemoteMacPairingDriver = makeRemoteMacPairingDriver
         let workspaceWindow = WorkspaceWindowSelection()
         _workspaceWindow = State(initialValue: workspaceWindow)
         _remoteViewer = StateObject(wrappedValue: RemoteWorktreeViewerController(
             model: remoteMacsModel,
             surfaces: terminalManager,
             allowsAppFocus: { workspaceWindows.active === workspaceWindow },
-            resolveWorktreeRoute: { try await remoteMacsModel.resolveWorktreeRoute($1, from: $0, excluding: $2) }
+            ensureWorktree: { try await remoteMacsModel.ensureWorktree($1, on: $0) }
         ))
     }
 
@@ -188,7 +182,6 @@ struct MainWindow: View {
                     pendingRemoteNotificationActivation = nil
                     attentionOpenGeneration &+= 1
                     routeSelector.cancel()
-                    remoteViewer.cancelRouteRecovery()
                 },
                 onSelectRemoteMac: selectRemoteMac,
                 onSelectRemoteWorktree: selectRemoteWorktree,
@@ -341,30 +334,9 @@ struct MainWindow: View {
             previewWindows.updateTheme(theme)
         }
         .installUpdateBadgeAccessory(controller: updaterController)
-        .sheet(item: remotePairingRequestBinding) { request in
-            RemotePairingRequestSheet(
-                request: request,
-                onAccept: {
-                    Task {
-                        // Surface a failed confirm (peer-store write error,
-                        // nonce expired between display and tap). Otherwise
-                        // `refreshPendingRequest` just clears `pendingRequest`
-                        // and the sheet vanishes exactly as if it succeeded.
-                        if case .failure(let error) = await hostPairingCoordinator.confirm() {
-                            presentRemotePairingConfirmFailure(error)
-                        }
-                    }
-                },
-                onDeny: {
-                    Task { await hostPairingCoordinator.deny() }
-                }
-            )
-            .interactiveDismissDisabled(true)
-        }
         .sheet(isPresented: $isShowingAddRemoteMacSheet) {
             AddRemoteMacSheet(
                 model: remoteMacsModel,
-                makePairingDriver: makeRemoteMacPairingDriver,
                 onCancel: { isShowingAddRemoteMacSheet = false },
                 onPaired: { isShowingAddRemoteMacSheet = false }
             )
@@ -766,25 +738,6 @@ struct MainWindow: View {
         }
     }
 
-    private var remotePairingRequestBinding: Binding<PendingRemotePairingRequest?> {
-        Binding(
-            get: { isActiveWorkspaceWindow ? hostPairingCoordinator.pendingRequest : nil },
-            set: { _ in }
-        )
-    }
-
-    /// The pairing consent sheet dismisses on any terminal outcome, so a
-    /// failed Accept (peer-store write failure, or the nonce expiring before
-    /// the user tapped) would otherwise be indistinguishable from success.
-    @MainActor
-    private func presentRemotePairingConfirmFailure(_ error: PairingErrorResponse) {
-        let alert = NSAlert()
-        alert.messageText = "Could not pair remote Mac"
-        alert.informativeText = error.error
-        alert.alertStyle = .warning
-        alert.runModal()
-    }
-
     private var selectedLocalWorktreePath: String? { selectedWorktree?.path }
 
     private var selectedWorktree: WorktreeEntry? {
@@ -1060,18 +1013,15 @@ struct MainWindow: View {
         attentionOpenGeneration &+= 1
         let generation = attentionOpenGeneration
         routeSelector.cancel()
-        let routeIntent = remoteViewer.beginRouteSelection()
-        defer { remoteViewer.endRouteSelection(routeIntent) }
         if let route = remoteMacsModel.relayRouter.resolveWorktree(item.worktreeID),
            let mac = remoteMacsModel.savedRemoteMacs.first(where: { RemoteMacIdentity($0) == route.identity }) {
             guard let worktree = remoteMacsModel.worktreePanesByRemote[route.identity]?.first(where: { $0.path == route.path }),
                   worktree.state.hasOnDiskWorktree else { return false }
-            guard let resolved = try? await remoteMacsModel.resolveWorktreeRoute(worktree, from: mac),
+            guard let ensured = try? await remoteMacsModel.ensureWorktree(worktree, on: mac),
                   generation == attentionOpenGeneration else { return false }
-            let mac = resolved.mac
             let identity = RemoteMacIdentity(mac)
-            let path = resolved.worktree.path
-            if resolved.worktree.state == .closed {
+            let path = ensured.path
+            if ensured.state == .closed {
                 guard await remoteMacsModel.openWorktree(on: mac, worktreePath: path) == .ok else { return false }
                 for _ in 0..<20 {
                     guard !Task.isCancelled, generation == attentionOpenGeneration else { return false }
@@ -1202,7 +1152,6 @@ struct MainWindow: View {
         guard workspaceWindow.window != nil,
               let worktree = appState.worktree(forPath: path) else { return false }
         routeSelector.cancel()
-        remoteViewer.cancelRouteRecovery()
         if inspectingCreation, worktree.showsCreationProgress {
             showLocalWorktree(worktree)
             return true
@@ -1366,7 +1315,6 @@ struct MainWindow: View {
 
     private func showRemoteMac(_ remoteMac: RemoteMac, pendingNotificationID: UUID? = nil) {
         routeSelector.cancel()
-        remoteViewer.cancelRouteRecovery()
         attentionOpenGeneration &+= 1
         leaveLocalSelectionForRemote()
         remoteViewer.selectRemoteMac(remoteMac)

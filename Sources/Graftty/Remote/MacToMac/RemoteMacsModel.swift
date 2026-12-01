@@ -31,7 +31,6 @@ final class RemoteMacsModel: ObservableObject {
 
     @Published private(set) var savedRemoteMacs: [RemoteMac] = []
     let downstreamConnections = DownstreamHostConnections<RemoteMacIdentity>()
-    private let hostRouteResolver = HostRouteResolver<RemoteMacIdentity>()
     @Published private(set) var trustedLinuxHosts: [RemoteDeviceID: PinnedHost] = [:]
     private let maintenancePins: PinnedHostStore
     private let hostSnapshotCache: HostSnapshotCache
@@ -40,7 +39,6 @@ final class RemoteMacsModel: ObservableObject {
     @Published private var hostSnapshots: [RemoteDeviceID: HostSnapshotCache.Snapshot] = [:]
     private var hostSnapshotSavedAt: [RemoteDeviceID: Date] = [:]
     private var linuxPinGeneration: UInt64 = 0
-    @Published private(set) var discoveryCandidates: [GrafttyBonjourCandidate] = []
     @Published private(set) var worktreePanesByRemote: [RemoteMacIdentity: [WorktreePanes]] = [:]
     @Published private(set) var repositoriesByRemote:
         [RemoteMacIdentity: [RemoteRepositoryInfo]] = [:]
@@ -91,9 +89,6 @@ final class RemoteMacsModel: ObservableObject {
     private var paneControlOperations:
         [RemoteMacIdentity: PaneControlOperation] = [:]
     private var paneControlEpochs: [RemoteMacIdentity: UInt64] = [:]
-    private var candidatesByIdentity: [RemoteMacIdentity: GrafttyBonjourCandidate] = [:]
-    private var discoveryBrowser: RemoteMacDiscoveryBrowsing?
-    private var discoveryLeaseCount = 0
     private var notificationSnapshotsPrimed: Set<RemoteMacIdentity> = []
     private var activeAttentionByRemote:
         [RemoteMacIdentity: Set<RemoteAttentionKey>] = [:]
@@ -213,25 +208,7 @@ final class RemoteMacsModel: ObservableObject {
         }
         for remoteMac in savedRemoteMacs {
             let identity = RemoteMacIdentity(remoteMac)
-            if let candidate = candidatesByIdentity[identity] {
-                let refreshed = GrafttyBonjourBrowser.remoteMac(
-                    from: candidate,
-                    existing: remoteMac
-                )
-                if refreshed != remoteMac {
-                    do {
-                        try store.add(refreshed)
-                    } catch {
-                        NSLog(
-                            "[Graftty] failed to reconcile discovered remote Mac after load: %@",
-                            String(describing: error)
-                        )
-                    }
-                }
-                markDiscoveredIfIdle(identity)
-            } else {
-                connectionStates[identity] = connectionStates[identity] ?? .offline
-            }
+            connectionStates[identity] = connectionStates[identity] ?? .offline
         }
         savedRemoteMacs = store.remoteMacs
     }
@@ -1201,7 +1178,7 @@ final class RemoteMacsModel: ObservableObject {
             }
             return response
 
-        case .agentCompletions, .tailcatEndpoint, .hostPresentation, .listRemoteMacConnections, .moveProject,
+        case .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRemoteMacConnections, .moveProject,
              .connectRemoteMac:
             return nil
 
@@ -1413,89 +1390,26 @@ final class RemoteMacsModel: ObservableObject {
         return savedRemoteMacs.first { $0.id == project.owner?.deviceID }
     }
 
-    private func isLiveRouteHost(_ identity: RemoteMacIdentity) -> Bool {
-        connectionState(for: identity) == .connected && paneFeedFailures[identity] == nil
-    }
-
-    private var hostRouteCandidates: [HostRouteResolver<RemoteMacIdentity>.Host] {
-        let live = savedRemoteMacs.filter { isLiveRouteHost(RemoteMacIdentity($0)) }
-        let offline = savedRemoteMacs.filter { !isLiveRouteHost(RemoteMacIdentity($0)) }
-        return (live + offline).map { .init(id: RemoteMacIdentity($0), peer: .init(deviceID: $0.id, fingerprint: $0.fingerprint)) }
-    }
-
-    private func savedRouteHost(_ candidate: HostRouteResolver<RemoteMacIdentity>.Host) throws -> RemoteMac {
-        guard let mac = savedRemoteMacs.first(where: { RemoteMacIdentity($0) == candidate.id }),
-              mac.id == candidate.peer.deviceID, mac.fingerprint == candidate.peer.fingerprint else { throw ProjectControlError.unavailable }
-        return mac
-    }
-
-    private func connectRouteHost(_ candidate: HostRouteResolver<RemoteMacIdentity>.Host) async throws {
-        _ = try await connectFromUserSelection(to: savedRouteHost(candidate))
-        if paneFeedFailures[candidate.id] != nil { try await connectionRegistry.renewPaneFeed(identity: candidate.id) }
-    }
-
-    private func sendRouteRequest(_ candidate: HostRouteResolver<RemoteMacIdentity>.Host, _ request: WorktreeManagementRequest) async throws -> WorktreeManagementResponse {
-        _ = try savedRouteHost(candidate)
-        return try await sendWorktreeManagement(identity: candidate.id, request: request)
-    }
-
-    private func routeRows(_ candidate: HostRouteResolver<RemoteMacIdentity>.Host) async throws -> [WorktreePanes] {
-        _ = try savedRouteHost(candidate)
-        guard connectionState(for: candidate.id) == .connected, paneFeedFailures[candidate.id] == nil else { throw ProjectControlError.unavailable }
-        if case .snapshot(let rows, _) = await connectionRegistry.panesSnapshot(for: candidate.id) {
-            applyPaneSnapshot(rows, from: candidate.id)
-        }
-        return worktreePanesByRemote[candidate.id] ?? []
-    }
-
-    private func routeOperations(owner: RemoteDeviceID, pins: Set<RemoteMacConnectionSummary.ID>) -> HostRouteResolver<RemoteMacIdentity>.Operations {
-        let validate: @MainActor () throws -> Void = { [self] in
-            try Task.checkCancellation()
-            guard Set(hostRouteCandidates.filter { $0.peer.deviceID == owner }.map(\.peer)) == pins else {
-                throw ProjectControlError.unavailable
-            }
-        }
-        return .init(connect: { [self] host in
-            try validate()
-            try await connectRouteHost(host)
-            try validate()
-        }, send: { [self] host, request in
-            try validate()
-            let reply = try await sendRouteRequest(host, request)
-            try validate()
-            return reply
-        }, fetch: { [self] host in
-            try validate()
-            let rows = try await routeRows(host)
-            try validate()
-            return rows
-        })
-    }
-
-    func connectHostUsingAvailableRoutes(_ remoteMac: RemoteMac) async throws {
-        let candidates = hostRouteCandidates
-        let peer = RemoteMacConnectionSummary.ID(deviceID: remoteMac.id, fingerprint: remoteMac.fingerprint)
-        let pins = Set(candidates.filter { $0.peer.deviceID == remoteMac.id }.map(\.peer))
-        guard pins.contains(peer) else { throw ProjectControlError.unavailable }
-        let operations = routeOperations(owner: remoteMac.id, pins: pins)
-        _ = try await hostRouteResolver.resolve(target: .init(peer), hosts: candidates,
-            connect: operations.connect, send: operations.send)
-    }
-
-    func resolveWorktreeRoute(_ worktree: WorktreePanes, from remoteMac: RemoteMac, excluding: Set<RemoteMacIdentity> = []) async throws -> (mac: RemoteMac, worktree: WorktreePanes) {
-        let candidates = hostRouteCandidates
-        let owner = worktree.origin?.deviceID ?? remoteMac.id
-        let originalPins = Set(candidates.filter { $0.peer.deviceID == owner }.map(\.peer))
-        let source = candidates.first { $0.id == RemoteMacIdentity(remoteMac) }
-        let operations = routeOperations(owner: owner, pins: originalPins)
-        let liveHosts = Set(candidates.map(\.id).filter { isLiveRouteHost($0) })
-        let resolved = try await hostRouteResolver.resolveWorktree(worktree, source: source, hosts: candidates, excluding: excluding,
-            liveHosts: liveHosts, connect: operations.connect, send: operations.send, fetch: operations.fetch)
-        let currentPins = Set(hostRouteCandidates.filter { $0.peer.deviceID == owner }.map(\.peer))
-        guard originalPins == currentPins, currentPins.isEmpty || currentPins.contains(resolved.route.destination) else {
+    func connectHost(_ remoteMac: RemoteMac) async throws {
+        let identity = RemoteMacIdentity(remoteMac)
+        guard savedRemoteMacs.contains(where: { RemoteMacIdentity($0) == identity }) else {
             throw ProjectControlError.unavailable
         }
-        return (try savedRouteHost(resolved.route.host), resolved.worktree)
+        _ = try await connectFromUserSelection(to: remoteMac)
+        if paneFeedFailures[identity] != nil { try await connectionRegistry.renewPaneFeed(identity: identity) }
+    }
+
+    /// Connects and refreshes `worktree` on `remoteMac` directly when the host
+    /// is not yet connected (for example, waking a sleeping Mac).
+    func ensureWorktree(_ worktree: WorktreePanes, on remoteMac: RemoteMac) async throws -> WorktreePanes {
+        let identity = RemoteMacIdentity(remoteMac)
+        if connectionState(for: identity) != .connected || paneFeedFailures[identity] != nil {
+            try await connectHost(remoteMac)
+        }
+        if case .snapshot(let rows, _) = await connectionRegistry.panesSnapshot(for: identity) {
+            applyPaneSnapshot(rows, from: identity)
+        }
+        return worktreePanesByRemote[identity]?.first { $0.path == worktree.path } ?? worktree
     }
 
     private func refreshRelayRoutes() {
@@ -1752,72 +1666,6 @@ final class RemoteMacsModel: ObservableObject {
         refreshRelayRoutes()
     }
 
-    func setDiscoveryBrowser(_ discoveryBrowser: RemoteMacDiscoveryBrowsing?) {
-        self.discoveryBrowser = discoveryBrowser
-    }
-
-    func startDiscovery() {
-        discoveryLeaseCount += 1
-        if discoveryLeaseCount == 1 {
-            discoveryBrowser?.start()
-        }
-    }
-
-    func stopDiscovery() {
-        guard discoveryLeaseCount > 0 else { return }
-        discoveryLeaseCount -= 1
-        guard discoveryLeaseCount == 0 else { return }
-        discoveryBrowser?.stop()
-        clearDiscoveryCandidates()
-    }
-
-    func publishDiscoveryCandidate(_ candidate: GrafttyBonjourCandidate) throws {
-        let identity = RemoteMacIdentity(candidate)
-        candidatesByIdentity[identity] = candidate
-        discoveryCandidates = candidatesByIdentity.values.sorted {
-            if $0.discoveredAt == $1.discoveredAt {
-                return $0.label < $1.label
-            }
-            return $0.discoveredAt > $1.discoveredAt
-        }
-
-        guard let existing = savedRemoteMacs.first(where: { RemoteMacIdentity($0) == identity }) else {
-            return
-        }
-
-        let refreshed = GrafttyBonjourBrowser.remoteMac(from: candidate, existing: existing)
-        try store.add(refreshed)
-        savedRemoteMacs = store.remoteMacs
-        markDiscoveredIfIdle(identity)
-    }
-
-    private func markDiscoveredIfIdle(_ identity: RemoteMacIdentity) {
-        // Rediscovery (Bonjour TTL refresh) must not downgrade a live
-        // connection back to `.discovered`; only note reachability when the
-        // remote is otherwise idle.
-        switch connectionState(for: identity) {
-        case .connecting, .connected, .needsPairing:
-            break
-        case .offline, .discovered, .failed:
-            connectionStates[identity] = .discovered
-        }
-    }
-
-    func removeDiscoveryCandidate(identity: RemoteMacIdentity) {
-        guard candidatesByIdentity.removeValue(forKey: identity) != nil else {
-            return
-        }
-        discoveryCandidates = candidatesByIdentity.values.sorted {
-            if $0.discoveredAt == $1.discoveredAt {
-                return $0.label < $1.label
-            }
-            return $0.discoveredAt > $1.discoveredAt
-        }
-        if connectionState(for: identity) == .discovered {
-            connectionStates[identity] = .offline
-        }
-    }
-
     func maintenanceHost(for remote: RemoteMac) -> PinnedHost? {
         let host = trustedLinuxHosts[remote.id]
         return Self.canMaintain(remote, state: connectionState(for: RemoteMacIdentity(remote)), pinned: host) ? host : nil
@@ -1837,7 +1685,7 @@ final class RemoteMacsModel: ObservableObject {
         savedRemoteMacs = store.remoteMacs
     }
 
-    func recordPairingResult(_ result: RemoteMacPairingSaveResult, transport: RemoteHostTransport = .webRTC, directEndpoint: DirectSSHEndpoint? = nil, maintenanceDestination: LinuxHostDestination? = nil) throws {
+    func recordPairingResult(_ result: RemoteMacPairingSaveResult, transport: RemoteHostTransport = .tailcat, directEndpoint: DirectSSHEndpoint? = nil, maintenanceDestination: LinuxHostDestination? = nil) throws {
         guard case .paired(let pinnedHost) = result else { return }
 
         let remoteMac = RemoteMac(
@@ -1892,15 +1740,6 @@ final class RemoteMacsModel: ObservableObject {
         }
         return true
     }
-
-    private func clearDiscoveryCandidates() {
-        let removedIdentities = Array(candidatesByIdentity.keys)
-        candidatesByIdentity.removeAll()
-        discoveryCandidates.removeAll()
-        for identity in removedIdentities where connectionState(for: identity) == .discovered {
-            connectionStates[identity] = .offline
-        }
-    }
 }
 
 private extension RemoteMacConnectionSummary.State {
@@ -1913,57 +1752,5 @@ private extension RemoteMacConnectionSummary.State {
         case .failed: self = .failed
         case .needsPairing: self = .needsPairing
         }
-    }
-}
-
-enum RemoteMacAccessServices {
-    typealias SignalingChallengeAcceptor =
-        @Sendable (
-            SignalingChallengeRequest
-        ) async -> Result<SignalingChallengeResponse, PairingErrorResponse>
-    typealias SignalingOfferAcceptor = @Sendable (
-            AuthenticatedSignalingOffer) async -> LANSignalingOfferResult
-
-    /// Per-bucket cap on the unauthenticated LAN pairing/signaling endpoints.
-    /// The server is reachable pre-trust on `0.0.0.0`, and a legitimate
-    /// pairing makes ~1 request per bucket, so this is generous enough to
-    /// never affect a real user while throttling a flood from an on-network
-    /// attacker (without it the handler defaults to `.disabled`).
-    static let lanRateLimit = LANRemoteAccessRateLimit(maxRequests: 60, window: 60)
-
-    @MainActor
-    static func makeLANRouteHandler(
-        lanBaseURLProvider: @escaping @Sendable () -> URL,
-        hostPairingCoordinator: RemoteMacHostPairingCoordinator,
-        acceptSignalingChallenge: @escaping SignalingChallengeAcceptor = { _ in
-            .failure(
-                PairingErrorResponse(
-                    code: .authenticationFailed,
-                    error: "not authenticated"
-                ))
-        },
-        acceptSignalingOffer: @escaping SignalingOfferAcceptor
-    ) -> LANRemoteAccessRouteHandler {
-        LANRemoteAccessRouteHandler(
-            lanBaseURLProvider: lanBaseURLProvider,
-            rateLimit: lanRateLimit,
-            beginPairing: { validFor, lanBaseURL in
-                await hostPairingCoordinator.beginPairing(
-                    validFor: validFor,
-                    lanBaseURL: lanBaseURL
-                )
-            },
-            handleIntroduce: { request in
-                await hostPairingCoordinator.handleIntroduce(request)
-            },
-            handleAwaitOutcome: { request in
-                await hostPairingCoordinator.handleAwaitOutcome(request)
-            },
-            handleCancelPairing: { request in
-                await hostPairingCoordinator.handleCancel(request)
-            },
-            handleSignalingChallenge: acceptSignalingChallenge,
-            handleSignalingOffer: acceptSignalingOffer
-        )
     }
 }

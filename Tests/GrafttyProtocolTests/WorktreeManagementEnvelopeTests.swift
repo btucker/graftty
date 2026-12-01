@@ -1,3 +1,8 @@
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 import Testing
 @testable import GrafttyProtocol
@@ -30,6 +35,7 @@ struct WorktreeManagementEnvelopeTests {
         let requests: [WorktreeManagementRequest] = [
             .hostPresentation,
             .tailcatEndpoint,
+            .wakeOnLAN,
             .listRepositories,
             .listRemoteMacConnections,
             .connectRemoteMac(
@@ -100,6 +106,12 @@ struct WorktreeManagementEnvelopeTests {
         let responses: [WorktreeManagementResponse] = [
             .tailcatEndpoint(nil),
             .tailcatEndpoint(.init(address: "fixture", port: 8801)),
+            .wakeOnLAN(nil),
+            .wakeOnLAN(try WakeOnLANAdvertisement(
+                hostDeviceID: RemoteDeviceID(value: "studio"),
+                targets: [WakeOnLANTarget(macAddress: "02:11:22:33:44:55", ipv4Address: "192.168.1.10")],
+                signingKey: Curve25519.Signing.PrivateKey()
+            )),
             .hostPresentation(
                 RemoteHostPresentation(
                     ghosttyConfig: "font-size = 14",

@@ -56,10 +56,6 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
     private var childChannel: Channel?
     private var openingChannel: Channel?
     private var openingWaiter: SSHReplyWaiter<Channel>?
-    private var historyChannel: Channel?
-    private var historyToken: String?
-    private var historySetupTask: Task<Void, Never>?
-    internal var hasHistoryChannelForTesting: Bool { lock.withLock { historyChannel != nil } }
     // REMOTE-9.17: reads stop above the high mark, which closes the SSH window
     // and pauses the host. Each channel grants a 16 MiB window (REMOTE-9.26). A read hands
     // over everything it holds and re-grants that window, and a close hands
@@ -104,44 +100,6 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
         self.outputWindowBytes = outputWindowBytes.flatMap { TerminalOutputCredit.parseWindow(String($0)) }
         outputPacing = self.outputWindowBytes.map { TerminalOutputPacing(windowBytes: $0, adaptive: adaptiveOutputWindow) }
         self.useBinaryPaging = useBinaryPaging
-    }
-
-    func setHistorySetupTask(_ task: Task<Void, Never>) {
-        let shouldCancel = lock.withLock {
-            guard !closed else { return true }
-            historySetupTask = task
-            return false
-        }
-        if shouldCancel { task.cancel() }
-    }
-
-    func connectHistory(parentChannel: Channel, parentHandler: NIOSSHHandler) async throws {
-        let token = UUID().uuidString
-        let child: Channel
-        do {
-            child = try await openBulkSubsystem(
-                parentChannel: parentChannel, parentHandler: parentHandler,
-                subsystem: GrafttyWebRTC.historySubsystemPrefix + token
-            ) { [self] child, _ in InboundRelay.install(on: child, owner: self) }
-        } catch {
-            try Task.checkCancellation()
-            // No token has reached the terminal yet. The host still sends
-            // history on its primary channel, so optional negotiation must
-            // not close a working terminal and start a reconnect loop.
-            NSLog("[Graftty] history channel unavailable; retaining primary channel: %@", String(describing: error))
-            return
-        }
-        let accepted = lock.withLock {
-            guard !closed else { return false }
-            historyChannel = child
-            historyToken = token
-            return true
-        }
-        guard accepted else { child.close(promise: nil); throw ClientError.channelClosed }
-        child.closeFuture.whenComplete { [weak self] _ in self?.handleHistoryClose() }
-        if let terminal = lock.withLock({ childChannel }) {
-            try await Self.sendEnv(channel: terminal, name: GrafttyWebRTC.historyTokenEnvironment, value: token)
-        }
     }
 
     /// Opens the SSH session child channel and completes env+pty+shell.
@@ -221,9 +179,6 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
         // Only the shell reply is meaningful: it arrives after the async
         // streamFactory(name) completes on the server side.
         do {
-            if let token = lock.withLock({ historyToken }) {
-                try await Self.sendEnv(channel: child, name: GrafttyWebRTC.historyTokenEnvironment, value: token)
-            }
             if let outputWindowBytes {
                 try await Self.sendEnv(channel: child, name: TerminalOutputCredit.environmentName, value: String(outputWindowBytes))
             }
@@ -357,21 +312,16 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
             if discardOutput { receiveBuffer.removeAll() }
             let pending = pendingReceivers
             pendingReceivers.removeAll()
-            let channels = (childChannel, openingChannel, historyChannel, historySetupTask)
+            let channels = (childChannel, openingChannel)
             let waiter = openingWaiter
             childChannel = nil
             openingChannel = nil
             openingWaiter = nil
-            historyChannel = nil
-            historySetupTask = nil
-            historyToken = nil
             parkedReads.removeAll()
             return (pending, channels, didFailReceive!, waiter)
         }
         result.3?.finish(.failure(result.2))
         for waiter in result.0 { waiter.continuation.resume(throwing: result.2) }
-        result.1.3?.cancel()
-        result.1.2?.close(promise: nil)
         result.1.1?.close(promise: nil)
         result.1.0?.close(promise: nil)
     }
@@ -574,13 +524,6 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
             acknowledgement = (channel, total)
         }
         return OutputFlow(reads: reads, acknowledgement: acknowledgement)
-    }
-
-    /// The history transport can close before the terminal's exit status even
-    /// arrives. The host binds a history failure to closing the primary channel,
-    /// so only that primary close may decide whether to discard final output.
-    func handleHistoryClose() {
-        lock.withLock { historyChannel = nil }
     }
 
     func handleChildClose() {

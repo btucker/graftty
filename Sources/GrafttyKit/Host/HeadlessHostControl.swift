@@ -88,6 +88,8 @@ public extension HeadlessHostRuntime {
                 try save()
             case .tailcatEndpoint:
                 return .tailcatEndpoint(tailcatEndpointProvider?())
+            case .wakeOnLAN:
+                return .wakeOnLAN(nil)
             case .hostPresentation:
                 return .hostPresentation(RemoteHostPresentation(ghosttyConfig: "", keybindings: .init(bindings: [:])))
             case .setWorktreeOrder(let repositoryID, let mode):

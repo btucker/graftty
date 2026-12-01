@@ -49,7 +49,7 @@ struct HostServiceTests {
         let notice = HostInterruptionNotice(provider: "test-cloud", eventID: "preemption", action: .terminate,
             deadline: Date().addingTimeInterval(120))
         let source = TestInterruptionSource(notice: notice)
-        let service = try HostService(configuration: fixture.configuration, enablePairing: false,
+        let service = try HostService(configuration: fixture.configuration,
             interruptionSource: source, interruptionPollInterval: .milliseconds(5))
         do {
             _ = try await service.start()
@@ -97,7 +97,7 @@ struct HostServiceTests {
     func runtimeTeamHandlerIsActiveAtStartup() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
-        let service = try HostService(configuration: fixture.configuration, enablePairing: false)
+        let service = try HostService(configuration: fixture.configuration)
         let clientKey = Curve25519.Signing.PrivateKey()
         try HostService.trust(LinuxHostTrustRequest(deviceID: "test-client", displayName: "Test Mac",
             publicKey: clientKey.publicKey.rawRepresentation.base64EncodedString()),
@@ -134,10 +134,10 @@ struct HostServiceTests {
         let occupyingFixture = try Fixture()
         var failedFixture = try Fixture()
         defer { occupyingFixture.cleanup(); failedFixture.cleanup() }
-        let occupying = try HostService(configuration: occupyingFixture.configuration, enablePairing: false)
+        let occupying = try HostService(configuration: occupyingFixture.configuration)
         do {
             failedFixture.configuration.sshPort = try await occupying.start()
-            let replacement = try HostService(configuration: failedFixture.configuration, enablePairing: false)
+            let replacement = try HostService(configuration: failedFixture.configuration)
             let adminPath = HostAdministrationServer.socketPath(configuration: failedFixture.configuration)
             let observer = Task { @MainActor in
                 while !Task.isCancelled {

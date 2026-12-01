@@ -3,7 +3,7 @@ import GrafttyProtocol
 import GrafttyRemoteClient
 
 public typealias RemoteConnectionProvider =
-    @Sendable () async -> RemoteHostConnection?
+    @Sendable () async -> DirectSSHHostConnection?
 
 enum RelayedWorktreeManagementClient {
     enum ClientError: Error {

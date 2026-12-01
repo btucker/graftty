@@ -53,7 +53,7 @@ struct RunnerTailcatServeTests {
     func acceptsPairedSessionsOverTailcat() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
-        let service = try HostService(configuration: fixture.configuration, enablePairing: false)
+        let service = try HostService(configuration: fixture.configuration)
         let client = DirectSSHHostConnection(clientKey: fixture.clientKey, expectedHostFingerprint: fixture.hostFingerprint)
         var peer: TailcatPeer?
         var pipe: TailcatPipe?
@@ -87,7 +87,7 @@ struct RunnerTailcatServeTests {
     func reportsEndpointToClients() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
-        let service = try HostService(configuration: fixture.configuration, enablePairing: false)
+        let service = try HostService(configuration: fixture.configuration)
         let client = DirectSSHHostConnection(clientKey: fixture.clientKey, expectedHostFingerprint: fixture.hostFingerprint)
         do {
             let port = try await service.start()

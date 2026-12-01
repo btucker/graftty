@@ -269,11 +269,12 @@ class MacRunnerTests(unittest.TestCase):
 
 
 class MacPlanTests(unittest.TestCase):
-    def test_native_webrtc_bulk_faults_run_without_unrelated_suites(self):
+    def test_isolated_suites_run_without_unrelated_suites(self):
         tests = ["MacTests.VoiceDictationTests/test()", "MacTests.WebAccessSettingsTests/test()",
-                 "MacTests.WebRTCBulkTransportTests/stalledHistoryOpenPreservesTerminal()",
-                 "MacTests.WebRTCBulkTransportTests/negotiatesAndFallsBack(enabled:)"]
-        patterns = test_plan.mac_filters(tests)
+                 "MacTests.IsolatedSuiteTests/first()",
+                 "MacTests.IsolatedSuiteTests/second()"]
+        with mock.patch.object(test_plan, "MAC_ISOLATED_SUITES", {"IsolatedSuiteTests"}):
+            patterns = test_plan.mac_filters(tests)
         selected = [[test for test in tests if re.search(pattern, test)] for pattern in patterns]
         self.assertIn(tests[2:], selected)
         self.assertEqual(sorted(test for batch in selected for test in batch), sorted(tests))

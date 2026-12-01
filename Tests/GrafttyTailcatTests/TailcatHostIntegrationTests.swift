@@ -17,34 +17,34 @@ struct TailcatHostIntegrationTests {
             let hostKey = rejectPin ? Curve25519.Signing.PrivateKey() : fixture.hostKey
             let host = PinnedHost(id: .init(value: "test-host"), kind: .mac,
                 publicKey: try .init(rawRepresentation: hostKey.publicKey.rawRepresentation),
-                displayName: "Test Mac", pinnedAt: Date(), pairingURL: URL(fileURLWithPath: "/unused"))
-            let link = RemoteHostConnection(clientKey: fixture.clientKey, expectedHostFingerprint: host.fingerprint)
+                displayName: "Test Mac", pinnedAt: Date(), pairingURL: URL(string: "tailcat:")!)
             let endpoint = try await TailcatEndpoint(address: fixture.server.address(), port: 8801)
             try TailcatCredentials.saveEndpoint(endpoint, for: host.fingerprint)
             defer { try? TailcatCredentials.saveEndpoint(nil, for: host.fingerprint) }
-            func connect() async throws -> PinnedHost {
-                // Empty signaling routes make reaching the host via WebRTC impossible.
-                try await RemoteHostDialer.negotiate(link, signaling: SignalingClient(), pinnedHost: host,
-                    routes: [], clientKey: fixture.clientKey, clientDeviceID: fixture.peer.id,
-                    replacingExistingConnection: false, allowsWake: false, preferTailcat: true, connectedAt: Date.init)
+            func connect() async throws -> DirectSSHHostConnection {
+                try await TailcatHostDialer.dial(
+                    makeConnection: { DirectSSHHostConnection(clientKey: fixture.clientKey, expectedHostFingerprint: host.fingerprint) },
+                    pinnedHost: host,
+                    allowsWake: false,
+                    dialEndpoint: { try await $0.connect(tailcat: $1) },
+                    connectedAt: Date.init
+                ).connection
             }
-            do {
-                if rejectPin {
-                    do {
-                        _ = try await connect()
-                        Issue.record("Connected despite the wrong host pin")
-                    } catch {
-                        #expect(!(error is SignalingClient.Error))
-                    }
-                } else {
-                    _ = try await connect()
+            if rejectPin {
+                await #expect(throws: (any Error).self) {
+                    let connection = try await connect()
+                    await connection.close()
+                }
+            } else {
+                let link = try await connect()
+                do {
                     let control = try await link.makePaneControlClient()
                     defer { control.close() }
                     try await control.open()
                     #expect(try await control.send(.equalize(target: "worktree")) == .ok)
-                }
-            } catch { await link.close(); throw error }
-            await link.close()
+                } catch { await link.close(); throw error }
+                await link.close()
+            }
         }
     }
 

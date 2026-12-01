@@ -22,7 +22,7 @@ public struct RemoteMac: Codable, Sendable, Hashable, Identifiable {
         label: String,
         fingerprint: RemoteIdentityFingerprint,
         lastKnownBaseURL: URL? = nil,
-        transport: RemoteHostTransport = .webRTC,
+        transport: RemoteHostTransport = .tailcat,
         directEndpoint: DirectSSHEndpoint? = nil,
         maintenanceDestination: LinuxHostDestination? = nil,
         routes: [RemoteConnectionRoute] = [],
@@ -69,7 +69,7 @@ public struct RemoteMac: Codable, Sendable, Hashable, Identifiable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        transport = try container.decodeIfPresent(RemoteHostTransport.self, forKey: .transport) ?? .webRTC
+        transport = try container.decodeIfPresent(RemoteHostTransport.self, forKey: .transport) ?? .tailcat
         directEndpoint = try container.decodeIfPresent(DirectSSHEndpoint.self, forKey: .directEndpoint)
         maintenanceDestination = try container.decodeIfPresent(LinuxHostDestination.self, forKey: .maintenanceDestination)
         id = try container.decode(RemoteDeviceID.self, forKey: .id)
@@ -114,13 +114,24 @@ public enum RemoteMacConnectionState: String, Codable, Sendable, Equatable {
 }
 
 /// @spec REMOTE-20.1
-/// When a saved remote host has no transport field, the application shall use WebRTC.
+/// When a saved remote host has no transport field or a legacy WebRTC transport, the application shall use Tailcat.
 public enum RemoteHostTransport: String, Codable, Sendable, Hashable {
-    case webRTC
     case directSSH
-    /// A runner reached over its Tailcat endpoint, saved in Keychain against
-    /// its key fingerprint. No other transport is tried (REMOTE-33.14).
+    /// A host reached over its Tailcat endpoint, saved in Keychain against
+    /// its key fingerprint.
     case tailcat
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        switch raw {
+        case "directSSH": self = .directSSH
+        case "tailcat", "webRTC": self = .tailcat
+        default:
+            throw DecodingError.dataCorrupted(
+                .init(codingPath: decoder.codingPath, debugDescription: "Unknown RemoteHostTransport: \(raw)")
+            )
+        }
+    }
 }
 
 /// @spec REMOTE-20.2

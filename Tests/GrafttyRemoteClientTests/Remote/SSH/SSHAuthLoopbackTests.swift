@@ -3,10 +3,10 @@ import CryptoKit
 import Foundation
 import GrafttyProtocol
 import NIOCore
+import NIOPosix
 import NIOSSH
 import Testing
 import GrafttyRemoteTestSupport
-import WebRTC
 @testable import GrafttyRemoteClient
 import GrafttyTunnel
 
@@ -254,138 +254,73 @@ struct SSHAuthLoopbackTests {
         clientOffersNothing: Bool = false,
         responseDeadline: Duration = .seconds(180)
     ) async throws -> String {
-        let offerer = LoopbackPeer(role: .offerer)
-        let answerer = LoopbackPeer(role: .answerer)
-        let offer = try await offerer.createOffer()
-        let answer = try await answerer.accept(offer: offer)
-        await offerer.bindIceCandidates(to: answerer)
-        await answerer.bindIceCandidates(to: offerer)
-        try await offerer.applyAnswer(answer)
-        let offererDC = try await offerer.openedDataChannel()
-        let answererDC = try await answerer.openedDataChannel()
-
-        let clientTransport = SSHNIOTransport(dataChannel: offererDC)
-        let serverTransport = SSHNIOTransport(dataChannel: answererDC)
-
-        // Server: real `SSHServerSetup`-equivalent — installs
-        // `NIOSSHHandler` configured with our inline mirror of
-        // `SSHUserAuthDelegate`. The child-channel initializer
-        // installs the canonical exec responder.
-        try await serverTransport.eventLoop.submit {
-            let serverConfig = SSHServerConfiguration(
-                hostKeys: [NIOSSHPrivateKey(ed25519Key: serverKey)],
-                userAuthDelegate: TrustSetServerUserAuthDelegate(store: trustedPeers)
-            )
-            let sshHandler = NIOSSHHandler(
-                role: .server(serverConfig),
-                allocator: serverTransport.channel.allocator,
-                inboundChildChannelInitializer: { childChannel, channelType in
-                    guard case .session = channelType else {
-                        return childChannel.eventLoop.makeFailedFuture(LoopbackError.unexpectedChannelType)
-                    }
-                    return childChannel.eventLoop.makeCompletedFuture {
-                        try childChannel.pipeline.syncOperations.addHandler(LoopbackExecResponder())
-                    }
-                }
-            )
-            try serverTransport.channel.pipeline.syncOperations.addHandler(sshHandler)
-        }.get()
-
-        // Client: prefer the production factory `SSHClientSetup.makeHandler`
-        // whenever the test doesn't need to override the default
-        // userauth shape — keeps positive paths (paired peer, different-
-        // username, cipher restriction, pinned-host mismatch) exercising
-        // the real production wiring. Override cases (alternate username,
-        // offer-nothing variant) bypass the factory and build the handler
-        // manually with a tailored userauth delegate; keeps SSHClientSetup's
-        // API small.
-        let responsePromise = clientTransport.eventLoop.makePromise(of: String.self)
+        let responsePromise = MultiThreadedEventLoopGroup.singleton.next().makePromise(of: String.self)
         let completer = PromiseCompleter(responsePromise)
-        try await clientTransport.eventLoop.submit {
-            let sshHandler: NIOSSHHandler
-            let needsCustomUserAuth = clientOffersNothing || clientUsername != "graftty"
-            if needsCustomUserAuth {
-                // Test-override path: build NIOSSHHandler manually so we
-                // can swap in `TestClientUserAuthDelegate` (custom
-                // username) or `OfferNothingClientUserAuthDelegate`.
-                let userAuth: NIOSSHClientUserAuthenticationDelegate
-                if clientOffersNothing {
-                    userAuth = OfferNothingClientUserAuthDelegate()
+        let pair = try await LoopbackTCPChannelPair.start(
+            configureServer: { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    let serverConfig = SSHServerConfiguration(
+                        hostKeys: [NIOSSHPrivateKey(ed25519Key: serverKey)],
+                        userAuthDelegate: TrustSetServerUserAuthDelegate(store: trustedPeers)
+                    )
+                    let sshHandler = NIOSSHHandler(
+                        role: .server(serverConfig),
+                        allocator: channel.allocator,
+                        inboundChildChannelInitializer: { childChannel, channelType in
+                            guard case .session = channelType else {
+                                return childChannel.eventLoop.makeFailedFuture(LoopbackError.unexpectedChannelType)
+                            }
+                            return childChannel.eventLoop.makeCompletedFuture {
+                                try childChannel.pipeline.syncOperations.addHandler(LoopbackExecResponder())
+                            }
+                        }
+                    )
+                    try channel.pipeline.syncOperations.addHandler(sshHandler)
+                }
+            },
+            configureClient: { channel in
+                let sshHandler: NIOSSHHandler
+                let needsCustomUserAuth = clientOffersNothing || clientUsername != "graftty"
+                if needsCustomUserAuth {
+                    let userAuth: NIOSSHClientUserAuthenticationDelegate
+                    if clientOffersNothing {
+                        userAuth = OfferNothingClientUserAuthDelegate()
+                    } else {
+                        userAuth = TestClientUserAuthDelegate(
+                            username: clientUsername,
+                            key: clientKey
+                        )
+                    }
+                    let clientConfig = SSHClientConfiguration(
+                        userAuthDelegate: userAuth,
+                        serverAuthDelegate: PinnedHostKeyAuthDelegate(
+                            expectedFingerprint: expectedHostFingerprint
+                        )
+                    )
+                    sshHandler = NIOSSHHandler(
+                        role: .client(clientConfig),
+                        allocator: channel.allocator,
+                        inboundChildChannelInitializer: nil
+                    )
                 } else {
-                    userAuth = TestClientUserAuthDelegate(
-                        username: clientUsername,
-                        key: clientKey
+                    sshHandler = SSHClientSetup.makeHandler(
+                        clientKey: clientKey,
+                        expectedHostFingerprint: expectedHostFingerprint,
+                        allocator: channel.allocator
                     )
                 }
-                let clientConfig = SSHClientConfiguration(
-                    userAuthDelegate: userAuth,
-                    serverAuthDelegate: PinnedHostKeyAuthDelegate(
-                        expectedFingerprint: expectedHostFingerprint
+                return channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(sshHandler)
+                    try channel.pipeline.syncOperations.addHandler(
+                        ParentChannelFailureRelay(completer: completer)
                     )
-                )
-                sshHandler = NIOSSHHandler(
-                    role: .client(clientConfig),
-                    allocator: clientTransport.channel.allocator,
-                    inboundChildChannelInitializer: nil
-                )
-            } else {
-                // Production-equivalent path: route through the real
-                // factory so the positive baseline exercises
-                // `SSHClientSetup.makeHandler`.
-                sshHandler = SSHClientSetup.makeHandler(
-                    clientKey: clientKey,
-                    expectedHostFingerprint: expectedHostFingerprint,
-                    allocator: clientTransport.channel.allocator
-                )
+                    try channel.pipeline.syncOperations.addHandler(
+                        ClientSessionOpener(command: "ls", completer: completer)
+                    )
+                }
             }
-            try clientTransport.channel.pipeline.syncOperations.addHandler(sshHandler)
-            // Fail the response completer if the SSH parent channel ever
-            // closes before the response arrives — this is how
-            // userauth failure / host-key mismatch / handshake error
-            // surfaces (the auth-failure case never opens a session
-            // child channel, so `LoopbackExecCollector.channelInactive`
-            // never fires).
-            try clientTransport.channel.pipeline.syncOperations.addHandler(
-                ParentChannelFailureRelay(completer: completer)
-            )
-            let opener = ClientSessionOpener(
-                command: "ls",
-                completer: completer
-            )
-            try clientTransport.channel.pipeline.syncOperations.addHandler(opener)
-        }.get()
+        )
 
-        try await serverTransport.start()
-        try await clientTransport.start()
-
-        // Belt-and-suspenders: wall-clock Task fails the promise on
-        // hang. We deliberately use a Swift `Task` (not the NIO
-        // scheduler) because `SSHNIOTransport` runs on
-        // `NIOAsyncTestingEventLoop`, where `scheduleTask` doesn't
-        // advance time without an explicit `advanceTime(by:)` call —
-        // a NIO-side timer would never fire. Pairs with
-        // `.timeLimit(.minutes(3))` from Swift Testing; the R2
-        // lesson is that TaskGroup cancellation can't unwind a stuck
-        // NIOSSHHandler future, but failing the promise directly does.
-        //
-        // 180s deadline: macos-26's runner pool has significant
-        // variability — local is ~10s, observed CI ranges 40s → 100s+.
-        // Successive bumps (15s → 30s → 90s → 180s) chased that
-        // variance. 180s gives ~18x headroom over local timing and
-        // covers worst observed CI day; positive paths still complete
-        // in ~10s on healthy CI. Negative tests (`unpairedPeerRejected`,
-        // `nonPublicKeyMethodRejected`) intentionally ride this
-        // deadline as their success condition (NIOSSH doesn't fast-fail
-        // when the client simply runs out of methods or the peer is
-        // unknown) — they each take ~3 min in the worst case, comfortably
-        // under the 15-min iOS CI step ceiling.
-        // The completer is a first-write-wins gate (see PromiseCompleter)
-        // so this fail is a no-op if `ParentChannelFailureRelay` or
-        // `LoopbackExecCollector` already completed the promise. The
-        // earlier `Task.isCancelled` guard was racy: the defer's
-        // `timeoutTask.cancel()` only runs after `get()` returns, so
-        // by the time the timeout task wakes the promise may already
-        // be completed AND the task not yet cancelled.
         let timeoutTask = Task {
             try? await Task.sleep(for: responseDeadline)
             completer.fail(LoopbackError.timedOut)
@@ -396,19 +331,11 @@ struct SSHAuthLoopbackTests {
         do {
             response = try await completer.future.get()
         } catch {
-            // Tear down on failure too so we don't leak transports
-            // across test boundaries.
-            await clientTransport.close()
-            await serverTransport.close()
-            await offerer.close()
-            await answerer.close()
+            await pair.close()
             throw error
         }
 
-        await clientTransport.close()
-        await serverTransport.close()
-        await offerer.close()
-        await answerer.close()
+        await pair.close()
         return response
     }
 

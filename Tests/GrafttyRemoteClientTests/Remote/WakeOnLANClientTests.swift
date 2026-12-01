@@ -26,17 +26,18 @@ struct WakeOnLANClientTests {
         #expect(await WakeOnLANClient.send([target]))
     }
 
-    @Test("@spec REMOTE-2.12: When connecting to a paired host with verified wake addresses on a reachable local subnet, the client shall attempt a wake and make at most three signaling attempts, while preserving authentication and cancellation.")
+    @Test("@spec REMOTE-2.12: When connecting to a paired host with verified wake addresses on a reachable local subnet, the client shall attempt a wake and make at most three Tailcat dial attempts, while preserving authentication and cancellation.")
     func wakesThenRetriesUnavailableHost() async throws {
         let fixture = try Fixture()
         let events = Events()
-        let client = SignalingClient(
-            transport: { request, body in
-                if request.url!.path.hasSuffix("challenge") {
-                    let count = await events.challenge()
-                    if count == 1 { throw URLError(.cannotConnectToHost) }
-                }
-                return try fixture.respond(request, body)
+        let dialed = try await TailcatHostDialer.dial(
+            makeConnection: { StubWakeLink() },
+            pinnedHost: fixture.pinnedHost(),
+            allowsWake: true,
+            savedTailcatEndpoint: { _ in fixture.endpoint },
+            dialEndpoint: { _, _ in
+                let count = await events.dial()
+                if count == 1 { throw URLError(.cannotConnectToHost) }
             },
             wake: { targets in
                 #expect(targets == fixture.advertisement.targets)
@@ -45,132 +46,147 @@ struct WakeOnLANClientTests {
             },
             wakeRetryDelay: { await events.record("delay") }
         )
-        let result = try await fixture.exchange(client)
-        #expect(result.answer.sdp == "answer")
-        #expect(await events.values == ["wake", "challenge", "delay", "challenge"])
+        #expect(dialed.refreshedPin.id == fixture.hostID)
+        #expect(await events.values == ["wake", "dial", "delay", "dial"])
     }
 
     @Test
     func doesNotRetryWithoutSuccessfulWakeSend() async throws {
         let fixture = try Fixture()
         let events = Events()
-        let client = SignalingClient(
-            transport: { _, _ in
-                _ = await events.challenge()
-                throw URLError(.cannotConnectToHost)
-            },
-            wake: { _ in false },
-            wakeRetryDelay: { await events.record("delay") }
-        )
-        await #expect(throws: SignalingClient.Error.self) { try await fixture.exchange(client) }
-        #expect(await events.values == ["challenge"])
+        await #expect(throws: URLError.self) {
+            _ = try await TailcatHostDialer.dial(
+                makeConnection: { StubWakeLink() },
+                pinnedHost: fixture.pinnedHost(),
+                allowsWake: true,
+                savedTailcatEndpoint: { _ in fixture.endpoint },
+                dialEndpoint: { _, _ in
+                    _ = await events.dial()
+                    throw URLError(.cannotConnectToHost)
+                },
+                wake: { _ in false },
+                wakeRetryDelay: { await events.record("delay") }
+            )
+        }
+        #expect(await events.values == ["dial"])
     }
 
     @Test
     func retriesAreBounded() async throws {
         let fixture = try Fixture()
         let events = Events()
-        let client = SignalingClient(
-            transport: { _, _ in
-                _ = await events.challenge()
-                throw URLError(.timedOut)
-            },
-            wake: { _ in true },
-            wakeRetryDelay: { await events.record("delay") }
+        await #expect(throws: URLError.self) {
+            _ = try await TailcatHostDialer.dial(
+                makeConnection: { StubWakeLink() },
+                pinnedHost: fixture.pinnedHost(),
+                allowsWake: true,
+                savedTailcatEndpoint: { _ in fixture.endpoint },
+                dialEndpoint: { _, _ in
+                    _ = await events.dial()
+                    throw URLError(.timedOut)
+                },
+                wake: { _ in true },
+                wakeRetryDelay: { await events.record("delay") }
+            )
+        }
+        #expect(await events.values == ["dial", "delay", "dial", "delay", "dial"])
+    }
+
+    @Test
+    func doesNotRetryHostKeyMismatch() async throws {
+        let fixture = try Fixture()
+        let events = Events()
+        let mismatch = PinnedHostKeyError.hostKeyMismatch(
+            expected: try fixture.pinnedHost().fingerprint,
+            offered: RemoteIdentityFingerprint(of: try RemoteIdentityPublicKey(
+                rawRepresentation: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+            ))
         )
-        await #expect(throws: SignalingClient.Error.self) { try await fixture.exchange(client) }
-        #expect(await events.values == ["challenge", "delay", "challenge", "delay", "challenge"])
+        await #expect(throws: PinnedHostKeyError.self) {
+            _ = try await TailcatHostDialer.dial(
+                makeConnection: { StubWakeLink() },
+                pinnedHost: fixture.pinnedHost(),
+                allowsWake: true,
+                savedTailcatEndpoint: { _ in fixture.endpoint },
+                dialEndpoint: { _, _ in
+                    _ = await events.dial()
+                    throw mismatch
+                },
+                wake: { _ in true },
+                wakeRetryDelay: { await events.record("delay") }
+            )
+        }
+        #expect(await events.values == ["dial"])
     }
 
     @Test
     func doesNotRetryAuthenticationRejection() async throws {
         let fixture = try Fixture()
         let events = Events()
-        let client = SignalingClient(
-            transport: { request, _ in
-                _ = await events.challenge()
-                return (Data(), HTTPURLResponse(url: request.url!, statusCode: 403, httpVersion: nil, headerFields: nil)!)
-            },
-            wake: { _ in true },
-            wakeRetryDelay: { await events.record("delay") }
-        )
-        await #expect(throws: SignalingClient.Error.self) { try await fixture.exchange(client) }
-        #expect(await events.values == ["challenge"])
-    }
-
-    @Test
-    func staleRouteDoesNotStopWakeRetriesOnUnavailableRoute() async throws {
-        let fixture = try Fixture()
-        let events = Events()
-        let stale = RemoteConnectionRoute(kind: .lan, baseURL: URL(string: "http://stale.invalid:8800")!)
-        let client = SignalingClient(
-            transport: { request, body in
-                if request.url!.host == "stale.invalid" {
-                    if request.url!.path.hasSuffix("challenge") { await events.record("stale") }
-                    return (Data(), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
-                }
-                if request.url!.path.hasSuffix("challenge") {
-                    let count = await events.challenge()
-                    if count == 1 { throw URLError(.cannotConnectToHost) }
-                }
-                return try fixture.respond(request, body)
-            },
-            wake: { _ in true },
-            wakeRetryDelay: { await events.record("delay") }
-        )
-        let result = try await fixture.exchange(client, routes: [stale, fixture.route])
-        #expect(result.answer.sdp == "answer")
-        let values = await events.values
-        #expect(values.filter { $0 == "challenge" }.count == 2)
-        #expect(values.filter { $0 == "stale" }.count == 1)
-        #expect(values.filter { $0 == "delay" }.count == 1)
+        await #expect(throws: DirectSSHHostConnection.ConnectionError.authenticationRejected) {
+            _ = try await TailcatHostDialer.dial(
+                makeConnection: { StubWakeLink() },
+                pinnedHost: fixture.pinnedHost(),
+                allowsWake: true,
+                savedTailcatEndpoint: { _ in fixture.endpoint },
+                dialEndpoint: { _, _ in
+                    _ = await events.dial()
+                    throw DirectSSHHostConnection.ConnectionError.authenticationRejected
+                },
+                wake: { _ in true },
+                wakeRetryDelay: { await events.record("delay") }
+            )
+        }
+        #expect(await events.values == ["dial"])
     }
 
     @Test
     func cancellationStopsWakeRetries() async throws {
         let fixture = try Fixture()
         let events = Events()
-        let client = SignalingClient(
-            transport: { _, _ in
-                _ = await events.challenge()
-                throw URLError(.cannotConnectToHost)
-            },
-            wake: { _ in true },
-            wakeRetryDelay: { throw CancellationError() }
-        )
-        await #expect(throws: CancellationError.self) { try await fixture.exchange(client) }
-        #expect(await events.values == ["challenge"])
+        await #expect(throws: CancellationError.self) {
+            _ = try await TailcatHostDialer.dial(
+                makeConnection: { StubWakeLink() },
+                pinnedHost: fixture.pinnedHost(),
+                allowsWake: true,
+                savedTailcatEndpoint: { _ in fixture.endpoint },
+                dialEndpoint: { _, _ in
+                    _ = await events.dial()
+                    throw URLError(.cannotConnectToHost)
+                },
+                wake: { _ in true },
+                wakeRetryDelay: { throw CancellationError() }
+            )
+        }
+        #expect(await events.values == ["dial"])
     }
 
     @Test
     func untrustedWakeAdvertisementIsIgnored() async throws {
         let fixture = try Fixture()
         let other = try Fixture()
-        let client = SignalingClient(
-            transport: { try fixture.respond($0, $1) },
+        _ = try await TailcatHostDialer.dial(
+            makeConnection: { StubWakeLink() },
+            pinnedHost: fixture.pinnedHost(advertisement: other.advertisement),
+            allowsWake: true,
+            savedTailcatEndpoint: { _ in fixture.endpoint },
+            dialEndpoint: { _, _ in },
             wake: { _ in Issue.record("Used another host's wake addresses"); return true }
         )
-        _ = try await fixture.exchange(client, advertisement: other.advertisement)
     }
 
     @Test
-    func acceptsOnlyVerifiedWakeMetadataFromAnswer() async throws {
+    func acceptsOnlyVerifiedWakeMetadataFromHostQuery() async throws {
         let fixture = try Fixture()
         let other = try Fixture()
         for advertisement in [fixture.advertisement, other.advertisement] {
-            let client = SignalingClient(
-                transport: { try fixture.respond($0, $1, wakeOnLAN: advertisement) },
-                wake: { _ in false }
-            )
-            let exchange = try await fixture.exchange(client)
-            #expect(exchange.wakeOnLAN == (advertisement == fixture.advertisement ? advertisement : nil))
+            let link = StubWakeLink(wakeResponse: .wakeOnLAN(advertisement))
+            let verified = await TailcatHostDialer.queryWakeOnLAN(on: link, pinnedHost: try fixture.pinnedHost())
+            #expect(verified == (advertisement == fixture.advertisement ? advertisement : nil))
         }
     }
 }
 
-/// An address `WakeOnLANClient.send` would broadcast for, mirroring its
-/// interface and subnet preconditions so the test skips rather than fails
-/// on hosts without one.
 private func localBroadcastIPv4Address() -> String? {
     WakeOnLANClient.broadcastInterfaces().first {
         WakeOnLANClient.broadcastAddress(host: $0.local, local: $0.local, netmask: $0.netmask) != nil
@@ -179,21 +195,19 @@ private func localBroadcastIPv4Address() -> String? {
 
 private actor Events {
     var values: [String] = []
-    private var challenges = 0
+    private var dials = 0
     func record(_ value: String) { values.append(value) }
-    func challenge() -> Int {
-        values.append("challenge")
-        challenges += 1
-        return challenges
+    func dial() -> Int {
+        values.append("dial")
+        dials += 1
+        return dials
     }
 }
 
 private struct Fixture: Sendable {
     let key = Curve25519.Signing.PrivateKey()
-    let clientKey = Curve25519.Signing.PrivateKey()
     let hostID = RemoteDeviceID(value: "host")
-    let clientID = RemoteDeviceID(value: "client")
-    let route = RemoteConnectionRoute(kind: .lan, baseURL: URL(string: "http://studio.local:8800")!)
+    let endpoint = TailcatEndpoint(address: "127.0.0.1", port: 8801)
     let advertisement: WakeOnLANAdvertisement
 
     init() throws {
@@ -204,31 +218,50 @@ private struct Fixture: Sendable {
         )
     }
 
-    func exchange(_ client: SignalingClient, advertisement: WakeOnLANAdvertisement? = nil, routes: [RemoteConnectionRoute]? = nil) async throws -> SignalingClient.AuthenticatedExchange {
-        try await client.authenticatedExchange(
-            routes: routes ?? [route], hostDeviceID: hostID,
-            hostPublicKey: RemoteIdentityPublicKey(rawRepresentation: key.publicKey.rawRepresentation),
-            clientDeviceID: clientID, clientKey: clientKey, sdp: "offer",
+    func pinnedHost(advertisement: WakeOnLANAdvertisement? = nil) throws -> PinnedHost {
+        let publicKey = try RemoteIdentityPublicKey(rawRepresentation: key.publicKey.rawRepresentation)
+        return PinnedHost(
+            id: hostID,
+            kind: .mac,
+            publicKey: publicKey,
+            displayName: "Studio",
+            pinnedAt: Date(),
+            pairingURL: URL(string: "tailcat://studio")!,
             wakeOnLAN: advertisement ?? self.advertisement
         )
     }
+}
 
-    func respond(_ request: URLRequest, _ body: Data, wakeOnLAN: WakeOnLANAdvertisement? = nil) throws -> (Data, HTTPURLResponse) {
-        let data: Data
-        if request.url!.path.hasSuffix("challenge") {
-            let probe = try JSONDecoder.iso8601().decode(SignalingChallengeRequest.self, from: body)
-            let challenge = try SignalingChallengeResponse(
-                hostDeviceID: hostID, clientDeviceID: clientID, clientNonce: probe.clientNonce,
-                hostNonce: Data(repeating: 1, count: 32), expiresAt: Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) + 30),
-                routes: [route], signingKey: key
-            )
-            data = try JSONEncoder.iso8601().encode(challenge)
-        } else {
-            let offer = try JSONDecoder.iso8601().decode(AuthenticatedSignalingOffer.self, from: body)
-            data = try JSONEncoder.iso8601().encode(AuthenticatedSignalingAnswer(
-                offer: offer, sdp: "answer", routes: [route], signingKey: key, wakeOnLAN: wakeOnLAN
-            ))
-        }
-        return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+private struct UnusedLinkError: Error {}
+
+private final class StubWakeLink: DirectHostLink, @unchecked Sendable {
+    let wakeResponse: WorktreeManagementResponse
+    init(wakeResponse: WorktreeManagementResponse = .wakeOnLAN(nil)) {
+        self.wakeResponse = wakeResponse
     }
+    var state: RemoteHostConnectionState { .connected }
+    func setOnStateChange(_ handler: (@Sendable (RemoteHostConnectionState) -> Void)?) {}
+    func connect(host: String, port: Int) async throws {}
+    func connect(tailcat endpoint: TailcatEndpoint) async throws {}
+    func makePanesStateDriver(originAware: Bool) throws -> any PanesStateSubscriptionDriver { throw UnusedLinkError() }
+    func makePaneControlDriver() throws -> any PaneControlChannelDriver { throw UnusedLinkError() }
+    func makeWorktreeManagementDriver() -> any WorktreeManagementChannelDriver {
+        StubWakeManagementDriver(response: wakeResponse)
+    }
+    func makeTeamClient(
+        handler: @escaping TeamRPCSession.Handler,
+        onClose: @escaping @Sendable () async -> Void
+    ) throws -> TeamChannelClient { throw UnusedLinkError() }
+    func openTerminalClient(sessionName: String, preferPaged: Bool) throws -> any WebSocketClient & Sendable {
+        throw UnusedLinkError()
+    }
+    func forwardLocalPort(host: String, port: Int) throws -> LocalPortForward { throw UnusedLinkError() }
+    func close() {}
+}
+
+private struct StubWakeManagementDriver: WorktreeManagementChannelDriver {
+    let response: WorktreeManagementResponse
+    func open() async throws {}
+    func send(_ request: WorktreeManagementRequest) async throws -> WorktreeManagementResponse { response }
+    func close() {}
 }

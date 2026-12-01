@@ -138,15 +138,15 @@ final class LocalBrowserController {
                         try await self.network.startLocalPage(url: approved, hostID: hostID, callbackHost: callbackHost) { [weak self] socket, host, port, reply in
                             try Task.checkCancellation()
                             guard let self, await self.callbackAllowed(attempt) else {
-                                throw RemoteHostConnection.ConnectionError.notConnected
+                                throw DirectSSHHostConnection.ConnectionError.notConnected
                             }
                             do {
                                 guard let currentTunnel = await makeTunnel() else {
-                                    throw RemoteHostConnection.ConnectionError.notConnected
+                                    throw DirectSSHHostConnection.ConnectionError.notConnected
                                 }
                                 try Task.checkCancellation()
                                 guard await self.callbackAllowed(attempt) else {
-                                    throw RemoteHostConnection.ConnectionError.notConnected
+                                    throw DirectSSHHostConnection.ConnectionError.notConnected
                                 }
                                 try await currentTunnel.connect(socket, host, port, reply)
                             } catch {

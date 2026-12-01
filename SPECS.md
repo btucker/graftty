@@ -2506,10 +2506,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### IOS-2.x — Discovery and host storage
 
-**IOS-2.1** While adding a Mac, GrafttyMobile shall browse the shared `_graftty._tcp` device-pairing service, accept only protocol-compatible TXT records, and treat the resolved address as an untrusted routing hint until the user confirms the pairing verification code.
-
-**IOS-2.2** When Bonjour discovery is unavailable, GrafttyMobile shall accept a manually entered HTTP(S) LAN address only as the bootstrap for the same authenticated device-pairing ceremony; it shall never save the address as an unpaired host.
-
 **IOS-2.3** The application shall persist the saved-host list to a JSON file in `~/Library/Application Support/<bundleID>/hosts.json`, written atomically on each mutation. Each paired host record shall carry its stable device ID, protocol version, advertised routes, and last-known routing hint in addition to its UI identity and timestamps. The full pinned host public key shall remain in `PinnedHostStore`.
 
 **IOS-2.4** For compatibility with older mobile clients, the macOS application's Web Access settings may continue to render its Web Base URL as a scannable QR code alongside the copy/open actions (`WEB-1.12`). Current GrafttyMobile onboarding shall use authenticated device pairing (`IOS-2.1`) and shall not require Web Access.
@@ -2944,7 +2940,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-12.4** When graftty open receives an HTTP or HTTPS URL on a directly paired host, the application shall preserve its origin, offer it to mobile, and carry its browser connections through the authenticated host connection so localhost and DNS resolve on the host.
 
-**IOS-12.5** When a mobile browser requests a URL through its authenticated SOCKS proxy, the application shall relay HTTP bytes through SSH over WebRTC to a TCP connection on the paired host.
+**IOS-12.5** When a mobile browser requests a URL through its authenticated SOCKS proxy, the application shall relay HTTP bytes through authenticated SSH to a TCP connection on the paired host.
 
 **IOS-12.6** If a browser tunnel cannot connect before its deadline, then the application shall fail that browser connection without disconnecting terminal panes sharing the host transport.
 
@@ -3016,7 +3012,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.30** While a mobile worktree delete confirmation is open, the application shall keep its row in its section and position through live activity updates.
 
-**IOS-13.31** When a mobile pinned tile is tapped while its relayed worktree is available, the application shall indicate that the open is pending and navigate to the worktree through the paired intermediary.
+**IOS-13.31** When a mobile pinned tile is tapped while its relayed worktree is available, the application shall navigate to the worktree through the paired intermediary.
 
 **IOS-13.34** While the phone shows one agent on stage and another agent in the worktree asks for user input that the stage's question bar does not already show, the application shall show a chip naming the asking agent, and tapping it shall put that agent on stage.
 
@@ -3196,9 +3192,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### IPAD-5.x — Background and Foreground Lifecycle
 
-**IPAD-5.1** When the application enters the background, the application shall close all `terminal` channels, close the `panes_state` channel, close the DataChannel, and tear down the `RemoteHostConnection`.
+**IPAD-5.1** When the application enters the background, the application shall close all `terminal` channels, close the `panes_state` channel, and tear down the `DirectSSHHostConnection`.
 
-**IPAD-5.2** When the application foregrounds and the biometric gate is satisfied, the application shall rebuild the RemoteHostConnection from signaling onward, completing a fresh SSH userauth before opening any channel.
+**IPAD-5.2** When the application foregrounds and the biometric gate is satisfied, the application shall rebuild the DirectSSHHostConnection over Tailcat, completing a fresh SSH userauth before opening any channel.
 
 **IPAD-5.3** When the application foregrounds, the application shall re-open the `panes_state` channel before re-opening any `terminal` channel, so the splittree shape is current before deciding which leaves to attach.
 
@@ -3708,57 +3704,23 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-1.1** When a host starts remote access for the first time, the application shall generate and persist a host identity key before accepting pairing requests.
 
-**REMOTE-1.2** When a client pairs with a host, the application shall require a matching verification code and host-side confirmation before storing the client as a trusted peer.
-
-**REMOTE-1.3** When the host user confirms an introduced pairing, the application shall persist the introduced peer in the trusted peer store.
-
-**REMOTE-1.5** When a pairing completes with host confirmation, the client shall pin the host identity and record the host device identifier on the saved host entry.
-
-**REMOTE-1.6** When the user cancels a pairing ceremony while it is parked in .awaitingConfirmation, the client shall tear down the in-flight await-outcome request and pin nothing, even if a host confirmation for that ceremony arrives afterward.
-
 **REMOTE-1.7** When `HostStore.add` merges a newly-paired host into an existing same-URL entry, the store shall adopt the incoming `remoteDeviceID` rather than discarding it.
 
 **REMOTE-1.8** When `HostStore.add` merges a same-URL host whose incoming record has no `remoteDeviceID`, the store shall preserve the existing entry's `remoteDeviceID`.
-
-**REMOTE-1.9** While a pairing ceremony has already been cancelled, the client shall present .cancelled for any subsequent pairing failure rather than the failure's raw error message.
-
-**REMOTE-1.10** When `ClientDeviceIDStore` cannot read or persist a client device identity, `PairDeviceFlowView.buildModel` shall return nil so the view can present a failed state whose Retry re-attempts model construction, rather than an indefinite connecting spinner.
 
 **REMOTE-1.11** On the protocol-v2 upgrade, the application shall discard every pre-v2 trusted peer, pinned host, paired saved-host, and Remote-Mac record and require a new pairing ceremony, while preserving host/client identity keys and manual unpaired mobile host records.
 
 **REMOTE-1.12** If an earlier host identity load failed and a later load succeeds, the application shall retain the recovered key and use it for both the advertised fingerprint and the inbound host pool.
 
-**REMOTE-1.13** The application shall construct one `HostIdentityStore` and one `TrustedPeerStore` per process and share them with the pairing coordinator, the paired-access signaling server, the inbound host pool and the Settings paired-devices list.
+**REMOTE-1.13** The application shall construct one `HostIdentityStore` and one `TrustedPeerStore` per process and share them with the Tailcat host listener and the Settings paired-devices list.
 
 **REMOTE-1.14** If the host device-ID store cannot load or persist the stable device ID, then the application shall surface the store error to the Mac caller rather than generate a replacement device ID.
 
-**REMOTE-1.15** When a Remote Mac WebRTC connection attempt starts, the application shall read the client device ID from the device-ID store for that attempt, so an attempt made while the store is unreadable fails before any signaling offer and a later attempt presents the persisted ID.
-
-**REMOTE-1.16** When a host pairing session starts, the application shall read the host device ID for that payload, so a start made while the device-ID store is unreadable fails without a payload and a later start carries the persisted ID.
-
 **REMOTE-1.17** If paired-device access cannot start because the host device-ID store is unreadable, then the application shall report that the device ID could not be read rather than blame a port conflict.
-
-**REMOTE-1.18** While the host device-ID store is unreadable, Bonjour discovery shall keep publishing other Macs and shall treat a service advertising this Mac's host-key fingerprint as itself, without generating a device ID.
-
-**REMOTE-1.19** When the user changes the pairing target while a verification code is showing, the application shall cancel that pairing and remove the code, so the next primary action starts a new pairing instead of confirming one that no longer exists.
 
 ### REMOTE-2.x — Authenticated Attach
 
 **REMOTE-2.1** When a remote transport reconnects, the host shall require a fresh authenticated attach handshake before writing any bytes to the PTY.
-
-**REMOTE-2.2** Before allocating WebRTC resources, the paired-access listener shall verify a signed challenge request from a currently trusted client, return a short-lived host-signed challenge, bind that challenge to at most one unique signed SDP offer, and return a cached answer for exact offer retries.
-
-**REMOTE-2.3** The client shall verify the challenge and signaling answer with the full host public key pinned during pairing; a missing, expired, mismatched, or invalid signature shall fail closed without trying an unauthenticated signaling endpoint.
-
-**REMOTE-2.4** Native paired-device access shall use one stable dual-stack HTTP listener on port 8800 for LAN and Tailscale-IP routes. Browser Web Access shall remain an independent HTTPS service and shall not be used for native signaling.
-
-**REMOTE-2.5** When connecting to a paired host, the client shall race authenticated challenge probes across trusted routes, construct exactly one signed SDP offer, race that same offer across the routes so one blackhole cannot exhaust the challenge, and persist the winning route plus routes refreshed in the signed answer.
-
-**REMOTE-2.6** Tailscale route discovery and refresh shall not depend on Browser Web Access being enabled. Loss of Tailscale shall leave the LAN route available; later recovery shall restore Tailscale-IP routes. Native clients shall not advertise plaintext fully qualified MagicDNS routes that Apple Transport Security rejects.
-
-**REMOTE-2.7** If the stable paired-access listener cannot bind, Settings shall show a clear error and shall not begin a pairing ceremony that advertises the unavailable listener.
-
-**REMOTE-2.8** Production native connections shall reject the protocol-v1 signaling route and shall use the paired identity keys on both LAN and Tailscale.
 
 **REMOTE-2.9** When preparing a LAN wake packet, the application shall encode six FF bytes followed by sixteen repetitions of a valid unicast hardware address and reject malformed, zero, or multicast addresses.
 
@@ -3766,29 +3728,19 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-2.11** When a client sends a wake packet, the application shall broadcast only on active local IPv4 interfaces whose subnet contains the remembered host address.
 
-**REMOTE-2.12** When connecting to a paired host with verified wake addresses on a reachable local subnet, the client shall attempt a wake and make at most three signaling attempts, while preserving authentication and cancellation.
+**REMOTE-2.12** When connecting to a paired host with verified wake addresses on a reachable local subnet, the client shall attempt a wake and make at most three Tailcat dial attempts, while preserving authentication and cancellation.
 
-**REMOTE-2.13** When an authenticated client connects, the host shall supply separately signed wake addresses as an optional protocol-v2 extension that older clients can ignore.
+**REMOTE-2.13** When the Mac application connects to a paired Mac host, it shall request the host's separately signed wake addresses and save them with the refreshed pin before reporting the connection ready.
 
 **REMOTE-2.14** When a paired host supplies verified wake addresses, the client shall retain them across launches, while existing saved hosts without wake metadata shall continue to decode.
 
 **REMOTE-2.15** When a host advertises wake addresses, the application shall include each eligible interface's valid active link-layer and permanent hardware addresses for its IPv4 address without duplicates.
-
-**REMOTE-2.16** When a protocol-v2 client requests same-device replacement, the application shall keep the base offer signature compatible with older hosts and shall authenticate eviction authority with a separate optional signature.
-
-**REMOTE-2.17** When a route removes the optional replacement fields from a signed replacement offer, the application shall reject the downgraded offer without claiming its challenge so an intact route can still deliver the authenticated replacement.
 
 **REMOTE-2.18** When a client on any supported platform sends a wake packet for a host on an active local subnet, the application shall transmit it rather than report the wake as unsupported.
 
 **REMOTE-2.19** When the mobile client signals a paired Mac over Tailscale, the application shall permit HTTP signaling to Tailscale IPv4 and IPv6 ranges without disabling App Transport Security globally.
 
 **REMOTE-2.20** While the user has enabled Keep Mac awake while Graftty is running, the application shall prevent idle system sleep without preventing display sleep, restore the preference on launch, and release its assertion when disabled or the controller is destroyed; the preference shall default to off.
-
-**REMOTE-2.21** When the paired-access listener binds a port other than the protocol default, the application shall advertise Tailscale routes on that same port, so every advertised route reaches the listener that answered the exchange.
-
-**REMOTE-2.22** When the LAN remote-access listener's bind host is a numeric IP address, the application shall bind that address without name resolution, so a `::` listener starts on a Linux host with no non-loopback IPv6 address; a host name shall still be resolved.
-
-**REMOTE-2.23** If the LAN remote-access listener's configured port is outside 0–65535, then the application shall fail to start with a thrown error rather than terminate the process.
 
 **REMOTE-2.24** When a dial refreshes connection metadata after a concurrent pairing edit, the client shall preserve the current pairing fields and update only routes, last successful route, wake addresses, and connection time.
 
@@ -3801,8 +3753,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-2.28** While multiple pinned-host store instances access the same file, the client shall serialize their read-modify-write operations so each completed update is retained.
 
 **REMOTE-2.29** While a mobile dial awaits post-connect validation, concurrent callers shall await that attempt's final result rather than receive its provisional connection.
-
-**REMOTE-2.30** When either native client orders signaling routes, the application shall prefer discovered URLs, the pin's last successful route, pin routes, and saved host routes in that order, deduplicate by URL, and use the saved base URL only if no candidates exist.
 
 **REMOTE-2.31** When mobile access is suspended during a dial, the application shall synchronously invalidate the old connection and reject every awaiting caller even if access resumes before store teardown completes.
 
@@ -3958,8 +3908,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-9.21** If a host does not support negotiated output windows, then a paused terminal client shall remain attached under SSH flow control and receive all of its output once it resumes.
 
-**REMOTE-9.22** When an auxiliary history channel closes before the terminal channel, the application shall preserve terminal output and apply the terminal channel's eventual exit status.
-
 **REMOTE-9.23** If adaptive terminal output pacing is explicitly enabled, then the client shall reduce credits for a slow consumer without acknowledging undelivered bytes or moving cumulative acknowledgements backward.
 
 **REMOTE-9.24** While adaptive terminal output pacing measures consumer speed, the client shall exclude time spent awaiting network output and restore available credit when the consumer speeds up.
@@ -3980,49 +3928,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### REMOTE-11.x
 
-**REMOTE-11.1** If the host receives a signaling offer while a connection from the same device is active and the offer is not a signed explicit reconnect from that same client, then the application shall respond with a retryable unavailable status and shall not tear down the active connection.
-
-**REMOTE-11.2** If a remote ICE candidate arrives before the answer has been applied, then the connection shall buffer it and add it to the peer connection once the remote description is set, rather than dropping it.
-
-**REMOTE-11.3** When the client creates its data channel, the connection shall install the inbound-buffering SSH transport immediately, before the channel opens, so bytes the host writes upon its own open notification are never dropped.
-
-**REMOTE-11.4** While a data channel's SSH transport has not yet attached, the application shall buffer inbound data-channel bytes losslessly from the moment the channel is announced and deliver them to the transport in arrival order ahead of live traffic.
-
-**REMOTE-11.5** While Graftty uses non-trickle SDP signaling, the application shall configure both peers to gather ICE candidates once so offer and answer generation can finish when the initial candidates have been collected.
-
 **REMOTE-11.6** If a terminal or control SSH child channel cannot open before its deadline, then the client shall fail the open and close the stalled transport so a subsequent connection can retry.
 
 **REMOTE-11.7** When a pending SSH child channel open is cancelled, the client shall resume the caller with cancellation while preserving the shared parent transport and sibling channels.
 
-**REMOTE-11.8** When the SSH parent channel closes, the remote connection shall tear down its WebRTC transport and notify consumers so they can evict the cached connection.
-
 **REMOTE-11.9** If an SSH subsystem reply does not arrive before its deadline, then the client shall abort the wait using elapsed time independently of the transport event-loop clock.
-
-**REMOTE-11.10** When a signed signaling offer requests reconnect for a paired device with an active connection, the host shall replace only that device's lifecycle, admit other devices independently, and reject ordinary same-device offers as busy.
-
-**REMOTE-11.11** When the current host ICE connection does not return to a connected state within thirty seconds after disconnecting, the application shall close it and release that device's connection; if ICE recovers first, the application shall keep the connection.
 
 **REMOTE-11.12** When signaling authenticates a connection for one paired device, the host shall reject SSH user authentication from a different device before it can open a subsystem channel.
 
-**REMOTE-11.13** If peer-connection allocation fails after an offer reserves that device's connection, then the application shall close that lifecycle so a later authenticated offer can connect immediately.
-
-**REMOTE-11.14** When the user retries a failed mobile worktree connection, the application shall bypass the failure cooldown and sign a request to replace only that device's existing host connection.
-
-**REMOTE-11.15** When a terminal binds a bulk history channel, the host shall require a single-use token owned by the same authenticated device and connection lifecycle.
-
-**REMOTE-11.16** When a bulk history channel is bound to an already-open terminal, the host shall route history pages to it and continue forwarding live output while history writes are blocked.
-
-**REMOTE-11.17** When both peers support bulk transport, the client shall authenticate a second ordered WebRTC channel for background traffic; if the host rejects negotiation, the client shall retain the legacy transport.
-
-**REMOTE-11.18** When two different paired devices send signaling offers, the host shall admit both devices and maintain their connections concurrently.
-
-**REMOTE-11.19** While the host connection pool is at its maximum live connections, the host shall reject an offer from a further device with retryable busy status and leave existing connections untouched.
-
-**REMOTE-11.20** When a pooled connection is idle or closed, the host shall discard its agent so that device can reconnect without replacement proof.
-
-**REMOTE-11.21** When the host closes its connection pool, the host shall close every pooled connection and clear the pool.
-
-**REMOTE-11.22** When different devices send concurrent first offers with one pool slot available, the host shall admit exactly one offer and count pending agent creation and negotiation toward capacity.
+**REMOTE-11.14** When the user retries a failed mobile worktree connection, the application shall bypass the failure cooldown and dial a fresh host connection.
 
 **REMOTE-11.23** If a pane-control or worktree-management RPC response does not arrive before its deadline, then the client shall fail that RPC with a timeout using elapsed time independently of the transport event-loop clock.
 
@@ -4032,27 +3946,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-11.26** When a pane-control caller is cancelled while awaiting a reply, the client shall consume that reply before sending a later mutation so cancellation cannot shift reply pairing.
 
-**REMOTE-11.27** If an optional history channel cannot open before its deadline, then the application shall preserve the active terminal and deliver history over its primary channel.
-
-**REMOTE-11.28** When a remote connection closes, the client shall finish closing its SSH transports before closing the peer connection, and concurrent close callers shall await the same teardown.
-
 **REMOTE-11.29** The client shall allow thirty seconds for a signaling request to complete, an SSH child channel to open, and a panes-state initial snapshot to arrive, so a link with multi-second round trips is not torn down as stalled.
-
-**REMOTE-11.30** The application shall configure both peers to tolerate high-latency links: a candidate pair shall stop counting as receiving only after ten seconds without inbound traffic, become unwritable (ICE disconnected) only after ten seconds without check responses, and time out (ICE failed) only after thirty seconds without check responses.
-
-**REMOTE-11.31** On a new installation, the application shall enable Tailcat by default for paired remote connections and persist explicit user overrides.
 
 ### REMOTE-12.x — Mac-to-Mac Remote Access
 
 **REMOTE-12.1** If the saved Remote Macs file exists but cannot be decoded, the application shall move it to a timestamped corruption backup before allowing a later save to create a fresh file.
 
-**REMOTE-12.2** Once a client identity has been introduced, the host shall reject a second pairing bootstrap without replacing the active verification ceremony; an unintroduced bootstrap may be safely replaced.
-
-**REMOTE-12.3** When a discovered Remote Mac service disappears, the application shall remove its transient candidate instead of continuing to present stale reachability.
-
 **REMOTE-12.4** When Mac-to-Mac pairing succeeds, the application shall persist a saved Remote Mac using the pinned host identity, fingerprint, display name, protocol version, and advertised LAN/Tailscale routes.
 
-**REMOTE-12.5** When the user connects to a saved Remote Mac, the application shall complete the authenticated route race and signed WebRTC offer/answer exchange, apply the answer, and open the remote pane-state and pane-control environment.
+**REMOTE-12.5** When the user connects to a saved Remote Mac, the application shall dial its saved Tailcat endpoint, refresh its pin metadata, and open the remote pane-state and pane-control environment.
 
 **REMOTE-12.6** While connection setup or a live connection already exists for a Remote Mac identity, repeated connect requests shall reuse that one connection rather than dial another transport.
 
@@ -4062,29 +3964,23 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-12.9** When a Remote Mac owns a terminal surface whose live grid differs from the host snapshot, it shall request one owner resize and stop requesting once the host snapshot acknowledges that grid.
 
-**REMOTE-12.10** While unauthenticated LAN pairing and signaling routes are rate limited, one source address exhausting its allowance shall not consume another source address's allowance.
-
-**REMOTE-12.11** While multiple Add Remote Mac sheets use discovery, the application shall keep the shared browser active until the final sheet releases its discovery lease.
-
 **REMOTE-12.12** If a cached Remote Mac connection is already in a terminal state when connect is requested, the registry shall evict and close it before dialing a fresh transport.
 
 **REMOTE-12.13** When an obsolete Remote Mac pane subscription emits after disconnect or replacement, the registry shall discard that snapshot instead of overwriting the current sidebar projection.
 
-**REMOTE-12.14** If a saved Remote Mac presents a host key that does not match its pinned fingerprint, the application shall fail closed, transition the Mac to needs pairing, and preserve that state through connection failure callbacks and rediscovery rather than treating reachability as renewed trust.
+**REMOTE-12.14** If a saved Remote Mac presents a host key that does not match its pinned fingerprint, the application shall fail closed, transition the Mac to needs pairing, and preserve that state through connection failure callbacks rather than treating reachability as renewed trust.
 
 **REMOTE-12.15** When `graftty remote reconnect <name-or-id>` identifies a saved Remote Mac by its exact name or device ID, the application shall request reconnect through its existing connection flow without requiring a current worktree, reject unknown or ambiguous targets and Macs needing pairing, and acknowledge the request without waiting for connection establishment.
 
 **REMOTE-12.16** When `graftty remote reconnect-client <name-or-id>` runs on a host Mac, the application shall target one authenticated connected viewing Mac by exact name or device ID, obtain its reconnect acknowledgement before closing that control channel, and have the viewer reconnect only that host through its existing connection flow; unknown, ambiguous, disconnected, or unsupported clients shall produce an error without disconnecting another peer.
 
-**REMOTE-12.17** When the user selects an offline or discovered saved Remote Mac, the application shall authenticate the connection as a same-device replacement; if a live local connection exists, it shall reuse that connection without starting another transport.
+**REMOTE-12.17** When the user selects an offline saved Remote Mac, the application shall request a replacement dial; if a live local connection exists, it shall reuse that connection without starting another transport.
 
 **REMOTE-12.18** When an explicit reconnect arrives during an ordinary connection attempt, the application shall replace the weaker attempt with one signed replacement attempt and shall deduplicate further reconnects while that replacement attempt remains pending.
 
 **REMOTE-12.19** When a Remote Mac receives an ownership snapshot acknowledging its live terminal grid, the application shall suppress matching resize requests from layout and native resize callbacks so the ownership exchange terminates.
 
-**REMOTE-12.20** When a saved Mac's pin has a last successful route absent from its saved routes, the application shall include that refreshed route in the next authenticated dial.
-
-**REMOTE-12.21** If a saved Mac's fingerprint differs from its current pin, then the application shall report a host-key mismatch that requires pairing before any WebRTC offer, signaling request, or direct SSH connect.
+**REMOTE-12.21** If a saved Mac's fingerprint differs from its current pin, then the application shall report a host-key mismatch that requires pairing before any Tailcat or direct SSH connect.
 
 **REMOTE-12.22** When a cached Mac connection's pane feed is replaced while its transport state is being read, the registry shall use the current pane environment when returning the connection or tearing it down.
 
@@ -4180,22 +4076,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.55** When a Mac opens a remote worktree or its viewer terminal on demand, the application shall make a user-selection connection attempt that may wake the saved host.
 
-**REMOTE-13.56** When Mac or mobile opens a host with several available paths, the application shall try its paired direct connection before any relay, even when a relay was used previously.
-
-**REMOTE-13.57** If a direct host connection fails, then Mac and mobile shall try paired intermediary Macs, reconnect the destination through a matching saved pairing, and wait for that relay to become connected without repeating the reconnect request.
-
-**REMOTE-13.58** When a relay reports a destination with a different saved fingerprint or a pairing-required state, the application shall reject that path without initiating a downstream connection.
-
-**REMOTE-13.59** When an open or reconnect chooses another path to the same worktree, the application shall match its owner and stable worktree identity, then use the chosen path's current worktree and pane identifiers.
-
-**REMOTE-13.60** When a Mac opens a worktree available directly and through an intermediary, the application shall use the direct host's identifiers if it connects, otherwise reconnect through the intermediary and use its identifiers.
-
-**REMOTE-13.61** When mobile opens a host that is reachable directly or through a paired Mac, the application shall prefer direct access and fall back to the intermediary's worktree identifiers when direct access fails.
-
-**REMOTE-13.62** When a selected Mac terminal loses its delivery path, the application shall resolve a direct-first replacement route and reconnect using its identifiers, while keeping a healthy active relay when direct access later returns.
-
-**REMOTE-13.63** When the selected mobile worktree loses its direct or relayed path, the application shall reconnect through an available route without replacing a newer selection, and shall keep a healthy relayed session when direct access returns.
-
 **REMOTE-13.64** When mobile saves a recent pane, the application shall retain its destination owner alongside the delivery host so reopening can resolve a different direct or relayed path.
 
 **REMOTE-13.65** While the mobile host list is open, the application shall render each relay host as an indented row beneath its paired intermediary Mac and preserve a separate reconnect action for each route.
@@ -4203,8 +4083,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-13.66** While an explicitly selected remote worktree resolves its route, the application shall show a connecting screen, and shall remove that screen when the route resolves, when resolving fails for a pane, or when any other navigation supersedes the selection.
 
 **REMOTE-13.67** When a Mac relays a worktree to a paired viewer, the application shall map live and retained agent session names to the same aliases as pane inventory so agents remain identifiable.
-
-**REMOTE-13.68** When a worktree is already listed through a live relay, the application shall open it through that relay without dialing an offline direct path, and shall prefer an already connected direct path.
 
 ### REMOTE-14.x — Shared project navigation
 
@@ -4230,7 +4108,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### REMOTE-20.x
 
-**REMOTE-20.1** When a saved remote host has no transport field, the application shall use WebRTC.
+**REMOTE-20.1** When a saved remote host has no transport field or a legacy WebRTC transport, the application shall use Tailcat.
 
 **REMOTE-20.2** When a remote host uses direct SSH, the application shall persist its explicit Graftty endpoint with default port 8801.
 
@@ -4240,13 +4118,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-20.5** While distinct paired peers use direct SSH, the application shall keep their connections independent and close revoked peers before rejecting fresh authentication.
 
-**REMOTE-20.6** When direct SSH is selected during pairing, the application shall save a separately validated Graftty host and port instead of the pairing or OpenSSH port.
-
 **REMOTE-20.7** When a paired peer reconnects over direct SSH, the application shall authenticate a fresh session and prevent stale teardown from closing the replacement.
 
 **REMOTE-20.8** If direct SSH is selected without an explicit endpoint, then the application shall reject the connection before dialing a transport.
 
-**REMOTE-20.9** When a saved direct SSH host connects or reconnects, the application shall dial its explicit endpoint and build the pane environment without a WebRTC signaling exchange.
+**REMOTE-20.9** When a saved direct SSH host connects or reconnects, the application shall dial its explicit endpoint and build the pane environment.
 
 **REMOTE-20.10** While a peer is authenticated over direct SSH, the application shall enforce its worktree management and port tunnel capabilities for each channel.
 
@@ -4261,8 +4137,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-20.16** If a direct SSH connection is closed while it is still waiting for authentication, then the pending connect shall fail and return rather than wait forever.
 
 **REMOTE-20.17** When the direct SSH listener's bind host is a numeric IP address such as `::`, the application shall bind that address without name resolution, so the listener starts on a Linux host with no non-loopback IPv6 address.
-
-**REMOTE-20.18** When a saved direct SSH host connects, the application shall not read the local device ID, so an unreadable device-ID store does not fail a connection that never sends it.
 
 **REMOTE-20.19** When the host accepts an SSH byte stream without a TCP listener, the application shall authenticate the paired client and dispatch the existing Graftty subsystem channels.
 
@@ -4545,8 +4419,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-24.23** If a close removes the focused pane before a split-created replacement appears in the feed, then the application shall offer that replacement when the snapshot confirms it.
 
 **REMOTE-24.24** If a terminal open finishes after its viewer is released, then the application shall close the socket without retaining the viewer or creating a surface.
-
-**REMOTE-24.25** If a cancelled route recovery reports that its worktree is unavailable, then the viewer shall preserve the newer selection.
 
 ### REMOTE-25.x — Dev Container environments
 
@@ -4896,15 +4768,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-33.28** When a client redeems a HostInvite from either a Mac or Linux host, TailcatInviteClient shall enroll with the client's device kind, pin the host with effectiveHostKind and tailcat: pairing URL, save the Tailcat endpoint, and refuse conflicting saved identities before dialing.
 
-**REMOTE-33.29** If a host is pinned with a tailcat: pairing URL and its Tailcat endpoint is missing or unreachable, then RemoteHostDialer.negotiate shall fail with tailcatUnavailable without falling back to WebRTC signaling.
-
 **REMOTE-33.30** When a mobile client forgets a paired host, RemoteConnectionCoordinator.forget shall clear that host's cached Tailcat endpoint alongside its trust pin.
 
 **REMOTE-33.31** When the user adds a Mac with an invite, the application shall pin and save it as a Mac rather than as a Linux runner.
-
-**REMOTE-33.32** When a host answers a Tailcat endpoint query with no endpoint, the client shall keep its saved Tailcat endpoint rather than delete it.
-
-**REMOTE-33.33** While a WebRTC fallback exists, the client shall give up a Tailcat dial within ten seconds and fall back.
 
 **REMOTE-33.34** If an invite names an iPhone or iPad as its host, then the application shall reject the invite as malformed.
 
@@ -4922,7 +4788,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-33.41** When the user pastes a Mac's invite into Add Remote Mac, the application shall enroll this Mac with the host over Tailcat, then save the host as a Mac reached over Tailcat.
 
-**REMOTE-33.42** If a client cannot read a host's saved Tailcat endpoint, then it shall treat the endpoint as missing rather than fail the connection with the storage error.
+**REMOTE-33.42** If reading a host's saved Tailcat endpoint from Keychain fails, then TailcatHostDialer.dial shall treat it as missing and fail with missingEndpoint.
+
+**REMOTE-33.43** If a paired host has no saved Tailcat endpoint, then the dial error shown to the user shall tell them to pair again with a new invite from that host.
 
 ## CHROME — Dedicated Chrome tabs
 
@@ -6702,29 +6570,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### SSH-1.x
 
-**SSH-1.1** When `RTCDataChannel.sendData` returns false mid-loop in `OutboundRelayHandler.write` (SCTP backpressure on a multi-slice write), the handler shall close both the DataChannel AND the NIO embedded channel — the peer cannot safely continue interpreting bytes after a partial SSH frame.
-
-**SSH-1.2** When `pendingInbound` accumulates more than 1 MiB without the embedded channel becoming active, `SSHNIOTransport` shall close the underlying DataChannel and transition to closed — bounding memory under a flooding peer.
-
-**SSH-1.3** While the WebRTC send buffer is full, the SSH transport shall defer ordered writes, resume them after draining, and fail pending writes on close.
-
-**SSH-1.4** If queued SSH output exceeds its byte limit, then the transport shall close and fail writes without dropping bytes from a live SSH stream.
-
 **SSH-1.5** While bulk terminal output is active, the application shall deliver interactive terminal bytes and the complete bulk stream over shared or isolated SSH connections.
 
 **SSH-1.6** While forwarding terminal output over SSH, the host shall await each write of at most 16 KiB before sending the next, preserving byte and control-event order so other terminal channels can run between writes.
 
 **SSH-1.7** When SSH terminal input passes the display-owner gate, the host shall preserve its authorization through the ordered PTY writer while keeping legacy input and rejected follower input outside that authorized path.
 
-**SSH-1.8** When the NIO channel of an SSH-over-DataChannel transport closes, the host and the client shall close the underlying WebRTC DataChannel at once rather than wait for the transport owner to observe the closure.
-
-**SSH-1.9** While an SSH-over-WebRTC transport is active or closed, the application shall expose bounded numeric send diagnostics for queued bytes, WebRTC buffering, completed and failed writes, and local write-admission delay without retaining payloads.
-
 **SSH-1.10** When a transport latency probe reports percentiles, the application shall include the sample count and nearest-rank p50, p95, p99, and maximum latency without retaining terminal contents.
-
-**SSH-1.11** When the last SSH data-channel owner is released from a Swift task, the application shall destroy its native channel proxy outside the cooperative executor and release the inbox and relay.
-
-**SSH-1.12** When native WebRTC teardown begins, the application shall run it once outside Swift tasks, release detached resources before resuming its waiters, and finish cleanup even if a waiter is cancelled.
 
 **SSH-1.13** When the Tailcat prototype connects a paired SSH client to a pinned host, the application shall preserve terminal byte order and contents.
 
@@ -6780,12 +6632,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEST-1.13** When a Quick Look integration run drives both provider TUIs, the test harness shall type unique prompts through the native keyboard, open and dismiss the production preview, capture every action, and fail unless all required retained and transient pane cases finish successfully.
 
-**TEST-1.14** If a loopback test peer's data channel does not open or arrive within its deadline, then the test fixture shall fail the wait with a data-channel-open timeout naming the channel label.
-
 **TEST-1.15** When the native Git relay fixture transfers objects, the test harness shall keep blocking subprocess I/O off cooperative workers and preserve the pushed objects and receiver result.
 
 **TEST-1.16** When a Git relay fixture command is cancelled, the test harness shall stop its subprocess and close its output before returning cancellation.
 
 **TEST-1.17** When a Git relay fixture transfer fails or is cancelled, the test harness shall close its channels and stop both subprocess groups before joining the sender, and reap both subprocesses before returning.
-
-**TEST-1.18** When a loopback data channel opens during listener attachment, the test fixture shall resolve its open observation without waiting for another state-change callback.

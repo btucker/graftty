@@ -135,7 +135,7 @@ struct RemoteMacConnectionsPopover: View {
                     if state == .needsPairing { onAddRemoteMac() }
                     else {
                         Task {
-                            do { try await model.connectHostUsingAvailableRoutes(mac) }
+                            do { try await model.connectHost(mac) }
                             catch { downstream.error = error.localizedDescription }
                         }
                     }

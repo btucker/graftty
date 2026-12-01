@@ -49,8 +49,8 @@ final class NotificationActivationFixture {
     var submitted: [String]
     var eventIndex = 0
     let retainedPanes = RetainedPaneClientPool<RetainedMobilePane>()
-    private var connection: RemoteHostConnection?
-    private var connectionTask: Task<RemoteHostConnection, Error>?
+    private var connection: DirectSSHHostConnection?
+    private var connectionTask: Task<DirectSSHHostConnection, Error>?
     private var finished = false
     private var transportError = ""
     private var observationSequence = 0
@@ -190,7 +190,7 @@ final class NotificationActivationFixture {
         observeScenePhase(phase)
     }
 
-    private func remoteConnection() async -> RemoteHostConnection? {
+    private func remoteConnection() async -> DirectSSHHostConnection? {
         guard !finished else { return nil }
         if let connection, await connection.state == .connected { return finished ? nil : connection }
         if let connectionTask {

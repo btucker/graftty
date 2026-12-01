@@ -6,11 +6,9 @@ import GrafttyWatchKit
 
 public struct HostPickerView: View {
     private typealias Connections = DownstreamHostConnections<UUID>
-    @AppStorage(TailcatPreference.key) private var usesTailcat = true
     @AppStorage(SidebarLayoutPolicy.projectRailSettingKey) private var showsProjectRail = true
     @AppStorage(WatchCompanionSettings.enabledKey) private var watchEnabled = false
     @Bindable var store: HostStore
-    @Bindable var browser: NearbyMacBrowser
     @State private var showingAdd = false
     @State private var forgetError: String?
     @Environment(\.remoteConnectionCoordinator) private var coordinator
@@ -23,11 +21,9 @@ public struct HostPickerView: View {
 
     public init(
         store: HostStore,
-        browser: NearbyMacBrowser = NearbyMacBrowser(),
         onSelect: ((Host) -> Void)? = nil
     ) {
         self.store = store
-        self.browser = browser
         self.onSelect = onSelect
     }
 
@@ -43,13 +39,6 @@ public struct HostPickerView: View {
 
     public var body: some View {
         List {
-            Section {
-                Toggle("Use Tailcat (beta)", isOn: $usesTailcat)
-            } header: {
-                Text("Paired connections")
-            } footer: {
-                Text("Connect to paired hosts over Tailcat first. Hosts always accept Tailcat connections.")
-            }
             Section("Paired Macs") {
                 if store.hasLoaded && store.hosts.isEmpty {
                     Text("No paired Macs yet.").foregroundStyle(.secondary)
@@ -102,7 +91,7 @@ public struct HostPickerView: View {
             }
         }
         .sheet(isPresented: $showingAdd) {
-            AddHostView(browser: browser) { host in try store.add(host) }
+            AddHostView { host in try store.add(host) }
         }
         .alert(
             "Couldn't forget Mac",

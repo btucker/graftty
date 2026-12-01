@@ -9,15 +9,18 @@ struct RemoteMacTransportTests {
                   fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 1, count: 32)))
     }
 
-    @Test("@spec REMOTE-20.1: When a saved remote host has no transport field, the application shall use WebRTC.")
-    func legacyDefaultsToWebRTC() throws {
+    @Test("@spec REMOTE-20.1: When a saved remote host has no transport field or a legacy WebRTC transport, the application shall use Tailcat.")
+    func legacyDefaultsToTailcat() throws {
         let encoded = try JSONEncoder().encode(record())
         var json = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         json.removeValue(forKey: "transport")
         json.removeValue(forKey: "directEndpoint")
         let decoded = try JSONDecoder().decode(RemoteMac.self, from: JSONSerialization.data(withJSONObject: json))
-        #expect(decoded.transport == .webRTC)
+        #expect(decoded.transport == .tailcat)
         #expect(decoded.directEndpoint == nil)
+        json["transport"] = "webRTC"
+        let legacyDecoded = try JSONDecoder().decode(RemoteMac.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(legacyDecoded.transport == .tailcat)
     }
 
     @Test("@spec REMOTE-20.2: When a remote host uses direct SSH, the application shall persist its explicit Graftty endpoint with default port 8801.")

@@ -2,47 +2,29 @@
 import CryptoKit
 import Foundation
 import Network
+import NIOCore
+import NIOPosix
 import GrafttyHostAgent
 import GrafttyKit
 import GrafttyProtocol
 import GrafttyRemoteClient
 import Testing
-import WebRTC
 
-@Suite("Mac-to-Mac SSH-over-WebRTC loopback", .serialized)
+@Suite("Mac-to-Mac authenticated SSH loopback", .serialized)
 struct RemoteMacConnectionLoopbackTests {
-    // Keep native libwebrtc opt-in on macOS: initializing its worker threads
-    // can prevent headless GitHub runners from exiting after the tests finish.
-    // A real Mac can run this gate with:
-    // GRAFTTY_RUN_WEBRTC_LOOPBACK=1 swift test --filter RemoteMacConnectionLoopbackTests
     @Test(
-        "@spec IOS-12.5: When a mobile browser requests a URL through its authenticated SOCKS proxy, the application shall relay HTTP bytes through SSH over WebRTC to a TCP connection on the paired host.",
-        .enabled(
-            if: ProcessInfo.processInfo.environment["GRAFTTY_RUN_WEBRTC_LOOPBACK"] == "1",
-            "Set GRAFTTY_RUN_WEBRTC_LOOPBACK=1 to run the native WebRTC smoke test."
-        ),
+        "@spec IOS-12.5: When a mobile browser requests a URL through its authenticated SOCKS proxy, the application shall relay HTTP bytes through authenticated SSH to a TCP connection on the paired host.",
         .timeLimit(.minutes(1))
     )
-    func terminalRoundTripThroughLANSignalingAndHostAgent() async throws {
+    func terminalAndSOCKSProxyRoundTripOverDirectSSH() async throws {
         let clientDeviceID = RemoteDeviceID(value: "mac-loopback-client")
-        let hostDeviceID = RemoteDeviceID(value: "mac-loopback-host")
         let clientKey = Curve25519.Signing.PrivateKey()
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent(
-                "graftty-mac-webrtc-\(UUID().uuidString)",
-                isDirectory: true
-            )
+            .appendingPathComponent("graftty-mac-ssh-loopback-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let hostIdentityStore = HostIdentityStore(
-            directory: directory.appendingPathComponent(
-                "host-identity",
-                isDirectory: true
-            )
-        )
-        let hostKey = try hostIdentityStore.generateAndPersist()
-        let hostPublicKey = try RemoteIdentityPublicKey(
-            rawRepresentation: hostKey.publicKey.rawRepresentation
-        )
+
+        let hostKey = Curve25519.Signing.PrivateKey()
+        let hostPublicKey = try RemoteIdentityPublicKey(rawRepresentation: hostKey.publicKey.rawRepresentation)
         let hostFingerprint = RemoteIdentityFingerprint(of: hostPublicKey)
 
         let trustedPeerStore = TrustedPeerStore(
@@ -52,9 +34,7 @@ struct RemoteMacConnectionLoopbackTests {
             TrustedPeer(
                 id: clientDeviceID,
                 kind: .mac,
-                publicKey: try RemoteIdentityPublicKey(
-                    rawRepresentation: clientKey.publicKey.rawRepresentation
-                ),
+                publicKey: try RemoteIdentityPublicKey(rawRepresentation: clientKey.publicKey.rawRepresentation),
                 displayName: "Loopback Client",
                 capabilities: PairedDeviceCapabilities(
                     terminalControl: .allowed,
@@ -67,7 +47,7 @@ struct RemoteMacConnectionLoopbackTests {
             )
         )
 
-        let hostAgent = WebRTCHostAgent(
+        let hostServer = DirectSSHHostServer(
             hostKey: hostKey,
             trustedPeerStore: trustedPeerStore,
             streamFactory: { _, _ in EchoTerminalStream() },
@@ -78,119 +58,39 @@ struct RemoteMacConnectionLoopbackTests {
             paneControlMutator: { _ in .ok },
             displayOwnershipStore: SessionDisplayOwnershipStore()
         )
-        let hostAgentPool = WebRTCHostAgentPool(makeAgent: { hostAgent })
-        let signalingServer = AuthenticatedSignalingServer(
-            identityStore: hostIdentityStore,
-            peerStore: trustedPeerStore,
-            hostDeviceID: hostDeviceID,
-            routesProvider: { [] }
-        )
-        let routeHandler = LANRemoteAccessRouteHandler(
-            lanBaseURLProvider: { URL(string: "http://127.0.0.1")! },
-            beginPairing: { _, _ in Self.unusedPairingResult() },
-            handleIntroduce: { _ in Self.unusedIntroduceResult() },
-            handleAwaitOutcome: { _ in Self.unusedOutcomeResult() },
-            handleSignalingChallenge: { request in
-                await signalingServer.issueChallenge(request)
-            },
-            handleSignalingOffer: { offer in
-                let verified: AuthenticatedSignalingServer.VerifiedOffer
-                switch await signalingServer.authenticateOffer(offer) {
-                case .success(.new(let value)):
-                    verified = value
-                case .success(.pending):
-                    switch await signalingServer.awaitAnswer(for: offer) {
-                    case .success(let answer):
-                        return .authenticatedSuccess(answer)
-                    case .failure(let error):
-                        return .unavailable(error.error)
-                    }
-                case .success(.cached(let answer)):
-                    return .authenticatedSuccess(answer)
-                case .failure(let error):
-                    return .invalid(error.error)
-                }
-                do {
-                    let answer = try await hostAgentPool.acceptOffer(
-                        RTCSessionDescription(type: .offer, sdp: offer.sdp),
-                        clientDeviceID: verified.offer.clientDeviceID,
-                        replacingExistingConnection:
-                            verified.authorizesReplacement
-                    )
-                    switch await signalingServer.makeAnswer(
-                        sdp: answer.sdp,
-                        for: verified
-                    ) {
-                    case .success(let signedAnswer):
-                        return .authenticatedSuccess(signedAnswer)
-                    case .failure(let error):
-                        return .internalFailure(error.error)
-                    }
-                } catch WebRTCHostAgent.HostError.busy {
-                    await signalingServer.releaseOffer(verified)
-                    return .hostBusy("device connection is busy or host connection limit reached")
-                } catch {
-                    await signalingServer.releaseOffer(verified)
-                    return .internalFailure(String(describing: error))
-                }
-            }
-        )
-        let server = LANRemoteAccessServer(
-            config: .init(port: 0, bindHost: "127.0.0.1"),
-            routeHandler: routeHandler
-        )
-        try server.start()
-        guard let port = server.listeningPort else {
-            server.stop()
-            Issue.record("LAN signaling server did not expose a listening port")
-            return
-        }
+        let sshPort = try await hostServer.start(host: "127.0.0.1", port: 0)
 
-        let connection = RemoteHostConnection(
+        let httpChannel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .childChannelInitializer { channel in
+                channel.pipeline.addHandler(Static404HTTPHandler())
+            }
+            .bind(host: "127.0.0.1", port: 0)
+            .get()
+        let httpPort = try #require(httpChannel.localAddress?.port)
+
+        let connection = DirectSSHHostConnection(
             clientKey: clientKey,
             expectedHostFingerprint: hostFingerprint
         )
         var terminal: TerminalSessionClient?
         do {
-            let offer = try await connection.createOffer()
-            let answer = try await SignalingClient().authenticatedExchange(
-                routes: [
-                    RemoteConnectionRoute(
-                        kind: .lan,
-                        baseURL: URL(string: "http://127.0.0.1:\(port)")!
-                    )
-                ],
-                hostDeviceID: hostDeviceID,
-                hostPublicKey: hostPublicKey,
-                clientDeviceID: clientDeviceID,
-                clientKey: clientKey,
-                sdp: offer.sdp,
-                // Exercise the signed SDP intent marker through libwebrtc.
-                // The host is idle, so replacement authority is harmless.
-                replacesExistingConnection: true
-            )
-            try await connection.applyAnswer(
-                RTCSessionDescription(type: .answer, sdp: answer.answer.sdp)
-            )
+            try await connection.connect(host: "127.0.0.1", port: sshPort)
 
-            let openedTerminal = try await connection.openTerminalSession(
-                sessionName: "loopback-session"
-            )
+            let openedTerminal = try await connection.openTerminalSession(sessionName: "loopback-session")
             terminal = openedTerminal
-            let payload = Data("mac-to-mac-webrtc".utf8)
+            let payload = Data("mac-to-mac-direct-ssh".utf8)
             try await openedTerminal.send(.binary(payload))
             let frame = try await Self.receiveWithTimeout(openedTerminal)
 
             #expect(frame == .binary(payload))
-            #expect(await connection.state == RemoteHostConnection.State.connected)
-            #expect(await hostAgent.state == WebRTCHostAgent.State.connected)
+            #expect(await connection.state == .connected)
+
             let destinations = BrowserTunnelDestinations()
             let proxy = try BrowserProxy { socket, host, requestedPort in
                 await destinations.record(host)
                 #expect(host == "host-only.invalid")
-                #expect(requestedPort == port)
-                // The synthetic name is deliberately unresolvable locally.
-                // Map it here to the in-process host's HTTP server.
+                #expect(requestedPort == httpPort)
                 try await connection.openBrowserTunnel(socket, host: "127.0.0.1", port: requestedPort)
             }
             let proxyPort = try await proxy.start()
@@ -205,18 +105,17 @@ struct RemoteMacConnectionLoopbackTests {
             configuration.timeoutIntervalForRequest = 15
             let browser = URLSession(configuration: configuration)
             defer { browser.invalidateAndCancel() }
-            let (_, response) = try await browser.data(from: URL(string: "http://host-only.invalid:\(port)/not-a-route")!)
+            let (_, response) = try await browser.data(from: URL(string: "http://host-only.invalid:\(httpPort)/not-a-route")!)
             #expect((response as? HTTPURLResponse)?.statusCode == 404)
             #expect(await destinations.contains("host-only.invalid"))
-            // WebKit bypasses SOCKS for loopback. The test runs both devices
-            // on this Mac, so reserve a separate local forwarding port.
+
             let portProbe = try BrowserProxy { _, _, _ in }
             let forwardingPort = try await portProbe.start()
             await portProbe.stopAndWait()
             let forwarder = try BrowserProxy(forwardingTo: "127.0.0.1", port: forwardingPort) { socket, host, requestedPort in
                 #expect(host == "127.0.0.1")
                 #expect(requestedPort == Int(forwardingPort))
-                try await connection.openBrowserTunnel(socket, host: host, port: port, handshakeReply: Data())
+                try await connection.openBrowserTunnel(socket, host: host, port: httpPort, handshakeReply: Data())
             }
             _ = try await forwarder.start()
             defer { forwarder.stop() }
@@ -230,15 +129,15 @@ struct RemoteMacConnectionLoopbackTests {
         } catch {
             terminal?.close()
             await connection.close()
-            await hostAgentPool.closeAll()
-            server.stop()
+            await hostServer.close()
+            try? await httpChannel.close().get()
             throw error
         }
 
         terminal?.close()
         await connection.close()
-        await hostAgentPool.closeAll()
-        server.stop()
+        await hostServer.close()
+        try? await httpChannel.close().get()
     }
 
     private static func receiveWithTimeout(
@@ -252,17 +151,23 @@ struct RemoteMacConnectionLoopbackTests {
         defer { timeout.cancel() }
         return try await terminal.receive()
     }
+}
 
-    private static func unusedPairingResult() -> Result<PairingPayload, PairingErrorResponse> {
-        .failure(PairingErrorResponse(code: .noActiveSession, error: "unused by signaling test"))
-    }
+private final class Static404HTTPHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+    private var responded = false
 
-    private static func unusedIntroduceResult() -> Result<PairingIntroduceResponse, PairingErrorResponse> {
-        .failure(PairingErrorResponse(code: .noActiveSession, error: "unused by signaling test"))
-    }
-
-    private static func unusedOutcomeResult() -> Result<PairingOutcomeResponse, PairingErrorResponse> {
-        .failure(PairingErrorResponse(code: .noActiveSession, error: "unused by signaling test"))
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !responded else { return }
+        responded = true
+        let body = "not found"
+        let reply = "HTTP/1.1 404 Not Found\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+        var buffer = context.channel.allocator.buffer(capacity: reply.utf8.count)
+        buffer.writeString(reply)
+        context.writeAndFlush(wrapOutboundOut(buffer)).whenComplete { _ in
+            context.close(promise: nil)
+        }
     }
 }
 
@@ -284,6 +189,7 @@ private final class EchoTerminalStream: GrafttyKit.TerminalByteStream, @unchecke
         continuation.finish()
     }
 }
+
 private actor BrowserTunnelDestinations {
     private var hosts: Set<String> = []
     func record(_ host: String) { hosts.insert(host) }

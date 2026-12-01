@@ -10,7 +10,6 @@ import GrafttyProtocol
 import GrafttyRemoteClient
 import SwiftUI
 import UIKit
-import WebRTC
 @testable import GrafttyMobileKit
 
 struct AgentIntegrationFixture: UIViewControllerRepresentable {
@@ -30,25 +29,16 @@ enum AgentIntegrationConnection {
     }
 
     static func open(endpoint: URL, registration: [String: String],
-        expectedFingerprint: RemoteIdentityFingerprint) async throws -> RemoteHostConnection {
+        expectedFingerprint: RemoteIdentityFingerprint) async throws -> DirectSSHHostConnection {
         guard try fingerprint(registration) == expectedFingerprint,
-              let encodedKey = registration["clientKey"], let key = Data(base64Encoded: encodedKey) else {
+              let encodedKey = registration["clientKey"], let key = Data(base64Encoded: encodedKey),
+              let portString = registration["sshPort"], let port = Int(portString) else {
             throw AgentIntegrationError("ephemeral pairing credentials missing or host fingerprint changed")
         }
-        let next = RemoteHostConnection(clientKey: try Curve25519.Signing.PrivateKey(rawRepresentation: key),
+        let next = DirectSSHHostConnection(clientKey: try Curve25519.Signing.PrivateKey(rawRepresentation: key),
             expectedHostFingerprint: expectedFingerprint)
         do {
-            let offer = try await next.createOffer()
-            let transport = AgentIntegrationTransport(endpoint: endpoint, client: "mobile")
-            let data = try await transport.request("rtc/offer", body: JSONEncoder().encode(["sdp": offer.sdp]))
-            let answer = try JSONDecoder().decode([String: String].self, from: data)
-            guard let sdp = answer["sdp"] else { throw AgentIntegrationError("missing WebRTC answer") }
-            try await next.applyAnswer(RTCSessionDescription(type: .answer, sdp: sdp))
-            let deadline = ContinuousClock.now.advanced(by: .seconds(20))
-            while await next.state != .connected {
-                guard ContinuousClock.now < deadline else { throw AgentIntegrationError("SSH-over-WebRTC connection timed out") }
-                try await Task.sleep(for: .milliseconds(20))
-            }
+            try await next.connect(host: "127.0.0.1", port: port)
             try Task.checkCancellation()
             return next
         } catch {
@@ -68,7 +58,7 @@ final class AgentIntegrationMobileController: UIViewController {
     let endpoint: URL
     let status = UILabel()
     let dismissKeyboard = UIButton(type: .system)
-    var connection: RemoteHostConnection?
+    var connection: DirectSSHHostConnection?
     var panes: [String: Pane] = [:]
     var focused: String?
     var task: Task<Void, Never>?
@@ -113,7 +103,7 @@ final class AgentIntegrationMobileController: UIViewController {
                 registration = try JSONDecoder().decode([String: String].self, from: await transport.request("registration/mac"))
                 guard let executable = Bundle.main.executableURL else { throw AgentIntegrationError("missing native host executable") }
                 let executableHash = SHA256.hash(data: try Data(contentsOf: executable)).map { String(format: "%02x", $0) }.joined()
-                try await transport.register(["native": "UIKit", "transport": "SSH-over-WebRTC",
+                try await transport.register(["native": "UIKit", "transport": "DirectSSH",
                     "nativeExecutable": executable.path, "nativeExecutableSHA256": executableHash,
                     "systemVersion": UIDevice.current.systemVersion,
                     "simulator": ProcessInfo.processInfo.environment["SIMULATOR_UDID"] ?? ""])
@@ -150,7 +140,7 @@ final class AgentIntegrationMobileController: UIViewController {
         _ = pane.container.focusKeyboardInput()
     }
 
-    func connect() async throws -> RemoteHostConnection {
+    func connect() async throws -> DirectSSHHostConnection {
         if let connection, await connection.state == .connected { return connection }
         await connection?.close()
         let next = try await AgentIntegrationConnection.open(endpoint: endpoint, registration: registration,
@@ -536,7 +526,7 @@ final class AgentPreviewFixture {
     }
 
     static func prepare(_ command: AgentIntegrationCommand, host: Host,
-                        connection: RemoteHostConnection) async throws -> AgentPreviewFixture {
+                        connection: DirectSSHHostConnection) async throws -> AgentPreviewFixture {
         guard let session = command.parameters["session"], let worktree = command.parameters["worktree"] else {
             throw AgentIntegrationError("missing preview session/worktree")
         }

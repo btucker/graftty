@@ -204,14 +204,9 @@ final class RemoteWorktreeViewerController: ObservableObject {
     private let presentError: @MainActor (String) -> Void
     private let allowsAppFocus: @MainActor () -> Bool
     private let sleep: @MainActor (Duration) async -> Void
-    var resolveWorktreeRoute: (@MainActor (RemoteMac, WorktreePanes, Set<RemoteMacIdentity>) async throws -> (mac: RemoteMac, worktree: WorktreePanes))?
-    private var lastSelectedRoute: (mac: RemoteMac, worktree: WorktreePanes)?
-    private var routeRecoveryTask: Task<Void, Never>?
-    private var routeRecoveryID: UUID?
-    private var pendingRouteSelection: UUID?
-    private var failedTerminalRouteHosts: Set<RemoteMacIdentity> = []
+    var ensureWorktree: (@MainActor (RemoteMac, WorktreePanes) async throws -> WorktreePanes)?
 
-    /// Explicit selections whose route is still resolving. Its changes
+    /// Explicit selections whose host is still connecting/waking. Its changes
     /// publish through this controller, which draws its connecting screen.
     private(set) lazy var routeSelector: RemoteRouteSelector = {
         let selector = RemoteRouteSelector(viewer: self, presentError: presentError)
@@ -220,25 +215,6 @@ final class RemoteWorktreeViewerController: ObservableObject {
     }()
     private var routeSelectorChanges: AnyCancellable?
 
-    func beginRouteSelection() -> UUID {
-        let token = UUID()
-        pendingRouteSelection = token
-        failedTerminalRouteHosts.removeAll()
-        cancelRouteRecovery()
-        return token
-    }
-
-    func endRouteSelection(_ token: UUID) {
-        guard pendingRouteSelection == token else { return }
-        pendingRouteSelection = nil
-    }
-
-    func cancelRouteRecovery() {
-        routeRecoveryTask?.cancel()
-        routeRecoveryTask = nil
-        routeRecoveryID = nil
-    }
-
     init(
         model: RemoteWorktreeViewerModel,
         surfaces: RemoteWorktreeViewerSurfaces,
@@ -246,7 +222,7 @@ final class RemoteWorktreeViewerController: ObservableObject {
         presentError: @escaping @MainActor (String) -> Void = RemoteWorktreeViewerController.presentAlert,
         allowsAppFocus: @escaping @MainActor () -> Bool = { true },
         sleep: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
-        resolveWorktreeRoute: (@MainActor (RemoteMac, WorktreePanes, Set<RemoteMacIdentity>) async throws -> (mac: RemoteMac, worktree: WorktreePanes))? = nil
+        ensureWorktree: (@MainActor (RemoteMac, WorktreePanes) async throws -> WorktreePanes)? = nil
     ) {
         self.model = model
         self.surfaces = surfaces
@@ -255,7 +231,7 @@ final class RemoteWorktreeViewerController: ObservableObject {
         self.allowsAppFocus = allowsAppFocus
         self.paneMutations = RemotePaneMutationQueue(sleep: sleep)
         self.sleep = sleep
-        self.resolveWorktreeRoute = resolveWorktreeRoute
+        self.ensureWorktree = ensureWorktree
     }
 
     static func presentAlert(_ message: String) {
@@ -311,7 +287,6 @@ final class RemoteWorktreeViewerController: ObservableObject {
     // MARK: - Selection intents
 
     func selectRemoteMac(_ remoteMac: RemoteMac) {
-        cancelRouteRecovery(); lastSelectedRoute = nil
         let previousIdentity = selectedRemoteIdentity
         let previousWorktreePath = selectedRemoteWorktreePath
         setRemoteSurfacesVisible(false)
@@ -350,8 +325,6 @@ final class RemoteWorktreeViewerController: ObservableObject {
     }
 
     func selectRemoteWorktree(_ remoteMac: RemoteMac, worktreePath: String, acknowledging: Bool, inspectingCreation: Bool = true, opensClosedWorktree: Bool = true) {
-        cancelRouteRecovery()
-        lastSelectedRoute = Self.receivedWorktree(worktreePath, in: model.worktreePanesByRemote[RemoteMacIdentity(remoteMac)]).map { (remoteMac, $0) }
         guard canSelectRemoteWorktree(remoteMac, worktreePath: worktreePath) else { return }
         let identity = RemoteMacIdentity(remoteMac)
         let previousIdentity = selectedRemoteIdentity
@@ -415,8 +388,6 @@ final class RemoteWorktreeViewerController: ObservableObject {
     }
 
     func selectRemotePane(_ remoteMac: RemoteMac, worktreePath: String, sessionName: String, acknowledging: Bool) {
-        cancelRouteRecovery()
-        lastSelectedRoute = Self.receivedWorktree(worktreePath, in: model.worktreePanesByRemote[RemoteMacIdentity(remoteMac)]).map { (remoteMac, $0) }
         let previousIdentity = selectedRemoteIdentity
         let previousWorktreePath = selectedRemoteWorktreePath
         setRemoteSurfacesVisible(false)
@@ -481,9 +452,6 @@ final class RemoteWorktreeViewerController: ObservableObject {
         let target = WorktreeKey(identity: key.identity, worktreePath: key.worktreePath)
         guard isSelected(target) else { return }
         routeSelector.cancelPaneSelection()
-        let wasRecovering = routeRecoveryTask != nil
-        cancelRouteRecovery()
-        defer { if wasRecovering { scheduleRouteRecovery() } }
         paneMutations.invalidateFocus()
         selectedRemotePaneSessionName = key.sessionName
         pendingRemoteFocusTarget = target
@@ -502,15 +470,11 @@ final class RemoteWorktreeViewerController: ObservableObject {
     @discardableResult
     func setAppVisible(_ isVisible: Bool) -> Bool {
         appIsVisible = isVisible
-        if !isVisible { cancelRouteRecovery() }
         guard selectedRemoteWorktreePath != nil else { return false }
         setRemoteSurfacesVisible(isVisible)
         if isVisible,
            let remoteMac = selectedRemoteMac,
            let worktreePath = selectedRemoteWorktreePath {
-            if Self.receivedWorktree(worktreePath, in: model.worktreePanesByRemote[RemoteMacIdentity(remoteMac)]) == nil {
-                scheduleRouteRecovery()
-            }
             synchronizeRemoteWorktree(
                 remoteMac: remoteMac,
                 worktreePath: worktreePath,
@@ -557,15 +521,6 @@ final class RemoteWorktreeViewerController: ObservableObject {
     ) {
         for (identity, rows) in worktreePanesByRemote {
             paneMutations.reconcile(hostID: identity, worktrees: rows.filter { ($0.origin?.relayDepth ?? 0) <= 1 })
-        }
-        if let mac = selectedRemoteMac, let path = selectedRemoteWorktreePath {
-            if let row = Self.receivedWorktree(path, in: worktreePanesByRemote[RemoteMacIdentity(mac)]) {
-                lastSelectedRoute = (mac, row)
-            } else if resolveWorktreeRoute != nil, lastSelectedRoute != nil {
-                destroyRemoteSurfaces(identity: RemoteMacIdentity(mac), worktreePath: path)
-                scheduleRouteRecovery()
-                return
-            }
         }
         openingRemoteWorktrees = openingRemoteWorktrees.filter { target in
             Self.receivedWorktree(
@@ -768,12 +723,7 @@ final class RemoteWorktreeViewerController: ObservableObject {
                         remoteMac.label,
                         String(describing: error)
                     )
-                    if resolveWorktreeRoute != nil {
-                        failedTerminalRouteHosts.insert(identity)
-                        scheduleRouteRecovery()
-                    } else {
-                        scheduleRemoteTerminalRetry(source: key, remoteMac: remoteMac)
-                    }
+                    scheduleRemoteTerminalRetry(source: key, remoteMac: remoteMac)
                 }
             }
         }
@@ -934,10 +884,6 @@ final class RemoteWorktreeViewerController: ObservableObject {
                 worktreePath: source.worktreePath
             )
         }
-        if resolveWorktreeRoute != nil {
-            scheduleRouteRecovery()
-            return
-        }
         // Install the retry gate before rebuilding the layout. Snapshots
         // may update its slots during backoff, but must not reopen a stream.
         scheduleRemoteTerminalRetry(source: source, remoteMac: remoteMac)
@@ -981,63 +927,17 @@ final class RemoteWorktreeViewerController: ObservableObject {
         }
     }
 
-    private func scheduleRouteRecovery() {
-        guard routeRecoveryTask == nil, pendingRouteSelection == nil, appIsVisible, let resolveWorktreeRoute,
-              let previous = lastSelectedRoute, let identity = selectedRemoteIdentity,
-              let path = selectedRemoteWorktreePath else { return }
-        let recoveryID = UUID()
-        routeRecoveryID = recoveryID
-        routeRecoveryTask = Task { [weak self, sleep] in
-            defer {
-                if self?.routeRecoveryID == recoveryID {
-                    self?.routeRecoveryTask = nil
-                    self?.routeRecoveryID = nil
-                }
-            }
-            var attempt = 0
-            while !Task.isCancelled {
-                await sleep(.milliseconds(min(30_000, 750 * (1 << attempt))))
-                guard !Task.isCancelled, self?.routeRecoveryID == recoveryID,
-                      self?.appIsVisible == true, self?.selectedRemoteIdentity == identity,
-                      self?.selectedRemoteWorktreePath == path,
-                      let excluded = self?.failedTerminalRouteHosts else { return }
-                do {
-                    let resolved = try await resolveWorktreeRoute(previous.mac, previous.worktree, excluded)
-                    guard !Task.isCancelled, let self, routeRecoveryID == recoveryID,
-                          selectedRemoteIdentity == identity, selectedRemoteWorktreePath == path else { return }
-                    routeRecoveryTask = nil
-                    routeRecoveryID = nil
-                    if let pane = selectedRemotePaneSessionName,
-                       let replacement = WorktreeRouteIdentity.paneSession(pane, from: previous.worktree, to: resolved.worktree) {
-                        selectRemotePane(resolved.mac, worktreePath: resolved.worktree.path, sessionName: replacement, acknowledging: false)
-                    } else {
-                        selectRemoteWorktree(resolved.mac, worktreePath: resolved.worktree.path, acknowledging: false, opensClosedWorktree: false)
-                    }
-                    return
-                } catch HostRouteResolver<RemoteMacIdentity>.Failure.worktreeUnavailable {
-                    guard !Task.isCancelled, let self, routeRecoveryID == recoveryID,
-                          selectedRemoteIdentity == identity, selectedRemoteWorktreePath == path else { return }
-                    apply(RemoteMacSidebarSelectionState())
-                    return
-                } catch {
-                    attempt = min(attempt + 1, 6)
-                }
-            }
-        }
-    }
-
     private func resetRemoteTerminalBackoffAfterStableStream(
         source: RemoteTerminalKey,
         terminalID: PaneSlotID
     ) {
-        guard remoteTerminalRetryAttempts[source] != nil || !failedTerminalRouteHosts.isEmpty else { return }
+        guard remoteTerminalRetryAttempts[source] != nil else { return }
         Task { @MainActor [weak self, sleep] in
             await sleep(.seconds(30))
             guard let self,
                   remoteTerminalSlots[source] == terminalID,
                   surfaces.hasRemoteSurface(terminalID) else { return }
             remoteTerminalRetryAttempts[source] = nil
-            failedTerminalRouteHosts.removeAll()
         }
     }
 
@@ -1080,7 +980,6 @@ final class RemoteWorktreeViewerController: ObservableObject {
     }
 
     func destroyAllRemoteSurfaces() {
-        cancelRouteRecovery()
         paneMutations.reset()
         workspaceCommands = nil
         if !remoteTerminalSlots.isEmpty { objectWillChange.send() }

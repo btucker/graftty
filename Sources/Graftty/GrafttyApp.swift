@@ -214,11 +214,7 @@ struct GrafttyApp: App {
         let socketPath = AppState.defaultDirectory.appendingPathComponent("graftty.sock").path
         let terminalManager = TerminalManager(socketPath: socketPath)
         _terminalManager = StateObject(wrappedValue: terminalManager)
-        let pairingAdmission = HostPairingAdmission()
-        let appServices = AppServices(
-            socketPath: socketPath,
-            pairingAdmission: pairingAdmission
-        )
+        let appServices = AppServices(socketPath: socketPath)
         services = appServices
 
         // Web access server. It uses the same `ZmxPaths` as `startup()` so its
@@ -269,10 +265,8 @@ struct GrafttyApp: App {
                 remoteBranchStore: services.remoteBranchStore,
                 worktreeMonitor: services.worktreeMonitor,
                 teamEventDispatcher: services.teamEventDispatcher,
-                hostPairingCoordinator: services.hostPairingCoordinator,
                 remoteMacsModel: services.remoteMacsModel,
-                appStateChanges: services.appStateChanges,
-                makeRemoteMacPairingDriver: services.remoteMacPairingDriverFactory
+                appStateChanges: services.appStateChanges
             )
                 .environment(\.agentWorkspaceRequest, { request in
                     let router = SocketRequestRouter(appState: $appState, terminalManager: terminalManager, services: services)
@@ -436,10 +430,12 @@ struct GrafttyApp: App {
                 )
                     .tabItem { Label("General", systemImage: "gear") }
                 WebSettingsPane(
-                    pairingCoordinator: services.hostPairingCoordinator,
                     trustedPeerStore: services.trustedPeerStore,
                     sshConnectionRegistry: services.sshConnectionRegistry,
-                    makeTailcatInvite: { services.tailcatHost.makeInvite()?.encoded() }
+                    makeTailcatInvite: {
+                        if let failure = services.tailcatHost.startupFailure { throw failure }
+                        return services.tailcatHost.makeInvite()?.encoded()
+                    }
                 )
                     .environmentObject(webController)
                     .tabItem { Label("Web Access", systemImage: "network") }
@@ -1145,13 +1141,9 @@ struct GrafttyApp: App {
             await .init(worktreeManagement.delete(worktreePath: req.worktreePath, force: req.force))
         }
 
-        // Build the paired-device pool before starting the paired-access
-        // listener.
-        services.hostPairingCoordinator.setStartupError(
-            "Paired access is still starting. Try again in a moment."
-        )
-        let hostEndpoints = services.hostKey().map { hostKey in
-            Self.makeHostAgentPool(
+        let makeTailcatStreamServer: (@Sendable () async -> DirectSSHHostServer)?
+        if let hostKey = services.hostKey() {
+            makeTailcatStreamServer = Self.makeHostStreamServerFactory(
                 hostKey: hostKey,
                 appState: appStateBinding,
                 workspaceWindows: workspaceWindows,
@@ -1164,25 +1156,20 @@ struct GrafttyApp: App {
                 zmxBinary: zmxBinary,
                 zmxDir: zmxDir
             )
+        } else {
+            makeTailcatStreamServer = nil
         }
-        let hostAgentPool = hostEndpoints?.pool
-        let makeTailcatStreamServer = hostEndpoints?.makeStreamServer
-        services.hostAgentPool = hostAgentPool
         do { try services.parentMCPConnections.restore() }
         catch { NSLog("[Graftty] saved parent MCP connections could not be restored") }
         Task { @MainActor in
             do {
                 try await services.startRemoteMacAccessServices(
-                    hostAgentPool: hostAgentPool,
                     makeTailcatStreamServer: makeTailcatStreamServer
                 )
-                services.hostPairingCoordinator.setStartupError(nil)
             } catch {
-                services.hostPairingCoordinator.setStartupError(
-                    Self.remoteAccessStartupMessage(for: error)
-                )
+                services.tailcatHost.recordStartupFailure(Self.remoteAccessStartupMessage(for: error))
                 NSLog(
-                    "[Graftty] failed to start LAN remote access services: %@",
+                    "[Graftty] failed to start Tailcat remote access service: %@",
                     String(describing: error)
                 )
             }
@@ -1217,27 +1204,20 @@ struct GrafttyApp: App {
     }
 
     static func remoteAccessStartupMessage(for error: Error) -> String {
-        if let serviceError = error as? AppServices.RemoteMacAccessServiceError {
-            switch serviceError {
-            case .disabled:
-                return "Paired-device access is disabled in this Graftty configuration."
-            case .hostAgentUnavailable:
-                return "Paired-device access is unavailable because WebRTC could not start."
-            case .deviceIDUnavailable(let underlying):
-                return """
-                Paired-device access is unavailable because Graftty could not \
-                read this Mac's device ID. Restart Graftty to try again. \
-                (\(underlying))
-                """
-            case .listenerPortUnavailable:
-                break
-            }
+        switch error as? AppServices.RemoteMacAccessServiceError {
+        case .disabled:
+            return "Paired-device access is disabled in this Graftty configuration."
+        case .hostAgentUnavailable:
+            // Thrown only when the host signing key did not load at launch.
+            return "Paired-device access is unavailable because Graftty could not load this Mac's host identity key. Restart Graftty to try again."
+        case .deviceIDUnavailable(let underlying):
+            return """
+            Paired-device access is unavailable because Graftty could not \
+            read this Mac's device ID. Restart Graftty to try again. \
+            (\(underlying))
+            """
+        case nil:
+            return "Paired-device access could not start. Restart Graftty to try again. (\(error))"
         }
-        return """
-        Paired-device access could not start on port \
-        \(AppServices.pairedAccessPort). Quit the other process using \
-        that port, then restart Graftty. (\(error))
-        """
     }
 }
-

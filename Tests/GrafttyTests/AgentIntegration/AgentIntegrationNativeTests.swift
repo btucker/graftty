@@ -8,7 +8,6 @@ import IOSurface
 import GrafttyHostAgent
 import GrafttyProtocol
 import Testing
-import WebRTC
 @testable import Graftty
 @testable import GrafttyKit
 
@@ -125,7 +124,7 @@ private final class AgentIntegrationMacHost {
     let hostKey = Curve25519.Signing.PrivateKey()
     let phoneKey = Curve25519.Signing.PrivateKey()
     let peers: TrustedPeerStore
-    var agent: WebRTCHostAgent?
+    var sshServer: DirectSSHHostServer?
     var panes: [String: Pane] = [:]
     var tickObserver: NSObjectProtocol?
     var previewOwnershipObserver: SessionDisplayOwnershipStore.ObserverToken?
@@ -202,11 +201,11 @@ private final class AgentIntegrationMacHost {
         }
     }
 
-    func makeAgent() -> WebRTCHostAgent {
+    func makeSSHServer() -> DirectSSHHostServer {
         let runtime = runtime
         let launcher = runtime.launcher
         let attachments = attachments
-        return WebRTCHostAgent(hostKey: hostKey, trustedPeerStore: peers,
+        return DirectSSHHostServer(hostKey: hostKey, trustedPeerStore: peers,
             streamFactory: { target, initialGrid in
                 let config = try await runtime.sessionConfiguration(target)
                 let engine = ZmxAttachEngine(config: .init(zmxExecutable: launcher.executable, zmxDir: launcher.zmxDir,
@@ -230,13 +229,17 @@ private final class AgentIntegrationMacHost {
     }
 
     func run() async throws {
+        let server = makeSSHServer()
+        let sshPort = try await server.start(host: "127.0.0.1", port: 0)
+        sshServer = server
         let transport = AgentIntegrationTransport(endpoint: manifest.endpoint, client: "mac")
         let fingerprint = RemoteIdentityFingerprint(of: try RemoteIdentityPublicKey(rawRepresentation: hostKey.publicKey.rawRepresentation))
         let executable = try #require(Bundle(for: AgentIntegrationMacHost.self).executableURL)
         let executableHash = SHA256.hash(data: try Data(contentsOf: executable)).map { String(format: "%02x", $0) }.joined()
         try await transport.register(["fingerprint": String(decoding: JSONEncoder().encode(fingerprint), as: UTF8.self),
             "nativeExecutable": executable.path, "nativeExecutableSHA256": executableHash,
-            "clientKey": phoneKey.rawRepresentation.base64EncodedString()])
+            "clientKey": phoneKey.rawRepresentation.base64EncodedString(),
+            "sshPort": String(sshPort)])
         try await transport.run { [self] in try await handle($0) }
         #expect(finishedSuccessfully, "The integration controller must finish with a passing result")
     }
@@ -250,14 +253,6 @@ private final class AgentIntegrationMacHost {
             let probe = try #require(notificationProbe)
             let pane = try #require(panes[command.provider])
             return try await probe.handle(command, path: pane.path)
-        }
-        if command.operation == "acceptOffer" {
-            await agent?.close()
-            let next = makeAgent()
-            agent = next
-            let answer = try await next.acceptOffer(RTCSessionDescription(type: .offer,
-                sdp: try required(command, "sdp")), clientDeviceID: RemoteDeviceID(value: "integration-phone"))
-            return ["sdp": answer.sdp]
         }
         if command.operation == "start" {
             let provider = command.provider.hasPrefix("claude") ? TeamHookRuntime.claude : .codex
@@ -572,7 +567,7 @@ private final class AgentIntegrationMacHost {
     func close() async {
         previewOwnershipObserver?.cancel()
         previewOwnershipObserver = nil
-        await agent?.close(); agent = nil
+        await sshServer?.close(); sshServer = nil
         if let tickObserver { NotificationCenter.default.removeObserver(tickObserver) }
         for pane in panes.values { pane.window.orderOut(nil); pane.window.contentView = nil }
         panes.removeAll()

@@ -44,6 +44,31 @@ struct LinuxHostSetupTailcatTests {
         #expect(saved.endpoints.isEmpty)
     }
 
+    @Test("SSH setup rejects a different identity at a saved Tailcat runner's endpoint even without its pin file")
+    func rejectsReplacementAtTailcatRunnerEndpointWithoutPin() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent("linux-tailcat-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = RemoteMacsModel(store: RemoteMacStore(storeURL: root.appendingPathComponent("remotes.json")))
+        await model.loadSavedRemotes()
+        let pins = root.appendingPathComponent("pins")
+        let controller = LinuxHostSetupConnectionController(pinnedHostStore: PinnedHostStore(directory: pins),
+                                                            saveTailcatEndpoint: { _, _ in })
+        func result(device: String, key: UInt8, tailcat: TailcatEndpoint?) throws -> LinuxHostSetupResult {
+            LinuxHostSetupResult(identity: .init(deviceID: device, displayName: "Ubuntu",
+                publicKey: Data(repeating: key, count: 32).base64EncodedString(), port: 8801, tailcatEndpoint: tailcat),
+                openSSH: try .parse("hostname 192.0.2.2\nuser alice\nport 2222\n"), destination: try .init("linux-alias"),
+                projectPaths: [])
+        }
+        let original = try controller.save(result(device: "linux-id", key: 1,
+                                                  tailcat: TailcatEndpoint(address: "fixture", port: 8801)), model: model)
+        #expect(original.transport == .tailcat)
+        try FileManager.default.removeItem(at: pins.appendingPathComponent("pinned-hosts.json"))
+        #expect(throws: LinuxHostSetupError.self) {
+            try controller.save(result(device: "replacement", key: 2, tailcat: nil), model: model)
+        }
+        #expect(model.savedRemoteMacs.map(\.id) == [original.id])
+    }
+
     @Test("@spec REMOTE-33.24: If a runner that supports Tailcat reports no Tailcat endpoint at setup, then the application shall fail setup without saving the runner.")
     func refusesTailcatRunnerWithoutEndpoint() async throws {
         await #expect(throws: LinuxHostSetupError.self) { _ = try await save(tailcat: nil, supportsTailcat: true) }

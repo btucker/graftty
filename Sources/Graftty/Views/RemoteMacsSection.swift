@@ -103,7 +103,6 @@ struct RemoteMacsSidebarProjection: Equatable {
 
     static func make(
         savedRemoteMacs: [RemoteMac],
-        discoveryCandidates _: [GrafttyBonjourCandidate],
         worktreePanesByRemote: [RemoteMacIdentity: [WorktreePanes]] = [:],
         selectedRemoteIdentity: RemoteMacIdentity?,
         selectedRemoteWorktreePath: String? = nil,

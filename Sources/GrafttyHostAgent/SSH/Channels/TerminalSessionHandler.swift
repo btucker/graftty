@@ -62,13 +62,9 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
 
     private let streamFactory: @Sendable (String, DisplayGrid?) async throws -> TerminalByteStream
     private let pagedFactory: PagedTerminalStreamFactory?
-    private let bulkChannels: BulkTerminalChannels?
-    private var historyChannel: Channel?
     /// Nil unless the client negotiated an output window before `shell`.
     private var outputCredit: TerminalOutputCreditGate?
     private var usesBinaryPaging = false
-    private var historyForwardingTask: Task<Void, Never>?
-    private var historyForwardingContinuation: AsyncStream<Data>.Continuation?
     /// The one paging request the stream has yet to answer. A history page
     /// and a checkpoint are never outstanding together.
     private enum PagingReply {
@@ -166,10 +162,8 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         ownershipStore: SessionDisplayOwnershipStore,
         ownershipBroadcaster: DisplayOwnershipBroadcaster,
         deviceID: RemoteDeviceID,
-        defaultKind: DisplayClientKind = .ios,
-        bulkChannels: BulkTerminalChannels? = nil
+        defaultKind: DisplayClientKind = .ios
     ) {
-        self.bulkChannels = bulkChannels
         self.streamFactory = streamFactory
         self.pagedFactory = pagedFactory
         self.ownershipStore = ownershipStore
@@ -218,17 +212,6 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
     public func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         switch event {
         case let envEvent as SSHChannelRequestEvent.EnvironmentRequest:
-            if envEvent.name == GrafttyWebRTC.historyTokenEnvironment {
-                guard pagedFactory != nil, historyChannel == nil,
-                      let bulk = bulkChannels?.claim(token: envEvent.value, deviceID: deviceID), bulk.isActive else {
-                    context.close(promise: nil)
-                    return
-                }
-                historyChannel = bulk
-                startHistoryForwarding(to: bulk, terminal: context.channel)
-                let terminal = context.channel
-                bulk.closeFuture.whenComplete { _ in terminal.close(promise: nil) }
-            }
             if envEvent.name == TerminalOutputCredit.environmentName, isCollecting,
                let window = TerminalOutputCredit.parseWindow(envEvent.value) {
                 outputCredit = TerminalOutputCreditGate(windowBytes: window)
@@ -336,12 +319,6 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
     }
 
     public func channelInactive(context: ChannelHandlerContext) {
-        historyForwardingContinuation?.finish()
-        historyForwardingContinuation = nil
-        historyForwardingTask?.cancel()
-        historyForwardingTask = nil
-        historyChannel?.close(promise: nil)
-        historyChannel = nil
         outputCredit?.close()
         inboundForwardingTask?.cancel()
         ptyWriteContinuation?.finish()
@@ -618,20 +595,6 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         }
     }
 
-    private func startHistoryForwarding(to bulk: Channel, terminal: Channel) {
-        let pair = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(2))
-        historyForwardingContinuation = pair.continuation
-        historyForwardingTask = Task {
-            do {
-                for await bytes in pair.stream {
-                    guard !Task.isCancelled else { return }
-                    let data = SSHChannelData(type: .stdErr, data: .byteBuffer(bulk.allocator.buffer(bytes: bytes)))
-                    try await bulk.writeAndFlush(data).get()
-                }
-            } catch { terminal.close(promise: nil) }
-        }
-    }
-
     private func startPagedForwarding(stream: any PagedTerminalStream, channel: Channel, loop: EventLoop) {
         let credit = outputCredit
         let binaryPaging = usesBinaryPaging
@@ -654,20 +617,11 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                         guard let framed = StdErrControlFraming.encode(payload) else { throw PagedTerminalEnvelope.Error.tooLarge }
                         // Subsystem negotiation already proves carrier support.
                         // READY must not wait for an ownership hello.
-                        let historyOutput = try await loop.submit { [weak self] in
+                        try await loop.submit { [weak self] in
                             self?.pagingReplyArrived(event, channel: channel)
-                            return self?.historyForwardingContinuation
                         }.get()
-                        // Only history pages move across transports. Checkpoints,
-                        // grid changes and live bytes keep their original order.
-                        if case .page = event, let historyOutput {
-                            guard case .enqueued = historyOutput.yield(framed) else {
-                                throw PagedTerminalEnvelope.Error.tooLarge
-                            }
-                        } else {
-                            let data = SSHChannelData(type: .stdErr, data: .byteBuffer(channel.allocator.buffer(bytes: framed)))
-                            try await channel.writeAndFlush(data).get()
-                        }
+                        let data = SSHChannelData(type: .stdErr, data: .byteBuffer(channel.allocator.buffer(bytes: framed)))
+                        try await channel.writeAndFlush(data).get()
                         if case .grid(let cols, let rows) = event {
                             try await loop.submit { [weak self] in
                                 self?.coordinator?.handlePTYSize(cols: cols, rows: rows)

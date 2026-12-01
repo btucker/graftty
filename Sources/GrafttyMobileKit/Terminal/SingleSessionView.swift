@@ -887,14 +887,6 @@ struct SingleSessionView: View {
                 if client.paging?.status == .requiresRecovery { await client.paging?.recover() }
             }
             .onChange(of: client?.connectionState) { _, state in
-                if let path = step.worktreePath, isPaneFocused {
-                    let reconnecting: Bool
-                    if case .reconnecting = state { reconnecting = true } else { reconnecting = false }
-                    if state != nil {
-                        multiHostFeed?.terminalConnectionChanged(host: step.host.id, worktree: path,
-                            pane: step.sessionName, reconnecting: reconnecting)
-                    }
-                }
                 if state != .live {
                     paneContainerBox.view?.cancelPendingApplicationScroll()
                     agentCompletion.cancel(preserveLiteral: false)
@@ -1134,14 +1126,6 @@ struct SingleSessionView: View {
         }
         let baseProvider = remoteConnectionProvider ?? makeRemoteConnectionProvider(coordinator: coordinator,
             host: step.host, sessionName: step.sessionName)
-        let feed = multiHostFeed
-        let hostID = step.host.id
-        let path = step.worktreePath
-        let sessionName = step.sessionName
-        let routeProvider: RemoteConnectionProvider = {
-            if let feed, let path, !(await feed.permitsTerminalDial(host: hostID, worktree: path, pane: sessionName)) { return nil }
-            return await baseProvider()
-        }
         let makeClient = { SessionClient.live(
             sessionName: step.sessionName,
             role: Self.sessionRole,
@@ -1152,9 +1136,8 @@ struct SingleSessionView: View {
             // coordinator fresh (and is the ONLY negotiation path;
             // there is no separate pre-resolve here), so a
             // degraded/evicted connection heals via a real
-            // re-negotiation (fresh WebRTC + fresh SSH userauth)
-            // instead of redialing the same dead actor forever.
-            remoteConnectionProvider: routeProvider
+            // re-negotiation instead of redialing the same dead actor forever.
+            remoteConnectionProvider: baseProvider
         ) }
         let new: SessionClient
         if let retainedPanes {

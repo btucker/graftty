@@ -24,7 +24,7 @@ import GrafttyRemoteClient
     fileprivate
     var targetsRelayedResource: Bool {
         switch self {
-        case .agentSkills, .placement, .agentCompletions, .tailcatEndpoint, .hostPresentation, .listRepositories, .moveProject,
+        case .agentSkills, .placement, .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRepositories, .moveProject,
              .listRemoteMacConnections, .connectRemoteMac:
             return false
         case .create(let repositoryID, _, _, _, _, _),
@@ -408,6 +408,19 @@ extension GrafttyApp {
                 }
             case .tailcatEndpoint:
                 return await .tailcatEndpoint(services.tailcatHost.endpoint)
+            case .wakeOnLAN:
+                let targets = HostWakeOnLAN.targets()
+                guard !targets.isEmpty,
+                      let signingKey = await MainActor.run(body: { services.hostKey() }),
+                      let deviceID = try? AppServices.localRemoteDeviceID(),
+                      let advertisement = try? WakeOnLANAdvertisement(
+                        hostDeviceID: deviceID,
+                        targets: targets,
+                        signingKey: signingKey
+                      ) else {
+                    return .wakeOnLAN(nil)
+                }
+                return .wakeOnLAN(advertisement)
             case .hostPresentation:
                 let presentation = await MainActor.run {
                     RemoteHostPresentation(
@@ -595,9 +608,12 @@ extension GrafttyApp {
 }
 
 extension GrafttyApp {
-    /// Builds the paired-device `WebRTCHostAgentPool` and the channel
-    /// callbacks every agent in it shares: panes-state subscriptions, pane
-    /// control, worktree management, and the Chrome tab broker.
+    typealias HostStreamServerFactory = @Sendable () async -> DirectSSHHostServer
+
+    /// Builds the factory for the Tailcat host's `DirectSSHHostServer` and the
+    /// channel callbacks every server it makes shares: panes-state
+    /// subscriptions, pane control, worktree management, and the Chrome tab
+    /// broker.
     ///
     /// `panesStateSubscribe` / `panesStateV2Subscribe`: rebuild their
     /// snapshots (local panes, plus relayed remote panes for V2) when
@@ -608,7 +624,7 @@ extension GrafttyApp {
     /// the same `splitPane` / `closePane` static methods the Mac sidebar
     /// context menu drives. `swap` returns `unsupported` — no native
     /// implementation exists yet; tracked as a post-R5 follow-up.
-    static func makeHostAgentPool(
+    static func makeHostStreamServerFactory(
         hostKey: Curve25519.Signing.PrivateKey,
         appState appStateBinding: Binding<AppState>,
         workspaceWindows: WorkspaceWindows,
@@ -620,7 +636,7 @@ extension GrafttyApp {
         portScanner panesPortScanner: PortScanner,
         zmxBinary: URL,
         zmxDir: URL
-    ) -> (pool: WebRTCHostAgentPool, makeStreamServer: @Sendable () async -> DirectSSHHostServer) {
+    ) -> HostStreamServerFactory {
         let trustedPeerStore = services.trustedPeerStore
         let sshConnectionRegistry = services.sshConnectionRegistry
         let localPanesFeed = SharedPanesStateFeed(changes: services.appStateChanges, snapshot: {
@@ -792,31 +808,7 @@ extension GrafttyApp {
             await server.setInviteEnrollment(inviteEnrollment)
             return server
         }
-
-        let hostAgentPool = WebRTCHostAgentPool(makeAgent: {
-            let hostAgent = WebRTCHostAgent(
-                hostKey: hostKey,
-                trustedPeerStore: trustedPeerStore,
-                activeRemotePeers: activeRemotePeers,
-                streamFactory: streamFactory,
-                pagedFactory: pagedFactory,
-                panesStateSubscribe: panesStateSubscribe,
-                panesStateV2Subscribe: panesStateV2Subscribe,
-                paneControlMutator: paneControlMutator,
-                worktreeManagementMutator: worktreeManagementMutator,
-                chromeTabMutator: chromeTabMutator, chromeTabOnDisconnect: chromeTabOnDisconnect,
-                agentChatOpener: agentChatOpener,
-                displayOwnershipStore: displayOwnershipStore,
-                sshConnectionRegistry: sshConnectionRegistry
-            )
-            await hostAgent.setTeamMessaging(
-                handler: teamHandler,
-                onConnect: teamOnConnect,
-                onDisconnect: teamOnDisconnect
-            )
-            return hostAgent
-        })
-        return (hostAgentPool, makeStreamServer)
+        return makeStreamServer
     }
 
     /// What a remote attach needs if it creates the zmx daemon before any

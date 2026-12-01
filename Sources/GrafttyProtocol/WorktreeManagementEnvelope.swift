@@ -166,6 +166,7 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
     case addAgent(worktreeID: String, provider: String?, operationID: UUID)
     case openResource(worktreeID: String, request: RemoteOpenRequest)
     case tailcatEndpoint
+    case wakeOnLAN
     case hostPresentation
     case listRepositories
     case listRemoteMacConnections
@@ -286,6 +287,8 @@ extension WorktreeManagementRequest: Codable {
             try c.encode(occurrence, forKey: .occurrence)
         case .tailcatEndpoint:
             try c.encode("tailcat_endpoint", forKey: .type)
+        case .wakeOnLAN:
+            try c.encode("wake_on_lan", forKey: .type)
         case .hostPresentation:
             try c.encode("host_presentation", forKey: .type)
         case .listRepositories:
@@ -372,6 +375,8 @@ extension WorktreeManagementRequest: Codable {
                                   text: try c.decode(String.self, forKey: .text))
         case "tailcat_endpoint":
             self = .tailcatEndpoint
+        case "wake_on_lan":
+            self = .wakeOnLAN
         case "host_presentation":
             self = .hostPresentation
         case "list_repositories":
@@ -434,6 +439,7 @@ public enum WorktreeManagementResponse: Sendable, Equatable {
     case agentConversation(AgentConversationDetail)
     case openResource(RemoteOpenResponse)
     case tailcatEndpoint(TailcatEndpoint?)
+    case wakeOnLAN(WakeOnLANAdvertisement?)
     case hostPresentation(RemoteHostPresentation)
     case repositories([RemoteRepositoryInfo])
     case remoteMacConnections([RemoteMacConnectionSummary])
@@ -448,7 +454,7 @@ extension WorktreeManagementResponse: Codable {
     private enum CodingKeys: String, CodingKey {
         case agentCompletions
         case openResource, placement, agentSkills, agentID, action, conversation
-        case type, endpoint, presentation, repositories, remoteMacConnections,
+        case type, endpoint, wakeOnLAN, presentation, repositories, remoteMacConnections,
              worktreeID, paneID, dismissed, code, message, forceAllowed,
              shortStatus, imageData, text
     }
@@ -477,6 +483,9 @@ extension WorktreeManagementResponse: Codable {
         case .tailcatEndpoint(let endpoint):
             try c.encode("tailcat_endpoint", forKey: .type)
             try c.encodeIfPresent(endpoint, forKey: .endpoint)
+        case .wakeOnLAN(let advertisement):
+            try c.encode("wake_on_lan", forKey: .type)
+            try c.encodeIfPresent(advertisement, forKey: .wakeOnLAN)
         case .hostPresentation(let presentation):
             try c.encode("host_presentation", forKey: .type)
             try c.encode(presentation, forKey: .presentation)
@@ -521,6 +530,8 @@ extension WorktreeManagementResponse: Codable {
             self = .openResource(try c.decode(RemoteOpenResponse.self, forKey: .openResource))
         case "tailcat_endpoint":
             self = .tailcatEndpoint(try c.decodeIfPresent(TailcatEndpoint.self, forKey: .endpoint))
+        case "wake_on_lan":
+            self = .wakeOnLAN(try c.decodeIfPresent(WakeOnLANAdvertisement.self, forKey: .wakeOnLAN))
         case "host_presentation":
             self = .hostPresentation(
                 try c.decode(

@@ -12,15 +12,11 @@ IOS_INTEGRATION_GROUPS = (
     ("GrafttyRemoteClientTests/SSHAuthLoopbackTests",
      "GrafttyRemoteClientTests/SSHTerminalLoopbackTests"),
     ("GrafttyMobileKitTests/RemoteConnectionReconnectTests",
-     "GrafttyRemoteClientTests/RemoteHostConnectionLoopbackTests",
-     "GrafttyRemoteClientTests/SSHOverWebRTCLoopbackTests",
      "GrafttyRemoteClientTests/SSHPanesAndControlLoopbackTests"),
 )
 IOS_INTEGRATION_SUITES = tuple(suite for group in IOS_INTEGRATION_GROUPS for suite in group)
 
-# Native WebRTC fault injection has process-wide SDK state. Keep its lifecycle
-# independent of unrelated AppKit and Speech tests in alphabetical batches.
-MAC_ISOLATED_SUITES = {"WebRTCBulkTransportTests"}
+MAC_ISOLATED_SUITES: set[str] = set()
 
 
 def mac_filters(test_ids, batch_size=20):
