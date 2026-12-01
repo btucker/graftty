@@ -16,6 +16,7 @@ public struct WorktreePickerView: View {
     public let onSelectPane: (Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void
     private let onSelectWorktreeDetail: ((Host, WorktreePanes) -> Void)?
     private let onSelectPaneTakingControl: ((Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void)?
+    private let session: MobileWorktreeListSession?
 
     public init(
         feed: MultiHostFeed,
@@ -25,8 +26,10 @@ public struct WorktreePickerView: View {
         navigation: SidebarNavigationState? = nil,
         project: SidebarProject? = nil,
         onSelectWorktreeDetail: ((Host, WorktreePanes) -> Void)? = nil,
-        onSelectPaneTakingControl: ((Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void)? = nil
+        onSelectPaneTakingControl: ((Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void)? = nil,
+        session: MobileWorktreeListSession? = nil
     ) {
+        self.session = session
         self.navigation = navigation
         self.feed = feed
         self.project = project
@@ -46,7 +49,8 @@ public struct WorktreePickerView: View {
             navigation: navigation,
             project: project,
             onSelectWorktreeDetail: onSelectWorktreeDetail,
-            onSelectPaneTakingControl: onSelectPaneTakingControl
+            onSelectPaneTakingControl: onSelectPaneTakingControl,
+            session: session
         )
         .navigationTitle(project?.name ?? "Projects")
         .navigationBarTitleDisplayMode(.inline)

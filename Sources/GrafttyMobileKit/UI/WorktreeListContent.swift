@@ -36,14 +36,28 @@ public struct WorktreeListContent: View {
     @State private var errorToast: String?
     @State private var errorToastTask: Task<Void, Never>?
     @State private var openingWorktrees: [String: UInt64] = [:]
-    @State private var selectionIntentGeneration: UInt64 = 0
-    @State private var worktreeCreation = MobileWorktreeCreation()
+    /// Creation, navigation intent and the last opened worktree are shared
+    /// with the app's other worktree lists; a local session stands in when
+    /// none is provided.
+    private let providedSession: MobileWorktreeListSession?
+    @State private var localSession = MobileWorktreeListSession()
+    private var session: MobileWorktreeListSession { providedSession ?? localSession }
+    private var worktreeCreation: MobileWorktreeCreation {
+        get { session.creation }
+        nonmutating set { session.creation = newValue }
+    }
+    private var selectionIntentGeneration: UInt64 {
+        get { session.selectionGeneration }
+        nonmutating set { session.selectionGeneration = newValue }
+    }
+    private var lastOpenedWorktree: WorktreePanes? {
+        get { session.lastOpenedWorktree }
+        nonmutating set { session.lastOpenedWorktree = newValue }
+    }
 
     @Bindable private var navigation: SidebarNavigationState
     /// The project New worktree was tapped in, so the sheet starts there.
     @State private var newWorktreeProjectID: String?
-    /// The worktree opened last, whose finished turn clears once another opens.
-    @State private var lastOpenedWorktree: WorktreePanes?
     /// Shared with the screens pushed above the list, so their headers draw
     /// the same images; a local cache stands in when none is provided.
     @Environment(\.projectIconCache) private var sharedProjectIconCache
@@ -166,8 +180,10 @@ public struct WorktreeListContent: View {
         navigationWindowWidth: Double = 1100,
         project: SidebarProject? = nil,
         onSelectWorktreeDetail: ((Host, WorktreePanes) -> Void)? = nil,
-        onSelectPaneTakingControl: ((Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void)? = nil
+        onSelectPaneTakingControl: ((Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void)? = nil,
+        session: MobileWorktreeListSession? = nil
     ) {
+        self.providedSession = session
         self.feed = feed
         self.isSidebar = isSidebar
         self.project = project

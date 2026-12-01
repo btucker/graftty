@@ -93,7 +93,8 @@ public struct IPadRootLayout: View {
                                 selectPane(leaf)
                             },
                             navigation: appState.sidebarNavigation,
-                            navigationWindowWidth: appState.navigationWindowWidth
+                            navigationWindowWidth: appState.navigationWindowWidth,
+                            session: appState.worktreeList
                         )
                     } else {
                         HostPickerView(store: hostStore)

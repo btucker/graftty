@@ -540,7 +540,8 @@ public struct RootView: View {
                 iPadAppState.select(hostID: host.id, worktreePath: worktree.path, paneID: iPadAppState.focusedPaneId)
                 navigationPath.append(WorktreeStep(host: host, worktree: worktree, project: project))
             },
-            onSelectPaneTakingControl: { selectPane($0, $1, $2, takesControl: true) }
+            onSelectPaneTakingControl: { selectPane($0, $1, $2, takesControl: true) },
+            session: iPadAppState.worktreeList
         )
         .task {
             if let project,

@@ -51,6 +51,8 @@ public final class IPadAppState {
     /// IPAD-1.32: toolbar back/forward through visited worktrees.
     var worktreeHistory = NavigationHistory<String>()
     public var latestWorktrees: [WorktreePanes] = []
+    /// Shared by the iPhone Projects list and each pushed project list.
+    let worktreeList = MobileWorktreeListSession()
     /// Preserve the compact picker across layout changes before iPad data loads.
     /// A different selected project invalidates this fallback; host switches clear it.
     var worktreePickerProject: SidebarProject?
