@@ -6228,7 +6228,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.34** While agents work and nothing the sidebar shows changes, the application shall not lay the sidebar's worktree column out again, so the main thread stays free for keyboard input.
 
-**PERF-1.35** While a pull request's CI checks are pending, the application shall animate the pending indicator without a SwiftUI update or layout pass per frame, so the main thread stays free for keyboard input.
+**PERF-1.35** While a pull request's CI checks are pending and Reduce Motion is off, the application shall animate the pending indicator without a SwiftUI update or layout pass per frame, so the main thread stays free for keyboard input.
 
 **PERF-1.36** While the main thread is busy, a local terminal using the legacy PTY fallback shall still forward typed input to its PTY in order without waiting for a main-thread turn.
 

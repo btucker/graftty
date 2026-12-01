@@ -136,15 +136,21 @@ struct AgentStatusPulseTests {
         #expect(abs(pulsing - steady) <= steady / 4, "pulsing \(pulsing), steady \(steady)")
     }
 
-    @Test("@spec PERF-1.35: While a pull request's CI checks are pending, the application shall animate the pending indicator without a SwiftUI update or layout pass per frame, so the main thread stays free for keyboard input.")
-    func pendingPRBadgeDoesNotLayOutEveryFrame() async throws {
+    @Test("@spec PERF-1.35: While a pull request's CI checks are pending and Reduce Motion is off, the application shall animate the pending indicator without a SwiftUI update or layout pass per frame, so the main thread stays free for keyboard input.", arguments: [false, true])
+    func pendingPRBadgeDoesNotLayOutEveryFrame(reduceMotion: Bool) async throws {
         let badge = PRBadge(number: 921, state: .open, checks: .pending, url: URL(string: "https://example.com/pull/921")!)
         let view = HStack {
             SidebarPRBadge(badge: badge)
             Text("branch")
         }
+        // SwiftUI exposes the writable form of this preference for environment overrides.
+        .environment(\._accessibilityReduceMotion, reduceMotion)
         let (passes, animation) = try await layoutPasses(view, over: .milliseconds(600))
         #expect(passes < 10, "layout passes: \(passes)")
+        if reduceMotion {
+            #expect(animation == nil)
+            return
+        }
         let fade = try #require(animation)
         #expect(fade.autoreverses && abs(fade.duration - 0.6) < 0.01)
     }
