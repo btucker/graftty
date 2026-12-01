@@ -759,11 +759,11 @@ final class SurfaceHandle {
         surfaceFactory.size(surface)
     }
 
-    /// Tell libghostty whether this surface is currently visible. Despite
-    /// the C symbol's name, the boolean is `visible`, not `occluded`.
     /// The visibility last applied with `setVisible`, nil before the first.
     private(set) var isVisible: Bool?
 
+    /// Tell libghostty whether this surface is currently visible. Despite
+    /// the C symbol's name, the boolean is `visible`, not `occluded`.
     func setVisible(_ visible: Bool) {
         isVisible = visible
         surfaceFactory.setOcclusion(surface, visible)
@@ -1357,7 +1357,8 @@ final class SurfaceNSView: NSView {
         agentCompletion.invalidateBoundary()
         userInteractionNotifier?()
         // Grab keyboard focus so subsequent keystrokes route to this view.
-        markVisibleForInput()
+        // A click also repairs a pane whose display went stale (#101).
+        markVisibleForLayout()
         window?.makeFirstResponder(self)
         guard let surface else { return }
         // Tell libghostty where the cursor is (so selection anchor is
@@ -1371,8 +1372,9 @@ final class SurfaceNSView: NSView {
         )
     }
 
-    /// A frame or window change may be the pane's first visible layout, so
-    /// it always reconciles the grid and repaints.
+    /// A frame or window change may be the pane's first visible layout, and
+    /// a click or drop can repair a stale display, so these always reconcile
+    /// the grid and repaint.
     private func markVisibleForLayout() {
         if let visibleForInputNotifier {
             visibleForInputNotifier()
@@ -1382,7 +1384,7 @@ final class SurfaceNSView: NSView {
         terminalManager?.setVisible(true, for: terminalID)
     }
 
-    /// PERF-1.30: input runs on every key press, so a pane that is already
+    /// PERF-1.30: this runs on every key press, so a pane that is already
     /// visible skips the grid reconcile and full repaint.
     private func markVisibleForInput() {
         if let visibleForInputNotifier {
@@ -1945,7 +1947,7 @@ final class SurfaceNSView: NSView {
               let handle = terminalManager?.handle(for: terminalID)
         else { return false }
         agentCompletion.invalidateBoundary()
-        markVisibleForInput()
+        markVisibleForLayout()
         handle.typeText(FileDropFormatter.format(paths: urls.map(\.path)))
         return true
     }

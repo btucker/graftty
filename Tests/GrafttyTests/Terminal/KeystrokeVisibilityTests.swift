@@ -7,7 +7,7 @@ import Testing
 
 @MainActor
 struct KeystrokeVisibilityTests {
-    @Test("@spec PERF-1.30: When a key press or click reaches a pane that is already visible, the application shall neither resynchronize the pane's grid nor force a full repaint; it shall do both only when input reaches a pane not yet marked visible.")
+    @Test("@spec PERF-1.30: When a key press reaches a pane that is already visible, the application shall neither resynchronize the pane's grid nor force a full repaint; it shall do both only when a key press reaches a pane not yet marked visible.")
     func inputOnVisiblePaneSkipsResyncAndRepaint() throws {
         let backend = FakeSurfaceHandleZmxBackend()
         let harness = SurfaceHandleTestHarness(surface: fakeSurface())

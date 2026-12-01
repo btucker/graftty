@@ -36,9 +36,13 @@ public struct AgentStatusDot: View {
 /// A slow pulse for working agents. Core Animation fades the hosted content's
 /// layer in the render server, so a pulse costs no SwiftUI update or layout
 /// per frame: agents work for hours, and the main thread handles typing.
+/// The content renders in its own hosting controller and receives only the
+/// surrounding color scheme, so give it explicit colors and sizes.
 public struct AgentStatusPulse<Content: View>: View {
     /// The pulse's layer animation key.
     static var animationKey: String { "agentStatusPulse" }
+    /// One full pulse: opacity 1 → 0.35 and back.
+    static var period: CFTimeInterval { 1.6 }
 
     @Environment(\.colorScheme) private var colorScheme
     let reduceMotion: Bool
@@ -58,17 +62,30 @@ public struct AgentStatusPulse<Content: View>: View {
         }
     }
 
-    /// Opacity 1 → 0.35 and back every 1.6 s, eased like the cosine it replaced.
+    /// Opacity 1 → 0.35 and back every `period`, eased like the cosine it
+    /// replaced. A slow fade needs no more than 30 frames a second.
     static func makeAnimation() -> CABasicAnimation {
         let animation = CABasicAnimation(keyPath: "opacity")
         animation.fromValue = 1.0
         animation.toValue = 0.35
-        animation.duration = 0.8
+        animation.duration = period / 2
         animation.autoreverses = true
         animation.repeatCount = .infinity
         animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         animation.isRemovedOnCompletion = false
+        animation.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30)
         return animation
+    }
+
+    /// Starts the pulse on `layer` unless it already runs. Each pulse begins
+    /// on a whole period of the media clock, so dots that appear at
+    /// different times still fade in step.
+    static func startPulse(on layer: CALayer) {
+        guard layer.animation(forKey: animationKey) == nil else { return }
+        let animation = makeAnimation()
+        let now = CACurrentMediaTime()
+        animation.beginTime = layer.convertTime(now - now.truncatingRemainder(dividingBy: period), from: nil)
+        layer.add(animation, forKey: animationKey)
     }
 }
 
@@ -80,6 +97,8 @@ final class AgentStatusPulseView<Content: View>: NSView {
 
     init(content: Content) {
         host = NSHostingController(rootView: content)
+        // The pulse sits inside a row; its own content has no safe area.
+        host.safeAreaRegions = []
         super.init(frame: .zero)
         wantsLayer = true
         host.view.frame = bounds
@@ -94,8 +113,8 @@ final class AgentStatusPulseView<Content: View>: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard window != nil, let layer, layer.animation(forKey: AgentStatusPulse<Content>.animationKey) == nil else { return }
-        layer.add(AgentStatusPulse<Content>.makeAnimation(), forKey: AgentStatusPulse<Content>.animationKey)
+        guard window != nil, let layer else { return }
+        AgentStatusPulse<Content>.startPulse(on: layer)
     }
 }
 
@@ -118,6 +137,8 @@ final class AgentStatusPulseView<Content: View>: UIView {
 
     init(content: Content) {
         host = UIHostingController(rootView: content)
+        // The pulse sits inside a row; its own content has no safe area.
+        host.safeAreaRegions = []
         super.init(frame: .zero)
         isUserInteractionEnabled = false
         host.view.backgroundColor = .clear
@@ -131,8 +152,8 @@ final class AgentStatusPulseView<Content: View>: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        guard window != nil, layer.animation(forKey: AgentStatusPulse<Content>.animationKey) == nil else { return }
-        layer.add(AgentStatusPulse<Content>.makeAnimation(), forKey: AgentStatusPulse<Content>.animationKey)
+        guard window != nil else { return }
+        AgentStatusPulse<Content>.startPulse(on: layer)
     }
 }
 
