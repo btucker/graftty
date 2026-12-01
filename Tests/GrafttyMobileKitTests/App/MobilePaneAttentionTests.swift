@@ -331,7 +331,7 @@ struct TerminalBackNavigationTests {
         let host = Host(label: "Mac", baseURL: URL(string: "https://mac.local")!)
         let current = worktree("current", pending: false)
         let step = SessionStep(host: host, worktreePath: current.path, sessionName: "s", title: "Shell")
-        var pickerPath = NavigationPath()
+        let pickerPath = NavigationPath()
         var path = pickerPath
         if throughPaneDetail { path.append(WorktreeStep(host: host, worktree: current)) }
         path.append(step)

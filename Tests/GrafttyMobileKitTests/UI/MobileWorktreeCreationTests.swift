@@ -128,7 +128,8 @@ struct WorktreeCreationContentTests {
                 attentionText: nil, layout: layout, creationProgress: progress)
         }
         var continuations: [AsyncStream<RemoteWorktreeUpdate>.Continuation] = []
-        var latest: RemoteWorktreeUpdate?
+        // A reference, so the provider sees the replay frame set after it was created.
+        let latest = LatestUpdate()
         let subscribed = XCTestExpectation(description: "Creation screen subscribed")
         let opened = XCTestExpectation(description: "Created pane selected")
         let repeated = XCTestExpectation(description: "Replayed readiness must not select the pane again")
@@ -138,7 +139,7 @@ struct WorktreeCreationContentTests {
             let stream = AsyncStream<RemoteWorktreeUpdate>.makeStream(bufferingPolicy: .unbounded)
             if continuations.isEmpty { subscribed.fulfill() }
             continuations.append(stream.continuation)
-            if let latest { stream.continuation.yield(latest) }
+            if let value = latest.value { stream.continuation.yield(value) }
             return stream.stream
         }
         let lifecycle = Lifecycle()
@@ -169,8 +170,8 @@ struct WorktreeCreationContentTests {
         continuations.last?.yield(.frame(.snapshot([row(other, state: .running, layout: unrelated)])))
         #expect(selected.isEmpty)
         progress.transition(to: .ready)
-        latest = .frame(.snapshot([row(progress, state: .running, layout: pane)]))
-        continuations.last?.yield(try #require(latest))
+        latest.value = .frame(.snapshot([row(progress, state: .running, layout: pane)]))
+        continuations.last?.yield(try #require(latest.value))
         #expect(await XCTWaiter.fulfillment(of: [opened], timeout: 5) == .completed)
         #expect(selected == ["created"])
         // The coordinator replays its latest snapshot whenever a lifecycle
@@ -181,5 +182,8 @@ struct WorktreeCreationContentTests {
         #expect(await XCTWaiter.fulfillment(of: [repeated], timeout: 1) == .completed)
         #expect(selected == ["created"])
     }
+}
+private final class LatestUpdate: @unchecked Sendable {
+    var value: RemoteWorktreeUpdate?
 }
 #endif

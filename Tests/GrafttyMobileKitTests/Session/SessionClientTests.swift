@@ -472,8 +472,12 @@ struct SessionClientTests {
                   case .hello(let id, _, _, _, _, _) = try WebControlEnvelope.parse(Data(text.utf8)) else { return nil }
             return id
         }.first
+        guard let owner else {
+            Issue.record("The client sent no hello frame.")
+            return
+        }
         ws.deliver(.text(WebControlEnvelope.ownership(try ownershipSnapshot(
-            ownerClientID: try #require(owner), ownerKind: .ios,
+            ownerClientID: owner, ownerKind: .ios,
             cols: UInt16(grid.columns), rows: UInt16(grid.rows))).encoded()))
         try await waitUntil("control frame") { ws.receiveCalls == 2 }
         // Dense title updates are the slowest measured parser input.
@@ -2340,7 +2344,7 @@ struct SessionClientTests {
     func deinitClosesSocketWithSuspendedSend(pauseHello: Bool) async throws {
         let ws = FakeWS()
         var client: SessionClient? = SessionClient(sessionName: "s", webSocketFactory: { ws })
-        weak var released = client
+        weak let released = client
         defer {
             client?.stop()
             ws.releaseSend()
