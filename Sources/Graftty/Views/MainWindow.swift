@@ -5,7 +5,7 @@ import GrafttyProtocol
 import GrafttyCommandUI
 import GrafttyRemoteClient
 
-private extension WorktreeManagementResponse {
+extension WorktreeManagementResponse {
     var errorMessage: String? {
         guard case .error(_, let message, _, _) = self else { return nil }
         return message
@@ -46,7 +46,6 @@ struct MainWindow: View {
     /// SwiftUI scene commands block, which can't reach view-local state)
     /// can present the Add Worktree sheet pre-scoped to the current repo.
     @State private var pendingAddWorktree: AddWorktreeRequest?
-    @State private var pendingAddRemoteWorktree: RemoteAddWorktreeRequest?
     @State private var worktreeHistory = WorktreeNavigationHistory()
     @State private var attentionOpenGeneration: UInt64 = 0
     @State private var retryingAgentLaunch = false
@@ -104,16 +103,6 @@ struct MainWindow: View {
             allowsAppFocus: { workspaceWindows.active === workspaceWindow },
             ensureWorktree: { try await remoteMacsModel.ensureWorktree($1, on: $0) }
         ))
-    }
-
-    private struct RemoteAddWorktreeRequest: Identifiable {
-        let id = UUID()
-        let remoteMac: RemoteMac
-        let repository: RemoteRepositoryInfo
-        var hostContext: AddWorktreeHostContext? = nil
-        var name = ""
-        var branch: String? = nil
-        var agent = WorktreeAgentConfiguration()
     }
 
     @ViewBuilder private func remoteWorkspaceContent(for remote: RemoteMac) -> some View {
@@ -180,11 +169,6 @@ struct MainWindow: View {
                 onSelectRemoteMac: selectRemoteMac,
                 onSelectRemoteWorktree: selectRemoteWorktree,
                 onWakeRemoteWorktree: selectRemoteWorktree,
-                onAddRemoteWorktree: { beginAddRemoteWorktree($0, repository: $1) },
-                onAddRemoteWorktreeWithHost: { mac, repository, context, name, branch, agent in
-                    pendingAddRemoteWorktree = RemoteAddWorktreeRequest(remoteMac: mac, repository: repository,
-                                                                        hostContext: context, name: name, branch: branch, agent: agent)
-                },
                 onDeleteRemoteWorktree: deleteRemoteWorktree,
                 onAddRemoteMac: hostSheets.presentAddRemoteMac,
                 onSetupLinuxHost: hostSheets.presentLinuxHostSetup,
@@ -325,62 +309,6 @@ struct MainWindow: View {
         }
         .installUpdateBadgeAccessory(controller: updaterController)
         .remoteHostSheets(hostSheets, model: remoteMacsModel, localRepos: { appState.repos })
-        .sheet(item: $pendingAddRemoteWorktree) { request in
-            AddWorktreeSheet(
-                repoDisplayName: "\(request.repository.displayName) on \(request.remoteMac.label)",
-                initialWorktreeName: request.name,
-                branchEntries: request.repository.branches.map {
-                    BranchPickerEntry(
-                        name: $0.name,
-                        source: $0.source == .local ? .local : .remoteOnly,
-                        lastCommitDate: $0.lastCommitDate,
-                        mountedWorktreePath: $0.mountedWorktreeID,
-                        pr: $0.pullRequest.map {
-                            .init(number: $0.number, title: $0.title)
-                        }
-                    )
-                },
-                defaultBranchStatus: request.repository.defaultBranchStatus.map {
-                    .init(
-                        branchName: $0.branchName,
-                        remoteRef: $0.remoteRef,
-                        behindCount: $0.behindCount
-                    )
-                },
-                onPullDefaultBranch: {
-                    let response = await remoteMacsModel.pullDefaultBranch(
-                        on: request.remoteMac,
-                        repositoryID: request.repository.id
-                    )
-                    return response.errorMessage
-                },
-                onSubmit: { worktreeName, branch, agent in
-                    let response = await remoteMacsModel.createWorktree(
-                        on: request.remoteMac,
-                        repositoryID: request.repository.id,
-                        worktreeName: worktreeName,
-                        branch: branch,
-                        agent: agent
-                    )
-                    if case .created = response {
-                        request.hostContext?.onCreated()
-                        pendingAddRemoteWorktree = nil
-                        return nil
-                    }
-                    return response.errorMessage
-                        ?? "The remote Mac returned an unexpected response."
-                },
-                onCancel: { pendingAddRemoteWorktree = nil },
-                existingBranch: request.branch,
-                initialAgent: request.agent,
-                hostContext: request.hostContext.map { context in
-                    AddWorktreeHostContext(projectName: context.projectName, choices: context.choices, selectedID: context.selectedID, onSelect: { id, name, branch, agent in
-                        pendingAddRemoteWorktree = nil
-                        context.onSelect(id, name, branch, agent)
-                    }, onCreated: context.onCreated)
-                }
-            )
-        }
         // Force the SwiftUI color scheme from the theme so SwiftUI-rendered
         // chrome — the NavigationSplitView sidebar toggle in particular —
         // picks the right icon shade. NSWindow.appearance covers AppKit
@@ -596,7 +524,7 @@ struct MainWindow: View {
 
     private var selectedProjectIconData: Data? {
         if selectedRemoteWorktreeSnapshot != nil {
-            return selectedIdentityProject.flatMap { iconStore.remoteIcons[$0.id] }
+            return selectedIdentityProject.flatMap { iconStore.remoteIcons[.init($0)] }
         }
         return selectedRepo.flatMap { iconStore.iconData(for: $0) }
     }
@@ -896,7 +824,7 @@ struct MainWindow: View {
             // the polling cadence is in a long-backoff.
             remoteBranchStore.pulse()
             prStatusStore.pulse()
-            pendingAddWorktree = AddWorktreeRequest(repo: repo, prefill: prefill)
+            pendingAddWorktree = AddWorktreeRequest(target: .local(repo), prefill: prefill)
         }
     }
 
@@ -1281,16 +1209,6 @@ struct MainWindow: View {
     /// clears the local half of the sidebar selection.
     private func leaveLocalSelectionForRemote() {
         showLocalWorktree(nil)
-    }
-
-    private func beginAddRemoteWorktree(
-        _ remoteMac: RemoteMac,
-        repository: RemoteRepositoryInfo
-    ) {
-        pendingAddRemoteWorktree = RemoteAddWorktreeRequest(
-            remoteMac: remoteMac,
-            repository: repository
-        )
     }
 
     private func deleteRemoteWorktree(
