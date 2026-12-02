@@ -113,9 +113,6 @@ public struct RootView: View {
         .environment(\.remoteConnectionCoordinator, coordinator)
         .environment(\.projectIconCache, projectIconCache)
         .environment(\.worktreeDrawingCache, worktreeDrawingCache)
-        .environment(\.remoteWorktreeUpdates, RemoteWorktreeUpdatesProvider { [coordinator] host in
-            coordinator.isPaired(host) ? coordinator.worktreeUpdates(for: host) : nil
-        })
         .environment(\.worktreeContextActions, WorktreeContextActions(openWorktree: { [hostID = iPadAppState.selectedHostId] path, source in
             openContextWorktree(path, source: source, hostID: hostID)
         }, revealInTerminal: { request in
