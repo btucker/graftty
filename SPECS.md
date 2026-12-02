@@ -2676,7 +2676,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.74** When Context reveals an event in a mobile agent terminal, the application shall find that terminal by its host and session name, since two paired hosts can use the same session name.
 
-**IOS-4.75** When hosts stop reporting a project or a worktree drawing, the application shall drop its cached image, so images do not accumulate over a long session.
+**IOS-4.75** When answering hosts stop reporting a project or a worktree drawing, the application shall drop its cached image, so images do not accumulate over a long session.
 
 ### IOS-5.x — Multi-pane layout
 
@@ -3117,6 +3117,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IPAD-1.41** When the user taps the sidebar button in the iPad toolbar, the application shall show the agent sidebar when it is hidden and hide it when it is shown, and the toolbar shall hold no new-agent button, because the sidebar holds the new-agent tile.
 
 **IPAD-1.42** When the user taps the collapsed-sidebar attention dot, the application shall route to the next pending worktree across every live paired host, the same hosts the dot reflects, rather than only the selected host's worktrees.
+
+**IPAD-1.43** When the user taps the collapsed-sidebar attention dot while a worktree is selected, the application shall continue after the selected host's row, even when another host has a worktree at the same path.
 
 ### IPAD-2.x — Multi-Pane Detail View
 

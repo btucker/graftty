@@ -450,8 +450,9 @@ public struct WorktreeListContent: View {
     private func syncNavigation() {
         let rows = feed.state.rows
         let merged = merged
-        let authoritativeProjectIDs = Set(feed.state.hostIDs.filter { feed.state.isLive($0) }
-            .flatMap { feed.state.snapshot(of: $0)?.projects ?? [] }.filter(\.isAvailable).map(\.id))
+        let liveHosts = Set(feed.state.hostIDs.filter(feed.state.isLive))
+        let liveProjects = liveHosts.flatMap { feed.state.snapshot(of: $0)?.projects ?? [] }
+        let authoritativeProjectIDs = Set(liveProjects.filter(\.isAvailable).map(\.id))
         navigation.reconcile(worktrees: rows, projects: feed.state.projects, authoritativeProjectIDs: authoritativeProjectIDs)
         let selected = selectedMergedID(in: merged)
         if selected == nil {
@@ -462,7 +463,9 @@ public struct WorktreeListContent: View {
         }
         let members = merged.projects.compactMap(\.iconMember)
         projectIconCache.reconcile(members)
-        projectIconCache.retain(members)
+        // Answering hosts speak for themselves and for the hosts they relay.
+        projectIconCache.retain(members, reportedBy: Set(feed.hosts.filter { liveHosts.contains($0.id) }.compactMap(\.remoteDeviceID)
+            + liveProjects.compactMap { $0.owner?.deviceID }))
         worktreeDrawingCache.retain(rows)
         // Each image comes from the host that reported it, and only a host
         // that's answering now: a fetch must not wake a sleeping one.

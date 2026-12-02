@@ -47,7 +47,7 @@ struct ProjectIconCacheTests {
         #expect(cache.icons.isEmpty)
     }
 
-    @Test("@spec IOS-4.75: When hosts stop reporting a project or a worktree drawing, the application shall drop its cached image, so images do not accumulate over a long session.")
+    @Test("@spec IOS-4.75: When answering hosts stop reporting a project or a worktree drawing, the application shall drop its cached image, so images do not accumulate over a long session.")
     func unreportedImagesAreDropped() async throws {
         let data = try png(gray: 90)
         let revision = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -61,7 +61,10 @@ struct ProjectIconCacheTests {
         icons.reconcile([kept, gone])
         await icons.load(for: kept) { data }
         await icons.load(for: gone) { data }
-        icons.retain([kept])
+        // A host that isn't answering may still have the project.
+        icons.retain([kept], reportedBy: [])
+        #expect(icons.icon(for: gone) != nil)
+        icons.retain([kept], reportedBy: [RemoteDeviceID(value: "host")])
         #expect(icons.icon(for: kept) != nil)
         #expect(icons.icon(for: gone) == nil)
         // A project reported again loads its image again.
