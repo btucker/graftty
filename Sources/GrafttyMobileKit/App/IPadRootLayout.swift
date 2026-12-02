@@ -146,7 +146,6 @@ public struct IPadRootLayout: View {
                     onOpenNextPending: {
                         Self.openNextPendingWorktree(appState: appState, liveRows: feed?.state.liveRows ?? [])
                     },
-                    liveRows: { feed?.state.liveRows ?? [] },
                     canSelectPane: { session in
                         selectionGeneration == appState.worktreeList.selectionGeneration
                             && appState.selectedHostId == displayedHostID
@@ -789,10 +788,10 @@ struct IPadDetailColumn: View {
     var onNewTerminal: () -> Void = {}
     var onNavigateHistory: (Bool) -> Void = { _ in }
     var onOpenNextPending: () -> Void = {}
-    /// Every live host's rows, which the collapsed-sidebar dot reflects.
-    var liveRows: () -> [WorktreePanes] = { [] }
     var canSelectPane: (String) -> Bool = { _ in true }
     @State private var identityHeight: CGFloat = 0
+    /// Mirrors the feed, so only a flip re-evaluates this column.
+    @State private var shouldShowAttentionDot = false
     @State private var detailWidth: CGFloat = 0
     @State private var drawerToggleRequests = 0
     @State private var sidebarToggleRequests = 0
@@ -802,6 +801,9 @@ struct IPadDetailColumn: View {
 
     var body: some View {
         content
+            .modifier(FollowsFeed(read: { [visibility = appState.columnVisibility] in
+                IPadRootLayout.showsAttentionDot(columnVisibility: visibility, liveRows: $0.state.liveRows)
+            }, apply: { shouldShowAttentionDot = $0 ?? false }))
             .toolbar {
                 if selectedWorktree != nil, appState.columnVisibility == .detailOnly {
                     ToolbarItem(placement: .topBarLeading) {
@@ -992,10 +994,6 @@ struct IPadDetailColumn: View {
         )
     }
 
-
-    private var shouldShowAttentionDot: Bool {
-        IPadRootLayout.showsAttentionDot(columnVisibility: appState.columnVisibility, liveRows: liveRows())
-    }
 
     private var shouldShowSplitControls: Bool {
         host != nil

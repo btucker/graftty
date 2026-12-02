@@ -879,7 +879,12 @@ struct SingleSessionView: View {
                 }
             }
             // The worktree list beneath reconciles navigation with every host's rows.
-            .onChange(of: observedHostRows, initial: true) { _, rows in applyHostRows(rows) }
+            // Empty while the host is unreachable, so no stale count shows.
+            .modifier(FollowsFeed(
+                isFollowing: isFullScreen && parentPaneFocused
+                    && LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked),
+                read: { [hostID = step.host.id] in $0.state.rawRows(of: hostID) },
+                apply: applyHostRows))
             .task(id: notificationRecoveryKey) {
                 guard !Task.isCancelled, notificationRecoveryKey.isReady, let client,
                       client.sessionName == step.sessionName,
@@ -1178,10 +1183,14 @@ struct SingleSessionView: View {
     /// hidden while the terminal is full-screen, so this is the only
     /// in-app affordance for going back (edge-swipe is still available
     /// but undiscoverable).
-    private var backButton: some View {
-        MobileTerminalBackButton(
-            accessibilityLabel: backAccessibilityLabel,
-            pendingCount: pendingAttentionCount,
+    private var backButton: some View { backControl }
+
+    var backAccessibilityLabel: String { backControl.accessibilityLabel }
+
+    private var backControl: TerminalBackControl {
+        TerminalBackControl(
+            step: step, hostRows: attentionWorktrees, navigation: sidebarNavigation,
+            showsProjectRail: showsProjectRail,
             entries: recentPaneActions?.history.entries.filter {
                 $0.hostID != step.host.id || $0.visit.item.paneID != step.sessionName
                     || $0.visit.item.worktreeID != step.worktreePath
@@ -1191,49 +1200,8 @@ struct SingleSessionView: View {
         )
     }
 
-    var backAccessibilityLabel: String {
-        let count = pendingAttentionCount
-        guard count > 0 else { return "Back to worktrees" }
-        return "Back to worktrees, \(count) pending \(count == 1 ? "worktree" : "worktrees")"
-    }
-
     private var retainedPaneKey: RetainedPaneClientPool<RetainedMobilePane>.Key {
         .init(hostID: step.host.id, sessionName: step.sessionName)
-    }
-
-    private var pendingAttentionCount: Int {
-        guard let sidebarNavigation else { return 0 }
-        let current = step.worktreePath ?? attentionWorktrees.first {
-            $0.layout?.leaves.contains { $0.sessionName == step.sessionName } == true
-        }?.path
-        let projectID = showsProjectRail ? step.worktreeProject?.id : nil
-        // With the rail, Back opens the merged project, whose rows can come
-        // from every host that has a checkout of it.
-        let merged = projectID == nil ? nil : multiHostFeed?.state.merged(localDeviceID: nil)
-        let destination = projectID.map { merged?.selectedProjectID(for: $0) ?? $0 }
-        func listed(_ row: WorktreePanes) -> Bool {
-            if !sidebarNavigation.query.isEmpty {
-                return sidebarNavigation.worktreeContext(row).matches(query: sidebarNavigation.query)
-            }
-            guard let destination else { return true }
-            let member = SidebarProjection.projectID(row)
-            return (merged?.mergedID(forMember: member) ?? member) == destination
-        }
-        // Back's list shows every live host's worktrees, not only this terminal's host.
-        let otherHostRows = multiHostFeed.map { feed in
-            feed.state.liveRows.filter { feed.state.hostID(for: $0) != step.host.id }
-        } ?? []
-        return MobilePaneAttention.pendingCount(hostRows: attentionWorktrees.filter(listed),
-            otherHostRows: otherHostRows.filter(listed), currentWorktree: current, navigation: sidebarNavigation)
-    }
-
-    /// The terminal's host rows from the shared feed while a focused
-    /// fullscreen terminal follows them; nil while it doesn't. Empty while
-    /// the host is unreachable, so no stale count shows.
-    private var observedHostRows: [WorktreePanes]? {
-        guard isFullScreen, parentPaneFocused, let multiHostFeed,
-              LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) else { return nil }
-        return multiHostFeed.state.rawRows(of: step.host.id)
     }
 
     private func applyHostRows(_ rows: [WorktreePanes]?) {
@@ -1790,6 +1758,55 @@ private struct FullScreenChrome: ViewModifier {
                 .ignoresSafeArea(.container, edges: [.top, .bottom])
                 .toolbarBackground(.hidden, for: .navigationBar)
         }
+    }
+}
+/// The terminal's Back button and its pending count, which reads every
+/// live host's rows from the shared feed in this small view.
+struct TerminalBackControl: View {
+    @Environment(\.multiHostFeed) private var feed
+    let step: SessionStep
+    let hostRows: [WorktreePanes]
+    let navigation: SidebarNavigationState?
+    let showsProjectRail: Bool
+    let entries: [MobileRecentPanes.Entry]
+    let back: () -> Void
+    let open: (MobileRecentPanes.Entry) -> Void
+
+    var body: some View {
+        MobileTerminalBackButton(accessibilityLabel: accessibilityLabel, pendingCount: pendingCount,
+                                 entries: entries, back: back, open: open)
+    }
+
+    var accessibilityLabel: String {
+        let count = pendingCount
+        guard count > 0 else { return "Back to worktrees" }
+        return "Back to worktrees, \(count) pending \(count == 1 ? "worktree" : "worktrees")"
+    }
+
+    private var pendingCount: Int {
+        guard let navigation else { return 0 }
+        let current = step.worktreePath ?? hostRows.first {
+            $0.layout?.leaves.contains { $0.sessionName == step.sessionName } == true
+        }?.path
+        let projectID = showsProjectRail ? step.worktreeProject?.id : nil
+        // With the rail, Back opens the merged project, whose rows can come
+        // from every host that has a checkout of it.
+        let merged = projectID == nil ? nil : feed?.state.merged(localDeviceID: nil)
+        let destination = projectID.map { merged?.selectedProjectID(for: $0) ?? $0 }
+        func listed(_ row: WorktreePanes) -> Bool {
+            if !navigation.query.isEmpty {
+                return navigation.worktreeContext(row).matches(query: navigation.query)
+            }
+            guard let destination else { return true }
+            let member = SidebarProjection.projectID(row)
+            return (merged?.mergedID(forMember: member) ?? member) == destination
+        }
+        // Back's list shows every live host's worktrees, not only this terminal's host.
+        let otherHostRows = feed.map { feed in
+            feed.state.liveRows.filter { feed.state.hostID(for: $0) != step.host.id }
+        } ?? []
+        return MobilePaneAttention.pendingCount(hostRows: hostRows.filter(listed),
+            otherHostRows: otherHostRows.filter(listed), currentWorktree: current, navigation: navigation)
     }
 }
 #endif
