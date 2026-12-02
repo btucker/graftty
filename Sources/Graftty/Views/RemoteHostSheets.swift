@@ -8,9 +8,16 @@ import GrafttyRemoteClient
 /// the same sheets.
 @MainActor
 final class RemoteHostSheetController: ObservableObject {
+    /// One presentation of the Linux runner setup sheet. The wrapper keeps
+    /// `LinuxHostTrustRequest`'s Codable shape untouched.
+    struct LinuxSetupPresentation: Identifiable {
+        let id = UUID()
+        let client: LinuxHostTrustRequest
+    }
+
     @Published var isShowingAddRemoteMac = false
     /// Non-nil presents the Linux runner setup sheet.
-    @Published var linuxSetupClient: LinuxHostTrustRequest?
+    @Published var linuxSetup: LinuxSetupPresentation?
     @Published var pendingMaintenance: LinuxHostMaintenanceRequest?
     /// Shown as an alert by `remoteHostSheets` when runner setup could not be prepared.
     @Published var setupError: String?
@@ -40,7 +47,7 @@ final class RemoteHostSheetController: ObservableObject {
 
     func presentLinuxHostSetup() {
         do {
-            linuxSetupClient = try makeSetupClient()
+            linuxSetup = LinuxSetupPresentation(client: try makeSetupClient())
         } catch {
             setupError = LinuxHostSetupError.message(for: error)
         }
@@ -85,23 +92,19 @@ private struct RemoteHostSheetsModifier: ViewModifier {
                     onPaired: { controller.isShowingAddRemoteMac = false }
                 )
             }
-            .sheet(isPresented: Binding(
-                get: { controller.linuxSetupClient != nil },
-                set: { if !$0 { controller.linuxSetupClient = nil } }
-            )) {
-                if let client = controller.linuxSetupClient {
-                    LinuxHostSetupSheet(
-                        client: client,
-                        initialProjects: localRepos().filter(\.isGitTracked).map { repo in
-                            LinuxHostProject(
-                                localPath: repo.path,
-                                branch: repo.worktrees.first { $0.path == repo.path }?.branch ?? repo.defaultBranchHint ?? "",
-                                directoryName: URL(fileURLWithPath: repo.path).lastPathComponent
-                            )
-                        },
-                        onConnect: controller.completeLinuxHostSetup
-                    )
-                }
+            // `item:` keeps the sheet's content through the dismiss animation.
+            .sheet(item: $controller.linuxSetup) { setup in
+                LinuxHostSetupSheet(
+                    client: setup.client,
+                    initialProjects: localRepos().filter(\.isGitTracked).map { repo in
+                        LinuxHostProject(
+                            localPath: repo.path,
+                            branch: repo.worktrees.first { $0.path == repo.path }?.branch ?? repo.defaultBranchHint ?? "",
+                            directoryName: URL(fileURLWithPath: repo.path).lastPathComponent
+                        )
+                    },
+                    onConnect: controller.completeLinuxHostSetup
+                )
             }
             .sheet(item: $controller.pendingMaintenance) { request in
                 LinuxHostMaintenanceSheet(remote: request.remote, pinnedHost: request.pinnedHost,

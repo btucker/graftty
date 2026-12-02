@@ -18,14 +18,14 @@ struct RemoteHostSheetControllerTests {
     @Test func setupFailurePresentsNothing() {
         let c = RemoteHostSheetController(model: makeModel(), makeSetupClient: { throw CocoaError(.fileReadUnknown) })
         c.presentLinuxHostSetup()
-        #expect(c.linuxSetupClient == nil)
+        #expect(c.linuxSetup == nil)
         #expect(c.setupError != nil)
     }
 
     @Test func setupSuccessPresentsWithClient() {
         let c = RemoteHostSheetController(model: makeModel(), makeSetupClient: { client })
         c.presentLinuxHostSetup()
-        #expect(c.linuxSetupClient == client)
+        #expect(c.linuxSetup?.client == client)
         #expect(c.setupError == nil)
     }
 
