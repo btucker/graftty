@@ -198,7 +198,7 @@ struct GrafttyApp: App {
         ZmxLauncher.sanitizeProcessEnvironment()
 
         // Must run before any @AppStorage binding reads `teamEventRoutingPreferences`
-        // (specifically the matrix in AgentTeamsSettingsPane) so SwiftUI binds
+        // (specifically the matrix in AgentsSettingsPane) so SwiftUI binds
         // to the migrated value, not the default. TEAM-1.10.
         SettingsKeyMigration.run()
 
@@ -414,32 +414,33 @@ struct GrafttyApp: App {
             }
         }
 
-        // Settings scene — General pane, Web Access pane, and the unified
-        // Agent Teams pane (absorbs Channels). WebServerController is injected
-        // so WebSettingsPane can read `.status` / `.currentURL`, and so
+        // Settings scene — General, Devices, Agents and Advanced tabs
+        // (`SettingsTab`). WebServerController is injected so the Advanced
+        // pane's WebAccessSection can read `.status` / `.currentURL`, and so
         // toggling `WebAccessSettings.isEnabled` triggers the controller's
         // `reconcile()` via its Combine subscription.
         Settings {
             TabView {
-                SettingsView(
+                GeneralSettingsPane(
                     updaterController: updaterController,
-                    idleSleepController: services.idleSleepController,
-                    onRestartZMX: { restartZMXWithConfirmation() },
                     editorPreference: terminalManager.editorPreference
                 )
-                    .tabItem { Label("General", systemImage: "gear") }
-                WebSettingsPane(
+                    .tabItem { Label(SettingsTab.general.title, systemImage: SettingsTab.general.systemImage) }
+                DevicesSettingsPane(
                     trustedPeerStore: services.trustedPeerStore,
                     sshConnectionRegistry: services.sshConnectionRegistry,
                     makeTailcatInvite: {
                         if let failure = services.tailcatHost.startupFailure { throw failure }
                         return services.tailcatHost.makeInvite()?.encoded()
-                    }
+                    },
+                    idleSleepController: services.idleSleepController
                 )
+                    .tabItem { Label(SettingsTab.devices.title, systemImage: SettingsTab.devices.systemImage) }
+                AgentsSettingsPane()
+                    .tabItem { Label(SettingsTab.agents.title, systemImage: SettingsTab.agents.systemImage) }
+                AdvancedSettingsPane(onRestartZMX: { restartZMXWithConfirmation() })
                     .environmentObject(webController)
-                    .tabItem { Label("Web Access", systemImage: "network") }
-                AgentTeamsSettingsPane()
-                    .tabItem { Label("Agent Teams", systemImage: "person.2.fill") }
+                    .tabItem { Label(SettingsTab.advanced.title, systemImage: SettingsTab.advanced.systemImage) }
             }
         }
 

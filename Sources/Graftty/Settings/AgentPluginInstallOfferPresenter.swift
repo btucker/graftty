@@ -25,7 +25,7 @@ enum AgentPluginInstallOfferPresenter {
             await SheetAlert.presentAsync(
                 .init(
                     messageText: "Could Not Prepare Provider Plugins",
-                    informativeText: "Graftty could not prepare the Codex and Claude plugins: \(error). Try again from Agent Teams Settings.",
+                    informativeText: "Graftty could not prepare the Codex and Claude plugins: \(error). Try again from Agents Settings.",
                     style: .warning,
                     primaryButton: "OK"
                 ),
@@ -39,7 +39,7 @@ enum AgentPluginInstallOfferPresenter {
         let response = await SheetAlert.presentAsync(
             .init(
                 messageText: "Install Codex and Claude Plugins?",
-                informativeText: "Graftty connects Codex and Claude to its Attention and agent team features through provider plugins that add its skills and lifecycle hooks. Until they are installed, agents won't be connected to Graftty. Graftty can run the provider-native install commands now and will refresh the plugins automatically when the app updates. You can also install them later from Agent Teams Settings.",
+                informativeText: "Graftty connects Codex and Claude to its Attention and agent team features through provider plugins that add its skills and lifecycle hooks. Until they are installed, agents won't be connected to Graftty. Graftty can run the provider-native install commands now and will refresh the plugins automatically when the app updates. You can also install them later from Agents Settings.",
                 style: .informational,
                 primaryButton: "Install Plugins",
                 secondaryButton: "Not Now",
@@ -59,7 +59,7 @@ enum AgentPluginInstallOfferPresenter {
         guard let resultWindow = await SheetAlert.awaitReadyHostWindow() else { return }
         let details = report.succeeded
             ? report.summary
-            : report.summary + " Retry from Agent Teams Settings."
+            : report.summary + " Retry from Agents Settings."
         await SheetAlert.presentAsync(
             .init(
                 messageText: report.succeeded

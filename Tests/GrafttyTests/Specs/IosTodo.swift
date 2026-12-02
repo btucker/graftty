@@ -24,7 +24,7 @@ struct IosTodo {
     func ios_1_4() async throws { }
 
     @Test("""
-@spec IOS-2.4: For compatibility with older mobile clients, the macOS application's Web Access settings may continue to render its Web Base URL as a scannable QR code alongside the copy/open actions (`WEB-1.12`). Current GrafttyMobile onboarding shall use authenticated device pairing (`IOS-2.1`) and shall not require Web Access.
+@spec IOS-2.4: For compatibility with older mobile clients, the macOS application's Advanced settings may continue to render its Web Base URL as a scannable QR code alongside the copy/open actions (`WEB-1.12`). Current GrafttyMobile onboarding shall use authenticated device pairing (`IOS-2.1`) and shall not require Web Access.
 """, .disabled("not yet implemented"))
     func ios_2_4() async throws { }
 

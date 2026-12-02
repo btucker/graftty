@@ -5,7 +5,7 @@ import GrafttyCommandUI
 
 /// Settings pane for provider integration, team event routing, and the
 /// per-event prompt.
-struct AgentTeamsSettingsPane: View {
+struct AgentsSettingsPane: View {
     private enum ProviderRowState: Equatable {
         case checking
         case status(AgentPluginProviderStatus)
@@ -175,25 +175,21 @@ struct AgentTeamsSettingsPane: View {
 
             Section {
                 ChannelRoutingMatrixView(prefs: $teamEventRoutingPreferences)
-            } header: {
-                Text("Team event routing")
-            } footer: {
                 Text("Choose which agents receive each automated team event. \"Worktree agent\" is the agent in the event's worktree; \"Other worktree agents\" are agents in every other linked worktree in the same repo.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            }
 
-            Section {
-                TextEditor(text: $teamPrompt)
-                    .frame(minHeight: 100)
-                    .font(.system(.body, design: .monospaced))
-                AgentVariablesDocs()
-            } header: {
                 PromptSectionHeader(title: "Per-event prompt") {
                     DefaultPrompts.restoreEventPrompt(in: defaults) {
                         teamPrompt = $0
                     }
                 }
+                TextEditor(text: $teamPrompt)
+                    .frame(minHeight: 100)
+                    .font(.system(.body, design: .monospaced))
+                AgentVariablesDocs()
+            } header: {
+                Text("Team events")
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Stencil template rendered freshly for each automated event delivered to each agent. The rendered text is prepended to the event the agent receives. Useful for event-aware reactions — branch on agent.this_worktree to react differently when the event is about the agent's own worktree.")
