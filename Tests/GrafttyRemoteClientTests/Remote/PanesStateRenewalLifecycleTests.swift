@@ -84,12 +84,15 @@ struct PanesStateRenewalLifecycleTests {
         await renewal.waitUntilArmed()
         renewal.fire()
         #expect(await eventually { stuck.openCount == 1 && initial.isArmed })
+        #expect(old.closeCount == 1)
+        #expect(store.observedCloseReason == nil)
         initial.fire()
         var iterator = closes.makeAsyncIterator()
         #expect(await iterator.next() == "panes-state initial snapshot timed out")
         #expect(old.closeCount == 1)
         #expect(stuck.closeCount == 1)
         #expect(await store.connectionState == .closed(reason: "panes-state initial snapshot timed out"))
+        #expect(store.observedCloseReason == "panes-state initial snapshot timed out")
         #expect(await host.requested == [true, true])
         await store.unsubscribe()
     }
@@ -144,6 +147,7 @@ private final class RenewalDriver: PanesStateSubscriptionDriver, @unchecked Send
     private var closes = 0
     var openCount: Int { lock.withLock { opens } }
     var closeCount: Int { lock.withLock { closes } }
+    var observedCloseReason: String? { closeCount > 0 ? "channel-closed" : nil }
     init(rows: [WorktreePanes], script: Script = .send) { self.rows = rows; self.script = script }
     func setCallbacks(onSnapshot: @escaping PanesStateChannelClient.OnSnapshot,
                       onClosed: @escaping PanesStateChannelClient.OnClosed) {

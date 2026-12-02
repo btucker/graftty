@@ -20,7 +20,8 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
     private let makeFeed: MakeFeed
     private let lock = NIOLock()
     private var started = false
-    private var stopped = false
+    private var stopReason: String?
+    private var replacingFeed = false
     private var task: Task<Void, Never>?
     private var activeStore: WorktreePanesStore?
     private var onSnapshot: PanesStateChannelClient.OnSnapshot = { _ in }
@@ -28,6 +29,9 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
     private var sidebar: SidebarSnapshot?
 
     var sidebarSnapshot: SidebarSnapshot? { lock.withLock { sidebar } }
+    var observedCloseReason: String? {
+        lock.withLock { stopReason ?? (replacingFeed ? nil : activeStore?.observedCloseReason) }
+    }
 
     init(health: PanesStateHealthPolicy, makeFeed: @escaping MakeFeed) {
         self.health = health
@@ -41,14 +45,14 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
 
     func open() async throws {
         try lock.withLock {
-            guard !started, !stopped else { throw PanesStateChannelClient.ClientError.channelClosed }
+            guard !started, stopReason == nil else { throw PanesStateChannelClient.ClientError.channelClosed }
             started = true
         }
         let feed = try await createFeed()
         do { try Task.checkCancellation() }
         catch { await feed.store.unsubscribe(); throw error }
         let accepted = lock.withLock {
-            guard !stopped else { return false }
+            guard stopReason == nil else { return false }
             task = Task { await self.run(feed) }
             return true
         }
@@ -60,7 +64,7 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
 
     func close() {
         let task = lock.withLock {
-            stopped = true
+            stopReason = stopReason ?? "unsubscribed"
             defer { self.task = nil }
             return self.task
         }
@@ -78,8 +82,9 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
         do {
             let store = try await makeFeed(continuation)
             let accepted = lock.withLock {
-                guard !stopped, !Task.isCancelled else { return false }
+                guard stopReason == nil, !Task.isCancelled else { return false }
                 activeStore = store
+                replacingFeed = false
                 return true
             }
             guard accepted else { await store.unsubscribe(); throw CancellationError() }
@@ -99,6 +104,11 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
                 let outcome = await relayUntilRenewal(feed)
                 // The old drain has finished, including any awaited owner
                 // callback. Close its channel before installing another.
+                if case .renew = outcome {
+                    // Keep the store for shutdown while excluding its
+                    // intentional close from the enclosing open decision.
+                    lock.withLock { replacingFeed = true }
+                }
                 await feed.store.unsubscribe()
                 try Task.checkCancellation()
                 guard case .renew = outcome else { throw HealthError.channelClosed }
@@ -122,7 +132,7 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
                     switch frame {
                     case .snapshot(let rows, let sidebar):
                         let callback = self.lock.withLock { () -> PanesStateChannelClient.OnSnapshot? in
-                            guard !self.stopped else { return nil }
+                            guard self.stopReason == nil else { return nil }
                             self.sidebar = sidebar
                             return self.onSnapshot
                         }
@@ -180,17 +190,17 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
     }
 
     private func fail(_ error: any Error) async {
-        let callback = lock.withLock { () -> PanesStateChannelClient.OnClosed? in
-            guard !stopped else { return nil }
-            stopped = true
-            task = nil
-            return onClosed
-        }
         let reason: String
         switch error {
         case HealthError.initialSnapshotTimedOut: reason = "panes-state initial snapshot timed out"
         case HealthError.channelClosed: reason = "panes-state channel closed"
         default: reason = "panes-state renewal failed: \(error)"
+        }
+        let callback = lock.withLock { () -> PanesStateChannelClient.OnClosed? in
+            guard stopReason == nil else { return nil }
+            stopReason = reason
+            task = nil
+            return onClosed
         }
         await callback?(reason)
     }
