@@ -1024,7 +1024,7 @@ final class RemoteMacsModel: ObservableObject {
         return order.compactMap { best[$0] }
     }
 
-    struct SleepingSnapshot {
+    struct SleepingSnapshot: Equatable {
         var hostIDs: Set<RemoteDeviceID> = []
         var projects: [SidebarProject] = []
         var rows: [WorktreePanes] = []

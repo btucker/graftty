@@ -44,6 +44,14 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
     private var startedAt = ProcessInfo.processInfo.systemUptime
     private let startupTimeout: Duration
     private var attachmentFailure: (String) -> Void = { _ in }
+    private var rendererVisible = true
+    @MainActor private weak var pagedAttachment: MacPagedAttachment?
+
+    func setRendererVisible(_ visible: Bool) {
+        lock.withLock { rendererVisible = visible }
+        Task { @MainActor [weak self] in self?.pagedAttachment?.schedulePrefetch() }
+    }
+
     private var prepareGrid: (DisplayGrid?) -> Void = { _ in }
     private var sourceGridHandler: (DisplayGrid?) -> Void = { _ in }
 
@@ -213,7 +221,10 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
             let handler = self.isClosed ? nil : self.lock.withLock { self.sourceGridHandler }
             handler?(grid)
         }
-        let attachment = MacPagedAttachment(renderer: renderer, sourceGrid: sourceGrid, finishGrid: { [weak self] in
+        let attachment = MacPagedAttachment(renderer: renderer, shouldPrefetch: { [weak self] in
+            guard let self else { return false }
+            return self.lock.withLock { self.rendererVisible }
+        }, sourceGrid: sourceGrid, finishGrid: { [weak self] in
             guard let self else { return }
             prepare(nil)
             // Completion is durable even when startup input fills the queue.
@@ -225,6 +236,7 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
             case .checkpoint: try await stream.requestCheckpoint()
             }
         }
+        pagedAttachment = attachment
         defer { attachment.close() }
         var events = stream.events.makeAsyncIterator()
         do {

@@ -20,6 +20,21 @@ struct WorktreeContextHandoffTests {
         try observer.start {}
         observer.stop()
     }
+    @Test("@spec PERF-1.61: When launch publishes retained contexts in the background, the application shall preserve a newer snapshot published by the current host.")
+    func bootstrapPreservesLiveUpdates() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let handoff = AttentionFileHandoff(rootDirectory: root)
+        handoff.enqueueContext(nil, worktree: "/wt", emoji: "🌱", iconDescription: nil)
+        let state = AppState(repos: [.init(path: "/repo", displayName: "Repo", worktrees: [.init(path: "/wt", branch: "main")])])
+        state.publishContextSnapshots(handoff: handoff, initializing: true)
+        #expect(try handoff.context(worktree: "/wt").emoji == "🌱")
+        handoff.enqueueContext(nil, worktree: "/wt", emoji: "🍀", iconDescription: nil)
+        try handoff.publishContext(nil, worktree: "/wt", emoji: "🌳")
+        await handoff.finishContextWrites()
+        #expect(try handoff.context(worktree: "/wt").emoji == "🌳")
+    }
+
     @Test("@spec CONTEXT-71: When an agent reads retained context through the private handoff, the application shall return the owning live host's snapshot and reject snapshots from exited or replaced hosts.")
     func snapshotRequiresTheSameHostProcess() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -91,9 +91,6 @@ struct SidebarView: View {
     @State private var collapsedMergedFolders: Set<String> = []
     @ObservedObject private var iconStore = SidebarHostController.shared
     private var projects: [SidebarProject] { iconStore.projects }
-    // Non-observable caches: filling them during body evaluation must not publish.
-    @State private var localMetadata = SidebarLocalWorktreeMetadataCache()
-    @State private var localRows = SidebarLocalWorktreeRowCache()
     @State private var navigationError: String?
     @State private var remoteProjectOperationInProgress = false
     @State private var showsRemoteManagement = false
@@ -104,7 +101,7 @@ struct SidebarView: View {
     private var localWorktrees: [WorktreePanes] {
         sidebarLocalWorktrees(state: appState, owner: owner, titles: terminalManager.displayTitles,
             liveness: claudeSessionRegistry.livenessBySession, prBadges: prStatusStore.infos.mapValues { PRBadge(from: $0) },
-            metadataCache: localMetadata, rowCache: localRows,
+            metadataCache: iconStore.localMetadata, rowCache: iconStore.localRowCache,
             defaultBranch: { remoteBranchStore.resolvedDefaultBranch(forRepoAt: $0.path, hint: $0.defaultBranchHint) })
     }
     /// Working agents per project. Waiting counts come from `SidebarWaitingCounts`.
@@ -169,7 +166,7 @@ struct SidebarView: View {
             .union(remote.projects.filter {
                 $0.owner.map { remote.authoritativeOwnerIDs.contains($0.deviceID) } == true
             }.map(\.id))
-        let local = localWorktrees
+        let local = iconStore.navigationLocalRows
         navigation.reconcile(worktrees: local + remote.worktrees, projects: projects,
             authoritativeProjectIDs: authoritativeProjects)
         // Store the merged id, so the selection outlives whichever host set it.
@@ -570,7 +567,7 @@ struct SidebarView: View {
         } else {
             remoteSection(contexts: remoteContexts, projectFilter: nil, query: navigation.query)
             ForEach(appState.repos) { repo in
-                let labels = localMetadata.metadata(for: repo,
+                let labels = iconStore.localMetadata.metadata(for: repo,
                     defaultBranch: remoteBranchStore.resolvedDefaultBranch(forRepoAt: repo.path, hint: repo.defaultBranchHint)).labels
                 ForEach(SidebarHostNavigation.displayedWorktrees(in: repo).filter {
                     contextForLocalWorktree($0, repo: repo, displayName: labels[$0.id] ?? $0.branch).matches(query: navigation.query)

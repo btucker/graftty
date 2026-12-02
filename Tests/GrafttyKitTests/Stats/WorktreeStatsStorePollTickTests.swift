@@ -18,6 +18,19 @@ struct WorktreeStatsStorePollTickTests {
     private static let now = Date(timeIntervalSince1970: 1_000_000)
 
     @MainActor
+    @Test func refNotificationsBeforeComputeStartsShareOneRead() async throws {
+        let compute = RecordingCompute()
+        let store = WorktreeStatsStore(compute: compute.function, fetch: { _ in })
+        let work = ManualWorkQueue()
+        store.dispatchWork = work.enqueue
+        store.refresh(worktreePath: "/repo", repoPath: "/repo", branch: "main")
+        store.refresh(worktreePath: "/repo", repoPath: "/repo", branch: "main")
+        await work.runBatch()
+        #expect(compute.callCount(for: "/repo") == 1)
+        #expect(work.count == 0)
+    }
+
+    @MainActor
     @Test func pollTickRefreshesSingleRunningWorktreeOnEveryTick() async throws {
         let compute = RecordingCompute()
         let store = WorktreeStatsStore(compute: compute.function, fetch: { _ in }, now: { Self.now })

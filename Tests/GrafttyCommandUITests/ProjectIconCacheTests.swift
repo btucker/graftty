@@ -27,6 +27,20 @@ struct ProjectIconCacheTests {
         await cache.load(for: project) { data }
         #expect(cache.icons[project.id] != nil)
 
+        var offline = project
+        offline.isAvailable = false
+        offline.iconRevision = nil
+        cache.reconcile([offline], retainingOnly: [project.id])
+        #expect(cache.icons[project.id] != nil)
+        cache.reconcile([], retainingOnly: [])
+        #expect(cache.icons.isEmpty)
+        cache.reconcile([project])
+        await cache.load(for: project) {
+            cache.reconcile([], retainingOnly: [])
+            return data
+        }
+        #expect(cache.icons.isEmpty, "A removed project must not be restored by a late reply")
+
         cache.reset()
         #expect(cache.icons.isEmpty)
 

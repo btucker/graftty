@@ -174,6 +174,7 @@ struct GrafttyApp: App {
     // because the WindowGroup content closure reruns; `startup()` is
     // one-time-per-launch (ghostty_init, pollers, observers). LAYOUT-5.3.
     @State private var didStartup = false
+    private let launchContexts: Task<Void, Never>
 
     init() {
         // Graftty is single-instance: the state.json, the graftty.sock
@@ -210,6 +211,9 @@ struct GrafttyApp: App {
             WorktreeAgentLaunchCommand.pruneUnreferencedImages(state: $0)
         })
         _appState = State(initialValue: loaded)
+        launchContexts = Task.detached(priority: .userInitiated) {
+            loaded.publishContextSnapshots(initializing: true)
+        }
 
         let socketPath = AppState.defaultDirectory.appendingPathComponent("graftty.sock").path
         let terminalManager = TerminalManager(socketPath: socketPath)
@@ -283,7 +287,7 @@ struct GrafttyApp: App {
                 .onAppear {
                     guard !didStartup else { return }
                     didStartup = true
-                    startup()
+                    Task { await startup() }
                 }
                 .onOpenURL { url in
                     handleDeepLink(url)
@@ -528,7 +532,7 @@ struct GrafttyApp: App {
         return true
     }
 
-    private func startup() {
+    private func startup() async {
         let zmxBinary = ZmxPaths.executable
         let zmxDir = ZmxPaths.directory
         try? FileManager.default.createDirectory(at: zmxDir, withIntermediateDirectories: true)
@@ -577,7 +581,10 @@ struct GrafttyApp: App {
         changes.publish(on: terminalManager.paneTitleInvalidations.$generation.dropFirst())
         changes.publish(on: portBindingsModel.objectWillChange)
         changes.publish(on: services.remoteMacsModel.objectWillChange)
-        changes.publish(on: SidebarHostController.shared.objectWillChange)
+        // Host reconciliation publishes its own completion for window navigation.
+        // Only its source data should trigger another snapshot.
+        let host = SidebarHostController.shared
+        changes.publish(on: host.$icons.dropFirst())
         changes.publish(onChangeOf: { [services] in
             _ = services.prStatusStore.infos
             _ = services.statsStore.stats
@@ -588,9 +595,14 @@ struct GrafttyApp: App {
         // saved order, remote icons) refreshes once for the app, so each window
         // doesn't run its own copy and a collapsed sidebar doesn't stop it.
         let sidebarState = $appState
-        Task { [services] in
+        Task { [services, terminalManager] in
             await changes.observe {
-                await SidebarHostController.shared.refreshHostData(state: sidebarState, remoteMacsModel: services.remoteMacsModel)
+                await host.refreshHostData(state: sidebarState, remoteMacsModel: services.remoteMacsModel) {
+                    sidebarLocalWorktrees(state: sidebarState.wrappedValue, owner: host.owner, titles: terminalManager.displayTitles,
+                        liveness: services.claudeSessionRegistry.livenessBySession, prBadges: services.prStatusStore.infos.mapValues { PRBadge(from: $0) },
+                        metadataCache: host.localMetadata, rowCache: host.localRowCache,
+                        defaultBranch: { services.remoteBranchStore.resolvedDefaultBranch(forRepoAt: $0.path, hint: $0.defaultBranchHint) })
+                }
             }
         }
 
@@ -683,6 +695,7 @@ struct GrafttyApp: App {
             guard let worktree = binding.wrappedValue.worktree(forPath: path) else { return false }
             return workspaceWindows?.windowShowing(worktree.id) != nil
         }
+        tm.surfaceBudget.observeMemoryPressure { binding.wrappedValue.runningSplitTreesByPath() }
         tm.autoSleep.start(isPresented: { [weak workspaceWindows] worktreeID in
             workspaceWindows?.windowShowing(worktreeID) != nil
         }) { binding.wrappedValue }
@@ -746,6 +759,9 @@ struct GrafttyApp: App {
                 return (try? JSONEncoder().encode(RemoteTeamResponse.error("Invalid remote team request: \(error)"))) ?? Data()
             }
         }
+        // CLI requests can launch managed agents. Their versioned context
+        // handoff must exist before the listener or restored panes can start.
+        await launchContexts.value
         do {
             let socketRouter = SocketRequestRouter(
                 appState: binding,
@@ -778,6 +794,7 @@ struct GrafttyApp: App {
 
         let attentionHandoff = AttentionFileHandoff()
         let attentionObserver = AttentionFileHandoffObserver(handoff: attentionHandoff)
+        var contextPaths = Set<String>()
         let attentionDrain = AttentionHandoffDrain(
             handoff: attentionHandoff,
             apply: { activity in
@@ -816,15 +833,22 @@ struct GrafttyApp: App {
                         terminalManager: tm
                     )
                 }
-                if activity.publishesContextSnapshot {
-                    try? binding.wrappedValue.publishContextSnapshot(worktree: activity.worktreePath, handoff: attentionHandoff)
-                }
+                if activity.publishesContextSnapshot { contextPaths.insert(activity.worktreePath) }
             },
             // One off-main write per batch; files are deleted only after it
             // lands (REMOTE-23.10).
-            persist: { try await Self.persistAppStateNow(binding.wrappedValue) }
+            persist: {
+                let state = binding.wrappedValue
+                for path in contextPaths {
+                    guard let wt = state.worktree(forPath: path) else { continue }
+                    attentionHandoff.enqueueContext(wt.brief, worktree: path, emoji: wt.emoji,
+                                                    iconDescription: wt.drawing?.description)
+                }
+                contextPaths.removeAll(keepingCapacity: true)
+                try await Self.persistAppStateNow(state)
+                await attentionHandoff.finishContextWrites()
+            }
         )
-        binding.wrappedValue.publishContextSnapshots(handoff: attentionHandoff)
         do {
             try attentionObserver.start {
                 Task { @MainActor in await attentionDrain.drain() }
@@ -833,6 +857,23 @@ struct GrafttyApp: App {
         } catch {
             NSLog("[Graftty] Attention file observer failed: %@", String(describing: error))
         }
+
+        let nativeTeamDelivery = NativeTeamDelivery(
+            services: services,
+            terminalManager: tm,
+            appState: binding
+        )
+        nativeTeamDelivery.install()
+
+        tm.restorePaneTitleMetadata(appState.savedPaneTitleMetadata)
+        restoreRunningWorktrees()
+
+        // Restoring running worktrees installs the durable pane-to-session
+        // mappings used by automatic delivery liveness. Refresh only after
+        // those mappings exist, then retry unread rows from while the app was
+        // down; otherwise a background owner can be skipped until the
+        // 30-second presence ticker runs.
+        nativeTeamDelivery.refreshAndRetryRestoredDelivery()
 
         let remoteBranchStore = services.remoteBranchStore
         let prStatusStore = services.prStatusStore
@@ -947,23 +988,6 @@ struct GrafttyApp: App {
         // The registry retains this ticker for AppServices' lifetime.
         let claudeAgentsTicker = PollingTicker.agentLiveness()
         services.claudeSessionRegistry.start(ticker: claudeAgentsTicker)
-
-        let nativeTeamDelivery = NativeTeamDelivery(
-            services: services,
-            terminalManager: tm,
-            appState: binding
-        )
-        nativeTeamDelivery.install()
-
-        tm.restorePaneTitleMetadata(appState.savedPaneTitleMetadata)
-        restoreRunningWorktrees()
-
-        // Restoring running worktrees installs the durable pane-to-session
-        // mappings used by automatic delivery liveness. Refresh only after
-        // those mappings exist, then retry unread rows from while the app was
-        // down; otherwise a background owner can be skipped until the
-        // 30-second presence ticker runs.
-        nativeTeamDelivery.refreshAndRetryRestoredDelivery()
 
         reconcileOnLaunch {
             staleWorktreeAutoDismissTicker.start {

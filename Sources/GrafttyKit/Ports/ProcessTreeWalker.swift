@@ -36,6 +36,7 @@ public struct ProcessTreeWalker: ProcessTreeWalking, Sendable {
     }
 
     public func descendants(rootedAt roots: [pid_t]) -> [pid_t: [pid_t]] {
+        guard !roots.isEmpty else { return [:] }
         let parents = parentTable()
         var children: [pid_t: [pid_t]] = [:]
         var known: Set<pid_t> = []

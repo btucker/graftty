@@ -29,7 +29,7 @@ final class MacPagedSurface: @unchecked Sendable {
         self.scheduleOnMain = scheduleOnMain
     }
 
-    private func withSurface<T>(_ body: (ghostty_surface_t) -> T) -> T? {
+    func withSurface<T>(_ body: (ghostty_surface_t) -> T) -> T? {
         calls.lock()
         defer { calls.unlock() }
         condition.lock()
@@ -247,12 +247,16 @@ final class MacPagedAttachment {
     enum HistoryLoading { case eager, onDemand }
     let coordinator: PagedTerminalCoordinator
     private let historyLoading: HistoryLoading
+    private let shouldPrefetch: () -> Bool
     private var prefetchTask: Task<Void, Never>?
     private var prefetchGeneration: UInt64 = 0
     private var needsPrefetch = false
     private let finishGrid: () -> Void
     private let sourceGrid: (DisplayGrid?) -> Void
     private var restoringGrid = false
+    private var deferredHistoryWidth: UInt16?
+    private var deferredGridChanged = false
+    private var checkpointWidth: UInt16?
     private var closed = false
     private var initialCheckpointWidth: UInt16?
     private var didRebaseInitialCheckpoint = false
@@ -264,10 +268,12 @@ final class MacPagedAttachment {
     private var queuedHistoryDemand = false
 
     init(renderer: any PagedTerminalRenderer, historyLoading: HistoryLoading = .eager, requestTimeout: Duration = .seconds(15),
+         shouldPrefetch: @escaping () -> Bool = { true },
          sourceGrid: @escaping (DisplayGrid?) -> Void = { _ in }, finishGrid: @escaping () -> Void,
          send: @escaping @MainActor (PagedTerminalRequest) async throws -> Void) {
         coordinator = PagedTerminalCoordinator(renderer: renderer, requestTimeout: requestTimeout, send: send)
         self.historyLoading = historyLoading
+        self.shouldPrefetch = shouldPrefetch
         self.requestTimeout = requestTimeout
         self.finishGrid = finishGrid
         self.sourceGrid = sourceGrid
@@ -281,6 +287,9 @@ final class MacPagedAttachment {
         guard !closed else { throw CancellationError() }
         let appliedGrid = try await coordinator.handle(event)
         if case .checkpoint(let checkpoint) = event, appliedGrid != nil {
+            deferredHistoryWidth = nil
+            deferredGridChanged = false
+            checkpointWidth = checkpoint.cols
             if initialCheckpointWidth == nil { initialCheckpointWidth = checkpoint.cols }
             if case .checkpoint = rebase {
                 rebase = nil
@@ -306,28 +315,15 @@ final class MacPagedAttachment {
         }
         // A later live resize borrows the authoritative grid only while its
         // resize is applied. It must not leave the pane in restore mode.
-        if case .grid = event, !restoringGrid { finishGrid() }
+        if case .grid(let cols, _) = event {
+            if let deferredHistoryWidth, deferredHistoryWidth != cols { deferredGridChanged = true }
+            if !restoringGrid { finishGrid() }
+        }
         if historyLoading == .onDemand, restoringGrid {
             restoringGrid = false
             finishGrid()
         }
-        if historyLoading == .eager, coordinator.status == .available {
-            needsPrefetch = true
-            if prefetchTask == nil {
-                prefetchGeneration &+= 1
-                let generation = prefetchGeneration
-                prefetchTask = Task { [weak self] in
-                    guard let self else { return }
-                    defer {
-                        if self.prefetchGeneration == generation { self.prefetchTask = nil }
-                    }
-                    while self.needsPrefetch, !self.closed, !Task.isCancelled {
-                        self.needsPrefetch = false
-                        await self.coordinator.loadIfNeeded(prefetch: true)
-                    }
-                }
-            }
-        }
+        schedulePrefetch()
         finishGridIfNeeded()
         if rebase == nil, queuedHistoryDemand {
             queuedHistoryDemand = false
@@ -366,6 +362,44 @@ final class MacPagedAttachment {
         await coordinator.viewportDidChange(requestHistory: requestHistory)
     }
 
+    /// Hidden warm surfaces keep the checkpoint and at most the page already
+    /// in flight. Showing the pane resumes import at the same ordinal.
+    func schedulePrefetch() {
+        guard historyLoading == .eager, !closed else { return }
+        guard shouldPrefetch() else {
+            if restoringGrid {
+                // Input and owner resizes must keep flowing while a hidden pane
+                // defers history. A width change will need a fresh checkpoint.
+                deferredHistoryWidth = checkpointWidth
+                restoringGrid = false
+                finishGrid()
+            }
+            return
+        }
+        guard coordinator.status == .available || deferredGridChanged else { return }
+        needsPrefetch = true
+        if prefetchTask == nil {
+            prefetchGeneration &+= 1
+            let generation = prefetchGeneration
+            prefetchTask = Task { [weak self] in
+                guard let self else { return }
+                defer {
+                    if self.prefetchGeneration == generation { self.prefetchTask = nil }
+                }
+                while self.needsPrefetch, self.shouldPrefetch(), !self.closed, !Task.isCancelled {
+                    self.needsPrefetch = false
+                    if self.deferredGridChanged {
+                        self.deferredGridChanged = false
+                        self.deferredHistoryWidth = nil
+                        await self.coordinator.recover()
+                    } else {
+                        await self.coordinator.loadIfNeeded(prefetch: true)
+                    }
+                }
+            }
+        }
+    }
+
     private func finishGridIfNeeded() {
         guard !closed else { return }
         switch coordinator.status {
@@ -380,6 +414,7 @@ final class MacPagedAttachment {
             prefetchTask?.cancel()
             prefetchTask = nil
             needsPrefetch = false
+            if coordinator.status == .complete { deferredHistoryWidth = nil }
             if restoringGrid { restoringGrid = false; finishGrid() }
         default: break
         }

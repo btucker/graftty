@@ -337,8 +337,8 @@ struct MacFollowerTerminalViewTests {
         #expect(ghosttyInitWithoutArguments() == 0)
         let config = GhosttyConfig()
         let app = GhosttyApp(config: config) { _, _ in true }
-        let window = NSWindow(contentRect: CGRect(origin: .zero, size: windowSize),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
+        let window = FollowerVisibilityWindow(contentRect: CGRect(origin: .zero, size: windowSize),
+                                              styleMask: [.borderless], backing: .buffered, defer: false)
         let terminal = SurfaceNSView(frame: CGRect(origin: .zero, size: windowSize))
         let scale = window.backingScaleFactor
         func createSurface(view: NSView, inherited: ghostty_surface_t? = nil) -> ghostty_surface_t? {
@@ -402,6 +402,16 @@ struct MacFollowerTerminalViewTests {
         // An earlier callback must not replace the newly sampled history.
         follower.updateScrollbar(.init(total: UInt64(rows), offset: 0, len: UInt64(rows)))
         #expect(follower.historySurfaceForTesting == history)
+        window.exposed = false
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        #expect(follower.historySurfaceForTesting == nil)
+        window.exposed = true
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        for _ in 0..<100 where follower.historySurfaceForTesting == nil {
+            app.tick()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(follower.historySurfaceForTesting != nil)
         #expect(ghostty_surface_size(source).columns == columns)
         #expect(ghostty_surface_size(source).rows == rows)
         if columns == 80, let directory = ProcessInfo.processInfo.environment["GRAFTTY_FOLLOWER_RENDER_DIR"] {
@@ -476,6 +486,12 @@ private final class UnhandledFollowerScrollView: NSScrollView {
         // bounding the old cycle so the regression fails instead of crashing.
         if deliveries < 4 { nextResponder?.scrollWheel(with: event) }
     }
+}
+
+@MainActor
+private final class FollowerVisibilityWindow: NSWindow {
+    var exposed = true
+    override var occlusionState: NSWindow.OcclusionState { exposed ? [.visible] : [] }
 }
 
 @MainActor

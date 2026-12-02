@@ -168,7 +168,9 @@ public final class PRStatusStore {
     /// request for any of the repo's worktrees. Silently no-ops
     /// for git sentinel branches (`(detached)` / `(bare)` /
     /// `(unknown)` / unborn / empty) — `PR-7.5`.
-    public func refresh(worktreePath: String, repoPath: String, branch: String) {
+    public func refresh(worktreePath: String, repoPath: String, branch: String, onSelection: Bool = false) {
+        if onSelection, infos[worktreePath] != nil || absent.contains(worktreePath),
+           scheduler.recentlySucceeded(repoPath, within: 5) { return }
         guard Self.isFetchableBranch(branch) else { return }
         guard hasRemoteBranch(repoPath: repoPath, branch: branch) else {
             // A branch without a remote has nothing to poll unless its tip
@@ -257,6 +259,7 @@ public final class PRStatusStore {
             return false
         }
 
+        forcedRepoPaths.remove(repoPath) // This query also satisfies a queued pulse for the same ref change.
         let gen = scheduler.claim(repoPath)
         let scheduler = self.scheduler
 

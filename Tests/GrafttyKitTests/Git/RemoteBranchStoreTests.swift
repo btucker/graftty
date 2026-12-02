@@ -80,6 +80,13 @@ struct RemoteBranchStoreTests {
         #expect(snapshot.defaultBranch == "master")
     }
 
+    @Test func changedRemoteTipsIncludeSameSecondPushes() {
+        let before = RemoteBranchStore.parseCombinedRefs("refs/remotes/origin/feature\t123\t\t\t0001")
+        let after = RemoteBranchStore.parseCombinedRefs("refs/remotes/origin/feature\t123\t\t\t0002")
+        #expect(after.changedRemoteBranches(since: before) == ["feature"])
+        #expect(after.changedRemoteBranches(since: after).isEmpty)
+    }
+
     @MainActor
     @Test("""
     @spec PERF-1.9: When remote-branch polling scans more than four repositories, the application shall dispatch at most four repositories per ten-second tick and rotate fairly so twelve repositories require three ticks rather than twelve scans on every tick.

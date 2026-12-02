@@ -271,47 +271,34 @@ public final class WorktreeStatsStore {
         // we fall through and dispatch a new Task; claiming a new
         // generation ensures the stuck Task's late `apply` is dropped if
         // it ever returns.
-        if statsScheduler.isLive(worktreePath) {
-            pendingRefresh[worktreePath] = RefreshRequest(
-                repoPath: repoPath,
-                branch: branch
-            )
-            return
-        }
-        // A dispatch past the abandonment threshold supersedes both the
-        // active Task and any trailing request queued behind it.
-        pendingRefresh.removeValue(forKey: worktreePath)
-        let fetchGeneration = statsScheduler.claim(worktreePath)
-        let repo = getRepos().first(where: { $0.path == repoPath })
-        let worktree = repo?.worktrees.first(where: { $0.path == worktreePath })
-        let tracksLocalDefault = worktreePath != repoPath && worktree?.isPinned == true && worktree?.autoTrackEnabled == true
-        let cached = defaultBranchByRepo[repoPath] ?? nil
-        let localCompute = self.computeLocalDefault
-        let hint = repo?.defaultBranchHint
-        let compute: ComputeFunction
-        if tracksLocalDefault {
-            compute = { path, repoPath, branch, cached in
-                await localCompute(path, repoPath, branch, cached, hint)
-            }
-        } else {
-            compute = self.compute
-        }
-        let statsScheduler = self.statsScheduler
-
+        pendingRefresh[worktreePath] = RefreshRequest(repoPath: repoPath, branch: branch)
+        guard !statsScheduler.isLive(worktreePath) else { return }
+        let generation = statsScheduler.claim(worktreePath)
         dispatchWork {
-            // The scheduler skips the compute if clear() or an
-            // abandoned-task replacement superseded this generation while
-            // it waited for a permit.
-            guard let computed = await statsScheduler.run(worktreePath, generation: fetchGeneration, {
-                await compute(worktreePath, repoPath, branch, cached)
-            }) else { return }
-            self.apply(
-                worktreePath: worktreePath,
-                repoPath: repoPath,
-                result: computed,
-                fetchGeneration: fetchGeneration
-            )
+            guard let completed = await self.statsScheduler.run(worktreePath, generation: generation, {
+                await self.computePending(worktreePath: worktreePath, generation: generation)
+            }), let completed else { return }
+            self.apply(worktreePath: worktreePath, repoPath: completed.repo, result: completed.result,
+                       fetchGeneration: generation)
         }
+    }
+
+    /// Origin-ref notifications and fetch completion can arrive while a compute
+    /// is waiting for a process permit. Its first Git command sees both changes.
+    /// An event that arrives during that command still queues a trailing read.
+    private func computePending(worktreePath: String, generation: Int) async -> (repo: String, result: ComputeResult)? {
+        guard statsScheduler.isCurrent(worktreePath, generation: generation),
+              let request = pendingRefresh.removeValue(forKey: worktreePath) else { return nil }
+        let repo = getRepos().first(where: { $0.path == request.repoPath })
+        let worktree = repo?.worktrees.first(where: { $0.path == worktreePath })
+        let cached = defaultBranchByRepo[request.repoPath] ?? nil
+        let result: ComputeResult
+        if worktreePath != request.repoPath, worktree?.isPinned == true, worktree?.autoTrackEnabled == true {
+            result = await computeLocalDefault(worktreePath, request.repoPath, request.branch, cached, repo?.defaultBranchHint)
+        } else {
+            result = await compute(worktreePath, request.repoPath, request.branch, cached)
+        }
+        return (request.repoPath, result)
     }
 
     public func clear(worktreePath: String) {
@@ -421,8 +408,9 @@ public final class WorktreeStatsStore {
     /// via `GitRunner`. `nonisolated` so `init`'s default-parameter
     /// evaluation can reference it.
     public nonisolated static let defaultCompute: ComputeFunction = makeDefaultCompute()
+    private nonisolated static let localCommitCache = GitCommitStatsCache()
     public nonisolated static let defaultLocalCompute: LocalComputeFunction = { path, repo, branch, cached, hint in
-        await makeDefaultCompute(useLocalDefault: true, fallbackDefaultBranch: hint)(path, repo, branch, cached)
+        await makeDefaultCompute(useLocalDefault: true, fallbackDefaultBranch: hint, cache: localCommitCache)(path, repo, branch, cached)
     }
 
     /// Builds the production compute pipeline around one absolute deadline.
@@ -432,7 +420,8 @@ public final class WorktreeStatsStore {
         executor: CLIExecutor? = nil,
         timeout: Duration = localCommandTimeout(),
         useLocalDefault: Bool = false,
-        fallbackDefaultBranch: String? = nil
+        fallbackDefaultBranch: String? = nil,
+        cache: GitCommitStatsCache = GitCommitStatsCache()
     ) -> ComputeFunction {
         { worktreePath, repoPath, branch, cachedDefault in
             let deadline = GitCommandDeadline(timeout: timeout)
@@ -452,22 +441,31 @@ public final class WorktreeStatsStore {
             guard let name else {
                 return ComputeResult(defaultBranch: nil, stats: nil)
             }
-            let remoteRefs = await GitWorktreeStats.resolveUpstreamRefs(
-                worktreePath: worktreePath,
-                branch: branch,
-                defaultBranch: name,
-                deadline: deadline,
-                using: executor,
-                includeDefaultBranchRemote: useLocalDefault
-            )
-            let refs = useLocalDefault
-                ? UpstreamRefs(defaultRef: "refs/heads/\(name)", branchRef: remoteRefs.branchRef)
-                : remoteRefs
+            let defaultRef = useLocalDefault ? "refs/heads/\(name)" : "origin/\(name)"
+            let branchRef = !branch.isEmpty && (branch != name || useLocalDefault) ? "origin/\(branch)" : nil
+            // rev-parse emits the resolved prefix. The optional pushed ref comes
+            // last, so a missing required HEAD or base cannot be mistaken for it.
+            var args = ["rev-parse", "--is-shallow-repository", "--revs-only", "--end-of-options", "HEAD",
+                        useLocalDefault ? defaultRef : "refs/remotes/\(defaultRef)"]
+            if let branchRef { args.append("refs/remotes/\(branchRef)") }
+            guard let resolved = try? await GitRunner.run(args: args, at: worktreePath,
+                    timeout: try deadline.remaining(), using: executor) else {
+                return ComputeResult(defaultBranch: resolvedName, stats: nil)
+            }
+            let lines = resolved.split(whereSeparator: \.isNewline)
+            let ids = lines.dropFirst().map(String.init)
+            guard (2...3).contains(ids.count), ids.allSatisfy({ id in
+                (id.count == 40 || id.count == 64) && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+            }) else { return ComputeResult(defaultBranch: resolvedName, stats: nil) }
+            let refs = UpstreamRefs(defaultRef: defaultRef, branchRef: ids.count == 3 ? branchRef : nil)
+            let comparison = GitCommitStatsCache.Comparison(head: ids[0],
+                refs: .init(defaultRef: ids[1], branchRef: ids.count == 3 ? ids[2] : nil))
+            // Deepening a shallow repository changes reachability even with identical tips.
             let stats = try? await GitWorktreeStats.compute(
                 worktreePath: worktreePath,
                 upstreamRefs: refs,
                 deadline: deadline,
-                using: executor
+                using: executor, comparison: comparison, cache: lines.first == "false" ? cache : nil
             )
             // A display hint may support local-only stats, but must not
             // become an authoritative cache entry for later origin scans.

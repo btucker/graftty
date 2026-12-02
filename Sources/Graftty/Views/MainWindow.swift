@@ -996,10 +996,10 @@ struct MainWindow: View {
         return prStatusStore.infos[path]
     }
 
-    private func refreshPR(worktreePath path: String) {
+    private func refreshPR(worktreePath path: String, onSelection: Bool = false) {
         guard let worktree = appState.worktree(forPath: path),
               let repo = appState.repo(forWorktreePath: path) else { return }
-        prStatusStore.refresh(worktreePath: path, repoPath: repo.path, branch: worktree.branch)
+        prStatusStore.refresh(worktreePath: path, repoPath: repo.path, branch: worktree.branch, onSelection: onSelection)
     }
 
     /// Selects a worktree *and* focuses a specific pane within it. Used by
@@ -1244,15 +1244,7 @@ struct MainWindow: View {
             )
         }
 
-        // PR-7.5: sidebar selection is an on-demand refresh trigger.
-        // `prStatusStore.refresh` bypasses the cadence gate so a
-        // user-visible click always gets fresh data even when the poll
-        // is backed off (`PR-7.2` can push the next scheduled fetch out
-        // to 30 minutes after a run of transient `gh` failures). Without
-        // this, a merged PR can stay red in the breadcrumb until the
-        // backoff expires, and the user's only escape hatch is
-        // right-click "Refresh now" on the PR button.
-        refreshPR(worktreePath: path)
+        refreshPR(worktreePath: path, onSelection: true)
         return true
     }
 

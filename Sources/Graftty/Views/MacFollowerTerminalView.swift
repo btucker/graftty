@@ -371,15 +371,28 @@ final class MacFollowerTerminalView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowExposureChanged(_:)),
+                                                   name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        }
         updateHistoryTimer()
+    }
+
+    @objc private func windowExposureChanged(_ notification: Notification) {
+        updateHistoryTimer()
+        if historyTimer != nil, !updateScrollbar(scrollbar) { refreshHistory() }
     }
 
     private func updateHistoryTimer() {
         historyTimer?.invalidate()
         historyTimer = nil
-        guard window != nil, followerGrid != nil else { return }
+        guard window?.occlusionState.contains(.visible) == true, followerGrid != nil else {
+            removeHistory()
+            return
+        }
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
-            guard let self, self.window?.isVisible == true else { return }
+            guard let self else { return }
             if !self.updateScrollbar(self.scrollbar) { self.refreshHistory() }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -408,7 +421,7 @@ final class MacFollowerTerminalView: NSView {
         // call them on main while that parser may be waiting for main to tick.
         guard !retiringHistory, historyWriter?.isWriting != true else { return }
         guard let grid = followerGrid, rowHeight > 0,
-              window?.isVisible == true, let source = terminalView.surface,
+              window?.occlusionState.contains(.visible) == true, let source = terminalView.surface,
               let makeHistorySurface else { return }
         let size = metrics()
         guard size.columns == grid.cols, size.rows == grid.rows else { needsLayout = true; return }

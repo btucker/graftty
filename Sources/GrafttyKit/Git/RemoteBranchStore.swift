@@ -31,19 +31,31 @@ public struct RemoteBranchSnapshot: Sendable, Equatable {
     /// Tip commit SHA of each local branch, keyed by local branch name.
     /// @spec PR-1.3
     public let localTips: [String: String]
+    public let remoteTips: [String: String]
 
     public init(
         remoteBranches: [BranchRef] = [],
         localBranches: [BranchRef] = [],
         upstreams: [String: String] = [:],
         defaultBranch: String? = nil,
-        localTips: [String: String] = [:]
+        localTips: [String: String] = [:],
+        remoteTips: [String: String] = [:]
     ) {
         self.remoteBranches = remoteBranches
         self.localBranches = localBranches
         self.upstreams = upstreams
         self.defaultBranch = defaultBranch
         self.localTips = localTips
+        self.remoteTips = remoteTips
+    }
+
+    /// Newly observed branches and branches whose object IDs changed during a ref scan.
+    public func changedRemoteBranches(since previous: Self?) -> Set<String> {
+        let oldNames = previous?.branches ?? []
+        return Set(remoteBranches.compactMap { branch in
+            guard !oldNames.contains(branch.name) || remoteTips[branch.name] != previous?.remoteTips[branch.name] else { return nil }
+            return branch.name
+        })
     }
 
     /// Back-compat: callers that previously read `branches: Set<String>`
@@ -61,6 +73,8 @@ public final class RemoteBranchStore {
     /// Called after every scan finishes, applied or discarded.
     @ObservationIgnored var onScanFinishedForTesting: (@MainActor () -> Void)?
     @ObservationIgnored public var onChange: (@MainActor (_ repoPath: String, _ old: Set<String>, _ new: Set<String>) -> Void)?
+    /// Receives each applied ref transition once, whichever scan observed it first.
+    @ObservationIgnored public var onSnapshotChange: (@MainActor (String, RemoteBranchSnapshot?, RemoteBranchSnapshot) -> Void)?
     @ObservationIgnored private let list: ListFunction
     /// Per-repo scan slots, abandonment, and the polling cursor.
     @ObservationIgnored private let scheduler: RepoPollScheduler
@@ -237,6 +251,7 @@ public final class RemoteBranchStore {
         if oldBranches != snapshot.branches {
             onChange?(repoPath, oldBranches, snapshot.branches)
         }
+        onSnapshotChange?(repoPath, oldSnapshot, snapshot)
     }
 
     private func finish(repoPath: String, refreshGeneration: Int) {
@@ -278,6 +293,7 @@ public final class RemoteBranchStore {
         var localBranches: [BranchRef] = []
         var upstreams: [String: String] = [:]
         var localTips: [String: String] = [:]
+        var remoteTips: [String: String] = [:]
         var defaultBranch: String?
 
         for raw in output.split(whereSeparator: \.isNewline) {
@@ -320,6 +336,7 @@ public final class RemoteBranchStore {
                 continue
             }
             guard !remoteName.isEmpty else { continue }
+            if parts.count >= 5, !parts[4].isEmpty { remoteTips[remoteName] = String(parts[4]) }
             remoteBranches.append(BranchRef(
                 name: remoteName,
                 lastCommitDate: parseCommitDate(dateString, refName: remoteName)
@@ -338,7 +355,8 @@ public final class RemoteBranchStore {
             localBranches: localBranches,
             upstreams: upstreams,
             defaultBranch: defaultBranch,
-            localTips: localTips
+            localTips: localTips,
+            remoteTips: remoteTips
         )
     }
 

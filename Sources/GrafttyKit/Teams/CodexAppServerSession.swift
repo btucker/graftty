@@ -54,6 +54,12 @@ public struct CodexAppServerSessionRecord: Codable, Equatable, Sendable {
 public struct CodexAppServerSessionStorage: Sendable {
     private static let processLock = NSLock()
 
+    private final class RegistrationIndex: @unchecked Sendable {
+        let lock = NSLock()
+        var records: [URL: (signature: TeamFileSignature, record: CodexAppServerSessionRecord)] = [:]
+    }
+    private let index = RegistrationIndex()
+
     public let rootDirectory: URL
 
     public init(rootDirectory: URL) {
@@ -130,25 +136,34 @@ public struct CodexAppServerSessionStorage: Sendable {
     }
 
     public func listAll() throws -> [CodexAppServerSessionRecord] {
+        try listAll { try Data(contentsOf: $0) }
+    }
+
+    func listAll(read: (URL) throws -> Data) throws -> [CodexAppServerSessionRecord] {
         let fm = FileManager.default
-        guard let teamDirs = try? fm.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil) else {
-            return []
-        }
-        var records: [CodexAppServerSessionRecord] = []
-        let decoder = Self.decoder()
-        for teamDir in teamDirs {
-            let appServersDir = teamDir.appendingPathComponent("codex-app-servers", isDirectory: true)
-            guard let files = try? fm.contentsOfDirectory(at: appServersDir, includingPropertiesForKeys: nil) else {
-                continue
-            }
-            for file in files where file.pathExtension == "json" {
-                if let data = try? Data(contentsOf: file),
-                   let record = try? decoder.decode(CodexAppServerSessionRecord.self, from: data) {
-                    records.append(record)
+        return index.lock.withLock {
+            var next: [URL: (signature: TeamFileSignature, record: CodexAppServerSessionRecord)] = [:]
+            defer { index.records = next }
+            let teams = (try? fm.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil)) ?? []
+            let decoder = Self.decoder()
+            var records: [CodexAppServerSessionRecord] = []
+            for team in teams {
+                let directory = team.appendingPathComponent("codex-app-servers", isDirectory: true)
+                guard let files = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { continue }
+                for file in files where file.pathExtension == "json" {
+                    let signature = TeamFileSignature(path: file.path)
+                    if let cached = index.records[file], signature == cached.signature {
+                        next[file] = cached
+                        records.append(cached.record)
+                    } else if let data = try? read(file),
+                              let record = try? decoder.decode(CodexAppServerSessionRecord.self, from: data) {
+                        records.append(record)
+                        if let signature, signature.size == data.count { next[file] = (signature, record) }
+                    }
                 }
             }
+            return records
         }
-        return records
     }
 
     public func cleanupStale(

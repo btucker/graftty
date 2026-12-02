@@ -14,7 +14,7 @@ extension SurfaceHandle: TerminalScrollback {
     }
 
     func captureScrollback(limit: Int) -> ScrollbackRowDecoder {
-        Self.captureScrollback(surface, total: Int(clamping: liveScrollbackTotal), limit: limit)
+        Self.captureScrollback(surface, reader: readerForScrollback(), total: Int(clamping: liveScrollbackTotal), limit: limit)
     }
 
     func firstRowText() -> String? {
@@ -39,7 +39,7 @@ extension SurfaceHandle: TerminalScrollback {
         Self.scroll(surface, toRow: row)
     }
 
-    static func captureScrollback(_ surface: ghostty_surface_t, total: Int, limit: Int) -> ScrollbackRowDecoder {
+    static func captureScrollback(_ surface: ghostty_surface_t, reader: MacPagedSurface, total: Int, limit: Int) -> ScrollbackRowDecoder {
         let size = ghostty_surface_size(surface)
         let columns = UInt32(size.columns)
         guard total > 0, columns > 0 else { return { nil } }
@@ -50,17 +50,20 @@ extension SurfaceHandle: TerminalScrollback {
         // active area come from history; the active area is read by ACTIVE row.
         let activeStart = max(0, total - Int(size.rows))
         let historyEnd = max(first, activeStart)
-        let history = captureHistory(surface, from: first, to: historyEnd)
+        let stamp = historyStamp(surface, first: first, end: historyEnd)
         let activeRows = (historyEnd..<total).map {
             Self.row(surface, tag: GHOSTTY_POINT_ACTIVE, y: UInt32(clamping: $0 - activeStart), columns: columns)
         }
         return {
+            guard !Task.isCancelled, reader.withSurface({ historyStamp($0, first: first, end: historyEnd) }) == stamp,
+                  let history = captureHistory(reader, from: first, to: historyEnd, columns: Int(columns)) else { return nil }
             var rows = Array(repeating: "", count: history.missing)
             rows.reserveCapacity(total - first)
             for chunk in history.chunks.reversed() {
                 guard !Task.isCancelled else { return nil }
                 rows.append(contentsOf: plainRows(String(decoding: chunk.bytes, as: UTF8.self), count: chunk.rows))
             }
+            guard reader.withSurface({ historyStamp($0, first: first, end: historyEnd) }) == stamp else { return nil }
             rows.append(contentsOf: activeRows)
             return ScrollbackRows(rows: rows, firstRow: first, totalRows: total)
         }
@@ -92,24 +95,58 @@ extension SurfaceHandle: TerminalScrollback {
     }
 
     #if GRAFTTY_PAGED_HISTORY
+    private struct HistoryChunk {
+        let bytes: Data
+        let rows: Int
+    }
+
+    private struct HistoryStamp: Equatable {
+        let total: UInt64
+        let length: UInt64
+        let firstRow: Data?
+        let lastRow: Data?
+    }
+
+    /// A checkpoint, reflow, or scrollback eviction can move row ordinals while
+    /// the worker is queued. Compare both ends of the captured history range.
+    nonisolated private static func historyStamp(_ surface: ghostty_surface_t, first: Int, end: Int) -> HistoryStamp {
+        var bar = ghostty_action_scrollbar_s()
+        ghostty_surface_read_scrollbar(surface, &bar)
+        return HistoryStamp(total: bar.total, length: bar.len,
+            firstRow: first < end ? readChunk(surface, before: first + 1, requested: 1).bytes : nil,
+            lastRow: first < end ? readChunk(surface, before: end, requested: 1).bytes : nil)
+    }
+
+    nonisolated private static func readChunk(_ surface: ghostty_surface_t, before: Int, requested: UInt32) -> HistoryChunk {
+        var text = ghostty_text_s()
+        guard ghostty_surface_read_history(surface, UInt64(before), requested, &text) else { return HistoryChunk(bytes: Data(), rows: 0) }
+        defer { ghostty_surface_free_text(surface, &text) }
+        let count = Int(text.offset_len)
+        guard count > 0, count <= Int(requested) else { return HistoryChunk(bytes: Data(), rows: 0) }
+        let bytes = text.text.map { Data(bytes: $0, count: Int(text.text_len)) } ?? Data()
+        return HistoryChunk(bytes: bytes, rows: count)
+    }
+
     /// Owned VT bytes of history rows `start..<end`, one per physical row, read in the
     /// bounded chunks `ghostty_surface_read_history` returns, newest chunk first.
-    private static func captureHistory(_ surface: ghostty_surface_t, from start: Int, to end: Int)
-        -> (missing: Int, chunks: [(bytes: Data, rows: Int)]) {
-        var chunks: [(bytes: Data, rows: Int)] = []
+    nonisolated private static func captureHistory(_ reader: MacPagedSurface, from start: Int, to end: Int, columns: Int)
+        -> (missing: Int, chunks: [HistoryChunk])? {
+        var chunks: [HistoryChunk] = []
         var before = end
+        // Limit each renderer-mutex hold to 32K cells and release the lifetime
+        // lease between chunks so closing a pane does not wait for the full map.
+        let rowsPerChunk = max(1, 32768 / columns)
         while before > start {
-            var text = ghostty_text_s()
-            guard ghostty_surface_read_history(surface, UInt64(before), UInt32(clamping: before - start), &text) else { break }
-            defer { ghostty_surface_free_text(surface, &text) }
-            let count = min(Int(text.offset_len), before - start)
-            guard count > 0 else { break }
-            let bytes = text.text.map { Data(bytes: $0, count: Int(text.text_len)) } ?? Data()
-            chunks.append((bytes, count))
-            before -= count
+            guard !Task.isCancelled else { return nil }
+            let requested = UInt32(clamping: min(rowsPerChunk, before - start))
+            let chunk = reader.withSurface { readChunk($0, before: before, requested: requested) }
+            guard let chunk else { return nil }
+            guard chunk.rows > 0 else { break }
+            chunks.append(chunk)
+            before -= chunk.rows
         }
-        // A failed read leaves the oldest rows blank rather than shifting later rows.
-        return (before - start, chunks)
+        guard reader.isOpen else { return nil }
+        return (missing: before - start, chunks: chunks)
     }
 
     /// The history formatter emits VT: strips its escape sequences and splits rows,

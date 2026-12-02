@@ -143,9 +143,10 @@ struct WorktreeMonitorBridgeTests {
     }
 
     @MainActor
-    @Test func originRefChangeRetriesAfterCreateRace() async throws {
+    @Test("@spec PERF-1.43: When an origin-ref follow-up discovers the newly created pull request, the application shall skip subsequent retries for that branch.")
+    func originRefChangeRetriesAfterCreateRace() async throws {
         let remoteBranchLister = RecordingRemoteBranchLister(results: [
-            "/repo": .success(["feature"])
+            "/repo": .success(["plain"])
         ])
         let remoteBranchStore = RemoteBranchStore(list: { repoPath in
             try await remoteBranchLister.list(repoPath: repoPath)
@@ -178,7 +179,8 @@ struct WorktreeMonitorBridgeTests {
                 RepoEntry(
                     path: "/repo",
                     displayName: "repo",
-                    worktrees: [WorktreeEntry(path: "/repo/wt", branch: "feature")]
+                    worktrees: [WorktreeEntry(path: "/repo/wt", branch: "feature"),
+                                WorktreeEntry(path: "/repo/plain", branch: "plain")]
                 )
             ],
             selectedWorktreePath: nil
@@ -209,6 +211,9 @@ struct WorktreeMonitorBridgeTests {
             }
         )
 
+        remoteBranchStore.refresh(repoPath: "/repo")
+        try await waitUntil(timeout: 5) { remoteBranchStore.hasRemote(repoPath: "/repo", branch: "plain") }
+        await remoteBranchLister.setBranches(["feature", "plain"], repoPath: "/repo")
         #expect(!remoteBranchStore.hasRemote(repoPath: "/repo", branch: "feature"))
 
         bridge.worktreeMonitorDidDetectOriginRefChange(
@@ -216,11 +221,11 @@ struct WorktreeMonitorBridgeTests {
             repoPath: "/repo"
         )
 
-        // Phase 1: immediate path. List runs once, hasRemote flips,
+        // Phase 1: immediate path. The event scan sees a new feature ref,
         // the immediate refresh fetches nil → worktree marked absent,
         // and both follow-ups get recorded by the injected scheduler.
         try await waitUntil(timeout: 30.0) {
-            await remoteBranchLister.invocations(for: "/repo") == 1
+            await remoteBranchLister.invocations(for: "/repo") == 2
         }
         try await waitUntil(timeout: 30.0) {
             remoteBranchStore.hasRemote(repoPath: "/repo", branch: "feature")
@@ -244,10 +249,10 @@ struct WorktreeMonitorBridgeTests {
         #expect(await fetcher.invocations == 2)
         #expect(!prStore.absent.contains("/repo/wt"))
 
+        let generation = prStore.generationForTesting("/repo")
         await followUps.fireNext()
-        try await waitUntil(timeout: 30.0) {
-            await fetcher.invocations == 3
-        }
+        #expect(prStore.generationForTesting("/repo") == generation, "an unrelated branch without a PR must not keep the retry alive")
+        #expect(await fetcher.invocations == 2)
         #expect(prStore.infos["/repo/wt"]?.number == 42)
         #expect(!prStore.absent.contains("/repo/wt"))
         #expect(stateBox.state.selectedWorktreePath == nil)
@@ -340,7 +345,7 @@ private actor SequencedPRFetcher: PRFetcher {
         guard let pr = next else {
             return RepoPRSnapshot(prsByBranch: [:])
         }
-        let branch = branchesOfInterest.first ?? "feature"
+        let branch = branchesOfInterest.contains("feature") ? "feature" : (branchesOfInterest.first ?? "feature")
         return RepoPRSnapshot(prsByBranch: [branch: pr])
     }
 }
@@ -351,6 +356,10 @@ private actor RecordingRemoteBranchLister {
 
     init(results: [String: Result<Set<String>, Error>]) {
         self.results = results
+    }
+
+    func setBranches(_ branches: Set<String>, repoPath: String) {
+        results[repoPath] = .success(branches)
     }
 
     func list(repoPath: String) async throws -> RemoteBranchSnapshot {

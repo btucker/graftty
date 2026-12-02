@@ -49,6 +49,13 @@ struct SidebarRefreshTests {
         let first = controller.project(for: repo, owner: owner)
         for _ in 0..<5 { #expect(controller.project(for: repo, owner: owner) == first) }
         #expect(computations == 1)
+        let currentOverride = repo.iconOverride
+        repo.iconOverride = nil
+        controller.refreshIcons([repo])
+        repo.iconOverride = currentOverride
+        controller.refreshIcons([repo])
+        #expect(controller.project(for: repo, owner: owner) == first,
+                "Restoring the same custom icon must supersede the pending automatic discovery")
         repo.iconOverride = .image(try png(.blue))
         controller.refreshIcons([repo])
         let changed = controller.project(for: repo, owner: owner)
@@ -59,6 +66,36 @@ struct SidebarRefreshTests {
         controller.refreshIcons([repo])
         #expect(controller.project(for: repo, owner: owner).accentHex == nil)
         #expect(controller.project(for: repo, owner: owner).iconRevision == nil)
+    }
+
+    @Test("@spec PERF-1.62: When a discovered project icon file changes, the Mac shall refresh that project's thumbnail without waiting for the discovery fallback.")
+    func changedIconFileRefreshes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("favicon.png")
+        func write(_ color: NSColor) throws {
+            let image = NSImage(size: .init(width: 4, height: 4))
+            image.lockFocus()
+            color.setFill()
+            NSBezierPath(rect: NSRect(x: 0, y: 0, width: 4, height: 4)).fill()
+            image.unlockFocus()
+            let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+            try #require(bitmap.representation(using: .png, properties: [:])).write(to: file, options: .atomic)
+        }
+        let repo = RepoEntry(path: root.path, displayName: "Project", worktrees: [])
+        let controller = SidebarHostController()
+        try write(.red)
+        controller.refreshIcons([repo])
+        let clock = ContinuousClock()
+        var deadline = clock.now + .seconds(5)
+        while controller.iconData(for: repo) == nil, clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        let initial = try #require(controller.iconData(for: repo))
+        try write(.blue)
+        deadline = clock.now + .seconds(5)
+        while controller.iconData(for: repo) == initial, clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        let updated = try #require(controller.iconData(for: repo))
+        #expect(updated != initial)
     }
 
     @Test("@spec PERF-1.20: When a sidebar refresh re-resolves a project icon that has not changed, the application shall not publish a project icon change.")

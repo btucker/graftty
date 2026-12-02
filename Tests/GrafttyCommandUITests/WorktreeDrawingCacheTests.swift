@@ -31,6 +31,21 @@ struct WorktreeDrawingCacheTests {
         #expect(!fetched)
     }
 
+    @Test("@spec PERF-1.60: When a Mac sidebar stops referencing a drawing revision, the application shall release its image and discard a pending reply for that revision.")
+    func discardedRevisionsCannotRepopulateTheCache() async throws {
+        let cache = WorktreeDrawingCache()
+        let data = try png()
+        cache.retain(revisions: ["old", "visible"])
+        await cache.load(revision: "visible") { data }
+        await cache.load(revision: "old") {
+            cache.retain(revisions: ["visible"])
+            return data
+        }
+        #expect(Set(cache.images.keys) == ["visible"])
+        cache.retain(revisions: [])
+        #expect(cache.images.isEmpty)
+    }
+
     @Test func cacheBoundsDecodedSize() async throws {
         let cache = WorktreeDrawingCache()
         let huge = try png(side: 2048)

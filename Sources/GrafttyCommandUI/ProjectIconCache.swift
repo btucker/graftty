@@ -12,7 +12,15 @@ public final class ProjectIconCache {
 
     public init() {}
 
-    public func reconcile(_ projects: [SidebarProject]) {
+    public func reconcile(_ projects: [SidebarProject], retainingOnly ids: Set<String>? = nil) {
+        if let ids {
+            for id in expectedRevisions.keys where !ids.contains(id) {
+                expectedRevisions[id] = nil
+                requests[id] = nil
+                resolvedRevisions[id] = nil
+                if icons[id] != nil { icons[id] = nil }
+            }
+        }
         for project in projects where project.isAvailable {
             if expectedRevisions[project.id] != project.iconRevision {
                 expectedRevisions[project.id] = project.iconRevision

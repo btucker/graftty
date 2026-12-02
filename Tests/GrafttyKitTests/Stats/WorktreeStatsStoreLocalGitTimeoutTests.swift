@@ -9,6 +9,28 @@ import Glibc
 
 @Suite("WorktreeStatsStore — bounded local Git polling")
 struct WorktreeStatsStoreLocalGitTimeoutTests {
+    @Test("@spec PERF-1.44: While the HEAD and upstream commit IDs stay fixed, recurring Git polls shall reuse committed counts for up to one minute and still read working-tree status.")
+    func reusesCommittedStatsOnly() async throws {
+        let executor = TimeoutRecordingCLIExecutor()
+        let compute = WorktreeStatsStore.makeDefaultCompute(executor: executor)
+        let result = await compute("/worktree", "/repo", "feature", "main")
+        #expect(result.stats != nil)
+        let before = executor.recordedInvocations.count
+        _ = await compute("/worktree", "/repo", "feature", "main")
+        let repeated = executor.recordedInvocations.dropFirst(before).map { $0.args.first }
+        #expect(repeated == ["rev-parse", "status"])
+    }
+
+    @Test func committedCountsRevalidateAfterTheCacheWindow() async {
+        let executor = TimeoutRecordingCLIExecutor()
+        let cache = GitCommitStatsCache(maxAge: .zero)
+        let compute = WorktreeStatsStore.makeDefaultCompute(executor: executor, cache: cache)
+        _ = await compute("/worktree", "/repo", "feature", "main")
+        let before = executor.recordedInvocations.count
+        _ = await compute("/worktree", "/repo", "feature", "main")
+        #expect(executor.recordedInvocations.dropFirst(before).contains { $0.args.first == "rev-list" })
+    }
+
     @Test("Every local Git probe receives the shared compute deadline.")
     func recurringComputeBoundsEveryGitSubprocess() async throws {
         let executor = TimeoutRecordingCLIExecutor()
@@ -198,7 +220,12 @@ private final class TimeoutRecordingCLIExecutor: CLIExecutor, @unchecked Sendabl
     }
 
     private func output(for args: [String]) -> CLIOutput {
-        let stdout = args.first == "rev-list" ? "0\n" : ""
+        let stdout: String
+        switch args.first {
+        case "rev-parse": stdout = "false\n" + String(repeating: String(repeating: "a", count: 40) + "\n", count: 3)
+        case "rev-list": stdout = "0\n"
+        default: stdout = ""
+        }
         return CLIOutput(stdout: stdout, stderr: "", exitCode: 0)
     }
 }
