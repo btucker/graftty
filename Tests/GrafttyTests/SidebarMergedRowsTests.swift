@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import GrafttyKit
 import GrafttyProtocol
@@ -197,6 +198,22 @@ struct SidebarMergedMoveTests {
         let repair = (member: project("b", box, key: "k/a", rank: "c", at: 1), rank: "d", changedAt: 5.0)
         #expect(controller.dueRankRepairs([repair]).count == 1, "first window")
         #expect(controller.dueRankRepairs([repair]).isEmpty, "second window")
+    }
+    @Test("@spec LAYOUT-2.314: While Graftty runs, the application shall refresh the sidebar's projects and other hosts' rows once for the whole app, so every window shares them and a window whose sidebar is collapsed still has them.")
+    @MainActor func hostDataRefreshesOnceForTheApp() async throws {
+        let controller = SidebarHostController()
+        var state = AppState()
+        state.repos = [RepoEntry(path: "/r", displayName: "r", worktrees: [WorktreeEntry(path: "/r", branch: "main", state: .running)])]
+        let binding = Binding(get: { state }, set: { state = $0 })
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sidebar-host-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let remotes = RemoteMacsModel(store: RemoteMacStore(storeURL: url),
+            connectionRegistry: RemoteMacConnectionRegistry(factory: { _, _ in throw URLError(.cannotConnectToHost) }))
+        #expect(controller.projects.isEmpty)
+        await controller.refreshHostData(state: binding, remoteMacsModel: remotes)
+        #expect(controller.projects.map(\.name) == ["r"])
+        #expect(controller.remoteSidebar == .init())
+        #expect(state.sidebarNavigation?.cachedProjects.map(\.name) == ["r"])
     }
     @Test func repairCopiesNewestOnce() {
         var tracker = ProjectRankRepairTracker()

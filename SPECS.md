@@ -546,6 +546,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.313** While several Mac windows show the sidebar, the application shall send each project rank repair to its host once, not once per window.
 
+**LAYOUT-2.314** While Graftty runs, the application shall refresh the sidebar's projects and other hosts' rows once for the whole app, so every window shares them and a window whose sidebar is collapsed still has them.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Repository", the application shall present a standard macOS open panel for selecting a directory.

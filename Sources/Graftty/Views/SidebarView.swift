@@ -91,7 +91,7 @@ struct SidebarView: View {
     @State private var rememberedRowIDs: [String: String] = [:]
     @State private var collapsedMergedFolders: Set<String> = []
     @ObservedObject private var iconStore = SidebarHostController.shared
-    @State private var projects: [SidebarProject] = []
+    private var projects: [SidebarProject] { iconStore.projects }
     // Non-observable caches: filling them during body evaluation must not publish.
     @State private var localMetadata = SidebarLocalWorktreeMetadataCache()
     @State private var localRows = SidebarLocalWorktreeRowCache()
@@ -161,16 +161,11 @@ struct SidebarView: View {
         for repo in appState.repos { result[localProjectID(repo)] = iconStore.iconData(for: repo) }
         return result
     }
-    private func refreshNavigation() async {
-        // Git can hang, and this loop is what keeps the sidebar current. The
-        // result arrives as a state change, which runs this again.
-        Task { await iconStore.refreshOriginKeys(state: $appState) }
-        var remote = await remoteMacsModel.sidebarRelaySnapshot(includeRelayed: true)
-        remote.projects.removeAll { $0.owner?.deviceID == owner.deviceID }
-        remote.worktrees.removeAll { $0.origin?.deviceID == owner.deviceID }
-        let snapshot = iconStore.snapshot(state: $appState, owner: owner, remote: remote.projects,
-            authoritativeRemoteOwners: remote.authoritativeOwnerIDs, savedRemoteOwners: Set(remoteMacsModel.savedRemoteMacs.map(\.id)).union(remote.projects.compactMap { $0.owner?.deviceID }))
-        if projects != snapshot.projects { projects = snapshot.projects }
+    /// This window's part of the sidebar refresh. The host-derived data
+    /// comes from `SidebarHostController.refreshHostData`, which the app
+    /// runs once for every window.
+    private func refreshNavigation() {
+        let remote = iconStore.remoteSidebar
         let authoritativeProjects = Set(appState.repos.map(localProjectID))
             .union(remote.projects.filter {
                 $0.owner.map { remote.authoritativeOwnerIDs.contains($0.deviceID) } == true
@@ -188,23 +183,6 @@ struct SidebarView: View {
         let next = selected ?? fallback
         if navigation.selectedProjectID != next { navigation.selectedProjectID = next }
         write(iconStore.dueRankRepairs(ProjectMerge.repairs(merged.projects, isReachable: { $0.isAvailable && isReachable(host: $0.owner?.deviceID) })))
-        iconStore.remoteIconCache.reconcile(remote.projects)
-        for project in remote.projects where project.isAvailable {
-            guard let revision = project.iconRevision else { continue }
-            await iconStore.remoteIconCache.load(for: project) {
-                if case .icon(let data) = await remoteMacsModel.sendRelayedWorktreeManagement(
-                    .projectIcon(repositoryID: project.repositoryID, revision: revision)) { return data }
-                return nil
-            }
-        }
-        let availableProjects = Set(remote.projects.filter(\.isAvailable).map(\.id))
-        let worktrees = remote.worktrees.filter { availableProjects.contains(SidebarProjection.projectID($0)) }
-        // Image requests must not delay the next attention or selection update.
-        Task { [iconStore, remoteMacsModel] in
-            await iconStore.loadRemoteDrawings(worktrees) {
-                await remoteMacsModel.sendRelayedWorktreeManagement($0)
-            }
-        }
     }
     private func rememberSelection(_ path: String?) {
         guard let path, let repo = appState.repos.first(where: { $0.worktrees.contains { $0.path == path } }),
@@ -269,7 +247,7 @@ struct SidebarView: View {
               let destination = merged.project(id: target)?.members.first?.id,
               state.order.move(source, relativeTo: destination, after: after) else { return }
         state.cachedProjects = state.order.sorted(state.cachedProjects)
-        appState.sidebarNavigation = state; projects = state.cachedProjects
+        appState.sidebarNavigation = state; iconStore.showLocallyOrderedProjects(state.cachedProjects)
     }
     /// Pull and Remove act on one checkout, so each names its host when the
     /// project has several. Only this Mac's checkout can be removed from here.
@@ -485,7 +463,7 @@ struct SidebarView: View {
         // Its compact variant extends to 40 points even with a smaller inset.
         .ignoresSafeArea(.container, edges: .top)
         }
-        .task { await appStateChanges.observe { await refreshNavigation() } }
+        .task { await appStateChanges.observe { refreshNavigation() } }
         .onAppear {
             terminalManager.paneWebURL = { [appState = $appState, webController] terminalID in
                 guard case let .listening(_, port) = webController.status, let host = webController.serverHostname else { return nil }
