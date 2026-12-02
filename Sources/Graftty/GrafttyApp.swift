@@ -429,11 +429,13 @@ struct GrafttyApp: App {
                 DevicesSettingsPane(
                     trustedPeerStore: services.trustedPeerStore,
                     sshConnectionRegistry: services.sshConnectionRegistry,
-                    makeTailcatInvite: {
+                    makeInvite: {
                         if let failure = services.tailcatHost.startupFailure { throw failure }
                         return services.tailcatHost.makeInvite()?.encoded()
                     },
-                    idleSleepController: services.idleSleepController
+                    idleSleepController: services.idleSleepController,
+                    remoteMacsModel: services.remoteMacsModel,
+                    localRepos: { appState.repos }
                 )
                     .tabItem { Label(SettingsTab.devices.title, systemImage: SettingsTab.devices.systemImage) }
                 AgentsSettingsPane()

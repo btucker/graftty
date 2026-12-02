@@ -17,10 +17,40 @@ extension RemoteDeviceKind {
     }
 }
 
+/// Weak holder so section state never keeps the Settings window alive.
+private final class WeakWindow {
+    weak var window: NSWindow?
+}
+
+/// Reports the `NSWindow` its zero-size background view lives in.
+private struct HostWindowReader: NSViewRepresentable {
+    let onWindow: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = ReaderView()
+        view.onWindow = onWindow
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class ReaderView: NSView {
+        var onWindow: ((NSWindow?) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // Deferred: this can run inside a SwiftUI update pass.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.onWindow?(self.window)
+            }
+        }
+    }
+}
+
 // MARK: - PairedDevicesSection
 
-/// Device Pairing settings-pane section. Pairing is initiated from the
-/// client so Settings only explains that flow and manages established trust.
+/// "Can connect to this Mac" settings section: the devices that hold trust in
+/// this Mac.
 struct PairedDevicesSection: View {
     let trustedPeerStore: TrustedPeerStore
     /// Same instance `WebRTCHostAgent` registers its live SSH connection
@@ -29,11 +59,11 @@ struct PairedDevicesSection: View {
     /// drops immediately instead of surviving until its next userauth
     /// attempt fails.
     let sshConnectionRegistry: SSHConnectionRegistry
-    var makeTailcatInvite: (() throws -> String?)? = nil
 
     @State private var peers: [TrustedPeer] = []
     @State private var listError: String?
-    @State private var copiedInvite = false
+    /// The window hosting this section; only its becoming key refreshes peers.
+    @State private var hostWindow = WeakWindow()
 
     /// Guards against a double-tap on a single row's Remove button firing
     /// two overlapping `performRemove` calls: `remove(_:)` spawns a `Task`
@@ -45,31 +75,6 @@ struct PairedDevicesSection: View {
 
     var body: some View {
         Section {
-            Text("Copy a one-time Tailcat invite to pair an iPhone, iPad, or another Mac from any network.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if let makeTailcatInvite {
-                HStack(spacing: 8) {
-                    Button(copiedInvite ? "Copied Tailcat Invite" : "Copy Tailcat Invite") {
-                        do {
-                            guard let invite = try makeTailcatInvite() else {
-                                listError = "Tailcat listener is still starting. Try again in a moment."
-                                return
-                            }
-                            Pasteboard.copy(invite)
-                            copiedInvite = true
-                            listError = nil
-                            Task { @MainActor in
-                                try? await Task.sleep(for: .seconds(3))
-                                copiedInvite = false
-                            }
-                        } catch {
-                            listError = error.localizedDescription
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                }
-            }
             errorText(listError)
             if peers.isEmpty {
                 Text("No paired devices yet.")
@@ -81,9 +86,15 @@ struct PairedDevicesSection: View {
                 }
             }
         } header: {
-            Text("Device Pairing")
+            // The lifecycle hooks live on the single header view so the
+            // refresh runs once, not once per row of the section.
+            Text("Can connect to this Mac")
+                .background(HostWindowReader { hostWindow.window = $0 })
+                .onAppear { refreshPeers() }
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+                    if let window = hostWindow.window, (note.object as? NSWindow) === window { refreshPeers() }
+                }
         }
-        .onAppear { refreshPeers() }
     }
 
     /// Shared rendering for the section's inline error rows (coordinator

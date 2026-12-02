@@ -37,7 +37,7 @@ struct AddRemoteMacSheet: View {
                             redeemInvite()
                         }
                     }
-                Text("Copy a one-time Tailcat invite from Graftty Settings on another Mac or from a Linux runner.")
+                Text("Copy a one-time invite from Settings → Devices on another Mac, or from a Linux runner.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if let inviteError {

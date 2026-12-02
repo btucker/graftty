@@ -179,7 +179,7 @@ extension RemoteMacConnectionState {
         }
     }
 
-    fileprivate var statusColor: Color {
+    var statusColor: Color {
         switch self {
         case .connected: .green
         case .connecting, .discovered: .accentColor

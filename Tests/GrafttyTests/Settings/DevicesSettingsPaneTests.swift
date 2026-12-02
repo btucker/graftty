@@ -1,0 +1,59 @@
+import CryptoKit
+import Foundation
+import GrafttyKit
+import GrafttyProtocol
+import GrafttyRemoteClient
+import Testing
+@testable import Graftty
+
+@Suite("Devices settings pane")
+struct DevicesSettingsPaneTests {
+    @Test("@spec REMOTE-33.49: When the user asks for an invite before the Tailcat host is listening or after it failed to start, the application shall copy nothing and show the reason.")
+    func inviteNotReadyOrFailed() {
+        #expect(DevicesSettingsPane.copyInvite { nil } == .notReady)
+        #expect(DevicesSettingsPane.copyInvite { throw TailcatMacHost.StartupFailure(message: "no device ID") } == .failed("no device ID"))
+        #expect(DevicesSettingsPane.copyInvite { "graftty-invite-1:abc" } == .copied("graftty-invite-1:abc"))
+    }
+
+    @Test("@spec REMOTE-33.50: When the user removes a saved Mac, the confirmation shall say its terminals close here and that the other Mac still trusts this Mac until removed there.")
+    func macConfirmation() {
+        let c = SavedHostsSection.removalConfirmation(label: "Studio Mac", kind: .mac)
+        #expect(c.title == "Remove Studio Mac?")
+        #expect(c.message == "Its terminals close on this Mac. Studio Mac still trusts this Mac until you remove this Mac under Settings → Devices there.")
+    }
+
+    @Test("@spec REMOTE-33.51: When the user removes a saved Linux runner, the confirmation shall say the runner keeps this Mac's key and that Update Runner is lost even if the runner is added again.")
+    func runnerConfirmation() {
+        let c = SavedHostsSection.removalConfirmation(label: "build", kind: .linuxRunner)
+        #expect(c.title == "Remove build?")
+        #expect(c.message.contains("The runner keeps this Mac's key"))
+        #expect(c.message.contains("does not bring Update Runner… back"))
+    }
+
+    @Test func kindFollowsTheLinuxPin() throws {
+        let key = try RemoteIdentityPublicKey(rawRepresentation: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
+        let id = RemoteDeviceID(value: "build")
+        let remote = RemoteMac(id: id, label: "build", fingerprint: RemoteIdentityFingerprint(of: key))
+        let linuxPin = PinnedHost(
+            id: id, kind: .linux, publicKey: key, displayName: "build",
+            pinnedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            pairingURL: URL(string: "http://build.local:9000")!)
+        #expect(SavedHostsSection.kind(of: remote, trustedLinuxHosts: [id: linuxPin]) == .linuxRunner)
+        #expect(SavedHostsSection.kind(of: remote, trustedLinuxHosts: [:]) == .mac)
+    }
+
+    @Test func removalErrorsAreKeptPerHost() {
+        let a = RemoteMacIdentity(id: RemoteDeviceID(value: "a"), fingerprint: fingerprint(1))
+        let b = RemoteMacIdentity(id: RemoteDeviceID(value: "b"), fingerprint: fingerprint(2))
+        var errors = SavedHostsSection.RemovalErrors()
+        errors.fail(a, "Could not remove A: boom")
+        errors.retry(b)
+        #expect(errors.messages == ["Could not remove A: boom"])
+        errors.retry(a)
+        #expect(errors.messages.isEmpty)
+    }
+
+    private func fingerprint(_ byte: UInt8) -> RemoteIdentityFingerprint {
+        try! RemoteIdentityFingerprint(rawBytes: Data(repeating: byte, count: 32))
+    }
+}

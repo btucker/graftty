@@ -4820,6 +4820,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-33.48** The Mac Settings window shall present the tabs General, Devices, Agents and Advanced, in that order.
 
+**REMOTE-33.49** When the user asks for an invite before the Tailcat host is listening or after it failed to start, the application shall copy nothing and show the reason.
+
+**REMOTE-33.50** When the user removes a saved Mac, the confirmation shall say its terminals close here and that the other Mac still trusts this Mac until removed there.
+
+**REMOTE-33.51** When the user removes a saved Linux runner, the confirmation shall say the runner keeps this Mac's key and that Update Runner is lost even if the runner is added again.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership
