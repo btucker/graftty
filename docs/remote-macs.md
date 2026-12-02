@@ -69,14 +69,18 @@ Mac does not remove this Mac from that Mac's trust list: it still trusts this
 Mac until you remove this Mac under **Settings → Devices** there. For a Linux
 runner, the runner keeps this Mac's key, and the saved setup details behind
 **Update Runner…** are forgotten; adding the runner again with an invite does
-not bring **Update Runner…** back.
+not bring **Update Runner…** back. If the removed host is also reachable
+through another connected Mac, its worktrees can still appear through that
+Mac.
 
 ## Trust, revocation, and recovery
 
-Pairing exchanges public identity keys through a one-time invite. Every
-signaling challenge, WebRTC offer, and answer is signed with the keys
-established during pairing; captured challenges are short-lived and
-single-use.
+Pairing exchanges public identity keys through a one-time invite. The invite
+carries the host's public identity and a one-time secret that expires after
+an hour. The host keeps only a hash of the secret, accepts it once, and holds
+it in memory, so quitting Graftty on the host cancels any outstanding invite.
+The host trusts the device that redeems the invite, and the client pins the
+host's key from the invite.
 
 Every later connection verifies the host's SSH key against the fingerprint
 pinned during pairing. If the key does not match, Graftty fails closed and
@@ -87,9 +91,9 @@ identity data was intentionally reset.
 
 The host can revoke a paired client under **Settings → Devices → Can connect
 to this Mac**. Removing it also closes that client's active SSH connection.
-The current host accepts one active incoming remote connection at a time;
-another client receives a retryable "host busy" failure without displacing
-the active connection.
+Several paired devices can be connected to the host at the same time. A new
+connection from a device that is already connected replaces that device's
+earlier connection.
 
 If a connection fails, confirm that both Macs have outbound internet access
 and that Graftty is running on the host.

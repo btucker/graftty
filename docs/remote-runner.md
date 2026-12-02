@@ -131,7 +131,7 @@ beside that pane in the Mac sidebar. Click a port to open it in your Mac browser
 Graftty forwards through the existing authenticated connection and chooses an
 unused local port, so different hosts can both run a server on port 3000.
 The TCP forwarder carries HTTP and WebSocket traffic. Mac-to-Mac connections
-reuse the same forwarding code over WebRTC.
+reuse the same forwarding code over Tailcat.
 The local listener closes when you disconnect from the host.
 
 Bind the server to localhost or all interfaces. A server bound only to a specific
