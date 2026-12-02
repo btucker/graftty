@@ -244,7 +244,8 @@ final class WorktreeMonitorBridge: WorktreeMonitorDelegate {
             if first == nil { first = wt }
             // A local push advances the remote ref to this worktree's tip.
             // A fetch that only advances a collaborator's tip needs one refresh.
-            if refs.remoteTips[remote] == refs.localTips[wt.branch], prStatusStore.infos[wt.path]?.state != .open {
+            if let tip = refs.remoteTips[remote], tip == refs.localTips[wt.branch],
+               prStatusStore.infos[wt.path]?.state != .open {
                 pushed.insert(wt.branch)
             }
         }

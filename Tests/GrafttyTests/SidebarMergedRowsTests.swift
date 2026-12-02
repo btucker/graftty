@@ -220,7 +220,7 @@ struct SidebarMergedMoveTests {
         #expect(state.sidebarNavigation?.cachedProjects.map(\.name) == ["r"])
         await controller.refreshHostData(state: binding, remoteMacsModel: remotes)
         #expect(controller.hostDataRevision == 1, "unchanged safety-net refresh")
-        state.repos[0].worktrees[0].state = .idle
+        state.repos[0].worktrees[0].state = .closed
         await controller.refreshHostData(state: binding, remoteMacsModel: remotes)
         #expect(controller.hostDataRevision == 2)
     }

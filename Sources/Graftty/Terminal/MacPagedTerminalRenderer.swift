@@ -323,8 +323,8 @@ final class MacPagedAttachment {
             restoringGrid = false
             finishGrid()
         }
-        schedulePrefetch()
         finishGridIfNeeded()
+        schedulePrefetch()
         if rebase == nil, queuedHistoryDemand {
             queuedHistoryDemand = false
             await coordinator.viewportDidChange()

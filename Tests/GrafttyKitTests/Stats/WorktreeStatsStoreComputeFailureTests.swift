@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 @testable import GrafttyKit
+import GrafttyKitTestSupport
 
 /// Mirrors `PR-7.7` for divergence stats: when `compute` fails after
 /// the default branch has been resolved (a transient `git rev-list`
@@ -46,15 +47,15 @@ struct WorktreeStatsStoreComputeFailureTests {
             fetch: { _ in }
         )
 
+        let work = ManualWorkQueue()
+        store.dispatchWork = work.enqueue
         store.refresh(worktreePath: "/wt", repoPath: "/repo", branch: "main")
-        for _ in 0..<100 {
-            if store.stats["/wt"] == okStats { break }
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await work.runBatch()
         #expect(store.stats["/wt"] == okStats, "first compute publishes stats")
 
         store.refresh(worktreePath: "/wt", repoPath: "/repo", branch: "main")
-        try await Task.sleep(for: .milliseconds(120))
+        try #require(work.count == 1)
+        await work.runBatch()
 
         #expect(
             store.stats["/wt"] == okStats,
@@ -92,15 +93,15 @@ struct WorktreeStatsStoreComputeFailureTests {
             fetch: { _ in }
         )
 
+        let work = ManualWorkQueue()
+        store.dispatchWork = work.enqueue
         store.refresh(worktreePath: "/wt", repoPath: "/repo", branch: "main")
-        for _ in 0..<100 {
-            if store.stats["/wt"] == okStats { break }
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await work.runBatch()
         #expect(store.stats["/wt"] == okStats)
 
         store.refresh(worktreePath: "/wt", repoPath: "/repo", branch: "main")
-        try await Task.sleep(for: .milliseconds(120))
+        try #require(work.count == 1)
+        await work.runBatch()
 
         #expect(
             store.stats["/wt"] == nil,

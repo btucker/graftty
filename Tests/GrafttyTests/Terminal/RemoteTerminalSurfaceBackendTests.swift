@@ -160,6 +160,28 @@ struct RemoteTerminalSurfaceBackendTests {
     }
 
     @MainActor
+    @Test func hiddenPageTimeoutCanRecoverAfterOwnerGridChange() async throws {
+        var visible = true
+        var requests: [PagedTerminalRequest] = []
+        let attachment = MacPagedAttachment(renderer: RemotePagedRenderer(prepare: { _ in }),
+            requestTimeout: .milliseconds(50), shouldPrefetch: { visible }, finishGrid: {}) { requests.append($0) }
+        defer { attachment.close() }
+        try await attachment.handle(.checkpoint(.init(incarnation: 1, id: 1, cols: 80, rows: 24,
+            ready: Data([1]), hasPrimaryHistory: true, hasAlternateHistory: false)))
+        let deadline = ContinuousClock.now + .seconds(3)
+        while requests.isEmpty, ContinuousClock.now < deadline { await Task.yield() }
+        visible = false
+        attachment.schedulePrefetch()
+        while attachment.coordinator.status != .unavailable, ContinuousClock.now < deadline { await Task.yield() }
+        #expect(attachment.coordinator.status == .unavailable)
+        visible = true
+        attachment.schedulePrefetch()
+        try await attachment.handle(.grid(cols: 100, rows: 24))
+        while !requests.contains(.checkpoint), ContinuousClock.now < deadline { await Task.yield() }
+        #expect(requests.contains(.checkpoint))
+    }
+
+    @MainActor
     @Test("@spec TERM-12.63: If local eager history fails to send or times out, then the application shall release the restored source grid without waiting for another terminal event.", arguments: [false, true])
     func localHistoryFailureReleasesGrid(sendFails: Bool) async throws {
         var finishes = 0

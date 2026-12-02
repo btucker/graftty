@@ -405,6 +405,7 @@ struct MacFollowerTerminalViewTests {
         window.exposed = false
         NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
         #expect(follower.historySurfaceForTesting == nil)
+        #expect(!follower.updateScrollbar(.init(total: 1, offset: 0, len: 1)))
         window.exposed = true
         NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
         for _ in 0..<100 where follower.historySurfaceForTesting == nil {
@@ -489,9 +490,9 @@ private final class UnhandledFollowerScrollView: NSScrollView {
 }
 
 @MainActor
-private final class FollowerVisibilityWindow: NSWindow {
+final class FollowerVisibilityWindow: NSWindow {
     var exposed = true
-    override var occlusionState: NSWindow.OcclusionState { exposed ? [.visible] : [] }
+    override var occlusionState: NSWindow.OcclusionState { exposed && isVisible ? [.visible] : [] }
 }
 
 @MainActor

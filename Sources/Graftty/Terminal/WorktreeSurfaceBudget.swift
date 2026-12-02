@@ -93,26 +93,30 @@ final class WorktreeSurfaceBudget {
     private func evictBackgroundSurfaces(using splitTreesByPath: [String: SplitTree], underPressure: Bool = false) {
         var panes = 0
         var backgroundBytes = 0
-        var background: [(path: String, leaves: [PaneSlotID], bytes: Int)] = []
+        var background: [(path: String, leaves: [PaneSlotID], residentPanes: Int, bytes: Int)] = []
         for path in lru {
             guard let tree = splitTreesByPath[path] else { continue }
+            let leaves = tree.allLeaves
             var bytes = 0
-            let leaves = tree.allLeaves.filter {
-                guard let cost = retainedBytes($0) else { return false }
+            var residentPanes = 0
+            for leaf in leaves {
+                guard let cost = retainedBytes(leaf) else { continue }
+                residentPanes += 1
                 bytes += cost
-                return true
             }
-            panes += leaves.count
+            panes += residentPanes
             if !isPresented(path) {
                 backgroundBytes += bytes
-                background.append((path, leaves, bytes))
+                background.append((path, leaves, residentPanes, bytes))
             }
         }
         for item in background.reversed() {
             guard underPressure || lru.count > capacity || panes > paneCapacity || backgroundBytes > byteCapacity else { break }
             lru.removeAll { $0 == item.path }
-            panes -= item.leaves.count
+            panes -= item.residentPanes
             backgroundBytes -= item.bytes
+            // Every leaf in an evicted worktree reattaches to its session,
+            // including panes with no native surface at the time of eviction.
             for leaf in item.leaves { onEvict(leaf) }
         }
     }

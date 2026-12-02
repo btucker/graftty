@@ -68,7 +68,7 @@ struct SidebarRefreshTests {
         #expect(controller.project(for: repo, owner: owner).iconRevision == nil)
     }
 
-    @Test("@spec PERF-1.62: When a discovered project icon file changes, the Mac shall refresh that project's thumbnail without waiting for the discovery fallback.")
+    @Test("@spec PERF-1.62: When a discovered project icon file changes, the Mac shall refresh that project's thumbnail without waiting for the discovery fallback.", .timeLimit(.minutes(1)))
     func changedIconFileRefreshes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -85,17 +85,14 @@ struct SidebarRefreshTests {
         }
         let repo = RepoEntry(path: root.path, displayName: "Project", worktrees: [])
         let controller = SidebarHostController()
+        var thumbnails = controller.$icons.compactMap { $0[repo.id.uuidString] }.values.makeAsyncIterator()
         try write(.red)
         controller.refreshIcons([repo])
-        let clock = ContinuousClock()
-        var deadline = clock.now + .seconds(5)
-        while controller.iconData(for: repo) == nil, clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        let initial = try #require(controller.iconData(for: repo))
+        let initial = try #require(await thumbnails.next())
         try write(.blue)
-        deadline = clock.now + .seconds(5)
-        while controller.iconData(for: repo) == initial, clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        let updated = try #require(controller.iconData(for: repo))
+        let updated = try #require(await thumbnails.next())
         #expect(updated != initial)
+        #expect(controller.iconData(for: repo) == updated)
     }
 
     @Test("@spec PERF-1.20: When a sidebar refresh re-resolves a project icon that has not changed, the application shall not publish a project icon change.")

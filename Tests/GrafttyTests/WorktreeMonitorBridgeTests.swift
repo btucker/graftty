@@ -365,7 +365,9 @@ private actor RecordingRemoteBranchLister {
     func list(repoPath: String) async throws -> RemoteBranchSnapshot {
         counts[repoPath, default: 0] += 1
         let branches = try results[repoPath]?.get() ?? []
-        return RemoteBranchSnapshot(remoteBranches: branches.map { BranchRef(name: $0, lastCommitDate: .distantPast) })
+        let tips = Dictionary(uniqueKeysWithValues: branches.map { ($0, "tip-\($0)") })
+        return RemoteBranchSnapshot(remoteBranches: branches.map { BranchRef(name: $0, lastCommitDate: .distantPast) },
+                                    localTips: tips, remoteTips: tips)
     }
 
     func invocations(for repoPath: String) -> Int {

@@ -113,6 +113,8 @@ struct WorktreeStatsStorePollTickTests {
     func refreshBoundsConcurrentDivergenceComputations() async throws {
         let compute = ConcurrencyRecordingCompute(delay: .milliseconds(100))
         let store = WorktreeStatsStore(compute: compute.function, fetch: { _ in }, now: { Self.now })
+        var tasks: [Task<Void, Never>] = []
+        store.dispatchWork = { work in tasks.append(Task { await work() }) }
 
         let worktrees = (0..<12).map {
             WorktreeEntry(
@@ -128,8 +130,9 @@ struct WorktreeStatsStorePollTickTests {
                 branch: worktree.branch
             )
         }
-        try await waitUntil(timeout: 3.0) { compute.completedCount == worktrees.count }
+        for task in tasks { await task.value }
 
+        #expect(compute.completedCount == worktrees.count)
         #expect(compute.maximumConcurrentCount <= 4)
     }
 

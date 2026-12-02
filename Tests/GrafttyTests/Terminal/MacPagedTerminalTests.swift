@@ -42,7 +42,7 @@ struct MacPagedTerminalTests {
 
     @Test("@spec TERM-12.36: When a detached local Mac pane is mounted again, the application shall retain every history line, including history shorter than one viewport, through native paging or legacy replay.", .timeLimit(.minutes(1)), arguments: MacPagedTerminalRenderer.isSupported ? [false, true] : [true], [40, 10000])
     func mountedPaneRestoresDetachedHistory(legacy: Bool, lineCount: Int) async throws {
-        try await restoreDetachedHistory(legacy: legacy, lineCount: lineCount)
+        try await restoreDetachedHistory(legacy: legacy, lineCount: lineCount, initiallyCovered: !legacy)
     }
 
     @Test("@spec TERM-12.47: While a session's scrollback fits within libghostty's default 50,000,000-byte page budget, the zmx daemon shall retain every row, so a Mac pane reattaching to a 20,000-line session restores every line instead of only the newest 10,000,000 bytes of pages.", .timeLimit(.minutes(2)), .enabled(if: MacPagedTerminalRenderer.isSupported))
@@ -50,7 +50,7 @@ struct MacPagedTerminalTests {
         try await restoreDetachedHistory(legacy: false, lineCount: 20000)
     }
 
-    private func restoreDetachedHistory(legacy: Bool, lineCount: Int) async throws {
+    private func restoreDetachedHistory(legacy: Bool, lineCount: Int, initiallyCovered: Bool = false) async throws {
         let fixture = try await HistoryDaemon.make(lineCount: lineCount, redrawPrompt: legacy)
         defer { fixture.close() }
         _ = NSApplication.shared
@@ -93,10 +93,12 @@ struct MacPagedTerminalTests {
         })
         handle.followerPresentation = view
         mountedView = view
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 600),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
+        let window = FollowerVisibilityWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 600),
+                                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.exposed = !initiallyCovered
         window.contentView = view
         window.orderBack(nil)
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
         defer {
             handle.disconnectAttachment()
             window.orderOut(nil)
@@ -119,7 +121,13 @@ struct MacPagedTerminalTests {
                     restoredText = text.text.map { String(decoding: Data(bytes: $0, count: Int(text.text_len)), as: UTF8.self) } ?? ""
                     ghostty_surface_free_text(handle.surface, &text)
                 }
-                if restoredText.contains(expected),
+                if !window.exposed, restoredText.contains(expected) {
+                    // A covered pane installs READY first. Expose it only once
+                    // the live screen is usable, then expect every older page.
+                    window.exposed = true
+                    NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+                }
+                if restoredText.contains(expected), restoredText.contains("history-row-000000"),
                    !legacy || restoredText.contains("history-prompt> "),
                    handle.presentationGrid == nil { break }
                 try await Task.sleep(for: .milliseconds(10))

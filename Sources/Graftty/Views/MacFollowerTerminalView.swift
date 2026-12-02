@@ -20,6 +20,7 @@ final class MacFollowerTerminalView: NSView {
     private let document = FollowerDocumentView()
     private let metrics: () -> ghostty_surface_size_s
     private var scrollbar = ghostty_action_scrollbar_s()
+    private var parkedScrollbar: ghostty_action_scrollbar_s?
     private var rowHeight: CGFloat = 0
     private var nativeRow: UInt64 = 0
     private var presentation: FollowerTerminalLayout.Presentation?
@@ -192,6 +193,11 @@ final class MacFollowerTerminalView: NSView {
 
     @discardableResult
     func updateScrollbar(_ reported: ghostty_action_scrollbar_s) -> Bool {
+        if followerGrid != nil, let window, !window.occlusionState.contains(.visible) {
+            parkedScrollbar = reported
+            return false
+        }
+        parkedScrollbar = nil
         // Native state includes imported pages and output that may precede its
         // callback. A delayed callback must not hide that history again.
         let value = followerGrid != nil
@@ -239,9 +245,11 @@ final class MacFollowerTerminalView: NSView {
             document.frame = CGRect(origin: .zero, size: viewport)
             scaledView.frame = document.bounds
             scaledView.bounds = CGRect(origin: .zero, size: viewport)
-            terminalView.followerPixelSize = nil
-            terminalView.setFrameOrigin(.zero)
-            terminalView.setFrameSize(viewport)
+            if terminalView.followerPixelSize != nil || terminalView.frame.size != viewport {
+                terminalView.followerPixelSize = nil
+                terminalView.setFrameOrigin(.zero)
+                terminalView.setFrameSize(viewport)
+            }
             scrollView.contentView.scroll(to: .zero)
             return
         }
@@ -381,7 +389,7 @@ final class MacFollowerTerminalView: NSView {
 
     @objc private func windowExposureChanged(_ notification: Notification) {
         updateHistoryTimer()
-        if historyTimer != nil, !updateScrollbar(scrollbar) { refreshHistory() }
+        if historyTimer != nil, !updateScrollbar(parkedScrollbar ?? scrollbar) { refreshHistory() }
     }
 
     private func updateHistoryTimer() {
@@ -393,7 +401,8 @@ final class MacFollowerTerminalView: NSView {
         }
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             guard let self else { return }
-            if !self.updateScrollbar(self.scrollbar) { self.refreshHistory() }
+            guard self.window?.occlusionState.contains(.visible) == true else { self.updateHistoryTimer(); return }
+            if !self.updateScrollbar(self.parkedScrollbar ?? self.scrollbar) { self.refreshHistory() }
         }
         RunLoop.main.add(timer, forMode: .common)
         historyTimer = timer
