@@ -1,0 +1,132 @@
+import SwiftUI
+import GrafttyKit
+import GrafttyProtocol
+import GrafttyRemoteClient
+
+/// Owns the presentation state for the Add Remote Mac, Linux runner setup and
+/// Update Runner sheets so the main window and the Settings window can present
+/// the same sheets.
+@MainActor
+final class RemoteHostSheetController: ObservableObject {
+    @Published var isShowingAddRemoteMac = false
+    /// Non-nil presents the Linux runner setup sheet.
+    @Published var linuxSetupClient: LinuxHostTrustRequest?
+    @Published var pendingMaintenance: LinuxHostMaintenanceRequest?
+    /// Shown as an alert by `remoteHostSheets` when runner setup could not be prepared.
+    @Published var setupError: String?
+
+    private let model: RemoteMacsModel
+    private let makeSetupClient: @MainActor () throws -> LinuxHostTrustRequest
+
+    init(model: RemoteMacsModel,
+         makeSetupClient: @escaping @MainActor () throws -> LinuxHostTrustRequest = RemoteHostSheetController.defaultSetupClient) {
+        self.model = model
+        self.makeSetupClient = makeSetupClient
+    }
+
+    static func defaultSetupClient() throws -> LinuxHostTrustRequest {
+        let store = ClientIdentityStore(directory: ClientIdentityStore.defaultDirectory)
+        let key = try store.loadOrGenerateAndPersist()
+        return LinuxHostTrustRequest(
+            deviceID: try AppServices.localRemoteDeviceID().value,
+            displayName: AppServices.localHostDisplayName(),
+            publicKey: key.publicKey.rawRepresentation.base64EncodedString()
+        )
+    }
+
+    func presentAddRemoteMac() {
+        isShowingAddRemoteMac = true
+    }
+
+    func presentLinuxHostSetup() {
+        do {
+            linuxSetupClient = try makeSetupClient()
+        } catch {
+            setupError = LinuxHostSetupError.message(for: error)
+        }
+    }
+
+    func presentMaintenance(for remote: RemoteMac) {
+        guard let pin = model.maintenanceHost(for: remote) else { return }
+        pendingMaintenance = .init(remote: remote, pinnedHost: pin)
+    }
+
+    func completeLinuxHostSetup(_ result: LinuxHostSetupResult) async throws {
+        try Task.checkCancellation()
+        await model.loadSavedRemotes()
+        try Task.checkCancellation()
+        let controller = LinuxHostSetupConnectionController(
+            pinnedHostStore: PinnedHostStore(directory: PinnedHostStore.defaultDirectory)
+        )
+        let saved = try controller.save(result, model: model)
+        do {
+            _ = try await model.connect(to: saved)
+        } catch is CancellationError { throw CancellationError() }
+        catch {
+            if saved.transport == .tailcat {
+                throw LinuxHostSetupError.invalidPlan("The runner is installed and paired, but Graftty could not reach it over Tailcat. Check that the runner has outbound internet access, then retry.\n\(error.localizedDescription)")
+            }
+            throw LinuxHostSetupError.invalidPlan("The runner is installed and paired, but Graftty could not reach \(saved.directEndpoint?.host ?? result.openSSH.hostname):\(result.identity.port). This release predates Tailcat, so the runner needs that port reachable. Check the firewall, then retry.\n\(error.localizedDescription)")
+        }
+    }
+}
+
+private struct RemoteHostSheetsModifier: ViewModifier {
+    @ObservedObject var controller: RemoteHostSheetController
+    let model: RemoteMacsModel
+    let localRepos: () -> [RepoEntry]
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $controller.isShowingAddRemoteMac) {
+                AddRemoteMacSheet(
+                    model: model,
+                    onCancel: { controller.isShowingAddRemoteMac = false },
+                    onPaired: { controller.isShowingAddRemoteMac = false }
+                )
+            }
+            .sheet(isPresented: Binding(
+                get: { controller.linuxSetupClient != nil },
+                set: { if !$0 { controller.linuxSetupClient = nil } }
+            )) {
+                if let client = controller.linuxSetupClient {
+                    LinuxHostSetupSheet(
+                        client: client,
+                        initialProjects: localRepos().filter(\.isGitTracked).map { repo in
+                            LinuxHostProject(
+                                localPath: repo.path,
+                                branch: repo.worktrees.first { $0.path == repo.path }?.branch ?? repo.defaultBranchHint ?? "",
+                                directoryName: URL(fileURLWithPath: repo.path).lastPathComponent
+                            )
+                        },
+                        onConnect: controller.completeLinuxHostSetup
+                    )
+                }
+            }
+            .sheet(item: $controller.pendingMaintenance) { request in
+                LinuxHostMaintenanceSheet(remote: request.remote, pinnedHost: request.pinnedHost,
+                    onValidated: { destination in
+                        try model.saveMaintenanceDestination(destination, for: RemoteMacIdentity(request.remote))
+                    }, onReconnect: {
+                        do { try await model.reconnectAfterMaintenance(request.remote); return true }
+                        catch { return false }
+                    })
+            }
+            .alert("Could not prepare remote runner setup", isPresented: Binding(
+                get: { controller.setupError != nil },
+                set: { if !$0 { controller.setupError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(controller.setupError ?? "")
+            }
+    }
+}
+
+extension View {
+    func remoteHostSheets(_ controller: RemoteHostSheetController,
+                          model: RemoteMacsModel,
+                          localRepos: @escaping () -> [RepoEntry]) -> some View {
+        modifier(RemoteHostSheetsModifier(controller: controller, model: model, localRepos: localRepos))
+    }
+}
