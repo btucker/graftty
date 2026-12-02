@@ -4,26 +4,6 @@ import GrafttyCommandUI
 import OSLog
 import SwiftUI
 
-private let projectIconLogger = Logger(subsystem: "com.quotably.graftty", category: "project-icon")
-
-struct SidebarWorktreeViewportRow: Equatable {
-    var id: String
-    var minY: CGFloat
-    var maxY: CGFloat
-    var projectID: String? = nil
-
-    static func topVisible(in rows: [Self]) -> String? {
-        rows.filter { $0.maxY > 0 }.min { $0.minY < $1.minY }?.id
-    }
-}
-
-private struct SidebarWorktreeViewportPreference: PreferenceKey {
-    static let defaultValue: [SidebarWorktreeViewportRow] = []
-    static func reduce(value: inout [SidebarWorktreeViewportRow], nextValue: () -> [SidebarWorktreeViewportRow]) {
-        value.append(contentsOf: nextValue())
-    }
-}
-
 public struct WorktreeListContent: View {
     public static let iPadRowTrailingInset: CGFloat = 2
     /// The system's default row padding makes a single line about 74 points tall.
@@ -484,44 +464,6 @@ public struct WorktreeListContent: View {
         }
     }
 
-    /// Image fetches run outside the list's tasks: the screens pushed above it
-    /// draw from the same caches, and a push cancels this view's tasks (IOS-4.64).
-    static func loadProjectIcons(_ projects: [SidebarProject], into cache: ProjectIconCache,
-                                 fetch: @escaping @MainActor (SidebarProject, String) async -> Data?) {
-        Task {
-            for project in projects where project.isAvailable {
-                guard let revision = project.iconRevision else { continue }
-                await cache.load(for: project) { await fetch(project, revision) }
-            }
-        }
-    }
-
-    /// Like project icons, drawings load outside the list's tasks (IOS-4.65).
-    static func loadDrawings(_ worktrees: [WorktreePanes], into cache: WorktreeDrawingCache,
-                             fetch: @escaping @MainActor (WorktreePanes, String) async -> Data?) {
-        let pending = worktrees.compactMap { worktree -> (WorktreePanes, String)? in
-            guard case .drawing(let revision, _) = worktree.iconIdentity, cache.images[revision] == nil else { return nil }
-            return (worktree, revision)
-        }
-        guard !pending.isEmpty else { return }
-        Task {
-            for (worktree, revision) in pending {
-                await cache.load(revision: revision) { await fetch(worktree, revision) }
-            }
-        }
-    }
-
-    private static func fetchIcon(_ request: WorktreeManagementRequest, using provider: RemoteConnectionProvider?) async -> Data? {
-        do {
-            let response = try await RelayedWorktreeManagementClient.send(request, using: provider)
-            if case .icon(let data) = response { return data }
-            projectIconLogger.error("icon refused: \(String(describing: response), privacy: .public)")
-        } catch {
-            projectIconLogger.error("icon fetch failed: \(String(describing: error), privacy: .public)")
-        }
-        return nil
-    }
-
     private func rowsChanged() {
         let list = feed.state.rows
         if let reportWorktreeID, !list.contains(where: { MergedWorktreeList.identity($0) == reportWorktreeID }) { closeReport() }
@@ -898,14 +840,6 @@ public struct WorktreeListContent: View {
         }
     }
 
-    static func applyProjectSelection(_ project: SidebarProject, navigation: SidebarNavigationState,
-                                      session: MobileWorktreeListSession, keepsCreations: Bool) {
-        // Invalidate before changing modes: offline and compact project picks
-        // do not call beginSelectingWorktree, but must still cancel old opens.
-        session.supersedeOpens(keepingCreations: keepsCreations)
-        navigation.showProject(project.id)
-    }
-
     private func openAttention(_ item: SidebarActivityItem, worktrees: [WorktreePanes], takesControl: Bool = false) async -> Bool {
         // The project tells apart worktrees at the same path on different hosts.
         guard let listed = worktrees.first(where: { $0.path == item.worktreeID && SidebarProjection.projectID($0) == item.projectID }),
@@ -1067,23 +1001,6 @@ public struct WorktreeListContent: View {
                         await Task.yield()
                     }
         }
-    }
-
-    static func requiresManagementOpen(
-        _ worktree: WorktreePanes,
-        includesRemoteWorktrees: Bool,
-        providerAvailable: Bool
-    ) -> Bool {
-        worktree.state == .closed
-            && includesRemoteWorktrees
-            && providerAvailable
-    }
-
-    static func shouldApplySelectionIntent(
-        capturedGeneration: UInt64,
-        currentGeneration: UInt64
-    ) -> Bool {
-        capturedGeneration == currentGeneration
     }
 
     private func recordViewedStop(_ worktree: WorktreePanes) {
@@ -1496,25 +1413,6 @@ public struct WorktreeListContent: View {
         }
     }
 
-    /// What a non-`.deleted` delete response asks the UI to do.
-    enum DeleteFailure: Equatable {
-        /// Present the Force Delete confirmation (IOS-9.8).
-        case confirmForce(stderr: String, shortStatus: String)
-        /// Present a non-retryable error toast.
-        case toast(String)
-    }
-
-    /// IOS-9.8: a force-allowed error asks for confirmation; any other
-    /// response is a flat, non-retryable toast.
-    static func deleteFailure(for response: WorktreeManagementResponse) -> DeleteFailure {
-        if case let .error(_, message, forceAllowed, shortStatus) = response {
-            return forceAllowed
-                ? .confirmForce(stderr: message, shortStatus: shortStatus ?? "")
-                : .toast(message)
-        }
-        return .toast("The remote Mac returned an unexpected response.")
-    }
-
     private func handleRemoteDeleteResponse(
         _ response: WorktreeManagementResponse,
         worktreePath: String,
@@ -1548,15 +1446,4 @@ public struct WorktreeListContent: View {
 
 }
 
-/// A row's or tile's report, a popover that becomes a sheet on iPhone.
-private struct ReportPopover: ViewModifier {
-    @Binding var isPresented: Bool
-    @ViewBuilder let content: () -> MobileWorktreeReportContent
-
-    func body(content view: Content) -> some View {
-        view.popover(isPresented: $isPresented, arrowEdge: .leading) {
-            content().presentationCompactAdaptation(.sheet)
-        }
-    }
-}
 #endif
