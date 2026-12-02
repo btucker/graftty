@@ -253,8 +253,7 @@ public struct RootView: View {
                     try await reopenWorktree(path, on: host, notReady: WorktreeContextActions.Failure.notReady)
                 }, isCurrent: isCurrent)
                 guard isCurrent() else { return }
-                iPadAppState.latestWorktrees = target.rows
-                if let path = Self.applyContextWorktree(target.worktree, host: host, appState: iPadAppState,
+                if let path = Self.applyContextWorktree(target, host: host, feed: feed, appState: iPadAppState,
                         compact: horizontalSizeClass != .regular, showsProjectRail: showsProjectRail) {
                     navigationPath = path
                 }
@@ -271,8 +270,11 @@ public struct RootView: View {
     /// it as the sidebar does, requesting terminal focus; compact width
     /// selects it as a picker tap does, without a focus request (IPAD-8.10),
     /// and returns the rebuilt navigation stack.
-    static func applyContextWorktree(_ row: WorktreePanes, host: Host, appState: MobileAppModel,
+    static func applyContextWorktree(_ target: (worktree: WorktreePanes, rows: [WorktreePanes]),
+                                     host: Host, feed: MultiHostFeed, appState: MobileAppModel,
                                      compact: Bool, showsProjectRail: Bool) -> NavigationPath? {
+        applyActivationRows(target.rows, worktree: target.worktree, host: host, feed: feed, to: appState)
+        let row = target.worktree
         appState.selectedHostId = host.id
         let project = SidebarProjection.projects([row]).first
         if let project { appState.sidebarNavigation.showProject(project.id) }
@@ -333,7 +335,7 @@ public struct RootView: View {
                 try await reopenWorktree(path, on: host, notReady: MobileNotificationActivation.Failure.notReady)
             }, isCurrent: isCurrent)
             guard isCurrent() else { return }
-            Self.applyActivationTarget(target, host: host, to: iPadAppState)
+            Self.applyActivationTarget(target, host: host, feed: feed, to: iPadAppState)
             syncCompactNavigationToSelection()
             recordSelectedPane()
         } catch is CancellationError {
@@ -351,10 +353,17 @@ public struct RootView: View {
         }
     }
 
-    /// Selects a resolved notification or recent-pane target: its host,
-    /// worktree, pane and project, with the fresh rows it was resolved from.
-    static func applyActivationTarget(_ target: MobileNotificationActivation.Target, host: Host, to appState: MobileAppModel) {
-        appState.latestWorktrees = target.rows
+    private static func applyActivationRows(_ fetched: [WorktreePanes], worktree: WorktreePanes, paneID: String? = nil,
+                                            host: Host, feed: MultiHostFeed, to appState: MobileAppModel) {
+        let rows = feed.rowsForActivation(of: worktree, paneID: paneID, fetched: fetched, on: host.id)
+        if appState.latestWorktrees != rows { appState.latestWorktrees = rows }
+    }
+
+    /// Selects the worktree, pane and project resolved by a notification or recent pane.
+    static func applyActivationTarget(_ target: MobileNotificationActivation.Target, host: Host, feed: MultiHostFeed,
+                                      to appState: MobileAppModel) {
+        applyActivationRows(target.rows, worktree: target.worktree, paneID: target.pane.sessionName,
+                            host: host, feed: feed, to: appState)
         let project = SidebarProjection.projects([target.worktree]).first
         applyCompactSession(.init(host: host, worktreePath: target.worktree.path,
             sessionName: target.pane.sessionName, title: target.pane.displayTitle, worktreeProject: project), to: appState)
@@ -397,7 +406,8 @@ public struct RootView: View {
             }, reopen: { path in
                 try await reopenWorktree(path, on: host, notReady: MobileNotificationActivation.Failure.notReady)
             }, isCurrent: isCurrent)
-            Self.applyActivationTarget(target, host: host, to: iPadAppState)
+            guard isCurrent() else { return }
+            Self.applyActivationTarget(target, host: host, feed: feed, to: iPadAppState)
             syncCompactNavigationToSelection()
             notificationActivationPath = horizontalSizeClass == .regular ? nil : navigationPath
             notificationPaneActivation.activate(hostID: host.id, sessionName: target.pane.sessionName)
@@ -670,6 +680,7 @@ private struct RootFeedObserver: ViewModifier {
     let isRegular: Bool
 
     func body(content: Content) -> some View {
+        let compactHostID = isRegular ? nil : appState.selectedHostId
         content
             // Before the first frame's layout settles, so the root isn't briefly
             // the pairing screen for someone who has hosts.
@@ -689,12 +700,9 @@ private struct RootFeedObserver: ViewModifier {
                 guard isReady else { return }
                 await feed.observe()
             }
-            .onChange(of: feed.state) { _, state in
-                // The regular layout's IPadWorktreeFeed does more with each frame.
-                guard !isRegular, let id = appState.selectedHostId, state.isLive(id) else { return }
-                let rows = state.rawRows(of: id)
-                // Another host's frame leaves this host's rows as they were.
-                if appState.latestWorktrees != rows { appState.latestWorktrees = rows }
+            .onChange(of: feed.selectionFrame(for: compactHostID), initial: true) {
+                guard compactHostID == appState.selectedHostId, let frame = feed.selectionFrame(for: compactHostID) else { return }
+                if appState.latestWorktrees != frame.rows { appState.latestWorktrees = frame.rows }
             }
     }
 }
