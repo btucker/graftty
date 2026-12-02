@@ -34,6 +34,27 @@ struct MultiHostFeedObservationTests {
         try await waitUntil { subscriptions.ended == [first.id, second.id] }
     }
 
+    @Test("A host whose address changes is dialed again at its new address", .timeLimit(.minutes(1)))
+    func addressChangeRestartsTheStream() async throws {
+        let subscriptions = Subscriptions()
+        var dialed: [URL] = []
+        let feed = MultiHostFeed(coordinator: nil, updates: { host in
+            dialed.append(host.baseURL)
+            return subscriptions.open(host.id)
+        })
+        var studio = Host(label: "Studio", baseURL: URL(string: "https://studio-old.local")!, remoteDeviceID: .init(value: "studio"))
+        feed.setHosts([studio])
+        let observation = Task { await feed.observe() }
+        defer { observation.cancel() }
+        try await waitUntil { subscriptions.opened == [studio.id] }
+
+        // A Bonjour refresh moves the Mac to a new address.
+        studio.baseURL = URL(string: "https://studio-new.local")!
+        feed.setHosts([studio])
+        try await waitUntil { subscriptions.ended == [studio.id] && subscriptions.opened == [studio.id, studio.id] }
+        #expect(dialed.last == studio.baseURL)
+    }
+
     private func waitUntil(_ condition: () -> Bool) async throws {
         for _ in 0..<500 {
             if condition() { return }

@@ -38,7 +38,7 @@ final class NotificationActivationFixture {
     static var restored: NotificationActivationFixture?
     let configuration: Configuration
     let notifications: MobileAgentNotifications
-    let state: IPadAppState
+    let state: MobileAppModel
     let store: HostStore
     let defaults: UserDefaults
     let gate = BiometricGate(authenticator: FixtureAuthenticator())
@@ -69,7 +69,7 @@ final class NotificationActivationFixture {
         self.configuration = configuration
         let defaults = UserDefaults(suiteName: "notification-fixture-\(configuration.id)")!
         self.defaults = defaults
-        state = IPadAppState(defaults: defaults)
+        state = MobileAppModel(defaults: defaults)
         let store = HostStore(storeURL: FileManager.default.temporaryDirectory
             .appendingPathComponent("notification-fixture-\(configuration.id).json"))
         try store.add(configuration.host)

@@ -265,8 +265,7 @@ struct GrafttyApp: App {
                 remoteBranchStore: services.remoteBranchStore,
                 worktreeMonitor: services.worktreeMonitor,
                 teamEventDispatcher: services.teamEventDispatcher,
-                remoteMacsModel: services.remoteMacsModel,
-                appStateChanges: services.appStateChanges
+                remoteMacsModel: services.remoteMacsModel
             )
                 .environment(\.agentWorkspaceRequest, { request in
                     let router = SocketRequestRouter(appState: $appState, terminalManager: terminalManager, services: services)

@@ -40,7 +40,6 @@ struct SidebarView: View {
     let claudeSessionRegistry: ClaudeSessionRegistry
     let remoteBranchStore: RemoteBranchStore
     @ObservedObject var remoteMacsModel: RemoteMacsModel
-    let appStateChanges: AppStateChanges
     let selectedLocalWorktreePath: String?
     let selectedRemoteIdentity: RemoteMacIdentity?
     let selectedRemoteWorktreePath: String?
@@ -235,7 +234,12 @@ struct SidebarView: View {
            let mac = remoteMacsModel.savedRemoteMacs.first(where: { $0.id == member.owner?.deviceID }) {
             Task { @MainActor in
                 let writes = await SidebarMergedRows.projectMoveAfterWaking(id: id, target: target, after: after, member: member,
-                    wake: { (try? await remoteMacsModel.wake(mac)) != nil }, current: { mergedSidebar })
+                    wake: {
+                        guard (try? await remoteMacsModel.wake(mac)) != nil else { return false }
+                        // The shared ranks still hold the host's pre-sleep order.
+                        await iconStore.refreshHostData(state: $appState, remoteMacsModel: remoteMacsModel)
+                        return true
+                    }, current: { mergedSidebar })
                 guard let writes else { navigationError = "\(mac.label) didn't respond, so the project stayed in place."; return }
                 write(writes)
             }
@@ -463,7 +467,11 @@ struct SidebarView: View {
         // Its compact variant extends to 40 points even with a smaller inset.
         .ignoresSafeArea(.container, edges: .top)
         }
-        .task { await appStateChanges.observe { refreshNavigation() } }
+        // The app refreshes host data once per state change; this window's
+        // part follows each refresh, so it sees other hosts' projects.
+        .onChange(of: iconStore.hostDataRevision, initial: true) { _, revision in
+            if revision > 0 { refreshNavigation() }
+        }
         .onAppear {
             terminalManager.paneWebURL = { [appState = $appState, webController] terminalID in
                 guard case let .listening(_, port) = webController.status, let host = webController.serverHostname else { return nil }

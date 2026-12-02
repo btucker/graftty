@@ -5,7 +5,7 @@ import Testing
 
 @MainActor
 struct ResourceOfferPollsTests {
-    @Test("@spec PREVIEW-4.2: While several controls show one worktree's open resources, such as a preview button and a preview window, or each mobile pane's browser button and the worktree preview menu, the application shall poll the host for that worktree's resources once per interval, listing at once when another control appears, and shall stop polling when the last control goes away.", .timeLimit(.minutes(1)))
+    @Test("@spec PREVIEW-4.1: While several controls show one worktree's open resources, such as a preview button and a preview window, or each mobile pane's browser button and the worktree preview menu, the application shall poll the host for that worktree's resources once per interval, listing at once when another control appears, and shall stop polling when the last control goes away.", .timeLimit(.minutes(1)))
     func controlsOnOneWorktreeShareOnePoll() async throws {
         let polls = ResourceOfferPolls()
         let sleeper = ManualSleeper()

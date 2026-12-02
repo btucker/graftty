@@ -479,8 +479,8 @@ struct RenderedTerminalViewportTests {
         return makeHostingFixture(content: content, embedded: embedded, size: size)
     }
 
-    @Test("@spec IOS-4.73: While a fullscreen mobile terminal shows its Back badge, the application shall count pending worktrees on every live paired host that Back's worktree list shows, not only on the terminal's own host.")
-    func backBadgeCountsPendingWorktreesOnOtherHosts() async throws {
+    @Test("@spec IOS-4.73: While a fullscreen mobile terminal shows its Back badge, the application shall count pending worktrees on every live paired host that Back's worktree list shows, not only on the terminal's own host.", arguments: [false, true])
+    func backBadgeCountsPendingWorktreesOnOtherHosts(showsProjectRail: Bool) async throws {
         let client = SessionClient(sessionName: "viewport", webSocketFactory: { ViewportLegacySocket() })
         client.start()
         defer { client.stop() }
@@ -496,15 +496,22 @@ struct RenderedTerminalViewportTests {
         }
         let current = row("current", project: "studio-project", pending: false)
         let waiting = row("waiting", project: "laptop-project", pending: true)
+        // One repository checked out on both Macs is one project in Back's list.
+        let studioProject = SidebarProject(id: "studio-project", repositoryID: "/app", name: "app",
+            owner: .init(deviceID: .init(value: "studio"), deviceLabel: "Studio", relayDepth: 0), originKey: "k/app")
+        let laptopProject = SidebarProject(id: "laptop-project", repositoryID: "/app", name: "app",
+            owner: .init(deviceID: .init(value: "laptop"), deviceLabel: "Laptop", relayDepth: 0), originKey: "k/app")
         let feed = MultiHostFeed(coordinator: nil)
         feed.setHosts([studio, laptop])
-        feed.receive(.frame(.snapshot([current])), from: studio)
-        feed.receive(.frame(.snapshot([waiting])), from: laptop)
+        feed.receive(.frame(.snapshot([current], sidebar: SidebarSnapshot(projects: [studioProject]))), from: studio)
+        feed.receive(.frame(.snapshot([waiting], sidebar: SidebarSnapshot(projects: [laptopProject]))), from: laptop)
         let navigation = SidebarNavigationState(prefix: "back-badge-hosts.\(UUID())")
-        // Without the project rail, Back opens the list of every host's worktrees.
+        // Without the project rail, Back opens the list of every host's
+        // worktrees; with it, the merged project's list on both hosts.
         let terminal = SingleSessionView(
-            step: SessionStep(host: studio, worktreePath: current.path, sessionName: "viewport", title: "Shell"),
-            navigationPath: .constant(NavigationPath()), showsProjectRail: false, sidebarNavigation: navigation,
+            step: SessionStep(host: studio, worktreePath: current.path, sessionName: "viewport", title: "Shell",
+                              worktreeProject: showsProjectRail ? studioProject : nil),
+            navigationPath: .constant(NavigationPath()), showsProjectRail: showsProjectRail, sidebarNavigation: navigation,
             initialClient: client, initialController: MobileTerminalControllerFactory.make(configText: "font-size = 14"))
         let fixture = makeHostingFixture(content: AnyView(terminal.environment(\.multiHostFeed, feed)))
         defer { fixture.window.isHidden = true }

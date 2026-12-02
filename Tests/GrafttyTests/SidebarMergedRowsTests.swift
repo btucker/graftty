@@ -199,7 +199,7 @@ struct SidebarMergedMoveTests {
         #expect(controller.dueRankRepairs([repair]).count == 1, "first window")
         #expect(controller.dueRankRepairs([repair]).isEmpty, "second window")
     }
-    @Test("@spec LAYOUT-2.314: While Graftty runs, the application shall refresh the sidebar's projects and other hosts' rows once for the whole app, so every window shares them and a window whose sidebar is collapsed still has them.")
+    @Test("@spec LAYOUT-2.314: While Graftty runs, the application shall refresh the sidebar's projects and other hosts' rows once for the whole app, so every window shares them and a window whose sidebar is collapsed still has them, and each window shall reconcile its selection only after a refresh completes.")
     @MainActor func hostDataRefreshesOnceForTheApp() async throws {
         let controller = SidebarHostController()
         var state = AppState()
@@ -210,7 +210,11 @@ struct SidebarMergedMoveTests {
         let remotes = RemoteMacsModel(store: RemoteMacStore(storeURL: url),
             connectionRegistry: RemoteMacConnectionRegistry(factory: { _, _ in throw URLError(.cannotConnectToHost) }))
         #expect(controller.projects.isEmpty)
+        // A window repairs its selection only after this, so a restored
+        // remote selection isn't replaced before other hosts' projects load.
+        #expect(controller.hostDataRevision == 0)
         await controller.refreshHostData(state: binding, remoteMacsModel: remotes)
+        #expect(controller.hostDataRevision == 1)
         #expect(controller.projects.map(\.name) == ["r"])
         #expect(controller.remoteSidebar == .init())
         #expect(state.sidebarNavigation?.cachedProjects.map(\.name) == ["r"])

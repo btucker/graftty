@@ -1207,15 +1207,24 @@ struct SingleSessionView: View {
             $0.layout?.leaves.contains { $0.sessionName == step.sessionName } == true
         }?.path
         let projectID = showsProjectRail ? step.worktreeProject?.id : nil
-        // Back's list shows every live host's worktrees, not only this terminal's host.
-        let destinationWorktrees = (multiHostFeed?.state.liveRows ?? attentionWorktrees).filter {
+        // With the rail, Back opens the merged project, whose rows can come
+        // from every host that has a checkout of it.
+        let merged = projectID == nil ? nil : multiHostFeed?.state.merged(localDeviceID: nil)
+        let destination = projectID.map { merged?.selectedProjectID(for: $0) ?? $0 }
+        func listed(_ row: WorktreePanes) -> Bool {
             if !sidebarNavigation.query.isEmpty {
-                return sidebarNavigation.worktreeContext($0).matches(query: sidebarNavigation.query)
+                return sidebarNavigation.worktreeContext(row).matches(query: sidebarNavigation.query)
             }
-            return projectID == nil || SidebarProjection.projectID($0) == projectID
+            guard let destination else { return true }
+            let member = SidebarProjection.projectID(row)
+            return (merged?.mergedID(forMember: member) ?? member) == destination
         }
-        return MobilePaneAttention.pendingCount(worktrees: destinationWorktrees,
-            currentWorktree: current, navigation: sidebarNavigation)
+        // Back's list shows every live host's worktrees, not only this terminal's host.
+        let otherHostRows = multiHostFeed.map { feed in
+            feed.state.liveRows.filter { feed.state.hostID(for: $0) != step.host.id }
+        } ?? []
+        return MobilePaneAttention.pendingCount(hostRows: attentionWorktrees.filter(listed),
+            otherHostRows: otherHostRows.filter(listed), currentWorktree: current, navigation: sidebarNavigation)
     }
 
     /// The terminal's host rows from the shared feed while a focused

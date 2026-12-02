@@ -17,6 +17,9 @@ final class SidebarHostController: ObservableObject {
     /// needs them for its breadcrumb and header.
     @Published private(set) var projects: [SidebarProject] = []
     @Published private(set) var remoteSidebar = RemoteSidebar()
+    /// Counts completed refreshes. Each window reconciles its selection
+    /// after one, so it never judges a saved selection against no hosts.
+    @Published private(set) var hostDataRevision = 0
 
     struct RemoteSidebar: Equatable {
         var projects: [SidebarProject] = []
@@ -41,6 +44,7 @@ final class SidebarHostController: ObservableObject {
         let next = RemoteSidebar(projects: remote.projects, worktrees: remote.worktrees,
                                  authoritativeOwnerIDs: remote.authoritativeOwnerIDs)
         if remoteSidebar != next { remoteSidebar = next }
+        hostDataRevision += 1
         remoteIconCache.reconcile(remote.projects)
         for project in remote.projects where project.isAvailable {
             guard let revision = project.iconRevision else { continue }

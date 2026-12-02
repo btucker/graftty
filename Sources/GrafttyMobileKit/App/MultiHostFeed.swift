@@ -27,8 +27,23 @@ public final class MultiHostFeed {
     /// Callers currently running `observe()`. A restarted SwiftUI task can
     /// begin before the one it replaces has finished.
     private var observers = 0
-    /// One stream per host, restarted only when the identity it dials changes.
-    private var observations: [UUID: (deviceID: RemoteDeviceID?, task: Task<Void, Never>)] = [:]
+    /// One stream per host, restarted only when how it dials the host changes.
+    private var observations: [UUID: (dial: DialIdentity, task: Task<Void, Never>)] = [:]
+
+    /// What a host's stream dials with. A stream keeps its `Host`, and the
+    /// coordinator's failure cooldown is keyed by its address, so a moved
+    /// host gets a new stream; a rename or use does not.
+    private struct DialIdentity: Equatable {
+        let deviceID: RemoteDeviceID?
+        let baseURL: URL
+        let routes: [RemoteConnectionRoute]
+
+        init(_ host: Host) {
+            deviceID = host.remoteDeviceID
+            baseURL = host.baseURL
+            routes = host.routes
+        }
+    }
 
     public init(coordinator: RemoteConnectionCoordinator?,
                 updates: (@MainActor (Host) -> AsyncStream<RemoteWorktreeUpdate>?)? = nil,
@@ -73,14 +88,14 @@ public final class MultiHostFeed {
         let wanted = observers > 0 ? hosts : []
         for (id, observation) in observations {
             guard let host = wanted.first(where: { $0.id == id }),
-                  host.remoteDeviceID == observation.deviceID else {
+                  DialIdentity(host) == observation.dial else {
                 observation.task.cancel()
                 observations[id] = nil
                 continue
             }
         }
         for host in wanted where observations[host.id] == nil {
-            observations[host.id] = (host.remoteDeviceID, Task { [weak self] in await self?.observe(host) })
+            observations[host.id] = (DialIdentity(host), Task { [weak self] in await self?.observe(host) })
         }
     }
 

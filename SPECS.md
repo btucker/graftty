@@ -546,7 +546,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.313** While several Mac windows show the sidebar, the application shall send each project rank repair to its host once, not once per window.
 
-**LAYOUT-2.314** While Graftty runs, the application shall refresh the sidebar's projects and other hosts' rows once for the whole app, so every window shares them and a window whose sidebar is collapsed still has them.
+**LAYOUT-2.314** While Graftty runs, the application shall refresh the sidebar's projects and other hosts' rows once for the whole app, so every window shares them and a window whose sidebar is collapsed still has them, and each window shall reconcile its selection only after a refresh completes.
 
 ### LAYOUT-3.x — Adding Repositories
 
@@ -5126,7 +5126,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### PREVIEW-4.x
 
-**PREVIEW-4.2** While several controls show one worktree's open resources, such as a preview button and a preview window, or each mobile pane's browser button and the worktree preview menu, the application shall poll the host for that worktree's resources once per interval, listing at once when another control appears, and shall stop polling when the last control goes away.
+**PREVIEW-4.1** While several controls show one worktree's open resources, such as a preview button and a preview window, or each mobile pane's browser button and the worktree preview menu, the application shall poll the host for that worktree's resources once per interval, listing at once when another control appears, and shall stop polling when the last control goes away.
 
 ## AGENT — AGENT
 

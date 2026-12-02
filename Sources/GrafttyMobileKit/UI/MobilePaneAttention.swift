@@ -21,6 +21,16 @@ enum MobilePaneAttention {
         return Set(pending.map { SidebarProjection.projectID($0) + "\u{0}" + $0.path }).count
     }
 
+    /// Pending worktrees in a terminal's Back list: its own host's rows other
+    /// than the current worktree, and every other host's rows (IOS-4.73).
+    /// Another host can have a worktree at the same path, so only the
+    /// terminal's host's rows are matched against it.
+    static func pendingCount(hostRows: [WorktreePanes], otherHostRows: [WorktreePanes], currentWorktree: String?,
+                             navigation: SidebarNavigationState) -> Int {
+        pendingCount(worktrees: hostRows.filter { $0.path != currentWorktree } + otherHostRows,
+                     currentWorktree: nil, navigation: navigation)
+    }
+
     static func displayedWorktrees(_ worktrees: [WorktreePanes]) -> [WorktreePanes] {
         WorktreePickerGrouping.regions(worktrees, searching: false).flatMap { region in
             region.groups.flatMap {

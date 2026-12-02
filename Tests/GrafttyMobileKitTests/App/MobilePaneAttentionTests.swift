@@ -47,6 +47,19 @@ struct MobilePaneAttentionTests {
         #expect(MobilePaneAttention.pendingCount(worktrees: [current, viewed, completedCommand], currentWorktree: current.path, navigation: navigation) == 1)
     }
 
+    @Test("Back's pending count keeps another host's worktree at the terminal's path")
+    func backCountKeepsSamePathOnAnotherHost() {
+        let navigation = SidebarNavigationState(prefix: "pane-attention-hosts.\(UUID())")
+        // Both Macs keep a checkout at /app; only the laptop's needs input.
+        let current = worktree("app", projectID: "studio-project", need: nil)
+        let laptop = worktree("app", projectID: "laptop-project")
+        #expect(MobilePaneAttention.pendingCount(hostRows: [current], otherHostRows: [laptop],
+            currentWorktree: current.path, navigation: navigation) == 1)
+        // The terminal's own worktree never counts, however pending it is.
+        #expect(MobilePaneAttention.pendingCount(hostRows: [worktree("app", projectID: "studio-project")], otherHostRows: [],
+            currentWorktree: current.path, navigation: navigation) == 0)
+    }
+
     @Test("A new input request at a previously viewed worktree counts again")
     func newerOccurrenceCounts() {
         let navigation = SidebarNavigationState(prefix: "pane-attention.\(UUID())")
@@ -370,6 +383,8 @@ struct TerminalBackNavigationTests {
         #expect(appState.focusedPaneId == nil)
         #expect(appState.columnVisibility == .all)
         #expect(path.isEmpty)
+        // Back is not pending-work navigation.
+        #expect(appState.worktreeList.pendingRoute == nil)
     }
 
     @Test
