@@ -3,6 +3,7 @@ import Foundation
 import GrafttyKit
 import GrafttyProtocol
 import GrafttyRemoteClient
+import GrafttyTailcat
 
 enum RemoteMacPairingSaveResult: Sendable {
     case paired(PinnedHost)
@@ -34,6 +35,7 @@ final class RemoteMacsModel: ObservableObject {
     @Published private(set) var trustedLinuxHosts: [RemoteDeviceID: PinnedHost] = [:]
     private let maintenancePins: PinnedHostStore
     private let hostSnapshotCache: HostSnapshotCache
+    private let clearTailcatEndpoint: @Sendable (RemoteIdentityFingerprint) throws -> Void
     private let wakeableHostIDsProvider: @Sendable () -> Set<RemoteDeviceID>
     @Published private var wakeableHostIDs: Set<RemoteDeviceID> = []
     @Published private var hostSnapshots: [RemoteDeviceID: HostSnapshotCache.Snapshot] = [:]
@@ -108,9 +110,13 @@ final class RemoteMacsModel: ObservableObject {
         paneFeedRetryDelay: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(1)) },
         maintenancePins: PinnedHostStore = PinnedHostStore(directory: PinnedHostStore.defaultDirectory),
         hostSnapshotCache: HostSnapshotCache = HostSnapshotCache(),
-        wakeableHostIDs: (@Sendable () -> Set<RemoteDeviceID>)? = nil
+        wakeableHostIDs: (@Sendable () -> Set<RemoteDeviceID>)? = nil,
+        clearTailcatEndpoint: @escaping @Sendable (RemoteIdentityFingerprint) throws -> Void = {
+            try TailcatCredentials.saveEndpoint(nil, for: $0)
+        }
     ) {
         self.store = store ?? RemoteMacStore()
+        self.clearTailcatEndpoint = clearTailcatEndpoint
         self.maintenancePins = maintenancePins
         self.hostSnapshotCache = hostSnapshotCache
         self.wakeableHostIDsProvider = wakeableHostIDs ?? {
@@ -547,6 +553,38 @@ final class RemoteMacsModel: ObservableObject {
         repositoriesByRemote[identity] = nil
         resetNotificationSnapshot(for: identity)
         refreshRelayRoutes()
+    }
+
+    /// Forgets a saved host: disconnects it, then deletes its trust pin, saved
+    /// Tailcat endpoint, cached snapshot and saved record. The host keeps
+    /// trusting this Mac until removed from the host's paired-device list.
+    /// A pin or record failure is rethrown and leaves the record saved.
+    func removeSavedHost(_ remote: RemoteMac) async throws {
+        let identity = RemoteMacIdentity(remote)
+        disconnect(identity: identity)
+        await store.loadIfNeeded()
+        let sharesDeviceID = store.remoteMacs.contains {
+            $0.id == remote.id && $0.fingerprint != remote.fingerprint
+        }
+        if !sharesDeviceID {
+            let pins = maintenancePins
+            let id = remote.id
+            do {
+                try await Task.detached { try pins.remove(id: id) }.value
+            } catch PinnedHostStore.Error.notFound {
+                // A host with no surviving pin is still removable.
+            }
+        }
+        try? clearTailcatEndpoint(remote.fingerprint)
+        if !sharesDeviceID {
+            hostSnapshotCache.remove(hostID: remote.id)
+            hostSnapshots[remote.id] = nil
+            hostSnapshotSavedAt[remote.id] = nil
+        }
+        try store.delete(id: remote.id, fingerprint: remote.fingerprint)
+        await loadSavedRemotes()
+        connectionStates[identity] = nil
+        paneFeedFailures[identity] = nil
     }
 
     func activateRemoteNotification(_ event: RemoteNotificationEvent) {

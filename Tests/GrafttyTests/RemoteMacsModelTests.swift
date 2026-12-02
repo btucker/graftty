@@ -2486,3 +2486,139 @@ final class RemoteMacsModelWakeRecorder {
     var dials: [Bool] = []
     var failures: [Error] = []
 }
+
+@Suite("Saved host removal") @MainActor
+struct SavedHostRemovalTests {
+    private struct Fixture {
+        let model: RemoteMacsModel
+        let store: RemoteMacStore
+        let pins: PinnedHostStore
+        let pinsDirectory: URL
+        let cache: HostSnapshotCache
+        let cleared: OSAllocatedUnfairLock<[RemoteIdentityFingerprint]>
+    }
+
+    private func tempDirectory() throws -> URL {
+        let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func pin(id: String) throws -> PinnedHost {
+        PinnedHost(
+            id: RemoteDeviceID(value: id), kind: .mac,
+            publicKey: try RemoteIdentityPublicKey(
+                rawRepresentation: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation),
+            displayName: id, pinnedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            pairingURL: URL(string: "http://\(id).local:9000")!)
+    }
+
+    private func remote(_ pin: PinnedHost) -> RemoteMac {
+        RemoteMac(id: pin.id, label: pin.displayName, fingerprint: pin.fingerprint,
+                  lastKnownBaseURL: pin.pairingURL, addedAt: pin.pinnedAt)
+    }
+
+    private func fixture(
+        saved: [RemoteMac], pinned: [PinnedHost],
+        registry: RemoteMacConnectionRegistry? = nil
+    ) async throws -> Fixture {
+        let store = RemoteMacStore(storeURL: try tempDirectory().appendingPathComponent("remote-macs.json"))
+        for remote in saved { try store.add(remote) }
+        let pinsDirectory = try tempDirectory()
+        let pins = PinnedHostStore(directory: pinsDirectory)
+        for pin in pinned { try pins.add(pin) }
+        let cache = HostSnapshotCache(directory: try tempDirectory())
+        for remote in saved {
+            try cache.save(hostID: remote.id, projects: [SidebarProject(id: "p", repositoryID: "/r", name: "R")], rows: [])
+        }
+        let cleared = OSAllocatedUnfairLock(initialState: [RemoteIdentityFingerprint]())
+        let model = RemoteMacsModel(
+            store: store,
+            connectionRegistry: registry ?? RemoteMacConnectionRegistry(factory: { _, _ in throw URLError(.cannotConnectToHost) }),
+            maintenancePins: pins, hostSnapshotCache: cache,
+            wakeableHostIDs: { [] },
+            clearTailcatEndpoint: { fingerprint in cleared.withLock { $0.append(fingerprint) } })
+        await model.loadSavedRemotes()
+        return Fixture(model: model, store: store, pins: pins, pinsDirectory: pinsDirectory, cache: cache, cleared: cleared)
+    }
+
+    @Test("@spec REMOTE-33.44: When the user removes a saved host, the application shall disconnect it and delete its saved record, trust pin, saved Tailcat endpoint and cached snapshot.")
+    func removesEverything() async throws {
+        let pin = try pin(id: "studio")
+        let remote = remote(pin)
+        let f = try await fixture(saved: [remote], pinned: [pin])
+        #expect(f.cache.load(hostID: remote.id) != nil)
+
+        try await f.model.removeSavedHost(remote)
+
+        #expect(f.model.savedRemoteMacs.isEmpty)
+        #expect(f.store.remoteMacs.isEmpty)
+        #expect(try f.pins.get(id: remote.id) == nil)
+        #expect(f.cleared.withLock { $0 } == [remote.fingerprint])
+        #expect(f.cache.load(hostID: remote.id) == nil)
+        #expect(f.model.connectionState(for: RemoteMacIdentity(remote)) == .offline)
+    }
+
+    @Test("@spec REMOTE-33.45: If deleting a saved host's trust pin or saved record fails, then the application shall keep the host saved and report the error.")
+    func failedPinRemovalKeepsRecord() async throws {
+        let pin = try pin(id: "studio")
+        let remote = remote(pin)
+        let f = try await fixture(saved: [remote], pinned: [pin])
+        // A read-only directory lets the pin file load but not be rewritten.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: f.pinsDirectory.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: f.pinsDirectory.path) }
+
+        await #expect(throws: (any Error).self) { try await f.model.removeSavedHost(remote) }
+
+        #expect(f.model.savedRemoteMacs.map(\.id) == [remote.id])
+        #expect(f.store.remoteMacs.map(\.id) == [remote.id])
+        #expect(try f.pins.get(id: remote.id) != nil)
+    }
+
+    @Test("@spec REMOTE-33.46: While another saved host record has the same device ID, removing one record shall keep the shared trust pin.")
+    func sharedPinSurvives() async throws {
+        let pin = try pin(id: "studio")
+        let first = remote(pin)
+        let second = RemoteMac(id: pin.id, label: "Studio again",
+                               fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 0x77, count: 32)),
+                               lastKnownBaseURL: pin.pairingURL, addedAt: pin.pinnedAt)
+        let f = try await fixture(saved: [first, second], pinned: [pin])
+
+        try await f.model.removeSavedHost(first)
+
+        #expect(try f.pins.get(id: first.id) != nil)
+        #expect(f.cache.load(hostID: first.id) != nil)
+        #expect(f.model.savedRemoteMacs == [second])
+    }
+
+    @Test func missingPinStillRemoves() async throws {
+        let remote = remote(try pin(id: "studio"))
+        let f = try await fixture(saved: [remote], pinned: [])
+
+        try await f.model.removeSavedHost(remote)
+
+        #expect(f.model.savedRemoteMacs.isEmpty)
+    }
+
+    @Test func removalDuringConnectDoesNotResurrect() async throws {
+        let gate = RemoteMacsModelConnectGate()
+        let registry = RemoteMacConnectionRegistry(factory: { remoteMac, identity in
+            await gate.wait()
+            return RemoteMacConnectionRegistry.Entry(
+                id: UUID(), identity: identity, remoteMac: remoteMac, createdAt: Date(),
+                connection: RemoteMacsModelTestConnection(), paneEnvironment: .empty)
+        })
+        let pin = try pin(id: "studio")
+        let remote = remote(pin)
+        let f = try await fixture(saved: [remote], pinned: [pin], registry: registry)
+
+        let connect = Task { try await f.model.connect(to: remote) }
+        await gate.waitUntilStarted()
+        try await f.model.removeSavedHost(remote)
+        await gate.release()
+        _ = try? await connect.value
+
+        #expect(f.model.savedRemoteMacs.isEmpty)
+        #expect(f.model.connectionState(for: RemoteMacIdentity(remote)) == .offline)
+    }
+}

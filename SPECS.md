@@ -4810,6 +4810,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-33.43** If a paired host has no saved Tailcat endpoint, then the dial error shown to the user shall tell them to pair again with a new invite from that host.
 
+**REMOTE-33.44** When the user removes a saved host, the application shall disconnect it and delete its saved record, trust pin, saved Tailcat endpoint and cached snapshot.
+
+**REMOTE-33.45** If deleting a saved host's trust pin or saved record fails, then the application shall keep the host saved and report the error.
+
+**REMOTE-33.46** While another saved host record has the same device ID, removing one record shall keep the shared trust pin.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership
