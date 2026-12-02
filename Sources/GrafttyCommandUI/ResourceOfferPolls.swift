@@ -7,8 +7,9 @@ import Observation
 /// pane's browser button and the worktree preview menu.
 @MainActor @Observable
 public final class ResourceOfferPolls {
-    /// The latest list and how many responses produced it, so a watcher can
-    /// act on every response, including one that repeats the last list.
+    /// The latest list and a response number that changes with every
+    /// response, so a watcher can act on each one, including one that
+    /// repeats the last list.
     public struct Snapshot: Equatable, Sendable {
         public var offers: [RemoteOpenOffer]
         public var responses: Int
@@ -24,6 +25,9 @@ public final class ResourceOfferPolls {
     public private(set) var snapshots: [String: Snapshot] = [:]
     @ObservationIgnored private var watchers: [String: Int] = [:]
     @ObservationIgnored private var polls: [String: Task<Void, Never>] = [:]
+    /// Never reset, so a listing after a watcher leaves and rejoins still
+    /// differs from the snapshot that watcher saw before.
+    @ObservationIgnored private var responseCount = 0
 
     public init() {}
 
@@ -77,7 +81,8 @@ public final class ResourceOfferPolls {
                 guard !Task.isCancelled else { return }
                 // Older hosts reject the operation. Don't keep polling them.
                 guard let offers else { return }
-                snapshots[key] = Snapshot(offers: offers, responses: (snapshots[key]?.responses ?? 0) + 1)
+                responseCount += 1
+                snapshots[key] = Snapshot(offers: offers, responses: responseCount)
             } catch {
                 if Task.isCancelled { return }
             }
