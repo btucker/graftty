@@ -66,7 +66,7 @@ public struct WorktreeListContent: View {
     @State private var localWorktreeDrawingCache = WorktreeDrawingCache()
     private var projectIconCache: ProjectIconCache { sharedProjectIconCache ?? localProjectIconCache }
     private var worktreeDrawingCache: WorktreeDrawingCache { sharedWorktreeDrawingCache ?? localWorktreeDrawingCache }
-    private var projectIcons: [String: Data] { projectIconCache.icons }
+    private var projectIcons: [ProjectIconCache.Key: Data] { projectIconCache.icons }
     @State private var listEditMode: EditMode = .inactive
     /// A row's merged identity: paths alone can repeat across hosts.
     @State private var reportWorktreeID: String?
@@ -748,7 +748,7 @@ public struct WorktreeListContent: View {
     private func mergedIcons(_ merged: SidebarMergedRows) -> [String: Data] {
         var result: [String: Data] = [:]
         for project in merged.projects {
-            if let member = project.iconMember { result[project.id] = projectIcons[member.id] }
+            if let member = project.iconMember { result[project.id] = projectIcons[.init(member)] }
         }
         return result
     }

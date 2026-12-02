@@ -303,7 +303,7 @@ struct RemoteMacsSection: View {
     var showsRepositoryHeaders = true
     var editableProjectIDs: Set<String> = []
     var projects: [SidebarProject] = []
-    var projectIcons: [String: Data] = [:]
+    var projectIcons: [ProjectIconCache.Key: Data] = [:]
     var drawings: [String: Data] = [:]
     var section: SidebarWorktreeSection = .all
     struct SingleRow {
@@ -549,7 +549,7 @@ struct RemoteMacsSection: View {
             .padding(.trailing, 8).padding(.bottom, SidebarStatusLine.macBottomInset(status))
         let identityView = WorktreeRowIdentitySlot(entry: sidebarEntry(for: worktree), displayName: displayName ?? worktree.displayName,
             isMainCheckout: worktree.isMainCheckout, theme: theme, prBadge: worktree.prBadge, status: status,
-            project: project, projectIconData: projectIcons[projectID],
+            project: project, projectIconData: projectIcons[.init(worktree)],
             drawingData: drawingData(for: worktree), identity: worktree.iconIdentity)
         let preview = AnyView(
             SidebarWorktreeRowLayout { identityView } content: {
@@ -645,7 +645,7 @@ struct RemoteMacsSection: View {
         let badge = tile.hostLabel.flatMap { $0.isEmpty ? nil : $0 }
         let host = badge ?? tile.remoteMac.label
         let face = PinnedTileFace(identity: worktree.iconIdentity, project: project,
-                                  imageData: worktree.isMainCheckout ? projectIcons[projectID] : drawingData(for: worktree),
+                                  imageData: worktree.isMainCheckout ? projectIcons[.init(worktree)] : drawingData(for: worktree),
                                   word: tile.tileWord ?? PinnedTile.word(name: tile.displayName, isMainCheckout: worktree.isMainCheckout, branch: worktree.displayBranch),
                                   hostBadge: badge, state: state, isSelected: isActive)
         return Button(action: tile.onOpen) { face }

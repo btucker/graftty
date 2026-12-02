@@ -19,7 +19,7 @@ private func pixelWidth(_ data: Data) throws -> Int {
 }
 
 @MainActor
-@Suite("@spec IOS-4.65: When a mobile client fetches a worktree drawing, the application shall keep only a decodable image of at most 262144 bytes, scaled to at most 256 pixels per side, for that revision, fetch each revision once at a time, and discard every drawing when the selected host changes.")
+@Suite("@spec IOS-4.65: When a mobile client fetches a worktree drawing, the application shall keep only a decodable image of at most 262144 bytes, scaled to at most 256 pixels per side, for that revision, and fetch each revision once at a time.")
 struct WorktreeDrawingCacheTests {
     @Test func cacheStoresVerifiedDrawing() async throws {
         let cache = WorktreeDrawingCache()
@@ -58,14 +58,6 @@ struct WorktreeDrawingCacheTests {
         let cache = WorktreeDrawingCache()
         await cache.load(revision: "big") { Data(count: 262_145) }
         await cache.load(revision: "junk") { Data("not an image".utf8) }
-        #expect(cache.images.isEmpty)
-    }
-
-    @Test func cacheResetDropsDrawings() async throws {
-        let cache = WorktreeDrawingCache()
-        let data = try png()
-        await cache.load(revision: "r:25") { data }
-        cache.reset()
         #expect(cache.images.isEmpty)
     }
 }

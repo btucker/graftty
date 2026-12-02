@@ -66,7 +66,9 @@ final class SidebarHostController: ObservableObject {
         if drawings.keys.contains(where: { !localRevisions.contains($0) }) {
             drawings = drawings.filter { localRevisions.contains($0.key) }
         }
-        remoteIconCache.reconcile(remote.projects, retainingOnly: Set(snapshot.projects.map(\.id)))
+        let retainedProjects = Set(remote.projects.map(ProjectIconCache.Key.init))
+            .union(snapshot.projects.lazy.filter { !$0.isAvailable }.map(ProjectIconCache.Key.init))
+        remoteIconCache.reconcile(remote.projects, retainingOnly: retainedProjects)
         let retained = (remote.worktrees + sleeping.rows).compactMap { row -> String? in
             if case .drawing(let revision, _) = row.iconIdentity { return revision }
             return nil
@@ -85,8 +87,8 @@ final class SidebarHostController: ObservableObject {
                     return nil
                 }
             }
-            let availableProjects = Set(remote.projects.filter(\.isAvailable).map(\.id))
-            let worktrees = remote.worktrees.filter { availableProjects.contains(SidebarProjection.projectID($0)) }
+            let availableProjects = Set(remote.projects.filter(\.isAvailable).map(ProjectIconCache.Key.init))
+            let worktrees = remote.worktrees.filter { availableProjects.contains(ProjectIconCache.Key($0)) }
             await loadRemoteDrawings(worktrees) {
                 await remoteMacsModel.sendRelayedWorktreeManagement($0)
             }
@@ -156,7 +158,7 @@ final class SidebarHostController: ObservableObject {
     }
 
     let remoteIconCache = ProjectIconCache()
-    var remoteIcons: [String: Data] { remoteIconCache.icons }
+    var remoteIcons: [ProjectIconCache.Key: Data] { remoteIconCache.icons }
     let remoteDrawingCache = WorktreeDrawingCache()
 
     func remoteDrawingData(for worktree: WorktreePanes) -> Data? {

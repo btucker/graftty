@@ -3,54 +3,66 @@ import Observation
 import GrafttyProtocol
 
 /// Revision checks and request tokens protect icon updates on Mac and mobile.
+/// Images are keyed by the owning host as well as the project: a headless
+/// host's project identifiers are repository paths, which another host may reuse.
 @Observable @MainActor
 public final class ProjectIconCache {
-    public private(set) var icons: [String: Data] = [:]
-    private var expectedRevisions: [String: String] = [:]
-    private var resolvedRevisions: [String: String] = [:]
-    private var requests: [String: UUID] = [:]
+    public struct Key: Hashable, Sendable {
+        let owner: String?
+        let projectID: String
+
+        public init(projectID: String, owner: RemoteDeviceID?) {
+            self.projectID = projectID
+            self.owner = owner?.value
+        }
+        public init(_ project: SidebarProject) { self.init(projectID: project.id, owner: project.owner?.deviceID) }
+        /// A row's project lives on the host that reported the row.
+        public init(_ row: WorktreePanes) {
+            self.init(projectID: SidebarProjection.projectID(row), owner: row.origin?.deviceID)
+        }
+    }
+
+    public private(set) var icons: [Key: Data] = [:]
+    private var expectedRevisions: [Key: String] = [:]
+    private var resolvedRevisions: [Key: String] = [:]
+    private var requests: [Key: UUID] = [:]
 
     public init() {}
 
-    public func reconcile(_ projects: [SidebarProject], retainingOnly ids: Set<String>? = nil) {
-        if let ids {
-            for id in expectedRevisions.keys where !ids.contains(id) {
-                expectedRevisions[id] = nil
-                requests[id] = nil
-                resolvedRevisions[id] = nil
-                if icons[id] != nil { icons[id] = nil }
+    public func icon(for project: SidebarProject) -> Data? { icons[Key(project)] }
+
+    public func reconcile(_ projects: [SidebarProject], retainingOnly keys: Set<Key>? = nil) {
+        if let keys {
+            for key in expectedRevisions.keys where !keys.contains(key) {
+                expectedRevisions[key] = nil
+                requests[key] = nil
+                resolvedRevisions[key] = nil
+                if icons[key] != nil { icons[key] = nil }
             }
         }
         for project in projects where project.isAvailable {
-            if expectedRevisions[project.id] != project.iconRevision {
-                expectedRevisions[project.id] = project.iconRevision
-                requests[project.id] = nil
-                icons[project.id] = nil
-                resolvedRevisions[project.id] = nil
+            let key = Key(project)
+            if expectedRevisions[key] != project.iconRevision {
+                expectedRevisions[key] = project.iconRevision
+                requests[key] = nil
+                icons[key] = nil
+                resolvedRevisions[key] = nil
             }
         }
     }
 
-    /// Drops every image and abandons any fetch in flight.
-    public func reset() {
-        icons = [:]
-        expectedRevisions = [:]
-        resolvedRevisions = [:]
-        requests = [:]
-    }
-
     public func load(for project: SidebarProject, fetch: () async -> Data?) async {
-        guard let revision = project.iconRevision, expectedRevisions[project.id] == revision,
-              resolvedRevisions[project.id] != revision, requests[project.id] == nil else { return }
+        let key = Key(project)
+        guard let revision = project.iconRevision, expectedRevisions[key] == revision,
+              resolvedRevisions[key] != revision, requests[key] == nil else { return }
         let token = UUID()
-        requests[project.id] = token
-        defer { if requests[project.id] == token { requests[project.id] = nil } }
+        requests[key] = token
+        defer { if requests[key] == token { requests[key] = nil } }
         let data = await fetch()
-        guard !Task.isCancelled, requests[project.id] == token,
-              expectedRevisions[project.id] == revision, let data,
+        guard !Task.isCancelled, requests[key] == token,
+              expectedRevisions[key] == revision, let data,
               let thumbnail = PNGThumbnail.projectIcon(data, revision: revision) else { return }
-        icons[project.id] = thumbnail
-        resolvedRevisions[project.id] = revision
+        icons[key] = thumbnail
+        resolvedRevisions[key] = revision
     }
-
 }
