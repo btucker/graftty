@@ -333,7 +333,7 @@ final class SurfaceHandle {
         surfaceView.terminalID = terminalID
         surfaceView.terminalManager = terminalManager
         surfaceView.historyScrollChords = { [weak terminalManager] in
-            MainActor.assumeIsolated { Array(terminalManager?.keybindBridge.historyChords.values ?? [:].values) }
+            MainActor.assumeIsolated { terminalManager?.cachedHistoryScrollChords ?? [] }
         }
         surfaceView.configureAgentCompletion(currentWorktreePath: worktreePath, updates: { [weak terminalManager, weak surfaceView] update in
             await terminalManager?.agentCompletionLoader?(surfaceView?.agentCompletion.currentWorktreePath, update) ?? []

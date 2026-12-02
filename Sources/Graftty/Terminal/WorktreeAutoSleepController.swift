@@ -21,14 +21,16 @@ final class WorktreeAutoSleepController {
     private var providerEvidence: [String: (sessionID: String, activity: ProviderSleepActivity, uptime: TimeInterval)] = [:]
     private var unknownProviderPaths: Set<String> = []
     private var codexProbeUptimes: [String: TimeInterval] = [:]
+    private(set) var verifiedAwakeGeneration: [String: UInt64] = [:]
     private let guardian: SleepRecoveryGuardian
     let coordinator: WorktreeSleepCoordinator
 
-    init(terminalManager: TerminalManager, directory: URL = AppState.defaultDirectory) {
+    init(terminalManager: TerminalManager, directory: URL = AppState.defaultDirectory,
+         coordinator: WorktreeSleepCoordinator? = nil) {
         self.terminalManager = terminalManager
         let guardian = SleepRecoveryGuardian(directory: directory.appendingPathComponent("worktree-sleep"))
         self.guardian = guardian
-        self.coordinator = WorktreeSleepCoordinator(
+        self.coordinator = coordinator ?? WorktreeSleepCoordinator(
             read: { SleepProcessReader.sample(pid: $0.pid) },
             signal: SleepProcessReader.signal,
             persist: { guardian.save($0) },
@@ -39,6 +41,7 @@ final class WorktreeAutoSleepController {
     func start(isPresented: @escaping (UUID) -> Bool, state: @escaping () -> AppState) {
         self.state = state
         self.isPresented = isPresented
+        verifiedAwakeGeneration.removeAll()
         guardian.recoverPreviousInstances()
         guardian.start()
         timer?.invalidate()
@@ -47,18 +50,41 @@ final class WorktreeAutoSleepController {
         }
     }
 
-    func register(session: String, path: String) { coordinator.register(session: session, path: path) }
+    func register(session: String, path: String) {
+        verifiedAwakeGeneration.removeValue(forKey: path)
+        coordinator.register(session: session, path: path)
+    }
 
     @discardableResult func wake(path: String) -> Bool {
-        windows[path] = nil
+        if windows[path] != nil { windows[path] = nil }
+        // PERF-1.37: on every keystroke to an awake worktree, record wake
+        // admission in the coordinator with one lock acquisition without
+        // scanning AppState worktrees or republishing unchanged sleep paths
+        // when suspended records have not changed since this path was verified.
+        if case let .awake(hasAnySuspended, _) = coordinator.tryFastWake(
+            path: path,
+            verifiedGeneration: verifiedAwakeGeneration[path]
+        ) {
+            if !hasAnySuspended {
+                if !verifiedAwakeGeneration.isEmpty { verifiedAwakeGeneration.removeAll() }
+                if let tm = terminalManager, !tm.sleepingWorktreePaths.isEmpty { tm.setSleepingWorktreePaths([]) }
+            }
+            return true
+        }
         if let worktree = state?().worktree(forPath: path) {
             for session in worktree.paneSessions.values {
-                guard coordinator.wake(session: ZmxLauncher.sessionName(for: session)) else { publish(); return false }
+                guard coordinator.wake(session: ZmxLauncher.sessionName(for: session)) else {
+                    verifiedAwakeGeneration.removeValue(forKey: path)
+                    publish()
+                    return false
+                }
             }
         }
-        let success = coordinator.wake(path: path)
+        let result = coordinator.wakeWithSummary(path: path)
+        if result.succeeded && result.hasAnySuspended { verifiedAwakeGeneration[path] = result.recordsGeneration }
+        else { verifiedAwakeGeneration.removeValue(forKey: path) }
         publish()
-        return success
+        return result.succeeded
     }
 
     func providerActivity(path: String, session: String?, sessionID: String?, activity: ProviderSleepActivity, runtime: TeamHookRuntime) {
@@ -94,7 +120,12 @@ final class WorktreeAutoSleepController {
         }
     }
 
-    func shutdown() { timer?.invalidate(); _ = coordinator.wakeAll(); publish() }
+    func shutdown() {
+        timer?.invalidate()
+        verifiedAwakeGeneration.removeAll()
+        _ = coordinator.wakeAll()
+        publish()
+    }
 
     func tick() {
         guardian.recoverPreviousInstances()
@@ -104,6 +135,7 @@ final class WorktreeAutoSleepController {
         guard enabled else {
             _ = coordinator.wakeAll()
             windows.removeAll()
+            verifiedAwakeGeneration.removeAll()
             publish()
             return
         }
@@ -114,6 +146,7 @@ final class WorktreeAutoSleepController {
         let paths = Set(running.map(\.path))
         for oldPath in coordinator.suspendedPaths.subtracting(paths) { _ = coordinator.wake(path: oldPath) }
         for path in windows.keys where !paths.contains(path) { windows[path] = nil }
+        for path in verifiedAwakeGeneration.keys where !paths.contains(path) { verifiedAwakeGeneration[path] = nil }
         for worktree in running {
             let path = worktree.path
             if coordinator.isSleeping(path: path) {
@@ -209,8 +242,21 @@ final class WorktreeAutoSleepController {
     }
 
     private func publish() {
-        guard let tm = terminalManager, let state = state?() else { return }
-        tm.setSleepingWorktreePaths(Set(state.repos.flatMap(\.worktrees).map(\.path).filter { coordinator.isSleeping(path: $0) }))
+        guard let tm = terminalManager else { return }
+        let suspended = coordinator.suspendedPaths
+        guard !suspended.isEmpty else {
+            verifiedAwakeGeneration.removeAll()
+            tm.setSleepingWorktreePaths([])
+            return
+        }
+        guard let state = state?() else { return }
+        var sleeping: Set<String> = []
+        for repo in state.repos {
+            for worktree in repo.worktrees where suspended.contains(worktree.path) {
+                sleeping.insert(worktree.path)
+            }
+        }
+        tm.setSleepingWorktreePaths(sleeping)
     }
 }
 

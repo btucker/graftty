@@ -720,6 +720,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-5.17** When a Mac terminal surface retires, the application shall deny pending native clipboard requests exactly once and reject new requests for that surface.
 
+**TERM-5.18** When a Mac terminal closes during a blocked PTY write or resize, the application shall terminate the attach process without waiting for the operation and keep the master descriptor open until the operation completes.
+
 ### TERM-6.x — Stopping a Worktree
 
 **TERM-6.1** When the user triggers "Stop" on a running worktree, if any terminal surface has a running process, then the application shall display a confirmation dialog before proceeding.
@@ -6225,6 +6227,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERF-1.33** While the main thread is busy, the application shall keep parsing a paged terminal's live output, so echo of typed input never waits for a main-thread turn.
 
 **PERF-1.34** While agents work and nothing the sidebar shows changes, the application shall not lay the sidebar's worktree column out again, so the main thread stays free for keyboard input.
+
+**PERF-1.35** While a pull request's CI checks are pending and Reduce Motion is off, the application shall animate the pending indicator without a SwiftUI update or layout pass per frame, so the main thread stays free for keyboard input.
+
+**PERF-1.36** While the main thread is busy, a local terminal using the legacy PTY fallback shall still forward typed input to its PTY in order without waiting for a main-thread turn.
+
+**PERF-1.37** When key presses reach an already-awake local worktree while no new worktree has been suspended, the application shall record input wake admission without scanning AppState worktrees or publishing unchanged sleep paths.
+
+**PERF-1.38** While only one local worktree's live inputs change, the sidebar row projection cache shall re-project only the affected worktree and produce rows identical to the uncached projection.
+
+**PERF-1.39** When the Mac builds a map of terminal history, the application shall decode captured scrollback rows off the main thread so typing can continue.
 
 ## PORTS — PORTS
 

@@ -45,11 +45,13 @@ struct SurfaceScrollbackTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         let total = Int(scrollbar.value.total)
-        let snapshot = try #require(SurfaceHandle.scrollbackRows(surface, total: total, limit: ScrollbackMap.readLimit))
+        let decode = SurfaceHandle.captureScrollback(surface, total: total, limit: ScrollbackMap.readLimit)
+        let snapshot = try #require(await Task.detached { decode() }.value)
         #expect(snapshot.rows.count == total && snapshot.firstRow == 0)
         // The wrapped line occupies three rows, so the prompt is row 43, not 41.
         #expect(snapshot.rows[43] == "> Please fix the sidebar layout")
-        let tail = try #require(SurfaceHandle.scrollbackRows(surface, total: total, limit: 10))
+        let decodeTail = SurfaceHandle.captureScrollback(surface, total: total, limit: 10)
+        let tail = try #require(decodeTail())
         #expect(tail.firstRow == total - 10 && tail.rows == Array(snapshot.rows.suffix(10)))
         let map = ScrollbackMap.locate([.init(eventID: "a", kind: .input, text: "Please fix the sidebar layout")], in: snapshot)
         let row = try #require(map.row(for: "a"))

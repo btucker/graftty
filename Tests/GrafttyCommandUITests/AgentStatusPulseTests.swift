@@ -17,9 +17,13 @@ private final class CountingHostingView<Content: View>: NSHostingView<Content> {
 
 @MainActor
 struct AgentStatusPulseTests {
+    private func pulse(_ view: NSView) -> CABasicAnimation? {
+        view.layer?.animation(forKey: "agentStatusPulse") as? CABasicAnimation ?? view.subviews.lazy.compactMap(pulse).first
+    }
+
     /// Hosts `view` on screen and counts the hosting view's layout passes
     /// over `duration`, after the first layout has settled.
-    private func layoutPasses(_ view: some View, over duration: Duration) async throws -> (passes: Int, animated: Bool) {
+    private func layoutPasses(_ view: some View, over duration: Duration) async throws -> (passes: Int, animation: CABasicAnimation?) {
         let host = CountingHostingView(rootView: AnyView(view.frame(width: 120, height: 40)))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 120, height: 40),
             styleMask: .borderless, backing: .buffered, defer: false)
@@ -30,10 +34,7 @@ struct AgentStatusPulseTests {
         try await Task.sleep(for: .milliseconds(300))
         host.layoutPasses = 0
         try await Task.sleep(for: duration)
-        func animated(_ view: NSView) -> Bool {
-            view.layer?.animation(forKey: "agentStatusPulse") is CABasicAnimation || view.subviews.contains(where: animated)
-        }
-        return (host.layoutPasses, animated(host))
+        return (host.layoutPasses, pulse(host))
     }
 
     @Test("@spec PERF-1.29: While a working agent's status pulses, the application shall animate the pulse without a SwiftUI update or layout pass per frame, so the main thread stays free for keyboard input.")
@@ -42,10 +43,10 @@ struct AgentStatusPulseTests {
             AgentStatusPulse(reduceMotion: false) { Circle().fill(Color.blue).frame(width: 7, height: 7) }
             Text("agent")
         }
-        let (passes, animated) = try await layoutPasses(pulse, over: .milliseconds(600))
+        let (passes, animation) = try await layoutPasses(pulse, over: .milliseconds(600))
         // A frame-driven TimelineView pulse laid out over 26,000 times here.
         #expect(passes < 10, "layout passes: \(passes)")
-        #expect(animated, "the pulse still fades, on a Core Animation layer")
+        #expect(animation != nil, "the pulse still fades, on a Core Animation layer")
     }
 
     @Test("A pulse asks Core Animation for no more than 30 frames a second, as the clock-driven pulse it replaced did")
@@ -63,9 +64,6 @@ struct AgentStatusPulseTests {
         window.contentView = host
         window.orderFront(nil)
         host.layoutSubtreeIfNeeded()
-        func pulse(_ view: NSView) -> CAAnimation? {
-            view.layer?.animation(forKey: "agentStatusPulse") ?? view.subviews.lazy.compactMap(pulse).first
-        }
         // Core Animation fills in the begin time when its transaction commits.
         var animation = pulse(host)
         for _ in 0..<40 where animation == nil || animation?.beginTime == 0 {
@@ -136,6 +134,58 @@ struct AgentStatusPulseTests {
         let steady = try await pixels(near: blue, in: AgentStatusPulse(reduceMotion: true) { dot })
         #expect(steady > 10)
         #expect(abs(pulsing - steady) <= steady / 4, "pulsing \(pulsing), steady \(steady)")
+    }
+
+    @Test("@spec PERF-1.35: While a pull request's CI checks are pending and Reduce Motion is off, the application shall animate the pending indicator without a SwiftUI update or layout pass per frame, so the main thread stays free for keyboard input.", arguments: [false, true])
+    func pendingPRBadgeDoesNotLayOutEveryFrame(reduceMotion: Bool) async throws {
+        let badge = PRBadge(number: 921, state: .open, checks: .pending, url: URL(string: "https://example.com/pull/921")!)
+        let view = HStack {
+            SidebarPRBadge(badge: badge)
+            Text("branch")
+        }
+        // SwiftUI exposes the writable form of this preference for environment overrides.
+        .environment(\._accessibilityReduceMotion, reduceMotion)
+        let (passes, animation) = try await layoutPasses(view, over: .milliseconds(600))
+        #expect(passes < 10, "layout passes: \(passes)")
+        if reduceMotion {
+            #expect(animation == nil)
+            return
+        }
+        let fade = try #require(animation)
+        #expect(fade.autoreverses && abs(fade.duration - 0.6) < 0.01)
+    }
+
+    @Test("Pending PR badge renders at the same width when pulsing as when steady")
+    func pendingPRBadgeSizeMatchesSteady() async throws {
+        let pending = PRBadge(number: 921, state: .open, checks: .pending, url: URL(string: "https://example.com/pull/921")!)
+        let steady = PRBadge(number: 921, state: .open, checks: .success, url: URL(string: "https://example.com/pull/921")!)
+        let pendingHost = NSHostingView(rootView: SidebarPRBadge(badge: pending))
+        let steadyHost = NSHostingView(rootView: SidebarPRBadge(badge: steady))
+        #expect(abs(pendingHost.fittingSize.width - steadyHost.fittingSize.width) < 2)
+        #expect(pendingHost.fittingSize.width > 20)
+
+        // Unframed flexible shapes preserve SwiftUI's bounded ideal size.
+        let shapeHost = NSHostingView(rootView: AgentStatusPulse(reduceMotion: false) { Circle() })
+        #expect(shapeHost.fittingSize.width < 100 && shapeHost.fittingSize.height < 100)
+    }
+
+    @Test("Updating pulse parameters restarts the layer animation with the new opacity and period")
+    func pulseViewUpdatesAnimationParameters() throws {
+        let view = AgentStatusPulseView(content: EmptyView(), minOpacity: 0.35, period: 1.6)
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 40, height: 40),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.orderFront(nil)
+        defer { window.close() }
+        let initial = try #require(view.layer?.animation(forKey: "agentStatusPulse") as? CABasicAnimation)
+        #expect(initial.toValue as? Float == 0.35)
+        #expect(abs(initial.duration - 0.8) < 0.001)
+
+        view.update(content: EmptyView(), minOpacity: 0.5, period: 2.4)
+        let updated = try #require(view.layer?.animation(forKey: "agentStatusPulse") as? CABasicAnimation)
+        #expect(updated.toValue as? Float == 0.5)
+        #expect(abs(updated.duration - 1.2) < 0.001)
     }
 }
 #endif

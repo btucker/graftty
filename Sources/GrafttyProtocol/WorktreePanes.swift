@@ -159,7 +159,7 @@ public struct WorktreeRoute: Codable, Sendable, Hashable {
 /// component without reconstructing filesystem-backed state locally.
 public struct WorktreePanes: Codable, Sendable, Hashable {
     public let path: String
-    public let displayName: String
+    public var displayName: String
     public let repoDisplayName: String
     /// Opaque identity of the owning repository. New hosts populate this
     /// with their canonical repository token; nil preserves compatibility

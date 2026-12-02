@@ -534,24 +534,32 @@ public struct SidebarRecentHistory: Codable, Sendable, Equatable {
         entries = Array(entries.prefix(20))
     }
     public mutating func reconcile(worktrees: [WorktreePanes], availableProjectIDs: Set<String>) {
-        let targets = worktrees.flatMap { wt -> [(String, WorktreePanes, String?)] in
+        guard !entries.isEmpty else { return }
+        var current: [String: (index: Int, pane: String?)] = [:]
+        current.reserveCapacity(worktrees.count * 3)
+        for (index, wt) in worktrees.enumerated() {
             let stable = wt.sidebar?.id ?? "\(SidebarProjection.projectID(wt)):\(wt.path)"
-            let panes: [(String, WorktreePanes, String?)]
+            if current[stable] == nil { current[stable] = (index, nil) }
+            let stopKey = stable + ":stop"
+            if current[stopKey] == nil { current[stopKey] = (index, nil) }
             if wt.state == .closed, let metadata = wt.sidebar {
                 let routes = Dictionary((metadata.paneIDs ?? [:]).map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
-                panes = (metadata.paneSlotIDs ?? Array(routes.keys)).map { ("\(stable):\($0)", wt, routes[$0]) }
-            } else {
-                panes = (wt.layout?.leaves ?? []).map {
-                    ("\(stable):\(wt.sidebar?.paneIDs?[$0.sessionName] ?? $0.sessionName)", wt, $0.sessionName)
+                for slot in metadata.paneSlotIDs ?? Array(routes.keys) {
+                    let key = "\(stable):\(slot)"
+                    if current[key] == nil { current[key] = (index, routes[slot]) }
+                }
+            } else if let leaves = wt.layout?.leaves {
+                for leaf in leaves {
+                    let key = "\(stable):\(wt.sidebar?.paneIDs?[leaf.sessionName] ?? leaf.sessionName)"
+                    if current[key] == nil { current[key] = (index, leaf.sessionName) }
                 }
             }
-            return [(stable, wt, nil), (stable + ":stop", wt, nil)] + panes
         }
-        let current = Dictionary(targets.map { ($0.0, ($0.1, $0.2)) }, uniquingKeysWith: { first, _ in first })
         entries = entries.compactMap { entry in
-            guard let (worktree, pane) = current[entry.id] else {
+            guard let (wtIndex, pane) = current[entry.id] else {
                 return availableProjectIDs.contains(entry.item.projectID) ? nil : entry
             }
+            let worktree = worktrees[wtIndex]
             if let stop = entry.item.agentStop {
                 if stop.hasResumed(in: worktree.sidebar?.agentProgressTimes) { return nil }
             }

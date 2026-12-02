@@ -116,6 +116,69 @@ struct SidebarProjectionCacheTests {
         #expect(builds == 3)
     }
 
+    @Test("@spec PERF-1.38: While only one local worktree's live inputs change, the sidebar row projection cache shall re-project only the affected worktree and produce rows identical to the uncached projection.")
+    func rowCacheReprojectsOnlyChangedWorktree() throws {
+        var state = SidebarProjectionFixture.state(repositories: 2, rows: 16)
+        let metadataCache = SidebarLocalWorktreeMetadataCache()
+        var rowBuilds = 0
+        let rowCache = SidebarLocalWorktreeRowCache { wt, repo, owner, displayName, titles, liveness, prBadge, folders in
+            rowBuilds += 1
+            return sidebarLocalWorktree(wt, repo: repo, owner: owner, displayName: displayName,
+                                        titles: titles, liveness: liveness, prBadge: prBadge, folders: folders)
+        }
+        let targetSlot = try #require(state.repos[0].worktrees[3].splitTree.allLeaves.first)
+        let targetPath = state.repos[0].worktrees[3].path
+        let targetSession = try #require(state.repos[0].worktrees[3].paneSessions[targetSlot])
+        let sessionName = ZmxLauncher.sessionName(for: targetSession)
+
+        let initial = sidebarLocalWorktrees(state: state, owner: owner, titles: [:], liveness: [:],
+                                            metadataCache: metadataCache, rowCache: rowCache)
+        #expect(rowBuilds == 32)
+        #expect(initial == sidebarLocalWorktrees(state: state, owner: owner, titles: [:], liveness: [:]))
+
+        // Unchanged inputs rebuild zero rows.
+        rowBuilds = 0
+        let repeated = sidebarLocalWorktrees(state: state, owner: owner, titles: [:], liveness: [:],
+                                             metadataCache: metadataCache, rowCache: rowCache)
+        #expect(rowBuilds == 0)
+        #expect(repeated == initial)
+
+        // Updating one pane title rebuilds only that worktree.
+        rowBuilds = 0
+        let titled = sidebarLocalWorktrees(state: state, owner: owner, titles: [targetSlot: "Running tests"], liveness: [:],
+                                           metadataCache: metadataCache, rowCache: rowCache)
+        #expect(rowBuilds == 1)
+        #expect(titled == sidebarLocalWorktrees(state: state, owner: owner, titles: [targetSlot: "Running tests"], liveness: [:]))
+
+        // Updating one session's liveness rebuilds only that worktree.
+        rowBuilds = 0
+        let busy = sidebarLocalWorktrees(state: state, owner: owner, titles: [targetSlot: "Running tests"],
+                                         liveness: [sessionName: .busy], metadataCache: metadataCache, rowCache: rowCache)
+        #expect(rowBuilds == 1)
+        #expect(busy == sidebarLocalWorktrees(state: state, owner: owner, titles: [targetSlot: "Running tests"],
+                                              liveness: [sessionName: .busy]))
+
+        // Updating one worktree's PR badge rebuilds only that worktree.
+        rowBuilds = 0
+        let badge = PRBadge(number: 42, state: .open, checks: .pending, url: URL(string: "https://example.com/pull/42")!)
+        let withBadge = sidebarLocalWorktrees(state: state, owner: owner, titles: [targetSlot: "Running tests"],
+                                              liveness: [sessionName: .busy], prBadges: [targetPath: badge],
+                                              metadataCache: metadataCache, rowCache: rowCache)
+        #expect(rowBuilds == 1)
+        #expect(withBadge == sidebarLocalWorktrees(state: state, owner: owner, titles: [targetSlot: "Running tests"],
+                                                   liveness: [sessionName: .busy], prBadges: [targetPath: badge]))
+
+        // Mutating one worktree entry rebuilds only that worktree.
+        rowBuilds = 0
+        state.repos[0].worktrees[3].emoji = "⚡"
+        let withEmoji = sidebarLocalWorktrees(state: state, owner: owner, titles: [targetSlot: "Running tests"],
+                                              liveness: [sessionName: .busy], prBadges: [targetPath: badge],
+                                              metadataCache: metadataCache, rowCache: rowCache)
+        #expect(rowBuilds == 1)
+        #expect(withEmoji == sidebarLocalWorktrees(state: state, owner: owner, titles: [targetSlot: "Running tests"],
+                                                   liveness: [sessionName: .busy], prBadges: [targetPath: badge]))
+    }
+
     @Test func currentReportsAndSelectionSurviveNavigationRefresh() throws {
         var state = SidebarProjectionFixture.state(repositories: 1, rows: 8)
         let cache = SidebarLocalWorktreeMetadataCache()

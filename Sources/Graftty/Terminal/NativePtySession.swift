@@ -3,7 +3,7 @@ import Foundation
 import GhosttyKit
 import GrafttyKit
 
-final class NativePtySession {
+final class NativePtySession: @unchecked Sendable {
     typealias Spawner = (
         _ argv: [String],
         _ env: [String: String],
@@ -39,9 +39,8 @@ final class NativePtySession {
 
     private final class State {
         private let mutex = NSLock()
-        /// Held across `writeToSurface` callbacks so `close()` can drain
-        /// in-flight calls (TERM-5.10).
-        let writeToSurfaceLock = NSLock()
+        /// Held while either reader callback uses the Ghostty surface.
+        let surfaceCallbackLock = NSLock()
         var lifecycle: Lifecycle = .idle
         var spawned: PtyProcess.Spawned?
         var readerThread: Thread?
@@ -226,28 +225,22 @@ final class NativePtySession {
 
     func close() {
         state.lock()
-        if case .closed = state.lifecycle {
-            state.unlock()
-            return
+        switch state.lifecycle {
+        case .closed: break
+        default:
+            state.lifecycle = .closed
+            state.writeToSurface = nil
+            state.processExited = nil
+            state.spawnFailed = nil
+            // The reader clears spawned under this lock before reaping the
+            // child. Signal while the PID is still ours, even if a blocked
+            // write holds ioLock. The reader closes the fd after I/O drains.
+            if let spawned = state.spawned { closer(spawned) }
         }
-        state.lifecycle = .closed
-        let currentSpawn = state.spawned
-        state.writeToSurface = nil
-        state.processExited = nil
-        state.spawnFailed = nil
         state.unlock()
 
-        // Barrier: wait for any in-flight writeToSurface callback to return,
-        // so SurfaceHandle.deinit can safely free the ghostty surface next
-        // (TERM-5.10).
-        state.writeToSurfaceLock.lock()
-        state.writeToSurfaceLock.unlock()
-
-        if let currentSpawn {
-            ioLock.lock()
-            terminateAndClose(currentSpawn)
-            ioLock.unlock()
-        }
+        // Every caller may free the surface as soon as close returns (TERM-5.10).
+        state.surfaceCallbackLock.withLock {}
     }
 
     var activeMasterFDForTesting: Int32? {
@@ -287,7 +280,7 @@ final class NativePtySession {
                 ioLock: ioLock,
                 fdCloser: fdCloser
             )
-            Self.notifyExit(pid: pid, state: state, ioLock: ioLock)
+            Self.notifyExit(pid: pid, state: state)
         }
         thread.name = "NativePtySession.reader(\(pid))"
 
@@ -299,14 +292,8 @@ final class NativePtySession {
     }
 
     private static func dispatchOutput(_ data: Data, state: State) {
-        // Hold writeToSurfaceLock across the callback invocation so that
-        // `close()`'s post-`writeToSurface = nil` barrier drain (TERM-5.10)
-        // can guarantee no callback is in flight once `close()` returns.
-        // `state.lock()` is still used only briefly to read the current
-        // callback, so unrelated state operations (e.g., `activeMasterFD()`
-        // on the keystroke path) aren't blocked by long libghostty parses.
-        state.writeToSurfaceLock.lock()
-        defer { state.writeToSurfaceLock.unlock() }
+        state.surfaceCallbackLock.lock()
+        defer { state.surfaceCallbackLock.unlock() }
 
         state.lock()
         let callback = state.writeToSurface
@@ -326,11 +313,11 @@ final class NativePtySession {
         callback?(error)
     }
 
-    private static func notifyExit(pid: pid_t, state: State, ioLock: NSLock) {
+    private static func notifyExit(pid: pid_t, state: State) {
         let status = reap(pid: pid)
 
-        ioLock.lock()
-        defer { ioLock.unlock() }
+        state.surfaceCallbackLock.lock()
+        defer { state.surfaceCallbackLock.unlock() }
 
         state.lock()
         let callback = state.processExited
@@ -363,10 +350,6 @@ final class NativePtySession {
         state.unlock()
 
         fdCloser(fd)
-    }
-
-    private func terminateAndClose(_ spawned: PtyProcess.Spawned) {
-        closer(spawned)
     }
 
     private static func reap(pid: pid_t) -> Int32? {

@@ -116,22 +116,17 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
     /// The first sentence of the prompt this agent was launched with, as a role until it reports one.
     public var launchRole: String? {
         guard let prompt = initialPrompt, !prompt.hasPrefix(WorktreeAgentLaunchCommand.bootstrapPrompt),
-              let line = Self.firstNonEmptyLine(prompt)
+              let start = prompt.unicodeScalars.firstIndex(where: { !CharacterSet.whitespacesAndNewlines.contains($0) })
         else { return nil }
-        let sentence = line.range(of: ". ").map { String(line[..<$0.upperBound]).trimmingCharacters(in: .whitespaces) } ?? line
-        return AgentRole.valid(String(sentence.prefix(AgentRole.maximumLength)))
-    }
-    /// Stops at the first non-empty line. Sidebar projections read
-    /// `launchRole` for every agent, and prompts can be long.
-    private static func firstNonEmptyLine(_ text: String) -> String? {
-        var rest = text[...]
-        while !rest.isEmpty {
-            let end = rest.firstIndex(where: \.isNewline) ?? rest.endIndex
-            let line = rest[..<end].trimmingCharacters(in: .whitespaces)
-            if !line.isEmpty { return line }
-            rest = end == rest.endIndex ? "" : rest[rest.index(after: end)...]
+        // The sidebar needs only the first 80 characters, even on an unbroken prompt line.
+        var end = start
+        for _ in 0..<AgentRole.maximumLength {
+            guard end < prompt.endIndex, !prompt[end].isNewline else { break }
+            prompt.formIndex(after: &end)
         }
-        return nil
+        let line = prompt[start..<end]
+        let sentenceEnd = line.range(of: ". ")?.upperBound ?? line.endIndex
+        return AgentRole.valid(String(line[..<sentenceEnd]))
     }
     public var launchOperationID: String?
     public var launchAssignmentID: UUID?

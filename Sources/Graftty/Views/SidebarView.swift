@@ -75,10 +75,6 @@ struct SidebarView: View {
     /// `controller.status == .listening` and read the address to compose it.
     @EnvironmentObject private var webController: WebServerController
 
-    /// Injected by GrafttyApp so a local row's context can list the ports its
-    /// panes' process subtrees are listening on.
-    @EnvironmentObject private var portBindings: PortBindingsModel
-
     /// SwiftUI's environment-provided window-opener. Used by the
     /// worktree-row context menu's *Show Team Activity…* item
     /// (TEAM-7.2) to route to the `TeamActivityLogWindowID`-keyed
@@ -97,8 +93,9 @@ struct SidebarView: View {
     @State private var rankRepairs = ProjectRankRepairTracker()
     @ObservedObject private var iconStore = SidebarHostController.shared
     @State private var projects: [SidebarProject] = []
-    // A non-observable cache: filling it during body evaluation must not publish.
+    // Non-observable caches: filling them during body evaluation must not publish.
     @State private var localMetadata = SidebarLocalWorktreeMetadataCache()
+    @State private var localRows = SidebarLocalWorktreeRowCache()
     @State private var navigationError: String?
     @State private var remoteProjectOperationInProgress = false
     @State private var showsRemoteManagement = false
@@ -109,7 +106,7 @@ struct SidebarView: View {
     private var localWorktrees: [WorktreePanes] {
         sidebarLocalWorktrees(state: appState, owner: owner, titles: terminalManager.displayTitles,
             liveness: claudeSessionRegistry.livenessBySession, prBadges: prStatusStore.infos.mapValues { PRBadge(from: $0) },
-            metadataCache: localMetadata,
+            metadataCache: localMetadata, rowCache: localRows,
             defaultBranch: { remoteBranchStore.resolvedDefaultBranch(forRepoAt: $0.path, hint: $0.defaultBranchHint) })
     }
     /// Working agents per project. Waiting counts come from `SidebarWaitingCounts`.
@@ -121,12 +118,16 @@ struct SidebarView: View {
         })
     }
 
-    private func contextForLocalWorktree(_ worktree: WorktreeEntry, repo: RepoEntry, displayName: String) -> SidebarWorktreeContext {
-        navigation.worktreeContext(sidebarLocalWorktree(worktree, repo: repo, owner: owner,
-            displayName: displayName, titles: terminalManager.displayTitles,
+    private func contextForLocalWorktree(_ worktree: WorktreeEntry, repo: RepoEntry, displayName: String,
+                                         projected: WorktreePanes? = nil) -> SidebarWorktreeContext {
+        var row = projected ?? sidebarLocalWorktree(
+            worktree, repo: repo, owner: owner, displayName: displayName,
+            titles: terminalManager.displayTitles,
             liveness: claudeSessionRegistry.livenessBySession,
-            prBadge: prStatusStore.infos[worktree.path].map { PRBadge(from: $0) },
-            ports: worktree.state == .running ? portBindings.ports(for: worktree.splitTree.allLeaves) : []))
+            prBadge: prStatusStore.infos[worktree.path].map { PRBadge(from: $0) }
+        )
+        if row.displayName != displayName { row.displayName = displayName }
+        return navigation.worktreeContext(row)
     }
 
     /// Every project and row once, from all hosts. Compute once per use: it
@@ -796,7 +797,7 @@ struct SidebarView: View {
 
     private func localPinnedTile(_ worktree: WorktreeEntry, repo: RepoEntry, row: MergedWorktreeRow, word: String, badge: String?) -> some View {
         let isActive = selectedLocalWorktreePath == worktree.path && selectedRemoteIdentity == nil
-        let context = contextForLocalWorktree(worktree, repo: repo, displayName: row.relativeName)
+        let context = contextForLocalWorktree(worktree, repo: repo, displayName: row.relativeName, projected: row.row)
         let status = SidebarRowStatus.resolve(context: context, worktree: context.worktree, isCached: false)
         let state = PinnedTileState.resolve(context: context, isCached: false)
         let isMain = worktree.path == repo.path
@@ -850,7 +851,8 @@ struct SidebarView: View {
            let repo = appState.repos.first(where: { $0.worktrees.contains { $0.path == row.row.path } }),
            let worktree = repo.worktrees.first(where: { $0.path == row.row.path }) {
             worktreeBlock(worktree, repo: repo, displayName: row.relativeName, activityCounts: counts,
-                          hostLabel: SidebarMergedRows.hostText(row, isLocal: true), scrollID: row.id)
+                          hostLabel: SidebarMergedRows.hostText(row, isLocal: true), scrollID: row.id,
+                          projected: row.row)
                 .modifier(MergedRowInsets(projectColumn: showsProjectRail))
         } else if let mac = remoteMacsModel.remoteMac(delivering: row.row) {
             remoteSection(contexts: remoteContexts, projectFilter: nil, singleRow: .init(worktree: row.row, remoteMac: mac, displayName: row.relativeName,
@@ -1066,10 +1068,11 @@ struct SidebarView: View {
         displayName: String,
         activityCounts: SidebarActivityCounts,
         hostLabel: String? = nil,
-        scrollID: String? = nil
+        scrollID: String? = nil,
+        projected: WorktreePanes? = nil
     ) -> some View {
         let isActive = selectedLocalWorktreePath == worktree.path && selectedRemoteIdentity == nil
-        let context = contextForLocalWorktree(worktree, repo: repo, displayName: displayName)
+        let context = contextForLocalWorktree(worktree, repo: repo, displayName: displayName, projected: projected)
         let status = SidebarRowStatus.resolve(context: context, worktree: context.worktree, isCached: false)
         let projectID = localProjectID(repo)
         let project = projects.first { $0.id == projectID }

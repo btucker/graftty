@@ -33,8 +33,10 @@ public struct SidebarPRBadge: View {
                     }
                 }
                 .modifier(PulseIfPending(isPending: tone.pulses))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contentShape(Rectangle())
         .help(Self.badgeTooltip(for: badge))
         .accessibilityLabel(Self.badgeAccessibilityLabel(for: badge, tone: tone))
     }

@@ -92,24 +92,40 @@ public struct SidebarAttentionWorkspace: Codable, Sendable, Equatable {
         let live = SidebarProjection.activity(worktrees)
         merge(live)
         let liveByID = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for worktree in worktrees {
-            guard availableProjectIDs.contains(SidebarProjection.projectID(worktree)),
-                  let sidebar = worktree.sidebar, sidebar.unreadAgentNotices != nil else { continue }
-            let prefix = sidebar.id + ":notice:"
-            dismissed = dismissed.filter { !$0.key.hasPrefix(prefix) || liveByID[$0.key] != nil }
+        if !dismissed.isEmpty {
+            for worktree in worktrees {
+                guard availableProjectIDs.contains(SidebarProjection.projectID(worktree)),
+                      let sidebar = worktree.sidebar, sidebar.unreadAgentNotices != nil else { continue }
+                let prefix = sidebar.id + ":notice:"
+                dismissed = dismissed.filter { !$0.key.hasPrefix(prefix) || liveByID[$0.key] != nil }
+            }
+        }
+        guard !items.isEmpty else { return }
+        var firstByStableID: [Substring: Int] = [:]
+        var firstByLegacyPath: [String: Int] = [:]
+        for index in worktrees.indices.reversed() {
+            let worktree = worktrees[index]
+            if let id = worktree.sidebar?.id {
+                firstByStableID[id[...]] = index
+            } else {
+                firstByLegacyPath[worktree.path] = index
+            }
         }
         var deletedIDs: Set<String> = []
         for index in items.indices {
             let item = items[index]
-            guard let worktree = worktrees.first(where: {
-                if let stableID = $0.sidebar?.id {
-                    return item.id == stableID || item.id.hasPrefix(stableID + ":")
-                }
-                return item.worktreeID == $0.path
-            }) else {
+            // Stable IDs may themselves contain colons. Compare each possible
+            // prefix and the legacy path, preserving the first match in snapshot order.
+            var first = min(firstByStableID[item.id[...]] ?? worktrees.endIndex,
+                            firstByLegacyPath[item.worktreeID] ?? worktrees.endIndex)
+            for separator in item.id.indices where item.id[separator] == ":" {
+                first = min(first, firstByStableID[item.id[..<separator]] ?? worktrees.endIndex)
+            }
+            guard first != worktrees.endIndex else {
                 if availableProjectIDs.contains(item.projectID) { deletedIDs.insert(item.id) }
                 continue // Offline and incomplete snapshots do not remove cards.
             }
+            let worktree = worktrees[first]
             if item.agentStop?.notice != nil, availableProjectIDs.contains(SidebarProjection.projectID(worktree)),
                worktree.sidebar?.unreadAgentNotices != nil, liveByID[item.id] == nil {
                 deletedIDs.insert(item.id)

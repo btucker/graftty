@@ -1,3 +1,4 @@
+import Foundation
 import GhosttyKit
 import GrafttyCommandUI
 import GrafttyProtocol
@@ -8,7 +9,12 @@ extension SurfaceHandle: TerminalScrollback {
     /// One row per physical row: a multi-row text read joins soft-wrapped rows,
     /// which would shift every later row index.
     func scrollbackRows(limit: Int) -> ScrollbackRows? {
-        Self.scrollbackRows(surface, total: Int(clamping: liveScrollbackTotal), limit: limit)
+        let decode = captureScrollback(limit: limit)
+        return decode()
+    }
+
+    func captureScrollback(limit: Int) -> ScrollbackRowDecoder {
+        Self.captureScrollback(surface, total: Int(clamping: liveScrollbackTotal), limit: limit)
     }
 
     func firstRowText() -> String? {
@@ -33,10 +39,10 @@ extension SurfaceHandle: TerminalScrollback {
         Self.scroll(surface, toRow: row)
     }
 
-    static func scrollbackRows(_ surface: ghostty_surface_t, total: Int, limit: Int) -> ScrollbackRows? {
+    static func captureScrollback(_ surface: ghostty_surface_t, total: Int, limit: Int) -> ScrollbackRowDecoder {
         let size = ghostty_surface_size(surface)
         let columns = UInt32(size.columns)
-        guard total > 0, columns > 0 else { return nil }
+        guard total > 0, columns > 0 else { return { nil } }
         let first = max(0, total - max(0, limit))
         #if GRAFTTY_PAGED_HISTORY
         // This renderer clamps every exact point to the active area's height, so a
@@ -44,13 +50,24 @@ extension SurfaceHandle: TerminalScrollback {
         // active area come from history; the active area is read by ACTIVE row.
         let activeStart = max(0, total - Int(size.rows))
         let historyEnd = max(first, activeStart)
-        let rows = historyRows(surface, from: first, to: historyEnd) + (historyEnd..<total).map {
+        let history = captureHistory(surface, from: first, to: historyEnd)
+        let activeRows = (historyEnd..<total).map {
             Self.row(surface, tag: GHOSTTY_POINT_ACTIVE, y: UInt32(clamping: $0 - activeStart), columns: columns)
+        }
+        return {
+            var rows = Array(repeating: "", count: history.missing)
+            rows.reserveCapacity(total - first)
+            for chunk in history.chunks.reversed() {
+                guard !Task.isCancelled else { return nil }
+                rows.append(contentsOf: plainRows(String(decoding: chunk.bytes, as: UTF8.self), count: chunk.rows))
+            }
+            rows.append(contentsOf: activeRows)
+            return ScrollbackRows(rows: rows, firstRow: first, totalRows: total)
         }
         #else
         let rows = (first..<total).map { Self.screenRow(surface, y: UInt32(clamping: $0), columns: columns) }
+        return { ScrollbackRows(rows: rows, firstRow: first, totalRows: total) }
         #endif
-        return ScrollbackRows(rows: rows, firstRow: first, totalRows: total)
     }
 
     static func scroll(_ surface: ghostty_surface_t, toRow row: Int) {
@@ -75,10 +92,11 @@ extension SurfaceHandle: TerminalScrollback {
     }
 
     #if GRAFTTY_PAGED_HISTORY
-    /// Plain text of history rows `start..<end`, one per physical row, read in the
+    /// Owned VT bytes of history rows `start..<end`, one per physical row, read in the
     /// bounded chunks `ghostty_surface_read_history` returns, newest chunk first.
-    private static func historyRows(_ surface: ghostty_surface_t, from start: Int, to end: Int) -> [String] {
-        var chunks: [[String]] = []
+    private static func captureHistory(_ surface: ghostty_surface_t, from start: Int, to end: Int)
+        -> (missing: Int, chunks: [(bytes: Data, rows: Int)]) {
+        var chunks: [(bytes: Data, rows: Int)] = []
         var before = end
         while before > start {
             var text = ghostty_text_s()
@@ -86,17 +104,17 @@ extension SurfaceHandle: TerminalScrollback {
             defer { ghostty_surface_free_text(surface, &text) }
             let count = min(Int(text.offset_len), before - start)
             guard count > 0 else { break }
-            let bytes = text.text.map { UnsafeRawBufferPointer(start: $0, count: Int(text.text_len)) }
-            chunks.append(plainRows(bytes.map { String(decoding: $0, as: UTF8.self) } ?? "", count: count))
+            let bytes = text.text.map { Data(bytes: $0, count: Int(text.text_len)) } ?? Data()
+            chunks.append((bytes, count))
             before -= count
         }
         // A failed read leaves the oldest rows blank rather than shifting later rows.
-        return Array(repeating: "", count: before - start) + chunks.reversed().joined()
+        return (before - start, chunks)
     }
 
     /// The history formatter emits VT: strips its escape sequences and splits rows,
     /// restoring the trailing blank rows it omits.
-    private static func plainRows(_ vt: String, count: Int) -> [String] {
+    nonisolated private static func plainRows(_ vt: String, count: Int) -> [String] {
         var plain = ""
         var scalars = vt.unicodeScalars.makeIterator()
         while let scalar = scalars.next() {

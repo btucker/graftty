@@ -74,12 +74,17 @@ public struct TerminalRevealRequest: Equatable {
     }
 }
 
+/// Decodes owned row data after the caller has finished accessing the native surface.
+public typealias ScrollbackRowDecoder = @Sendable () -> ScrollbackRows?
+
 /// A terminal whose scrollback can be read and scrolled by absolute row.
 /// Mac surfaces and mobile panes conform; the scrollback map overlay builds on it.
 @MainActor
 public protocol TerminalScrollback: AnyObject {
     /// The newest `limit` rows already loaded, or nil when the terminal has no surface.
     func scrollbackRows(limit: Int) -> ScrollbackRows?
+    /// Captures a snapshot whose decoder can run away from the UI thread.
+    func captureScrollback(limit: Int) -> ScrollbackRowDecoder
     /// The oldest loaded row's text, read alone so it is cheap to poll; it changes
     /// when output at the scrollback limit evicts rows without changing the total.
     func firstRowText() -> String?
@@ -88,10 +93,21 @@ public protocol TerminalScrollback: AnyObject {
 }
 
 extension TerminalScrollback {
-    /// Reads rows on the main actor, where the surface stays alive, and matches them off it.
+    public func captureScrollback(limit: Int) -> ScrollbackRowDecoder {
+        let snapshot = scrollbackRows(limit: limit)
+        return { snapshot }
+    }
+
+    /// Captures the native rows while the surface is alive, then decodes and matches them off main.
     public func scrollbackMap(for messages: [ScrollbackMap.Message]) async -> ScrollbackMap? {
-        guard let snapshot = scrollbackRows(limit: ScrollbackMap.readLimit) else { return nil }
-        return await Task.detached(priority: .userInitiated) { ScrollbackMap.locate(messages, in: snapshot) }.value
+        let decode = captureScrollback(limit: ScrollbackMap.readLimit)
+        let worker = Task.detached(priority: .userInitiated) { () -> ScrollbackMap? in
+            guard !Task.isCancelled, let rows = decode(), !Task.isCancelled else { return nil }
+            return ScrollbackMap.locate(messages, in: rows)
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: { worker.cancel() }
     }
 
     /// Scrolls to the message's row; false when it is not in the loaded scrollback.

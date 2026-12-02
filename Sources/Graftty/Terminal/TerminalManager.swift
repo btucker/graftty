@@ -295,7 +295,13 @@ final class TerminalManager: ObservableObject {
     /// `GrafttyApp.commands` reads this to set menu `.keyboardShortcut(...)`
     /// modifiers dynamically.
     @Published private(set) var keybindBridge: GhosttyKeybindBridge =
-        GhosttyKeybindBridge(resolver: { _ in nil })
+        GhosttyKeybindBridge(resolver: { _ in nil }) {
+        didSet { cachedHistoryScrollChords = Array(keybindBridge.historyChords.values) }
+    }
+
+    /// Cached snapshot of `keybindBridge.historyChords.values` so per-key
+    /// dispatch avoids copying the bridge or allocating an array.
+    private(set) var cachedHistoryScrollChords: [ShortcutChord] = []
 
     /// True when the user's Ghostty config has `split-preserve-zoom =
     /// navigation` (explicit opt-in from Ghostty 1.3). When true, a

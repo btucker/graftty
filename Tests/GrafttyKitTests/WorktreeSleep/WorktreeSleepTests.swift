@@ -159,6 +159,49 @@ struct WorktreeSleepTests {
         #expect(!coordinator.isSleeping(path: "/a"))
         #expect(fake.journal.isEmpty)
     }
+
+    @Test("Fast wake and wake summary track record generations across suspensions, N->M wakes, and fail-closed errors")
+    func wakeSummaryTracksSuspensionsAndFailures() {
+        let fake = SleepFake()
+        let coordinator = fake.coordinator()
+
+        // When nothing is suspended, tryFastWake succeeds in one lock and records interaction.
+        #expect(coordinator.tryFastWake(path: "/a", verifiedGeneration: nil) == .awake(hasAnySuspended: false, recordsGeneration: 0))
+        #expect(coordinator.lastInteractionUptime(path: "/a") != nil)
+
+        // Suspending /b and /c increments recordsGeneration.
+        #expect(coordinator.suspend(path: "/b", processes: [fake.samples[0]], recheck: { true }))
+        #expect(coordinator.suspend(path: "/c", processes: [fake.samples[1]], recheck: { true }))
+        #expect(coordinator.tryFastWake(path: "/a", verifiedGeneration: 0) == .needsFullWake)
+        #expect(coordinator.tryFastWake(path: "/b", verifiedGeneration: 2) == .needsFullWake)
+
+        let siblingWake = coordinator.wakeWithSummary(path: "/a")
+        #expect(siblingWake.succeeded && !siblingWake.hadSuspended && siblingWake.hasAnySuspended)
+        let genAfterSuspend = siblingWake.recordsGeneration
+        #expect(genAfterSuspend > 0)
+        // Once verified at current recordsGeneration, /a takes the fast path while /b and /c stay asleep.
+        #expect(coordinator.tryFastWake(path: "/a", verifiedGeneration: genAfterSuspend)
+                == .awake(hasAnySuspended: true, recordsGeneration: genAfterSuspend))
+        #expect(coordinator.isSleeping(path: "/b"))
+        #expect(coordinator.isSleeping(path: "/c"))
+
+        // Fail-closed wake on /b keeps records intact and reports failure.
+        fake.canPersist = false
+        let failedWake = coordinator.wakeWithSummary(path: "/b")
+        #expect(!failedWake.succeeded && failedWake.hadSuspended && failedWake.hasAnySuspended)
+
+        // Waking /b (2 -> 1) bumps recordsGeneration so /a's cached generation invalidates.
+        fake.canPersist = true
+        let partialWake = coordinator.wakeWithSummary(path: "/b")
+        #expect(partialWake.succeeded && partialWake.hadSuspended && partialWake.hasAnySuspended)
+        #expect(partialWake.recordsGeneration != genAfterSuspend)
+        #expect(coordinator.tryFastWake(path: "/a", verifiedGeneration: genAfterSuspend) == .needsFullWake)
+
+        // Waking /c (1 -> 0) clears the final suspended path.
+        let finalWake = coordinator.wakeWithSummary(path: "/c")
+        #expect(finalWake.succeeded && finalWake.hadSuspended && !finalWake.hasAnySuspended)
+        #expect(!coordinator.isSleeping(path: "/c"))
+    }
 }
 
 private final class SleepFake {

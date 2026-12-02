@@ -49,21 +49,14 @@ extension PRInfo.Mergeable {
 public struct PulseIfPending: ViewModifier {
     let isPending: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var phase = 0.0
 
     public init(isPending: Bool) { self.isPending = isPending }
 
     public func body(content: Content) -> some View {
-        let pulses = isPending && !reduceMotion
-        content
-            .opacity(pulses ? (0.5 + 0.5 * abs(cos(phase))) : 1.0)
-            .task(id: pulses) {
-                guard pulses else { return }
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .milliseconds(33))
-                    guard !Task.isCancelled else { return }
-                    phase += .pi / 36
-                }
-            }
+        // PERF-1.35: animate pending CI indicators on a Core Animation layer so
+        // they never drive a per-frame SwiftUI update or AppKit layout pass.
+        AgentStatusPulse(reduceMotion: !isPending || reduceMotion, minOpacity: 0.5, period: 1.2) {
+            content
+        }
     }
 }
