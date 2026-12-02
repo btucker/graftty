@@ -11,8 +11,8 @@ import GrafttyProtocol
 @Suite("IPadRootLayout selection routing")
 struct IPadRootLayoutSelectionTests {
 
-    private func freshAppState() -> IPadAppState {
-        IPadAppState(defaults: UserDefaults(suiteName: "IPadRootLayoutSelectionTests-\(UUID().uuidString)")!)
+    private func freshAppState() -> MobileAppModel {
+        MobileAppModel(defaults: UserDefaults(suiteName: "IPadRootLayoutSelectionTests-\(UUID().uuidString)")!)
     }
 
     private func sampleHost(id: UUID = UUID(), label: String = "test") -> Host {
@@ -103,7 +103,7 @@ struct IPadRootLayoutSelectionTests {
     }
 
     @Test("""
-@spec IPAD-1.4: When the user opens a pane from an attention request at iPad regular width, the application shall set `IPadAppState.focusedPaneId` to that leafs `sessionName` without pushing a new navigation stack frame.
+@spec IPAD-1.4: When the user opens a pane from an attention request at iPad regular width, the application shall set `MobileAppModel.focusedPaneId` to that leafs `sessionName` without pushing a new navigation stack frame.
 """)
     func ipad_1_4_paneRowTapSetsFocus() {
         let appState = freshAppState()
@@ -440,7 +440,7 @@ struct IPadRootLayoutSelectionTests {
     }
 
     @Test("""
-@spec IPAD-1.11: When the sidebar is collapsed (`IPadAppState.columnVisibility != .all`) and any live paired host's worktree carries attention (worktree-scoped `attentionText`, any pane leaf with `attentionText`, or an unseen agent stop), the application shall surface a red attention dot in the detail column's leading toolbar position next to the system sidebar-toggle button — so a user with a hidden sidebar sees something needs review without re-opening it. The dot is derived from the shared feed's live rows on every render.
+@spec IPAD-1.11: When the sidebar is collapsed (`MobileAppModel.columnVisibility != .all`) and any live paired host's worktree carries attention (worktree-scoped `attentionText`, any pane leaf with `attentionText`, or an unseen agent stop), the application shall surface a red attention dot in the detail column's leading toolbar position next to the system sidebar-toggle button — so a user with a hidden sidebar sees something needs review without re-opening it. The dot is derived from the shared feed's live rows on every render.
 """)
     func ipad_1_11_attentionDotWhenSidebarCollapsed() {
         func row(_ name: String, attention: String? = nil, paneAttention: String? = nil, stopped: Bool = false) -> WorktreePanes {
@@ -960,7 +960,7 @@ instead of an empty bridge.
     }
 
     @Test("""
-@spec IPAD-1.17: When an authenticated panes-state snapshot still contains the selected worktree but its layout no longer includes `IPadAppState.focusedPaneId`'s session name, the application shall reset `focusedPaneId` to the first leaf of the worktree's current layout (or nil if the worktree has no panes).
+@spec IPAD-1.17: When an authenticated panes-state snapshot still contains the selected worktree but its layout no longer includes `MobileAppModel.focusedPaneId`'s session name, the application shall reset `focusedPaneId` to the first leaf of the worktree's current layout (or nil if the worktree has no panes).
 """)
     func ipad_1_17_stalePaneIdClearedWhenWorktreeStillPresent() {
         // Case 1: worktree still present, focused pane vanished, other

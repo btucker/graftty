@@ -19,7 +19,7 @@ public struct RootView: View {
     @State private var recentPaneError: String?
     @State private var contextWorktreeError: String?
     @Environment(\.scenePhase) private var scenePhase
-    @State private var iPadAppState = IPadAppState()
+    @State private var iPadAppState = MobileAppModel()
     @State private var retainedPanes = RetainedPaneClientPool<RetainedMobilePane>()
     @State private var notificationPaneActivation = MobileNotificationPaneActivation()
     @State private var notificationActivationPath: NavigationPath?
@@ -52,7 +52,7 @@ public struct RootView: View {
     // The isolated native interaction host supplies controlled remote I/O while
     // retaining this view's real lifecycle, notification delegate and navigation.
     init(hostStore: HostStore, gate: BiometricGate, notifications: MobileAgentNotifications,
-        appState: IPadAppState, notificationIO: NotificationIO,
+        appState: MobileAppModel, notificationIO: NotificationIO,
         connectionProvider: RemoteConnectionProvider? = nil,
         retainedPanes: RetainedPaneClientPool<RetainedMobilePane>? = nil,
         hostsNeedPins: Bool = false,
@@ -277,7 +277,7 @@ public struct RootView: View {
     /// it as the sidebar does, requesting terminal focus; compact width
     /// selects it as a picker tap does, without a focus request (IPAD-8.10),
     /// and returns the rebuilt navigation stack.
-    static func applyContextWorktree(_ row: WorktreePanes, host: Host, appState: IPadAppState,
+    static func applyContextWorktree(_ row: WorktreePanes, host: Host, appState: MobileAppModel,
                                      compact: Bool, showsProjectRail: Bool) -> NavigationPath? {
         appState.selectedHostId = host.id
         let project = SidebarProjection.projects([row]).first
@@ -359,7 +359,7 @@ public struct RootView: View {
 
     /// Selects a resolved notification or recent-pane target: its host,
     /// worktree, pane and project, with the fresh rows it was resolved from.
-    static func applyActivationTarget(_ target: MobileNotificationActivation.Target, host: Host, to appState: IPadAppState) {
+    static func applyActivationTarget(_ target: MobileNotificationActivation.Target, host: Host, to appState: MobileAppModel) {
         appState.latestWorktrees = target.rows
         let project = SidebarProjection.projects([target.worktree]).first
         applyCompactSession(.init(host: host, worktreePath: target.worktree.path,
@@ -562,7 +562,7 @@ public struct RootView: View {
         }
     }
 
-    static func compactSelection(appState: IPadAppState, hosts: [Host], showsProjectRail: Bool = true) -> CompactSelection? {
+    static func compactSelection(appState: MobileAppModel, hosts: [Host], showsProjectRail: Bool = true) -> CompactSelection? {
         guard let host = hosts.first(where: { $0.id == appState.selectedHostId }) else { return nil }
         let worktree = appState.latestWorktrees.first { $0.path == appState.selectedWorktreePath }
         let selectedProjectID = appState.sidebarNavigation.selectedProjectID
@@ -583,7 +583,7 @@ public struct RootView: View {
     /// Compact picker row tap: select the worktree's first pane and push its
     /// terminal, or the worktree detail when it has no single session.
     static func applyCompactWorktreeSelection(_ wt: WorktreePanes, host: Host, project: SidebarProject?,
-                                              appState: IPadAppState, navigationPath: inout NavigationPath) {
+                                              appState: MobileAppModel, navigationPath: inout NavigationPath) {
         if wt.showsCreationProgress {
             appState.select(hostID: host.id, worktreePath: wt.path, paneID: nil)
             navigationPath.append(WorktreeStep(host: host, worktree: wt, project: project))
@@ -606,7 +606,7 @@ public struct RootView: View {
 
     /// Compact picker pane-row tap: select the pane and push its terminal.
     static func applyCompactPaneSelection(_ leaf: PaneLayoutNode.Leaf, in worktree: WorktreePanes, host: Host,
-                                          project: SidebarProject?, appState: IPadAppState,
+                                          project: SidebarProject?, appState: MobileAppModel,
                                           navigationPath: inout NavigationPath, takesControl: Bool = false) {
         appState.select(hostID: host.id, worktreePath: worktree.path, paneID: leaf.sessionName)
         if case let .session(sessionName, title) = MobileNavigationDecision.decide(paneRow: leaf) {
@@ -619,11 +619,11 @@ public struct RootView: View {
     /// @spec IOS-4.67
     /// The rows a terminal screen starts with, so it knows its agents on its
     /// first layout instead of rebuilding the terminal when they arrive.
-    static func sessionRows(for step: SessionStep, appState: IPadAppState) -> [WorktreePanes] {
+    static func sessionRows(for step: SessionStep, appState: MobileAppModel) -> [WorktreePanes] {
         appState.selectedHostId == step.host.id ? appState.latestWorktrees : []
     }
 
-    static func applyCompactSession(_ step: SessionStep, to appState: IPadAppState) {
+    static func applyCompactSession(_ step: SessionStep, to appState: MobileAppModel) {
         appState.select(hostID: step.host.id, worktreePath: step.worktreePath, paneID: step.sessionName)
         appState.worktreePickerProject = step.worktreeProject
         if let project = step.worktreeProject {
@@ -632,7 +632,7 @@ public struct RootView: View {
         }
     }
 
-    static func applyCompactBack(step: SessionStep, appState: IPadAppState,
+    static func applyCompactBack(step: SessionStep, appState: MobileAppModel,
                                  navigationPath: inout NavigationPath, showsProjectRail: Bool) {
         IPadRootLayout.applyBackToWorktrees(appState: appState)
         appState.worktreePickerProject = step.worktreeProject
@@ -671,7 +671,7 @@ struct ProjectStep: Hashable {
 private struct RootFeedObserver: ViewModifier {
     let feed: MultiHostFeed
     let hostStore: HostStore
-    let appState: IPadAppState
+    let appState: MobileAppModel
     let isReady: Bool
     let isRegular: Bool
 

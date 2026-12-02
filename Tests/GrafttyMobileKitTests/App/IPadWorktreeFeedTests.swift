@@ -16,7 +16,7 @@ struct IPadWorktreeFeedTests {
 
     /// The modifier on an otherwise empty hosted view. The layout's split view
     /// isn't hosted: on CI's iPhone simulators it can relayout on every frame.
-    private func mount(appState: IPadAppState, hostID: UUID, feed: MultiHostFeed) -> UIWindow {
+    private func mount(appState: MobileAppModel, hostID: UUID, feed: MultiHostFeed) -> UIWindow {
         let view = Color.clear.modifier(IPadWorktreeFeed(hostID: hostID, feed: feed, appState: appState) { _ in })
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
         window.rootViewController = UIHostingController(rootView: view)
@@ -24,8 +24,8 @@ struct IPadWorktreeFeedTests {
         return window
     }
 
-    private func appState() throws -> IPadAppState {
-        IPadAppState(defaults: try #require(UserDefaults(suiteName: "ipad-feed-\(UUID())")))
+    private func appState() throws -> MobileAppModel {
+        MobileAppModel(defaults: try #require(UserDefaults(suiteName: "ipad-feed-\(UUID())")))
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {
@@ -89,7 +89,7 @@ struct IPadWorktreeFeedTests {
         let suite = "ipad-feed-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let appState = IPadAppState(defaults: defaults)
+        let appState = MobileAppModel(defaults: defaults)
         IPadRootLayout.onWorktreeListChanged(appState: appState, list: Self.rows)
 
         func track() -> Flag {

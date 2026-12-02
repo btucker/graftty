@@ -347,7 +347,7 @@ struct TerminalBackNavigationTests {
         let current = worktree("current", pending: false)
         let other = worktree("other", pending: hasPendingWork)
         let navigation = SidebarNavigationState(prefix: "ipad-back.\(UUID())")
-        let appState = IPadAppState(defaults: UserDefaults(suiteName: "ipad-back.\(UUID())")!)
+        let appState = MobileAppModel(defaults: UserDefaults(suiteName: "ipad-back.\(UUID())")!)
         appState.selectedWorktreePath = current.path
         appState.focusedPaneId = "s"
         appState.columnVisibility = .detailOnly
@@ -387,7 +387,7 @@ struct TerminalBackNavigationTests {
         let host = Host(label: "Mac", baseURL: URL(string: "https://mac.local")!)
         let current = worktree("current", pending: false,
             layout: .leaf(sessionName: "s", title: "Shell", attentionText: nil, isBusy: false, attentionSource: nil))
-        let state = IPadAppState(defaults: UserDefaults(suiteName: "adaptive-back.\(UUID())")!)
+        let state = MobileAppModel(defaults: UserDefaults(suiteName: "adaptive-back.\(UUID())")!)
         state.selectedHostId = host.id
         state.selectedWorktreePath = current.path
         state.focusedPaneId = "s"
@@ -420,7 +420,7 @@ struct TerminalBackNavigationTests {
         navigation.showProject(project.id)
         navigation.query = "keep this search"
         navigation.rememberedWorktrees[project.id] = current.path
-        let state = IPadAppState(defaults: UserDefaults(suiteName: "compact-back-state.\(UUID())")!)
+        let state = MobileAppModel(defaults: UserDefaults(suiteName: "compact-back-state.\(UUID())")!)
         state.sidebarNavigation = navigation
         state.selectedHostId = host.id
         state.selectedWorktreePath = current.path
@@ -476,7 +476,7 @@ struct TerminalBackNavigationTests {
         // picker destination still belongs to the originating project.
         navigation.selectedProjectID = currentProject.id
         navigation.rememberedWorktrees[currentProject.id] = current.path
-        let state = IPadAppState(defaults: UserDefaults(suiteName: "search-back.\(UUID())")!)
+        let state = MobileAppModel(defaults: UserDefaults(suiteName: "search-back.\(UUID())")!)
         state.sidebarNavigation = navigation
         state.selectedHostId = host.id
         state.selectedWorktreePath = current.path
@@ -528,7 +528,7 @@ struct TerminalBackNavigationTests {
         let host = Host(label: "Mac", baseURL: URL(string: "https://mac.local")!)
         let current = worktree("current", pending: false)
         let project = SidebarProjection.projects([current])[0]
-        let state = IPadAppState(defaults: UserDefaults(suiteName: "back-before-fetch.\(UUID())")!)
+        let state = MobileAppModel(defaults: UserDefaults(suiteName: "back-before-fetch.\(UUID())")!)
         state.selectedHostId = host.id
         state.selectedWorktreePath = current.path
         state.focusedPaneId = "s"

@@ -72,10 +72,10 @@ struct IPadRootLayoutSettlingTests {
         if !sidebarShown || !hasHost {
             #expect(debounce.scheduled == 0)
             #expect(fixture.state.sidebarWidth == 900)
-            #expect(IPadAppState(defaults: fixture.defaults).sidebarWidth == 900)
+            #expect(MobileAppModel(defaults: fixture.defaults).sidebarWidth == 900)
         } else {
             #expect(fixture.state.sidebarWidth >= 220 && fixture.state.sidebarWidth < 900)
-            #expect(IPadAppState(defaults: fixture.defaults).sidebarWidth == fixture.state.sidebarWidth)
+            #expect(MobileAppModel(defaults: fixture.defaults).sidebarWidth == fixture.state.sidebarWidth)
         }
     }
 
@@ -91,10 +91,10 @@ struct IPadRootLayoutSettlingTests {
         defer { window.isHidden = true; window.rootViewController = nil }
         #expect(debounce.pendingCount == 1)
         #expect(fixture.state.sidebarWidth == 900)
-        #expect(IPadAppState(defaults: fixture.defaults).sidebarWidth == 900)
+        #expect(MobileAppModel(defaults: fixture.defaults).sidebarWidth == 900)
         debounce.elapse()
         #expect(fixture.state.sidebarWidth >= 220 && fixture.state.sidebarWidth < 900)
-        #expect(IPadAppState(defaults: fixture.defaults).sidebarWidth == fixture.state.sidebarWidth)
+        #expect(MobileAppModel(defaults: fixture.defaults).sidebarWidth == fixture.state.sidebarWidth)
     }
 
     /// Mounts the root with regular-width landscape traits. With host

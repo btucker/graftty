@@ -8,7 +8,7 @@ import Testing
 struct IPadAttentionDotTests {
     @Test("@spec IPAD-1.42: When the user taps the collapsed-sidebar attention dot, the application shall route to the next pending worktree across every live paired host, the same hosts the dot reflects, rather than only the selected host's worktrees.")
     func tapRoutesToPendingWorktreeOnAnotherHost() {
-        let appState = IPadAppState(defaults: UserDefaults(suiteName: "IPadAttentionDotTests-\(UUID().uuidString)")!)
+        let appState = MobileAppModel(defaults: UserDefaults(suiteName: "IPadAttentionDotTests-\(UUID().uuidString)")!)
         let selectedHostRow = row("current", project: "studio-project", pending: false)
         let otherHostRow = row("waiting", project: "laptop-project", pending: true)
         appState.latestWorktrees = [selectedHostRow]

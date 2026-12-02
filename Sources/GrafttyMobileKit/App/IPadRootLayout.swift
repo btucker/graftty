@@ -21,7 +21,7 @@ public struct IPadRootLayout: View {
     }
 
     @Bindable public var hostStore: HostStore
-    @Bindable public var appState: IPadAppState
+    @Bindable public var appState: MobileAppModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.biometricGate) private var gate
     @Environment(\.remoteConnectionCoordinator) private var coordinator
@@ -42,7 +42,7 @@ public struct IPadRootLayout: View {
 
     public init(
         hostStore: HostStore,
-        appState: IPadAppState
+        appState: MobileAppModel
     ) {
         self.hostStore = hostStore
         self.appState = appState
@@ -244,7 +244,7 @@ public struct IPadRootLayout: View {
         appState.latestWorktrees = feed?.state.rawRows(of: host.id) ?? []
     }
 
-    static func onWorktreeListChanged(appState: IPadAppState, list: [WorktreePanes]) {
+    static func onWorktreeListChanged(appState: MobileAppModel, list: [WorktreePanes]) {
         // @Observable skips a write of an equal value, so a repeated frame
         // leaves views observing these rows alone (IPAD-1.26).
         let previous = appState.latestWorktrees.first { $0.path == appState.selectedWorktreePath }
@@ -282,7 +282,7 @@ public struct IPadRootLayout: View {
         }
     }
 
-    static func applyWorktreeSelection(appState: IPadAppState, worktree: WorktreePanes) {
+    static func applyWorktreeSelection(appState: MobileAppModel, worktree: WorktreePanes) {
         guard !worktree.state.isInFlight || worktree.showsCreationProgress else { return }
         let leaves = worktree.layout?.leaves ?? []
         func presentable(_ session: String?) -> String? {
@@ -302,7 +302,7 @@ public struct IPadRootLayout: View {
                         requestsTerminalFocus: !worktree.showsCreationProgress)
     }
 
-    static func applyPaneSelection(appState: IPadAppState, leaf: PaneLayoutNode.Leaf) {
+    static func applyPaneSelection(appState: MobileAppModel, leaf: PaneLayoutNode.Leaf) {
         let worktree = appState.latestWorktrees.first { wt in
             wt.layout?.leaves.contains { $0.sessionName == leaf.sessionName } ?? false
         }
@@ -321,7 +321,7 @@ public struct IPadRootLayout: View {
     /// The dot reflects every live host, so its tap searches them all. The
     /// sidebar list stays alive while hidden and opens the route.
     @discardableResult
-    static func openNextPendingWorktree(appState: IPadAppState, liveRows: [WorktreePanes]) -> SidebarActivityItem? {
+    static func openNextPendingWorktree(appState: MobileAppModel, liveRows: [WorktreePanes]) -> SidebarActivityItem? {
         MobilePaneAttention.open(worktrees: liveRows,
             projects: SidebarProjection.projects(liveRows),
             navigation: appState.sidebarNavigation,
@@ -329,7 +329,7 @@ public struct IPadRootLayout: View {
             currentWorktree: appState.selectedWorktreePath)
     }
 
-    static func applyBackToWorktrees(appState: IPadAppState) {
+    static func applyBackToWorktrees(appState: MobileAppModel) {
         appState.select(hostID: appState.selectedHostId, worktreePath: nil, paneID: nil)
         appState.columnVisibility = .all
     }
@@ -388,7 +388,7 @@ public struct IPadRootLayout: View {
     }
 
     @discardableResult
-    static func applyWorkspaceSelection(_ session: String, hostID: UUID, worktree: WorktreePanes, appState: IPadAppState) -> Bool {
+    static func applyWorkspaceSelection(_ session: String, hostID: UUID, worktree: WorktreePanes, appState: MobileAppModel) -> Bool {
         guard let needsTerminal = appState.workspaceStore.select(session, hostID: hostID, worktree: worktree) else { return false }
         appState.select(hostID: hostID, worktreePath: worktree.path, paneID: session, requestsTerminalFocus: needsTerminal)
         return true
@@ -778,7 +778,7 @@ struct IPadDetailColumn: View {
     @Environment(\.projectIconCache) private var projectIconCache
     @Environment(\.worktreeDrawingCache) private var worktreeDrawingCache
     let host: Host?
-    @Bindable var appState: IPadAppState
+    @Bindable var appState: MobileAppModel
     /// Still needed after the toolbar splits moved onto
     /// `ghosttyCommandContext`: `shouldShowSplitControls` gates the toolbar
     /// group on `paneControlClient` availability.

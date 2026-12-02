@@ -24,12 +24,12 @@ import GrafttyRemoteClient
 ///
 /// @spec IPAD-1.4
 /// When the user opens a pane from an attention request at iPad regular
-/// width, the application shall set `IPadAppState.focusedPaneId` to
+/// width, the application shall set `MobileAppModel.focusedPaneId` to
 /// that leaf's `sessionName` without pushing a new navigation stack
 /// frame.
 @Observable
 @MainActor
-public final class IPadAppState {
+public final class MobileAppModel {
 
     public var selectedHostId: UUID? {
         didSet {

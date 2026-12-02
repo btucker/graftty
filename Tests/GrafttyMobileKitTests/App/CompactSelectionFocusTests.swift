@@ -11,8 +11,8 @@ import SwiftUI
 @MainActor
 @Suite("@spec IPAD-8.10: When a worktree or pane is selected at compact width, from the compact picker or a worktree context link, the application shall not add a terminal focus request to the shared app state, because only the regular-width detail column consumes those requests.")
 struct CompactSelectionFocusTests {
-    private func fixture() throws -> (IPadAppState, Host, WorktreePanes) {
-        let state = IPadAppState(defaults: try #require(UserDefaults(suiteName: "compact-focus-\(UUID())")))
+    private func fixture() throws -> (MobileAppModel, Host, WorktreePanes) {
+        let state = MobileAppModel(defaults: try #require(UserDefaults(suiteName: "compact-focus-\(UUID())")))
         let host = Host(label: "Mac", baseURL: URL(string: "https://fixture.invalid")!)
         let row = WorktreePanes(path: "/split", displayName: "Split", repoDisplayName: "Project", displayBranch: "split",
             state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,

@@ -160,7 +160,7 @@ struct RemoteBrowserButtonTests {
         gate.applicationWillEnterForeground()
         await gate.authenticateOnActivation()
         let root = RootView(hostStore: store, gate: gate, notifications: MobileAgentNotifications(defaults: defaults),
-            appState: IPadAppState(defaults: defaults), notificationIO: .init(fetch: { _ in [] }, reopen: { _, _ in }),
+            appState: MobileAppModel(defaults: defaults), notificationIO: .init(fetch: { _ in [] }, reopen: { _, _ in }),
             hostsNeedPins: true)
         let controller = UIHostingController(rootView: root
             .environment(\.horizontalSizeClass, .compact)
@@ -206,7 +206,7 @@ struct RemoteBrowserButtonTests {
         let suiteName = "visible-recent-pane-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
-        let state = IPadAppState(defaults: defaults)
+        let state = MobileAppModel(defaults: defaults)
         let host = Host(label: "Mac", baseURL: URL(string: "https://fixture.invalid")!)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

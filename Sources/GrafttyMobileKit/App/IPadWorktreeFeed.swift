@@ -6,7 +6,7 @@ import SwiftUI
 struct IPadWorktreeFeed: ViewModifier {
     let hostID: UUID?
     let feed: MultiHostFeed?
-    let appState: IPadAppState
+    let appState: MobileAppModel
     /// Runs after each applied frame, for the layout's pending pane mutations.
     let didApply: @MainActor ([WorktreePanes]) -> Void
 
