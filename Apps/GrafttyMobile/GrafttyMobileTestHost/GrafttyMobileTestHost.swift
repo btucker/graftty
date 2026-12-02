@@ -351,6 +351,7 @@ private struct BrowserControlFixture: View {
 /// Launch-only interaction fixture for the production clipped-pane controls.
 private struct ImageControlsFixture: View {
     private var wide: Bool { ProcessInfo.processInfo.arguments.contains("--wide-controls") }
+    private var previewsHTML: Bool { ProcessInfo.processInfo.arguments.contains("--preview-html") }
     @State private var coordinator = RemoteConnectionCoordinator(
         directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
         connectionsAllowedInitially: false)
@@ -358,7 +359,10 @@ private struct ImageControlsFixture: View {
     @State private var offer: RemoteOpenOffer?
     private let device = RemoteDeviceID(value: "fixture-phone")
     private var bytes: Data {
-        UIGraphicsImageRenderer(size: CGSize(width: 160, height: 120)).pngData { context in
+        if previewsHTML {
+            return Data("<!doctype html><meta name='viewport' content='width=device-width'><p>Select this passage</p>".utf8)
+        }
+        return UIGraphicsImageRenderer(size: CGSize(width: 160, height: 120)).pngData { context in
             UIColor.red.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 160, height: 120))
         }
@@ -408,8 +412,8 @@ private struct ImageControlsFixture: View {
             .preferredColorScheme(wide ? .dark : .light)
             .onAppear {
                 guard offer == nil else { return }
-                offer = RemoteOpenOffer(id: UUID(), filename: "image.png", byteCount: bytes.count,
-                    paneSessionName: "pane", previewKind: "image", previewOwnerDeviceID: device)
+                offer = RemoteOpenOffer(id: UUID(), filename: previewsHTML ? "report.html" : "image.png", byteCount: bytes.count,
+                    paneSessionName: "pane", previewKind: previewsHTML ? "file" : "image", previewOwnerDeviceID: device)
             }
     }
 }

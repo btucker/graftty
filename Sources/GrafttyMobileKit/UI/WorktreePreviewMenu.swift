@@ -63,7 +63,7 @@ struct WorktreePreviewMenu: View {
             refreshPresented()
         }
         .sheet(item: $presented, onDismiss: { refresh?.cancel() }) { item in
-            NativeImagePreview(urls: item.files, dismiss: { presented = nil })
+            MobilePreviewCollection(urls: item.files, dismiss: { presented = nil })
         }
         .onChange(of: scope) { _, _ in cancelDownload(); presented = nil }
         .onDisappear { cancelDownload() }
