@@ -146,6 +146,7 @@ struct SingleSessionView: View {
     private let remoteConnectionProvider: RemoteConnectionProvider?
     private let previewManagementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)?
     @State private var attentionWorktrees: [WorktreePanes] = []
+    @State private var hostReportedLive = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.biometricGate) private var gate
     @Environment(\.mobileNotificationPaneActivation) private var notificationPaneActivation
@@ -879,11 +880,13 @@ struct SingleSessionView: View {
                 }
             }
             // The worktree list beneath reconciles navigation with every host's rows.
-            // Empty while the host is unreachable, so no stale count shows.
+            // Empty once the host goes unreachable, so no stale count shows.
             .modifier(FollowsFeed(
                 isFollowing: isFullScreen && parentPaneFocused
                     && LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked),
-                read: { [hostID = step.host.id] in $0.state.rawRows(of: hostID) },
+                read: { [hostID = step.host.id] in
+                    HostRowsReading(isLive: $0.state.isLive(hostID), rows: $0.state.rawRows(of: hostID))
+                },
                 apply: applyHostRows))
             .task(id: notificationRecoveryKey) {
                 guard !Task.isCancelled, notificationRecoveryKey.isReady, let client,
@@ -1204,8 +1207,24 @@ struct SingleSessionView: View {
         .init(hostID: step.host.id, sessionName: step.sessionName)
     }
 
-    private func applyHostRows(_ rows: [WorktreePanes]?) {
-        guard let rows else { return }
+    struct HostRowsReading: Equatable {
+        var isLive: Bool
+        var rows: [WorktreePanes]
+    }
+
+    /// The terminal opens with rows from the list beneath it. Until the feed
+    /// first reports the host live, which can take a moment after waking it,
+    /// those stay; after that, an unreachable host shows none (IOS-4.76).
+    static func hostRows(after reading: HostRowsReading, current: [WorktreePanes],
+                         hostReported: Bool) -> (rows: [WorktreePanes], hostReported: Bool) {
+        if reading.isLive { return (reading.rows, true) }
+        return hostReported ? ([], true) : (current, false)
+    }
+
+    private func applyHostRows(_ reading: HostRowsReading?) {
+        guard let reading else { return }
+        let rows: [WorktreePanes]
+        (rows, hostReportedLive) = Self.hostRows(after: reading, current: attentionWorktrees, hostReported: hostReportedLive)
         attentionWorktrees = rows
         guard !rows.isEmpty else { return }
         let projects = multiHostFeed?.state.snapshot(of: step.host.id)?.projects ?? SidebarProjection.projects(rows)
