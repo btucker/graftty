@@ -52,9 +52,6 @@ struct SidebarView: View {
     let onSelectRemoteMac: (RemoteMac) -> Void
     let onSelectRemoteWorktree: (RemoteMac, String) -> Void
     let onWakeRemoteWorktree: (RemoteMac, String) -> Void
-    let onAddRemoteWorktree: (RemoteMac, RemoteRepositoryInfo) -> Void
-    /// Opens the sheet for a remote host from the Host row or Add worktree.
-    let onAddRemoteWorktreeWithHost: (RemoteMac, RemoteRepositoryInfo, AddWorktreeHostContext?, String, String?, WorktreeAgentConfiguration) -> Void
     let onDeleteRemoteWorktree: (RemoteMac, WorktreePanes) -> Void
     let onAddRemoteMac: () -> Void
     var onSetupLinuxHost: (() -> Void)? = nil
@@ -338,7 +335,7 @@ struct SidebarView: View {
                           selectedRemotePaneSessionName: selectedRemotePaneSessionName, theme: theme,
                           onSelectRemoteMac: onSelectRemoteMac, onSelectRemoteWorktree: onSelectRemoteWorktree,
                           onSelectRemoteAgent: { onSelectAgent(.init(remoteMac: $0, worktreePath: $1, agentID: $2)) },
-                          onAddRemoteWorktree: onAddRemoteWorktree,
+                          onAddRemoteWorktree: { pendingAddWorktree = AddWorktreeRequest(target: .remote($0, $1)) },
                           onDeleteRemoteWorktree: onDeleteRemoteWorktree, onAddRemoteMac: onAddRemoteMac,
                           onSetupLinuxHost: onSetupLinuxHost,
                           projectFilter: projectFilter, query: query,
@@ -516,34 +513,7 @@ struct SidebarView: View {
             handleDrop(providers)
         }
         .publishSidebarWidth()
-        .sheet(item: $pendingAddWorktree) { request in
-            // Every way in gets the Host row, including the menu command.
-            let hostContext = request.hostContext ?? localHostContext(request.repo, merged: merged)
-            AddWorktreeSheet(
-                repoDisplayName: request.repo.displayName,
-                initialWorktreeName: request.prefill,
-                branchEntries: currentBranchEntries(forRepo: request.repo),
-                defaultBranchStatus: defaultBranchStatus(
-                    for: request.repo,
-                    stats: statsStore.stats[request.repo.path]
-                ),
-                onPullDefaultBranch: {
-                    await pullDefaultBranch(for: request.repo)
-                },
-                onSubmit: { worktreeName, branch, agent in
-                    let err = await onAddWorktree(request.repo, worktreeName, branch, agent)
-                    if err == nil {
-                        hostContext?.onCreated()
-                        pendingAddWorktree = nil
-                    }
-                    return err
-                },
-                onCancel: { pendingAddWorktree = nil },
-                existingBranch: request.existingBranch,
-                initialAgent: request.agent,
-                hostContext: hostContext
-            )
-        }
+        .sheet(item: $pendingAddWorktree) { addWorktreeSheet($0, merged: merged) }
     }
 
     private var searchRow: some View {
@@ -930,7 +900,7 @@ struct SidebarView: View {
     private func presentAddWorktree(for repo: RepoEntry) {
         remoteBranchStore.pulse()
         prStatusStore.pulse()
-        pendingAddWorktree = AddWorktreeRequest(repo: repo, prefill: "")
+        pendingAddWorktree = AddWorktreeRequest(target: .local(repo))
     }
 
     @ViewBuilder
@@ -959,6 +929,65 @@ struct SidebarView: View {
         return project.members.first { $0.id == choice.id }
     }
 
+    /// One sheet for every host, so choosing another host swaps the
+    /// request instead of waiting for one presenter to dismiss.
+    @ViewBuilder private func addWorktreeSheet(_ request: AddWorktreeRequest, merged: SidebarMergedRows) -> some View {
+        switch request.target {
+        case .local(let repo):
+            // Every way in gets the Host row, including the menu command.
+            let hostContext = request.hostContext ?? localHostContext(repo, merged: merged)
+            AddWorktreeSheet(
+                repoDisplayName: repo.displayName,
+                initialWorktreeName: request.prefill,
+                branchEntries: currentBranchEntries(forRepo: repo),
+                defaultBranchStatus: defaultBranchStatus(for: repo, stats: statsStore.stats[repo.path]),
+                onPullDefaultBranch: { await pullDefaultBranch(for: repo) },
+                onSubmit: { worktreeName, branch, agent in
+                    let err = await onAddWorktree(repo, worktreeName, branch, agent)
+                    if err == nil {
+                        hostContext?.onCreated()
+                        pendingAddWorktree.dismiss(request.id)
+                    }
+                    return err
+                },
+                onCancel: { pendingAddWorktree.dismiss(request.id) },
+                existingBranch: request.existingBranch,
+                initialAgent: request.agent,
+                hostContext: hostContext
+            )
+        case .remote(let mac, let repository):
+            AddWorktreeSheet(
+                repoDisplayName: "\(repository.displayName) on \(mac.label)",
+                initialWorktreeName: request.prefill,
+                branchEntries: repository.branches.map {
+                    BranchPickerEntry(name: $0.name, source: $0.source == .local ? .local : .remoteOnly,
+                                      lastCommitDate: $0.lastCommitDate, mountedWorktreePath: $0.mountedWorktreeID,
+                                      pr: $0.pullRequest.map { .init(number: $0.number, title: $0.title) })
+                },
+                defaultBranchStatus: repository.defaultBranchStatus.map {
+                    .init(branchName: $0.branchName, remoteRef: $0.remoteRef, behindCount: $0.behindCount)
+                },
+                onPullDefaultBranch: {
+                    await remoteMacsModel.pullDefaultBranch(on: mac, repositoryID: repository.id).errorMessage
+                },
+                onSubmit: { worktreeName, branch, agent in
+                    let response = await remoteMacsModel.createWorktree(on: mac, repositoryID: repository.id,
+                        worktreeName: worktreeName, branch: branch, agent: agent)
+                    if case .created = response {
+                        request.hostContext?.onCreated()
+                        pendingAddWorktree.dismiss(request.id)
+                        return nil
+                    }
+                    return response.errorMessage ?? "The remote Mac returned an unexpected response."
+                },
+                onCancel: { pendingAddWorktree.dismiss(request.id) },
+                existingBranch: request.existingBranch,
+                initialAgent: request.agent,
+                hostContext: request.hostContext
+            )
+        }
+    }
+
     private func lastUsedHost(_ project: MergedProject) -> String? {
         UserDefaults.standard.string(forKey: "addWorktree.lastHost.\(project.id)")
     }
@@ -980,13 +1009,8 @@ struct SidebarView: View {
         guard choices.count > 1 else { return nil }
         return AddWorktreeHostContext(projectName: project.name, choices: choices, selectedID: member.id, onSelect: { id, name, branch, agent in
             guard let next = project.members.first(where: { $0.id == id }) else { return }
-            pendingAddWorktree = nil
-            // Local and remote sheets have separate presenters, and one can't
-            // appear while the other is still dismissing.
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(350))
-                presentAddWorktree(member: next, project: project, name: name, branch: branch, agent: agent)
-            }
+            // The new host's request replaces this sheet once it's ready.
+            presentAddWorktree(member: next, project: project, name: name, branch: branch, agent: agent)
         }, onCreated: {
             UserDefaults.standard.set(member.id, forKey: "addWorktree.lastHost.\(project.id)")
         })
@@ -1007,7 +1031,7 @@ struct SidebarView: View {
             guard SidebarMenuVisibility.showsAddWorktree(repo: repo) else { return }
             remoteBranchStore.pulse()
             prStatusStore.pulse()
-            pendingAddWorktree = AddWorktreeRequest(repo: repo, prefill: name, existingBranch: branch, hostContext: context, agent: agent)
+            pendingAddWorktree = AddWorktreeRequest(target: .local(repo), prefill: name, existingBranch: branch, hostContext: context, agent: agent)
             return
         }
         guard !remoteProjectOperationInProgress else { return }
@@ -1024,8 +1048,12 @@ struct SidebarView: View {
                 var target = member
                 target.isAvailable = true
                 let (mac, repository) = try await remoteMacsModel.addWorktreeRepository(for: target)
-                onAddRemoteWorktreeWithHost(mac, repository, context, name, branch, agent)
-            } catch { navigationError = error.localizedDescription }
+                pendingAddWorktree = AddWorktreeRequest(target: .remote(mac, repository), prefill: name,
+                                                        existingBranch: branch, hostContext: context, agent: agent)
+            } catch {
+                pendingAddWorktree = nil
+                navigationError = error.localizedDescription
+            }
         }
     }
 

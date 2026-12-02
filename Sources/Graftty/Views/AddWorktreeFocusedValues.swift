@@ -2,17 +2,35 @@ import SwiftUI
 import GrafttyProtocol
 import GrafttyKit
 
-/// A pending Add Worktree sheet presentation, bundling the target repo
-/// with the name to pre-fill into the sheet's worktree/branch fields.
-/// Identified by `repo.id` so a repeated ⌘T while the sheet is already
-/// open is idempotent rather than reset-with-fresh-state.
+/// A pending Add Worktree sheet presentation, on this Mac or a remote one,
+/// bundling the target with the name to pre-fill into the sheet's fields.
+/// Identified by its target, so a repeated ⌘T while the sheet is already
+/// open is idempotent, and choosing another host swaps in that host's sheet.
 struct AddWorktreeRequest: Identifiable {
-    let repo: RepoEntry
-    let prefill: String
+    enum Target {
+        case local(RepoEntry)
+        case remote(RemoteMac, RemoteRepositoryInfo)
+    }
+    let target: Target
+    var prefill = ""
     var existingBranch: String? = nil
     var hostContext: AddWorktreeHostContext? = nil
     var agent = WorktreeAgentConfiguration()
-    var id: UUID { repo.id }
+
+    var id: String {
+        switch target {
+        case .local(let repo): "local:\(repo.id)"
+        case .remote(let mac, let repository): "remote:\(mac.id.value):\(repository.id)"
+        }
+    }
+}
+
+extension Optional where Wrapped == AddWorktreeRequest {
+    /// A sheet that finishes or cancels closes only itself, not a sheet
+    /// that replaced it in the meantime.
+    mutating func dismiss(_ id: String) {
+        if self?.id == id { self = nil }
+    }
 }
 
 /// The Host row, for a project on several hosts. Changing host reopens the
