@@ -2656,7 +2656,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.64** If the user leaves the worktree list while a project image is loading, then the application shall still finish loading it so the screens above the list can draw it.
 
-**IOS-4.65** When a mobile client fetches a worktree drawing, the application shall keep only a decodable image of at most 262144 bytes, scaled to at most 256 pixels per side, for that revision, fetch each revision once at a time, and discard every drawing when the selected host changes.
+**IOS-4.65** When a mobile client fetches a worktree drawing, the application shall keep only a decodable image of at most 262144 bytes, scaled to at most 256 pixels per side, for that revision, and fetch each revision once at a time.
 
 **IOS-4.66** While a mobile worktree list row, header or header wash shows a linked worktree whose drawing has loaded, the application shall draw that drawing, and show the emoji until it loads.
 
@@ -4102,7 +4102,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.67** When a Mac relays a worktree to a paired viewer, the application shall map live and retained agent session names to the same aliases as pane inventory so agents remain identifiable.
 
-**REMOTE-13.68** When the user picks another host in Add Worktree, the application shall replace the sheet with that host's sheet in one presentation, and a sheet that finishes or cancels after being replaced shall not close its replacement.
+**REMOTE-13.68** When the user picks another host in Add Worktree, the application shall close the sheet and present that host's sheet once its branches load, without waiting out a dismissal, and a sheet that finishes or cancels after being replaced shall not close its replacement.
+
+**REMOTE-13.69** If the user cancels, finishes, or replaces an Add Worktree sheet while another host loads its branches for it, then the application shall not present that host's sheet when the branches arrive.
 
 ### REMOTE-14.x — Shared project navigation
 

@@ -1009,7 +1009,9 @@ struct SidebarView: View {
         guard choices.count > 1 else { return nil }
         return AddWorktreeHostContext(projectName: project.name, choices: choices, selectedID: member.id, onSelect: { id, name, branch, agent in
             guard let next = project.members.first(where: { $0.id == id }) else { return }
-            // The new host's request replaces this sheet once it's ready.
+            // Close this sheet now, so nothing is created on the old host while
+            // the new one loads; its sheet then opens unless another has.
+            pendingAddWorktree = nil
             presentAddWorktree(member: next, project: project, name: name, branch: branch, agent: agent)
         }, onCreated: {
             UserDefaults.standard.set(member.id, forKey: "addWorktree.lastHost.\(project.id)")
@@ -1037,6 +1039,9 @@ struct SidebarView: View {
         guard !remoteProjectOperationInProgress else { return }
         remoteProjectOperationInProgress = true
         navigationError = nil
+        // The host may take seconds to wake, and the person may open
+        // another sheet meanwhile; this host's sheet doesn't replace it.
+        let replacing = pendingAddWorktree?.id
         Task { @MainActor in
             defer { remoteProjectOperationInProgress = false }
             do {
@@ -1048,10 +1053,10 @@ struct SidebarView: View {
                 var target = member
                 target.isAvailable = true
                 let (mac, repository) = try await remoteMacsModel.addWorktreeRepository(for: target)
-                pendingAddWorktree = AddWorktreeRequest(target: .remote(mac, repository), prefill: name,
-                                                        existingBranch: branch, hostContext: context, agent: agent)
+                pendingAddWorktree.replace(replacing, with: AddWorktreeRequest(target: .remote(mac, repository), prefill: name,
+                                                                              existingBranch: branch, hostContext: context, agent: agent))
             } catch {
-                pendingAddWorktree = nil
+                if let replacing { pendingAddWorktree.dismiss(replacing) }
                 navigationError = error.localizedDescription
             }
         }

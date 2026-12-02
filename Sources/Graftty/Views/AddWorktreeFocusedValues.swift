@@ -31,6 +31,13 @@ extension Optional where Wrapped == AddWorktreeRequest {
     mutating func dismiss(_ id: String) {
         if self?.id == id { self = nil }
     }
+
+    /// A host that finishes loading presents its sheet only in place of the
+    /// sheet that asked for it (`id`, or nil when none was open), so it never
+    /// reopens a sheet that closed meanwhile or replaces a newer one.
+    mutating func replace(_ id: String?, with next: AddWorktreeRequest) {
+        if self?.id == id { self = next }
+    }
 }
 
 /// The Host row, for a project on several hosts. Changing host reopens the

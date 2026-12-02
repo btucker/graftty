@@ -30,7 +30,6 @@ public final class ProjectIconCache {
     public init() {}
 
     public func icon(for project: SidebarProject) -> Data? { icons[Key(project)] }
-    public func icon(for row: WorktreePanes) -> Data? { icons[Key(row)] }
 
     public func reconcile(_ projects: [SidebarProject]) {
         for project in projects where project.isAvailable {

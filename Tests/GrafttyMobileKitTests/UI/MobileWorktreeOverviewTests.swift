@@ -41,6 +41,10 @@ struct MobileWorktreeIdentityTests {
         #expect(glyph(row(main: true), icons: ["repo": image]) == .image(image))
         if case .initials = glyph(row(main: true), icons: ["other": image]) {} else { Issue.record("expected initials") }
         #expect(glyph(row(main: false, emoji: "🧪"), icons: ["repo": image]) == .emoji("🧪"))
+        // An older host reports projects without an owner, though the feed
+        // gives its rows one.
+        let attributed = row(main: true).with(origin: WorktreeOrigin(deviceID: .generate(), deviceLabel: "old", relayDepth: 0))
+        #expect(glyph(attributed, icons: ["repo": image]) == .image(image))
     }
 
     @Test("@spec IOS-4.66: While a mobile worktree list row, header or header wash shows a linked worktree whose drawing has loaded, the application shall draw that drawing, and show the emoji until it loads.")
