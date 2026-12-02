@@ -231,4 +231,23 @@ extension EnvironmentValues {
         set { self[MultiHostFeedKey.self] = newValue }
     }
 }
+/// Follows one value derived from the shared feed and hands each change to
+/// `apply`. Reading the feed here, rather than in the view's body, keeps a
+/// frame from any host from re-evaluating that whole view. The value is nil
+/// while the view isn't following.
+struct FollowsFeed<Value: Equatable>: ViewModifier {
+    @Environment(\.multiHostFeed) private var feed
+    var isFollowing = true
+    let read: @MainActor (MultiHostFeed) -> Value
+    let apply: @MainActor (Value?) -> Void
+
+    private var value: Value? {
+        guard isFollowing, let feed else { return nil }
+        return read(feed)
+    }
+
+    func body(content: Content) -> some View {
+        content.onChange(of: value, initial: true) { _, value in apply(value) }
+    }
+}
 #endif

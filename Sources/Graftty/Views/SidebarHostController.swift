@@ -127,7 +127,7 @@ final class SidebarHostController: ObservableObject {
     }
 
     let remoteIconCache = ProjectIconCache()
-    var remoteIcons: [String: Data] { remoteIconCache.icons }
+    var remoteIcons: [ProjectIconCache.Key: Data] { remoteIconCache.icons }
     let remoteDrawingCache = WorktreeDrawingCache()
 
     func remoteDrawingData(for worktree: WorktreePanes) -> Data? {

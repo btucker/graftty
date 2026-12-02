@@ -162,12 +162,6 @@ public struct RootView: View {
             recordSelectedPane()
         }
         .onChange(of: iPadAppState.latestWorktrees) { _, _ in recordSelectedPane() }
-        .onChange(of: iPadAppState.selectedHostId) { _, _ in
-            // IOS-4.63: project IDs are unique only within a host (a headless
-            // host's are repo paths), so images from another host can't be reused.
-            projectIconCache.reset()
-            worktreeDrawingCache.reset()
-        }
         .onChange(of: horizontalSizeClass) { previous, current in
             guard previous == .regular, current != .regular else { return }
             syncCompactNavigationToSelection()

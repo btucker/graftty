@@ -7,12 +7,15 @@ import SwiftUI
 /// while the project's image is already loaded.
 enum MobileWorktreeIdentity {
     /// A drawing worktree draws its loaded drawing; a home checkout its project image.
-    static func iconData(for worktree: WorktreePanes, in icons: [String: Data]?, drawings: [String: Data]? = nil) -> Data? {
+    static func iconData(for worktree: WorktreePanes, in icons: [ProjectIconCache.Key: Data]?, drawings: [String: Data]? = nil) -> Data? {
         if case .drawing(let revision, _) = worktree.iconIdentity { return drawings?[revision] }
-        return icons?[SidebarProjection.projectID(worktree)]
+        // An older host reports projects without an owner, while the feed
+        // gives each row its host's, so fall back to the owner-less key.
+        return icons?[.init(worktree)]
+            ?? icons?[.init(projectID: SidebarProjection.projectID(worktree), owner: nil)]
     }
 
-    static func wash(for worktree: WorktreePanes, icons: [String: Data]?, drawings: [String: Data]? = nil,
+    static func wash(for worktree: WorktreePanes, icons: [ProjectIconCache.Key: Data]?, drawings: [String: Data]? = nil,
                      background: Color, isDark: Bool) -> WorktreeHeaderWash? {
         WorktreeHeaderWash(identity: worktree.iconIdentity, project: SidebarProjection.projects([worktree]).first,
                            iconData: iconData(for: worktree, in: icons, drawings: drawings), background: background, isDark: isDark)

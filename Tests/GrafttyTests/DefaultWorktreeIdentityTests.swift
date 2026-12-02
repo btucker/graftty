@@ -163,12 +163,12 @@ struct DefaultWorktreeIdentityTests {
         await store.remoteIconCache.load(for: newProject) { newData }
         resume.continuation.yield()
         await older.value
-        #expect(store.remoteIcons[oldProject.id] == newData)
+        #expect(store.remoteIconCache.icon(for: oldProject) == newData)
         var unnecessaryFetch = false
         await store.remoteIconCache.load(for: newProject) { unnecessaryFetch = true; return nil }
         #expect(!unnecessaryFetch)
         store.remoteIconCache.reconcile([SidebarProject(id: oldProject.id, repositoryID: "route", name: "Project")])
-        #expect(store.remoteIcons[oldProject.id] == nil)
+        #expect(store.remoteIconCache.icon(for: oldProject) == nil)
     }
 
     private func render<V: View>(_ view: V) -> Data? {

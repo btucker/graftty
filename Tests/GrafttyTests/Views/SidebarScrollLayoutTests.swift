@@ -50,7 +50,7 @@ private struct HostedSidebarScrollView: View {
                     harness.state.selectedWorktreePath = $0
                 },
                 onSelectRemoteMac: { _ in }, onSelectRemoteWorktree: { _, _ in }, onWakeRemoteWorktree: { _, _ in },
-                onAddRemoteWorktree: { _, _ in }, onAddRemoteWorktreeWithHost: { _, _, _, _, _, _ in }, onDeleteRemoteWorktree: { _, _ in },
+                onDeleteRemoteWorktree: { _, _ in },
                 onAddRemoteMac: {}, onAddRepo: {}, onAddPath: { _ in }, onRemoveRepo: { _ in }, onInitializeGit: { _ in },
                 onStopWorktree: { _ in }, onDeleteWorktree: { harness.deleteRequests.append(($0, $1)) },
                 onAddWorktree: { _, _, _, _ in nil }, pendingAddWorktree: $harness.pendingAddWorktree)
@@ -214,7 +214,8 @@ final class SidebarScrollLayoutTests: XCTestCase {
             hosted.window.sendEvent(down)
             hosted.window.sendEvent(up)
             try await hosted.settle()
-            XCTAssertEqual(hosted.harness.pendingAddWorktree?.repo.path, "/sidebar-test")
+            guard case .local(let repo) = hosted.harness.pendingAddWorktree?.target else { return XCTFail("expected a local Add Worktree request") }
+            XCTAssertEqual(repo.path, "/sidebar-test")
             XCTAssertTrue(hosted.harness.selections.isEmpty)
         }
     }
