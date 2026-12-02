@@ -304,7 +304,7 @@ private struct FilePreviewWindowContent: View {
                 // The toolbar's preview button for this worktree shares this poll.
                 await windows.offerPolls.watch(model.entry.worktreePath) { try ResourceOfferPolls.offers(in: await request(.list)) }
             }
-            .onChange(of: windows.offerPolls.snapshots[model.entry.worktreePath], initial: true) { _, snapshot in
+            .onChange(of: windows.offerPolls.snapshot(for: model.entry.worktreePath), initial: true) { _, snapshot in
                 guard let snapshot else { return }
                 catalog = RemoteOpenOffer.previewCollections(in: snapshot.offers)
                 windows.syncCatalog(catalog, worktreePath: model.entry.worktreePath) { try await self.request($0) }

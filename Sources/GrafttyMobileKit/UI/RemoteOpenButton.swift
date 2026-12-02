@@ -163,7 +163,7 @@ struct RemoteOpenButton: View {
                     .openResource(worktreeID: worktree, request: .list), to: host, wake: .never))
             }
         }
-        .onChange(of: coordinator.resourceOfferPolls.snapshots[pollKey], initial: true) { _, snapshot in
+        .onChange(of: coordinator.resourceOfferPolls.snapshot(for: pollKey), initial: true) { _, snapshot in
             guard isActive, let snapshot else { return }
             offerSnapshot.update(snapshot.offers, in: browserScope)
             let authentication = coordinator.consumeAuthenticationOffer(RemoteImageOffers.browserResources(in: snapshot.offers), sessionName: sessionName,

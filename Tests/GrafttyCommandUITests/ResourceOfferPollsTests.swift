@@ -12,21 +12,21 @@ struct ResourceOfferPollsTests {
         var requests = 0
         let fetch: ResourceOfferPolls.Fetch = { requests += 1; return [] }
         let button = Task { await polls.watch("tree", sleep: sleeper.sleep, fetch: fetch) }
-        try await waitUntil { polls.snapshots["tree"]?.responses == 1 && sleeper.pending == 1 }
+        try await waitUntil { polls.snapshot(for: "tree")?.responses == 1 && sleeper.pending == 1 }
         // A control that appears later restarts the poll, so it lists at once.
         let window = Task { await polls.watch("tree", sleep: sleeper.sleep, fetch: fetch) }
-        try await waitUntil { polls.snapshots["tree"]?.responses == 2 && sleeper.pending == 2 }
+        try await waitUntil { polls.snapshot(for: "tree")?.responses == 2 && sleeper.pending == 2 }
         #expect(requests == 2)
         // The replaced poll's sleep ends without fetching; one poll remains.
         sleeper.wake()
-        try await waitUntil { polls.snapshots["tree"]?.responses == 3 && sleeper.pending == 1 }
+        try await waitUntil { polls.snapshot(for: "tree")?.responses == 3 && sleeper.pending == 1 }
         #expect(requests == 3)
 
         button.cancel()
         sleeper.wake()
-        try await waitUntil { polls.snapshots["tree"]?.responses == 4 && sleeper.pending == 1 }
+        try await waitUntil { polls.snapshot(for: "tree")?.responses == 4 && sleeper.pending == 1 }
         window.cancel()
-        try await waitUntil { polls.snapshots["tree"] == nil }
+        try await waitUntil { polls.snapshot(for: "tree") == nil }
         sleeper.wake()
         try await Task.sleep(for: .milliseconds(50))
         #expect(requests == 4)
@@ -42,7 +42,46 @@ struct ResourceOfferPollsTests {
         try await waitUntil { requests == 1 }
         try await Task.sleep(for: .milliseconds(50))
         #expect(sleeper.pending == 0)
-        #expect(polls.snapshots["tree"] == nil)
+        #expect(polls.snapshot(for: "tree") == nil)
+    }
+
+    @Test("A listing for one worktree doesn't invalidate controls watching another", .timeLimit(.minutes(1)))
+    func listingsInvalidateOnlyTheirOwnWorktree() async throws {
+        let polls = ResourceOfferPolls()
+        let sleeper = ManualSleeper()
+        let first = Task { await polls.watch("a", sleep: sleeper.sleep, fetch: { [] }) }
+        let second = Task { await polls.watch("b", sleep: sleeper.sleep, fetch: { [] }) }
+        defer { first.cancel(); second.cancel() }
+        try await waitUntil { polls.snapshot(for: "a") != nil && polls.snapshot(for: "b") != nil && sleeper.pending == 2 }
+        let invalidated = Flag()
+        withObservationTracking { _ = polls.snapshot(for: "a") } onChange: { invalidated.set() }
+        let before = try #require(polls.snapshot(for: "b")).responses
+        sleeper.wake()
+        try await waitUntil { (polls.snapshot(for: "b")?.responses ?? 0) > before && (polls.snapshot(for: "a")?.responses ?? 0) > before }
+        #expect(invalidated.value, "a's own listing still invalidates it")
+        let invalidatedAgain = Flag()
+        withObservationTracking { _ = polls.snapshot(for: "a") } onChange: { invalidatedAgain.set() }
+        second.cancel()
+        try await waitUntil { polls.snapshot(for: "b") == nil }
+        #expect(!invalidatedAgain.value, "b's last control leaving doesn't invalidate a")
+    }
+
+    @Test("When the control whose fetch the poll uses leaves, the poll continues with a remaining control's fetch", .timeLimit(.minutes(1)))
+    func departingControlHandsThePollToARemainingOne() async throws {
+        let polls = ResourceOfferPolls()
+        let sleeper = ManualSleeper()
+        var buttonRequests = 0, windowRequests = 0
+        let button = Task { await polls.watch("tree", sleep: sleeper.sleep, fetch: { buttonRequests += 1; return [] }) }
+        defer { button.cancel() }
+        try await waitUntil { buttonRequests == 1 && sleeper.pending == 1 }
+        let window = Task { await polls.watch("tree", sleep: sleeper.sleep, fetch: { windowRequests += 1; return [] }) }
+        try await waitUntil { windowRequests == 1 && sleeper.pending == 2 }
+        window.cancel()
+        // The window's poll stops and the button's fetch lists again at once.
+        try await waitUntil { buttonRequests == 2 }
+        sleeper.wake()
+        try await waitUntil { buttonRequests == 3 }
+        #expect(windowRequests == 1)
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {
@@ -52,6 +91,14 @@ struct ResourceOfferPollsTests {
         }
         Issue.record("Condition not met in time")
     }
+}
+
+/// Set from an observation callback, which may run off the main actor.
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isSet = false
+    var value: Bool { lock.withLock { isSet } }
+    func set() { lock.withLock { isSet = true } }
 }
 
 /// Sleeps that last until the test wakes them.

@@ -36,7 +36,6 @@ public struct WorktreeDetailView: View {
     /// failing closed when no authenticated channel is available.
     @Environment(\.remoteConnectionCoordinator) private var coordinator
 
-    @Environment(\.multiHostFeed) private var multiHostFeed
     @State private var liveCreation: CreationSnapshot?
     private var creationIdentity: CreationIdentity {
         .init(hostID: host.id, path: worktree.path, operationID: worktree.creationProgress?.operationID)
@@ -84,7 +83,13 @@ public struct WorktreeDetailView: View {
         }
         .navigationTitle(currentWorktree.showsCreationProgress ? currentWorktree.displayName : "")
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: observedRow, initial: true) { _, row in applyObservedRow(row) }
+        // Follow this worktree's row in the shared feed, rather than freezing
+        // the navigation destination's initial snapshot or opening a terminal
+        // early, while the screen is active and unlocked.
+        .modifier(FollowsFeed(
+            isFollowing: LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked),
+            read: { [hostID = host.id, path = worktree.path] in $0.state.rawRows(of: hostID).first { $0.path == path } },
+            apply: { applyObservedRow($0 ?? nil) }))
         .task(id: ConfigurationKey(
             hostID: host.id,
             isReady: LiveSessionReadiness.isActive(
@@ -195,15 +200,6 @@ public struct WorktreeDetailView: View {
     private struct CreationSnapshot {
         let identity: CreationIdentity
         let worktree: WorktreePanes
-    }
-
-    /// The compact picker leaves the screen while diagnostics are selected.
-    /// Follow this worktree's row in the shared feed here, rather than
-    /// freezing the navigation destination's initial snapshot or opening a
-    /// terminal early. Nil while the screen is inactive or locked.
-    private var observedRow: WorktreePanes? {
-        guard LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) else { return nil }
-        return multiHostFeed?.state.rawRows(of: host.id).first { $0.path == worktree.path }
     }
 
     private func applyObservedRow(_ row: WorktreePanes?) {

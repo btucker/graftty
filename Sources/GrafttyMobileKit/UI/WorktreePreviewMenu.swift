@@ -57,7 +57,7 @@ struct WorktreePreviewMenu: View {
                 return try ResourceOfferPolls.offers(in: await coordinator.sendWorktreeManagement(request, to: host, wake: .never))
             }
         }
-        .onChange(of: coordinator?.resourceOfferPolls.snapshots[pollKey], initial: true) { _, snapshot in
+        .onChange(of: coordinator?.resourceOfferPolls.snapshot(for: pollKey), initial: true) { _, snapshot in
             guard ready, let snapshot else { return }
             offers = snapshot.offers
             refreshPresented()
