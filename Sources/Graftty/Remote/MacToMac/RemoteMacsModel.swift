@@ -422,6 +422,11 @@ final class RemoteMacsModel: ObservableObject {
         intent: ConnectionIntent = .ordinary
     ) -> Task<RemoteMacConnectionRegistry.Entry, Error> {
         let identity = RemoteMacIdentity(remoteMac)
+        // A removed host must not get a connection back, even from a connect
+        // that began while its removal was in progress.
+        guard (try? store.get(id: remoteMac.id, fingerprint: remoteMac.fingerprint)) != nil else {
+            return Task { throw LinuxHostSetupError.invalidPlan("This host is no longer saved.") }
+        }
         var supersededAttempt: ConnectAttempt?
         if let pending = connectAttempts[identity] {
             if intent.rawValue > pending.intent.rawValue {
@@ -582,6 +587,11 @@ final class RemoteMacsModel: ObservableObject {
             hostSnapshotSavedAt[remote.id] = nil
         }
         try store.delete(id: remote.id, fingerprint: remote.fingerprint)
+        // No await between the delete and this disconnect: a connect that
+        // began during the awaits above is cancelled here, and later ones
+        // are refused because the host is no longer saved.
+        savedRemoteMacs = store.remoteMacs
+        disconnect(identity: identity)
         await loadSavedRemotes()
         connectionStates[identity] = nil
         paneFeedFailures[identity] = nil

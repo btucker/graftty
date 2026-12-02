@@ -1070,6 +1070,8 @@ struct RemoteMacsModelTests {
         let store = RemoteMacStore(storeURL: try tempStoreURL())
         let remote = try remoteMac()
         let identity = RemoteMacIdentity(remote)
+        // Only a saved host can be connected.
+        try store.add(remote)
         let model = RemoteMacsModel(store: store, connectionRegistry: registry)
 
         let connect = Task { try await model.connect(to: remote) }
@@ -1101,8 +1103,11 @@ struct RemoteMacsModelTests {
             )
         })
         let remote = try remoteMac()
+        let store = RemoteMacStore(storeURL: try tempStoreURL())
+        // Only a saved host can be connected.
+        try store.add(remote)
         let model = RemoteMacsModel(
-            store: RemoteMacStore(storeURL: try tempStoreURL()),
+            store: store,
             connectionRegistry: registry
         )
 
@@ -1230,8 +1235,11 @@ struct RemoteMacsModelTests {
                 paneEnvironment: .empty
             )
         }
+        let store = RemoteMacStore(storeURL: try tempStoreURL())
+        // Only a saved host can be connected.
+        try store.add(remote)
         let model = RemoteMacsModel(
-            store: RemoteMacStore(storeURL: try tempStoreURL()),
+            store: store,
             connectionRegistry: registry
         )
         let original = try await model.connect(to: remote)
@@ -1324,8 +1332,11 @@ struct RemoteMacsModelTests {
             )
         })
         let remote = try remoteMac()
+        let store = RemoteMacStore(storeURL: try tempStoreURL())
+        // Only a saved host can be connected.
+        try store.add(remote)
         let model = RemoteMacsModel(
-            store: RemoteMacStore(storeURL: try tempStoreURL()),
+            store: store,
             connectionRegistry: registry
         )
 
@@ -1382,8 +1393,11 @@ struct RemoteMacsModelTests {
             )
         })
         let remote = try remoteMac()
+        let store = RemoteMacStore(storeURL: try tempStoreURL())
+        // Only a saved host can be connected.
+        try store.add(remote)
         let model = RemoteMacsModel(
-            store: RemoteMacStore(storeURL: try tempStoreURL()),
+            store: store,
             connectionRegistry: registry
         )
 
@@ -1638,6 +1652,8 @@ struct RemoteMacsModelTests {
             )
         })
         let remote = try remoteMac()
+        // Only a saved host can be connected.
+        try store.add(remote)
         let model = RemoteMacsModel(store: store, connectionRegistry: registry)
         let snapshot = [
             WorktreePanes(
@@ -1686,6 +1702,8 @@ struct RemoteMacsModelTests {
         })
         let remote = try remoteMac()
         let identity = RemoteMacIdentity(remote)
+        // Only a saved host can be connected.
+        try store.add(remote)
         let model = RemoteMacsModel(
             store: store,
             connectionRegistry: registry
@@ -2494,6 +2512,7 @@ struct SavedHostRemovalTests {
         let store: RemoteMacStore
         let pins: PinnedHostStore
         let pinsDirectory: URL
+        let storeDirectory: URL
         let cache: HostSnapshotCache
         let cleared: OSAllocatedUnfairLock<[RemoteIdentityFingerprint]>
     }
@@ -2520,9 +2539,11 @@ struct SavedHostRemovalTests {
 
     private func fixture(
         saved: [RemoteMac], pinned: [PinnedHost],
-        registry: RemoteMacConnectionRegistry? = nil
+        registry: RemoteMacConnectionRegistry? = nil,
+        wakeableHostIDs: @escaping @Sendable () -> Set<RemoteDeviceID> = { [] }
     ) async throws -> Fixture {
-        let store = RemoteMacStore(storeURL: try tempDirectory().appendingPathComponent("remote-macs.json"))
+        let storeDirectory = try tempDirectory()
+        let store = RemoteMacStore(storeURL: storeDirectory.appendingPathComponent("remote-macs.json"))
         for remote in saved { try store.add(remote) }
         let pinsDirectory = try tempDirectory()
         let pins = PinnedHostStore(directory: pinsDirectory)
@@ -2536,10 +2557,11 @@ struct SavedHostRemovalTests {
             store: store,
             connectionRegistry: registry ?? RemoteMacConnectionRegistry(factory: { _, _ in throw URLError(.cannotConnectToHost) }),
             maintenancePins: pins, hostSnapshotCache: cache,
-            wakeableHostIDs: { [] },
+            wakeableHostIDs: wakeableHostIDs,
             clearTailcatEndpoint: { fingerprint in cleared.withLock { $0.append(fingerprint) } })
         await model.loadSavedRemotes()
-        return Fixture(model: model, store: store, pins: pins, pinsDirectory: pinsDirectory, cache: cache, cleared: cleared)
+        return Fixture(model: model, store: store, pins: pins, pinsDirectory: pinsDirectory,
+                       storeDirectory: storeDirectory, cache: cache, cleared: cleared)
     }
 
     @Test("@spec REMOTE-33.44: When the user removes a saved host, the application shall disconnect it and delete its saved record, trust pin, saved Tailcat endpoint and cached snapshot.")
@@ -2621,4 +2643,101 @@ struct SavedHostRemovalTests {
         #expect(f.model.savedRemoteMacs.isEmpty)
         #expect(f.model.connectionState(for: RemoteMacIdentity(remote)) == .offline)
     }
+
+    @Test func failedRecordDeletionKeepsHost() async throws {
+        let pin = try pin(id: "studio")
+        let remote = remote(pin)
+        let f = try await fixture(saved: [remote], pinned: [pin])
+        // A read-only directory keeps the saved record from being rewritten.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: f.storeDirectory.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: f.storeDirectory.path) }
+
+        await #expect(throws: RemoteMacStore.StoreError.self) { try await f.model.removeSavedHost(remote) }
+
+        #expect(f.model.savedRemoteMacs.map(\.id) == [remote.id])
+        #expect(f.store.remoteMacs.map(\.id) == [remote.id])
+    }
+
+    @Test func connectStartedDuringRemovalLeavesNoConnection() async throws {
+        let created = OSAllocatedUnfairLock(initialState: [RemoteMacConnectionRegistry.Entry]())
+        let registry = RemoteMacConnectionRegistry(factory: { remoteMac, identity in
+            let entry = RemoteMacConnectionRegistry.Entry(
+                id: UUID(), identity: identity, remoteMac: remoteMac, createdAt: Date(),
+                connection: RemoteMacsModelTestConnection(), paneEnvironment: .empty)
+            created.withLock { $0.append(entry) }
+            return entry
+        })
+        let pin = try pin(id: "studio")
+        let removed = remote(pin)
+        let kept = RemoteMac(id: pin.id, label: "Studio again",
+                             fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 0x77, count: 32)),
+                             lastKnownBaseURL: pin.pairingURL, addedAt: pin.pinnedAt)
+        let removalGate = BlockingWakeableProvider()
+        let f = try await fixture(saved: [removed, kept], pinned: [pin], registry: registry,
+                                  wakeableHostIDs: { removalGate.call() })
+
+        removalGate.arm()
+        let removal = Task { try await f.model.removeSavedHost(removed) }
+        // Removal is now suspended inside its reload of the saved hosts.
+        #expect(await removalGate.waitUntilEntered())
+        let connect = Task { try await f.model.connect(to: removed) }
+        _ = try? await connect.value
+        removalGate.release()
+        try await removal.value
+
+        #expect(created.withLock { $0 }.allSatisfy { !registry.isCurrentConnection($0) })
+        #expect(f.model.connectionState(for: RemoteMacIdentity(removed)) == .offline)
+        #expect(f.model.savedRemoteMacs == [kept])
+    }
+
+    @Test func connectRefusesAHostThatIsNotSaved() async throws {
+        let dials = OSAllocatedUnfairLock(initialState: 0)
+        let registry = RemoteMacConnectionRegistry(factory: { remoteMac, identity in
+            dials.withLock { $0 += 1 }
+            return RemoteMacConnectionRegistry.Entry(
+                id: UUID(), identity: identity, remoteMac: remoteMac, createdAt: Date(),
+                connection: RemoteMacsModelTestConnection(), paneEnvironment: .empty)
+        })
+        let saved = remote(try pin(id: "studio"))
+        let unsaved = remote(try pin(id: "gone"))
+        let f = try await fixture(saved: [saved], pinned: [], registry: registry)
+
+        await #expect(throws: LinuxHostSetupError.self) { try await f.model.connect(to: unsaved) }
+
+        #expect(dials.withLock { $0 } == 0)
+        #expect(f.model.connectionState(for: RemoteMacIdentity(unsaved)) == .offline)
+    }
+}
+
+/// A wakeable-host provider that, once armed, blocks its next call until
+/// released, holding `loadSavedRemotes` at a known suspension point.
+private final class BlockingWakeableProvider: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armed = false
+    private let entered = DispatchSemaphore(value: 0)
+    private let released = DispatchSemaphore(value: 0)
+
+    func arm() { lock.withLock { armed = true } }
+
+    func call() -> Set<RemoteDeviceID> {
+        let block = lock.withLock { () -> Bool in
+            defer { armed = false }
+            return armed
+        }
+        if block {
+            entered.signal()
+            _ = released.wait(timeout: .now() + 10)
+        }
+        return []
+    }
+
+    func waitUntilEntered() async -> Bool {
+        await Task.detached { self.blockUntilEntered() }.value
+    }
+
+    private func blockUntilEntered() -> Bool {
+        entered.wait(timeout: .now() + 10) == .success
+    }
+
+    func release() { released.signal() }
 }
