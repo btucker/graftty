@@ -2,9 +2,10 @@
 
 Graftty can connect two Macs so you can use one Mac's existing worktrees
 and persistent terminal sessions from the other. Pairing uses a one-time
-invite, and both Macs must be on the same tailnet. This is terminal access,
-not screen sharing. Both Macs run the normal Graftty app; no separate server
-or system SSH setup is required.
+invite and works from any network: both Macs need only outbound internet
+access. Connections use Tailcat, an encrypted transport that needs no open
+inbound port. This is terminal access, not screen sharing. Both Macs run
+the normal Graftty app; no separate server or system SSH setup is required.
 
 ## Pair two Macs
 
@@ -29,14 +30,12 @@ connection status, **Update Runner…** for Linux runners with saved setup
 details, **Remove**, and **Add Remote Runner…**. To connect, retry, or pair
 again, use the sidebar's **Manage Remote Hosts** list.
 
-Click **Connect** beside a saved Mac in **Manage Remote Hosts** to connect on demand. Once connected, its
-worktrees and panes appear in the sidebar. Selecting a remote pane opens an
-interactive terminal attached to that pane's persistent `zmx` session.
-Graftty keeps one client connection per saved Mac and carries terminal,
-pane-list, and pane-control traffic through an encrypted WebRTC DataChannel
-with mutually authenticated SSH inside it. When several saved routes are
-available, Graftty probes them concurrently and uses the first route that
-proves possession of the paired host key.
+Click **Connect** beside a saved Mac in **Manage Remote Hosts** to connect
+on demand. Once connected, its worktrees and panes appear in the sidebar.
+Selecting a remote pane opens an interactive terminal attached to that
+pane's persistent `zmx` session. Graftty keeps one client connection per
+saved Mac and carries terminal, pane-list, and pane-control traffic through
+Tailcat, with mutually authenticated SSH inside it.
 
 To request a reconnect from any directory, run:
 
@@ -92,5 +91,5 @@ The current host accepts one active incoming remote connection at a time;
 another client receives a retryable "host busy" failure without displacing
 the active connection.
 
-If a connection fails, confirm that both devices are online in the same
-tailnet and that Graftty is running on the host.
+If a connection fails, confirm that both Macs have outbound internet access
+and that Graftty is running on the host.
