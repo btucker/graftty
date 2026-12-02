@@ -115,8 +115,8 @@ public struct RootView: View {
         .environment(\.worktreeDrawingCache, worktreeDrawingCache)
         .environment(\.worktreeContextActions, WorktreeContextActions(openWorktree: { [hostID = iPadAppState.selectedHostId] path, source in
             openContextWorktree(path, source: source, hostID: hostID)
-        }, revealInTerminal: { request in
-            guard let pane = MobileTerminalRegistry.shared.container(for: request.paneID) else { return false }
+        }, revealInTerminal: { [hostID = iPadAppState.selectedHostId] request in
+            guard let hostID, let pane = MobileTerminalRegistry.shared.container(hostID: hostID, sessionName: request.paneID) else { return false }
             return await pane.reveal(eventID: request.eventID, messages: request.messages)
         }, answerQuestion: { [feed] answer in
             guard let host = feed.host(for: answer.worktree) else { return "This host isn't connected." }

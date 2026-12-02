@@ -54,20 +54,25 @@ extension TerminalInputContainerView: TerminalScrollback {
     }
 }
 
-/// Live terminal containers by session name, so Context can scroll the agent pane.
+/// Live terminal containers by host and session name, so Context can scroll
+/// the agent pane. Two hosts can use the same session name.
 @MainActor
 final class MobileTerminalRegistry {
     static let shared = MobileTerminalRegistry()
+    private struct Key: Hashable {
+        let hostID: UUID
+        let sessionName: String
+    }
     private final class WeakContainer { weak var view: TerminalInputContainerView? ; init(_ view: TerminalInputContainerView) { self.view = view } }
-    private var containers: [String: WeakContainer] = [:]
+    private var containers: [Key: WeakContainer] = [:]
 
-    func register(_ view: TerminalInputContainerView, sessionName: String) {
+    func register(_ view: TerminalInputContainerView, hostID: UUID, sessionName: String) {
         containers = containers.filter { $0.value.view != nil }
-        containers[sessionName] = WeakContainer(view)
+        containers[Key(hostID: hostID, sessionName: sessionName)] = WeakContainer(view)
     }
 
-    func container(for sessionName: String) -> TerminalInputContainerView? {
-        containers[sessionName]?.view
+    func container(hostID: UUID, sessionName: String) -> TerminalInputContainerView? {
+        containers[Key(hostID: hostID, sessionName: sessionName)]?.view
     }
 }
 #endif

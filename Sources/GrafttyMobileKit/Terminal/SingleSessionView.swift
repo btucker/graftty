@@ -1548,11 +1548,11 @@ struct SingleSessionView: View {
                 client?.pasteFromClipboard()
             },
             onBackRequested: terminalBackSwipeAction,
-            captureContainer: { [paneContainerBox, client] view in
+            captureContainer: { [paneContainerBox, client, hostID = step.host.id] view in
                 if paneContainerBox.view !== view || paneContainerBox.controlAttachmentID != view.controlAttachmentID {
                     paneContainerBox.view = view
                     paneContainerBox.controlAttachmentID = view.controlAttachmentID
-                    MobileTerminalRegistry.shared.register(view, sessionName: client.sessionName)
+                    MobileTerminalRegistry.shared.register(view, hostID: hostID, sessionName: client.sessionName)
                     let mapModel = view.scrollbackMapModel
                     DispatchQueue.main.async { if scrollbackMapModel !== mapModel { scrollbackMapModel = mapModel } }
                     let shiftSelected = view.isTrayShiftSelected
