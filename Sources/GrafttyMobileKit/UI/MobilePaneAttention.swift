@@ -1,24 +1,9 @@
 import Foundation
 import GrafttyCommandUI
 import GrafttyProtocol
-import Observation
 
 @MainActor
 enum MobilePaneAttention {
-    @Observable @MainActor
-    final class Routes {
-        var pending: [ObjectIdentifier: SidebarActivityItem] = [:]
-    }
-    private static let routes = Routes()
-
-    static func pendingRoute(for navigation: SidebarNavigationState) -> SidebarActivityItem? {
-        routes.pending[ObjectIdentifier(navigation)]
-    }
-
-    static func consumePendingRoute(for navigation: SidebarNavigationState) {
-        routes.pending.removeValue(forKey: ObjectIdentifier(navigation))
-    }
-
     static func openTarget(for context: SidebarWorktreeContext) -> SidebarActivityItem {
         context.pending.first ?? context.item
     }
@@ -47,13 +32,13 @@ enum MobilePaneAttention {
 
     @discardableResult
     static func open(worktrees: [WorktreePanes], projects: [SidebarProject], navigation: SidebarNavigationState,
-                     currentWorktree: String? = nil) -> SidebarActivityItem? {
+                     session: MobileWorktreeListSession, currentWorktree: String? = nil) -> SidebarActivityItem? {
         let otherWorktrees = displayedWorktrees(worktrees)
         guard let item = navigation.nextPendingWorktree(in: otherWorktrees, projectID: nil, after: currentWorktree),
               projects.contains(where: { $0.id == item.projectID }) else { return nil }
         navigation.showProject(item.projectID)
         navigation.rememberedWorktrees[item.projectID] = item.worktreeID
-        routes.pending[ObjectIdentifier(navigation)] = item
+        session.pendingRoute = item
         return item
     }
 }

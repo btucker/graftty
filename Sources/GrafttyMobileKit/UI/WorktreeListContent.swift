@@ -323,7 +323,7 @@ public struct WorktreeListContent: View {
         presentedContent
         .onChange(of: feed.state) { _, _ in rowsChanged() }
         .task(id: selectedMergedID) { syncNavigation() }
-        .task(id: PendingWorktreeRouteKey(item: MobilePaneAttention.pendingRoute(for: navigation), loaded: isLoaded)) {
+        .task(id: PendingWorktreeRouteKey(item: session.pendingRoute, loaded: isLoaded)) {
             consumePendingWorktreeRoute()
         }
         .onChange(of: selectedWorktreePath) { _, path in
@@ -536,10 +536,10 @@ public struct WorktreeListContent: View {
     private func consumePendingWorktreeRoute() {
         let merged = merged
         guard isSidebar || !showsProjectRail || destinationProjectID(in: merged) == selectedMergedID(in: merged),
-              let item = MobilePaneAttention.pendingRoute(for: navigation),
+              let item = session.pendingRoute,
               case .loaded(let rows) = state,
               rows.contains(where: { $0.path == item.worktreeID && SidebarProjection.projectID($0) == item.projectID }) else { return }
-        MobilePaneAttention.consumePendingRoute(for: navigation)
+        session.pendingRoute = nil
         // Consuming the route changes the task identity. Keep opening outside
         // that task so its cancellation cannot interrupt navigation.
         Task { await openReportTarget(item, worktrees: rows) }

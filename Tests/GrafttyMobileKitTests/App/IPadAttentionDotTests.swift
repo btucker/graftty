@@ -9,7 +9,6 @@ struct IPadAttentionDotTests {
     @Test("@spec IPAD-1.42: When the user taps the collapsed-sidebar attention dot, the application shall route to the next pending worktree across every live paired host, the same hosts the dot reflects, rather than only the selected host's worktrees.")
     func tapRoutesToPendingWorktreeOnAnotherHost() {
         let appState = IPadAppState(defaults: UserDefaults(suiteName: "IPadAttentionDotTests-\(UUID().uuidString)")!)
-        defer { MobilePaneAttention.consumePendingRoute(for: appState.sidebarNavigation) }
         let selectedHostRow = row("current", project: "studio-project", pending: false)
         let otherHostRow = row("waiting", project: "laptop-project", pending: true)
         appState.latestWorktrees = [selectedHostRow]
@@ -19,7 +18,7 @@ struct IPadAttentionDotTests {
 
         #expect(item?.worktreeID == otherHostRow.path)
         #expect(item?.projectID == "laptop-project")
-        #expect(MobilePaneAttention.pendingRoute(for: appState.sidebarNavigation)?.worktreeID == otherHostRow.path)
+        #expect(appState.worktreeList.pendingRoute?.worktreeID == otherHostRow.path)
     }
 
     private func row(_ name: String, project: String, pending: Bool) -> WorktreePanes {

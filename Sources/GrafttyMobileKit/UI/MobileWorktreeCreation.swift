@@ -102,6 +102,8 @@ public final class MobileWorktreeListSession {
     var selectionGeneration: UInt64 = 0
     /// The worktree opened last, whose finished turn clears once another opens.
     var lastOpenedWorktree: WorktreePanes?
+    /// A pending worktree that pending navigation chose; the list opens it.
+    var pendingRoute: SidebarActivityItem?
 
     public init() {}
 }

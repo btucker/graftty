@@ -326,6 +326,7 @@ public struct IPadRootLayout: View {
         MobilePaneAttention.open(worktrees: liveRows,
             projects: SidebarProjection.projects(liveRows),
             navigation: appState.sidebarNavigation,
+            session: appState.worktreeList,
             currentWorktree: appState.selectedWorktreePath)
     }
 

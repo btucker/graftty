@@ -30,7 +30,7 @@ struct MobilePaneAttentionTests {
     @Test("Pending attention counts other worktrees and opens a separate pending route")
     func countsOtherWorktreesAndNavigatesDirectly() {
         let navigation = SidebarNavigationState(prefix: "pane-attention.\(UUID())")
-        defer { MobilePaneAttention.consumePendingRoute(for: navigation) }
+        let session = MobileWorktreeListSession()
         let current = worktree("current")
         let other = worktree("other")
         let viewed = worktree("viewed")
@@ -40,7 +40,7 @@ struct MobilePaneAttentionTests {
         #expect(MobilePaneAttention.pendingCount(worktrees: rows, currentWorktree: current.path, navigation: navigation) == 2)
         navigation.filter = .running
         navigation.query = "old search"
-        MobilePaneAttention.open(worktrees: rows, projects: SidebarProjection.projects(rows), navigation: navigation)
+        MobilePaneAttention.open(worktrees: rows, projects: SidebarProjection.projects(rows), navigation: navigation, session: session)
         #expect(navigation.selectedProjectID == "project")
         #expect(navigation.rememberedWorktrees["project"] == current.path)
         #expect(navigation.query.isEmpty)
@@ -59,28 +59,30 @@ struct MobilePaneAttentionTests {
     @Test("@spec LAYOUT-2.143: When mobile pending navigation is invoked, the application shall visit pending worktrees in displayed host order, wrap after the last worktree, and route to its project without entering Attention mode.")
     func pendingNavigationUsesWorktreeOrderAndWraps() {
         let navigation = SidebarNavigationState(prefix: "mobile-pending.\(UUID())")
+        let session = MobileWorktreeListSession()
         let rows = [worktree("first"), worktree("second"), worktree("third")]
         let projects = SidebarProjection.projects(rows)
         let next = MobilePaneAttention.open(worktrees: rows, projects: projects,
-            navigation: navigation, currentWorktree: "/second")
+            navigation: navigation, session: session, currentWorktree: "/second")
         #expect(next?.worktreeID == "/third")
-        #expect(MobilePaneAttention.pendingRoute(for: navigation)?.worktreeID == "/third")
-        MobilePaneAttention.consumePendingRoute(for: navigation)
-        #expect(MobilePaneAttention.pendingRoute(for: navigation) == nil)
+        #expect(session.pendingRoute?.worktreeID == "/third")
+        session.pendingRoute = nil
+        #expect(session.pendingRoute == nil)
         let wrap = MobilePaneAttention.open(worktrees: rows, projects: projects,
-            navigation: navigation, currentWorktree: "/third")
+            navigation: navigation, session: session, currentWorktree: "/third")
         #expect(wrap?.worktreeID == "/first")
         navigation.opened(SidebarProjection.activity([rows[0]])[0])
         #expect(MobilePaneAttention.pendingCount(worktrees: rows + [rows[1]], currentWorktree: "/third", navigation: navigation) == 2)
         #expect(navigation.nextPendingWorktree(in: rows, projectID: "other-project", after: nil) == nil)
         #expect(MobilePaneAttention.open(worktrees: [rows[2]], projects: projects,
-            navigation: navigation, currentWorktree: rows[2].path)?.worktreeID == rows[2].path)
-        MobilePaneAttention.consumePendingRoute(for: navigation)
+            navigation: navigation, session: session, currentWorktree: rows[2].path)?.worktreeID == rows[2].path)
+        session.pendingRoute = nil
     }
 
     @Test("Pending traversal follows pinned sections and contiguous folder descendants")
     func pendingTraversalUsesRenderedFolderOrder() {
         let navigation = SidebarNavigationState(prefix: "mobile-folders.\(UUID())")
+        let session = MobileWorktreeListSession()
         let first = worktree("first", folders: ["feature"])
         let outside = worktree("outside")
         let sibling = worktree("sibling", folders: ["feature"])
@@ -88,8 +90,8 @@ struct MobilePaneAttentionTests {
         let rows = [first, outside, sibling, pinned]
         #expect(MobilePaneAttention.displayedWorktrees(rows).map(\.path) == [pinned.path, first.path, sibling.path, outside.path])
         #expect(MobilePaneAttention.open(worktrees: rows, projects: SidebarProjection.projects(rows),
-            navigation: navigation, currentWorktree: first.path)?.worktreeID == sibling.path)
-        MobilePaneAttention.consumePendingRoute(for: navigation)
+            navigation: navigation, session: session, currentWorktree: first.path)?.worktreeID == sibling.path)
+        session.pendingRoute = nil
     }
 
     @Test("Pending navigation includes all displayed projects when the project rail is hidden")
@@ -125,7 +127,7 @@ struct MobilePaneAttentionTests {
     @Test("Routine recaps remain searchable without becoming mobile pending-navigation targets")
     func routineRecapsDoNotRequestInput() {
         let navigation = SidebarNavigationState(prefix: "mobile-routine.\(UUID())")
-        defer { MobilePaneAttention.consumePendingRoute(for: navigation) }
+        let session = MobileWorktreeListSession()
         let routine = worktree("routine", need: nil)
         let blank = worktree("blank", need: " \n")
         let request = worktree("request")
@@ -133,11 +135,11 @@ struct MobilePaneAttentionTests {
         #expect(MobilePaneAttention.pendingCount(worktrees: rows, currentWorktree: nil, navigation: navigation) == 1)
         #expect(navigation.worktreeContext(routine).matches(query: "Build passed"))
         #expect(MobilePaneAttention.open(worktrees: rows, projects: SidebarProjection.projects(rows),
-            navigation: navigation)?.worktreeID == request.path)
+            navigation: navigation, session: session)?.worktreeID == request.path)
         navigation.dismissRequest(in: navigation.worktreeContext(request))
         #expect(MobilePaneAttention.pendingCount(worktrees: rows, currentWorktree: nil, navigation: navigation) == 0)
         #expect(MobilePaneAttention.open(worktrees: rows, projects: SidebarProjection.projects(rows),
-            navigation: navigation) == nil)
+            navigation: navigation, session: session) == nil)
     }
 
     private func worktree(_ name: String, source: AttentionSource = .agentStop, stoppedAt: TimeInterval = 100,
@@ -230,7 +232,6 @@ struct TerminalBackNavigationTests {
         container.handleBackSwipe(TerminalBackSwipeStub())
         #expect(path == pickerPath)
         #expect(navigation.query == "keep this search")
-        #expect(MobilePaneAttention.pendingRoute(for: navigation) == nil)
         #expect(MobilePaneAttention.pendingCount(worktrees: [current, other], currentWorktree: current.path, navigation: navigation) == pending)
     }
 
@@ -318,12 +319,10 @@ struct TerminalBackNavigationTests {
         view.popToParent()
 
         #expect(path == pickerPath)
-        #expect(MobilePaneAttention.pendingRoute(for: navigation) == nil)
         #expect(navigation.query == "Project")
         #expect(navigation.rememberedWorktrees[project.id] == nil)
         #expect(view.backAccessibilityLabel == (hasPendingWork
             ? "Back to worktrees, 1 pending worktree" : "Back to worktrees"))
-        MobilePaneAttention.consumePendingRoute(for: navigation)
     }
 
     @Test(arguments: [false, true])
@@ -371,8 +370,6 @@ struct TerminalBackNavigationTests {
         #expect(appState.focusedPaneId == nil)
         #expect(appState.columnVisibility == .all)
         #expect(path.isEmpty)
-        #expect(MobilePaneAttention.pendingRoute(for: navigation) == nil)
-        MobilePaneAttention.consumePendingRoute(for: navigation)
     }
 
     @Test
@@ -454,7 +451,6 @@ struct TerminalBackNavigationTests {
         #expect(navigation.selectedProjectID == project.id)
         #expect(navigation.query == "keep this search")
         #expect(navigation.rememberedWorktrees[project.id] == current.path)
-        #expect(MobilePaneAttention.pendingRoute(for: navigation) == nil)
         #expect(MobilePaneAttention.pendingCount(worktrees: rows, currentWorktree: nil,
                                                navigation: navigation) == pendingBefore)
         let returningSelection = try #require(RootView.compactSelection(appState: state, hosts: [host],
