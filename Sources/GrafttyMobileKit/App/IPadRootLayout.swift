@@ -980,8 +980,9 @@ struct IPadDetailColumn: View {
         let toolbar: CGFloat = 96
         let workspace = appState.workspaceStore.layout(hostID: host.id, worktree: worktree)
         let hasTabs = !worktree.showsCreationProgress
+            && workspace.groups.count > 1
             && workspace.visiblePaneLayout(in: worktree.layout, retainedAgents: worktree.agents ?? []) != nil
-        return WorktreeHeaderWashBand(wash: wash, size: CGSize(width: detailWidth, height: toolbar + identityHeight + (hasTabs ? 44 : 0)),
+        return WorktreeHeaderWashBand(wash: wash, size: CGSize(width: detailWidth, height: toolbar + identityHeight + (hasTabs ? 36 : 0)),
                                       topExtension: toolbar)
     }
 

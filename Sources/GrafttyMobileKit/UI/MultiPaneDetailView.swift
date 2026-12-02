@@ -37,6 +37,7 @@ struct MultiPaneDetailView: View {
     var body: some View {
         HStack(spacing: 0) {
             stage
+                .worktreeHeaderWatermarkOverflow()
             if showsGallery && !worktree.showsCreationProgress {
                 MobileAgentGalleryColumn(host: host, worktree: worktree, context: context, agents: galleryAgents,
                     onStage: Set(currentWorkspace.gallerySessions.filter(currentWorkspace.isOnStage)), theme: theme,
@@ -52,6 +53,7 @@ struct MultiPaneDetailView: View {
                     .zIndex(1)
             }
         }
+        .clipped()
     }
 
     private var galleryAgents: [MobileGalleryAgent] {
@@ -277,7 +279,7 @@ struct MultiPaneDetailView: View {
             .font(.footnote)
             .foregroundStyle(theme.foreground.opacity(focusedPaneId == group.selected ? 0.9 : 0.6))
             .padding(.leading, 12).frame(minHeight: 36)
-            .background(theme.background)
+            .background { theme.background.worktreeHeaderWash() }
             .overlay(alignment: .bottom) { theme.foreground.opacity(0.08).frame(height: 1) }
         }
     }

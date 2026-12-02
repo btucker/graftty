@@ -4,7 +4,7 @@ import Testing
 @testable import GrafttyCLI
 
 struct AntigravityHookTests {
-    @Test("@spec AGENT-6.167: When Antigravity sends a lifecycle hook, the application shall use its conversation ID, treat only the first model invocation as a turn start, and keep the worktree busy until Antigravity reports that its background work has finished.")
+    @Test("@spec AGENT-6.167: When Antigravity sends a lifecycle hook, the application shall use its conversation ID, treat the first model invocation (or the first hook observed for an unregistered process) as a turn start, keep later invocations reporting busy activity without re-injecting turn-start context, survive binary replacement by matching process name, and keep the worktree busy until Antigravity reports that its background work has finished.")
     func readsNativeLifecycle() throws {
         let sessionID = UUID().uuidString
         let start = try #require(AntigravityHook(event: .sessionStart, payload: [
@@ -12,19 +12,71 @@ struct AntigravityHookTests {
         ]))
         #expect(start.sessionID == sessionID)
         #expect(start.workingDirectory == "/repo/wt")
+        #expect(start.effectiveEvent(registration: .newlyRegistered) == .sessionStart)
         let fallback = try #require(AntigravityHook(event: .sessionStart, payload: [
             "conversationId": sessionID, "cwd": "", "workspacePaths": ["/repo/fallback"]
         ]))
         #expect(fallback.workingDirectory == "/repo/fallback")
         let payload: [String: Any] = ["conversationId": sessionID, "lastUserInput": "Continue", "invocationNum": 0]
-        #expect(AntigravityHook(event: .userPromptSubmit, payload: payload)?.prompt == "Continue")
+        let firstTurn = try #require(AntigravityHook(event: .userPromptSubmit, payload: payload))
+        #expect(firstTurn.prompt == "Continue")
+        #expect(firstTurn.effectiveEvent(registration: .alreadyRegistered) == .userPromptSubmit)
+        #expect(firstTurn.effectiveEvent(registration: .unavailable) == .userPromptSubmit)
+        // Protojson omits zero-valued proto3 integers, so invocation 0 arrives without `invocationNum`.
+        let omittedInvocation: [String: Any] = ["conversationId": sessionID, "lastUserInput": "Start"]
+        let omittedTurn = try #require(AntigravityHook(event: .userPromptSubmit, payload: omittedInvocation))
+        #expect(omittedTurn.prompt == "Start")
+        #expect(omittedTurn.effectiveEvent(registration: .alreadyRegistered) == .userPromptSubmit)
+        // Later invocations in an active turn keep the worktree busy (.preToolUse) without re-recording the prompt,
+        // while a newly registered process whose startup missed invocation 0 promotes its first observed hook to turn start.
         var later = payload
         later["invocationNum"] = 1
-        #expect(AntigravityHook(event: .userPromptSubmit, payload: later) == nil)
+        let midTurn = try #require(AntigravityHook(event: .userPromptSubmit, payload: later))
+        #expect(midTurn.prompt == nil)
+        #expect(midTurn.effectiveEvent(registration: .alreadyRegistered) == .preToolUse)
+        #expect(midTurn.effectiveEvent(registration: .unavailable) == .preToolUse)
+        #expect(midTurn.effectiveEvent(registration: .newlyRegistered) == .userPromptSubmit)
+        // Presence registration promotes the first hook for a live AGY process once and does not let
+        // subagent conversation IDs in the same process thrash presence or re-trigger turn start.
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("graftty-agy-presence-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let storage = TeamPresenceStorage(rootDirectory: tempRoot)
+        let firstReg = midTurn.register(
+            worktree: "/repo/wt", pane: "pane-1", pid: 4242, teamID: "team-1",
+            startTimeMicroseconds: 1000, storage: storage, bindTransport: { nil }
+        )
+        #expect(firstReg == .newlyRegistered)
+        let secondReg = midTurn.register(
+            worktree: "/repo/wt", pane: "pane-1", pid: 4242, teamID: "team-1",
+            startTimeMicroseconds: 1000, storage: storage, bindTransport: { nil }
+        )
+        #expect(secondReg == .alreadyRegistered)
+        let subagentID = UUID().uuidString
+        let subagentMidTurn = try #require(AntigravityHook(event: .userPromptSubmit, payload: [
+            "conversationId": subagentID, "invocationNum": 1
+        ]))
+        let subagentReg = subagentMidTurn.register(
+            worktree: "/repo/wt", pane: "pane-1", pid: 4242, teamID: "team-1",
+            startTimeMicroseconds: 1000, storage: storage, bindTransport: { nil }
+        )
+        #expect(subagentReg == .alreadyRegistered)
+        let stored = try storage.read(teamID: "team-1", worktree: "/repo/wt", runtime: .antigravity, paneSessionName: "pane-1")
+        #expect(stored?.runtimeSessionID == sessionID)
+        // Binary replacement during auto-update can unlink or rename the executable on disk; process name still matches.
+        #expect(AntigravityHook.matchesProviderProcess(executablePath: "/Users/me/.local/bin/agy", processName: nil))
+        #expect(AntigravityHook.matchesProviderProcess(executablePath: "/Users/me/.local/bin/agy.old", processName: nil))
+        #expect(AntigravityHook.matchesProviderProcess(executablePath: nil, processName: "agy"))
+        #expect(!AntigravityHook.matchesProviderProcess(executablePath: "/bin/zsh", processName: "zsh"))
         let stop: [String: Any] = ["conversationId": sessionID, "executionNum": 3, "fullyIdle": false]
         let background = try #require(AntigravityHook(event: .stop, payload: stop))
         #expect(background.turnID == "execution:3")
         #expect(!background.fullyIdle)
+        // Protojson also omits `fullyIdle: false`; Stop fields like `executionNum` still identify the hook.
+        let omittedIdle: [String: Any] = ["conversationId": sessionID, "executionNum": 4, "terminationReason": "NO_TOOL_CALL"]
+        let backgroundOmitted = try #require(AntigravityHook(event: .stop, payload: omittedIdle))
+        #expect(backgroundOmitted.turnID == "execution:4")
+        #expect(!backgroundOmitted.fullyIdle)
         var finished = stop
         finished["fullyIdle"] = true
         #expect(AntigravityHook(event: .stop, payload: finished)?.fullyIdle == true)

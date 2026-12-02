@@ -70,6 +70,7 @@ struct WorkspaceContentView: View {
     var body: some View {
         HStack(spacing: 0) {
             stage
+                .worktreeHeaderWatermarkOverflow()
             WorkspaceRightColumn(showsGallery: showsGallery) { gallery }
         }
         .background(theme.background)
@@ -268,6 +269,7 @@ struct WorkspaceContentView: View {
             .padding(.horizontal, 10).frame(minHeight: 24)
             .background { theme.background.worktreeHeaderWash() }
             .overlay(alignment: .bottom) { theme.foreground.opacity(0.08).frame(height: 1) }
+            .preference(key: WorkspaceTabRowHeightKey.self, value: 24)
         }
     }
 

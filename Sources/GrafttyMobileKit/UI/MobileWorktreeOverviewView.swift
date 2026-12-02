@@ -103,7 +103,7 @@ struct MobileTerminalHeaderWash: View {
         .overlay {
             if let wash {
                 // The terminal draws text under the header in this presentation.
-                WorktreeHeaderWatermark(wash: wash).opacity(0.28)
+                WorktreeHeaderWatermark(wash: wash, fadesToBackground: true).opacity(0.28)
             }
         }
     }
