@@ -5,6 +5,9 @@ import SwiftUI
 
 /// "This Mac connects to": the saved remote hosts, each with Update Runner…
 /// (Linux runners with saved setup details) and Remove.
+///
+/// @spec REMOTE-33.55
+/// The Devices pane shall show each saved host's connection status without a Connect or Retry control, and shall offer Update Runner only while that runner can be maintained.
 struct SavedHostsSection: View {
     enum HostKind: Equatable { case mac, linuxRunner }
 
@@ -21,7 +24,14 @@ struct SavedHostsSection: View {
         private var byHost: [RemoteMacIdentity: String] = [:]
         private var order: [RemoteMacIdentity] = []
 
-        var messages: [String] { order.compactMap { byHost[$0] } }
+        struct Entry: Identifiable, Equatable {
+            let id: RemoteMacIdentity
+            let message: String
+        }
+
+        /// One entry per failing host, keyed by host so identical text from
+        /// two hosts stays two rows.
+        var entries: [Entry] { order.compactMap { host in byHost[host].map { Entry(id: host, message: $0) } } }
 
         mutating func fail(_ host: RemoteMacIdentity, _ message: String) {
             if byHost[host] == nil { order.append(host) }
@@ -56,29 +66,32 @@ struct SavedHostsSection: View {
                     .foregroundStyle(.secondary)
                     .font(.caption)
             } else {
-                ForEach(model.savedRemoteMacs) { remote in
-                    hostRow(remote)
+                // Two records can share a device ID, so key rows on the full identity.
+                ForEach(model.savedRemoteMacs.map { (RemoteMacIdentity($0), $0) }, id: \.0) { row in
+                    hostRow(row.1)
                 }
             }
-            ForEach(removalErrors.messages, id: \.self) { message in
-                Text(message).foregroundStyle(.red).font(.caption)
+            ForEach(removalErrors.entries) { entry in
+                Text(entry.message).foregroundStyle(.red).font(.caption)
             }
             Button("Add Remote Runner…") { hostSheets.presentLinuxHostSetup() }
         } header: {
+            // The dialog hangs on the single header view: a Section-level
+            // modifier can be applied once per row.
             Text("This Mac connects to")
-        }
-        .confirmationDialog(
-            pendingRemoval.map { Self.removalConfirmation(label: $0.label, kind: kind(of: $0)).title } ?? "",
-            isPresented: Binding(
-                get: { pendingRemoval != nil },
-                set: { if !$0 { pendingRemoval = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: pendingRemoval
-        ) { remote in
-            Button("Remove", role: .destructive) { remove(remote) }
-        } message: { remote in
-            Text(Self.removalConfirmation(label: remote.label, kind: kind(of: remote)).message)
+                .confirmationDialog(
+                    pendingRemoval.map { Self.removalConfirmation(label: $0.label, kind: kind(of: $0)).title } ?? "",
+                    isPresented: Binding(
+                        get: { pendingRemoval != nil },
+                        set: { if !$0 { pendingRemoval = nil } }
+                    ),
+                    titleVisibility: .visible,
+                    presenting: pendingRemoval
+                ) { remote in
+                    Button("Remove", role: .destructive) { remove(remote) }
+                } message: { remote in
+                    Text(Self.removalConfirmation(label: remote.label, kind: kind(of: remote)).message)
+                }
         }
     }
 

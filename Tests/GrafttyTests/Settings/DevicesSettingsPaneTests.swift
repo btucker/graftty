@@ -10,9 +10,13 @@ import Testing
 struct DevicesSettingsPaneTests {
     @Test("@spec REMOTE-33.49: When the user asks for an invite before the Tailcat host is listening or after it failed to start, the application shall copy nothing and show the reason.")
     func inviteNotReadyOrFailed() {
-        #expect(DevicesSettingsPane.copyInvite { nil } == .notReady)
-        #expect(DevicesSettingsPane.copyInvite { throw TailcatMacHost.StartupFailure(message: "no device ID") } == .failed("no device ID"))
-        #expect(DevicesSettingsPane.copyInvite { "graftty-invite-1:abc" } == .copied("graftty-invite-1:abc"))
+        var copied: [String] = []
+        let spy: (String) -> Void = { copied.append($0) }
+        #expect(DevicesSettingsPane.copyInvite({ nil }, copy: spy) == .notReady)
+        #expect(DevicesSettingsPane.copyInvite({ throw TailcatMacHost.StartupFailure(message: "no device ID") }, copy: spy) == .failed("no device ID"))
+        #expect(copied.isEmpty)
+        #expect(DevicesSettingsPane.copyInvite({ "graftty-invite-1:abc" }, copy: spy) == .copied("graftty-invite-1:abc"))
+        #expect(copied == ["graftty-invite-1:abc"])
     }
 
     @Test("@spec REMOTE-33.50: When the user removes a saved Mac, the confirmation shall say its terminals close here and that the other Mac still trusts this Mac until removed there.")
@@ -42,15 +46,20 @@ struct DevicesSettingsPaneTests {
         #expect(SavedHostsSection.kind(of: remote, trustedLinuxHosts: [:]) == .mac)
     }
 
-    @Test func removalErrorsAreKeptPerHost() {
+    @Test("@spec REMOTE-33.56: If removing a saved host fails, then the Devices pane shall keep that host's row and show the error for that host until its removal is retried or succeeds.")
+    func removalErrorsAreKeptPerHost() {
         let a = RemoteMacIdentity(id: RemoteDeviceID(value: "a"), fingerprint: fingerprint(1))
         let b = RemoteMacIdentity(id: RemoteDeviceID(value: "b"), fingerprint: fingerprint(2))
         var errors = SavedHostsSection.RemovalErrors()
-        errors.fail(a, "Could not remove A: boom")
+        errors.fail(a, "Could not remove: boom")
+        errors.fail(b, "Could not remove: boom")
+        // Identical text from two hosts stays two distinct entries.
+        #expect(errors.entries.map(\.id) == [a, b])
+        #expect(errors.entries.map(\.message) == ["Could not remove: boom", "Could not remove: boom"])
         errors.retry(b)
-        #expect(errors.messages == ["Could not remove A: boom"])
+        #expect(errors.entries.map(\.id) == [a])
         errors.retry(a)
-        #expect(errors.messages.isEmpty)
+        #expect(errors.entries.isEmpty)
     }
 
     private func fingerprint(_ byte: UInt8) -> RemoteIdentityFingerprint {

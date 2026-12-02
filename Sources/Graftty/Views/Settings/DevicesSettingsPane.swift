@@ -5,6 +5,12 @@ import SwiftUI
 /// The "Devices" tab of the Settings window: both halves of pairing (let a
 /// device connect here, connect this Mac elsewhere) above the two lists of
 /// trusted peers.
+///
+/// @spec REMOTE-33.52
+/// While an invite was just copied, the Devices pane shall show Copied on the Copy Invite button for 3 seconds.
+// (A plain comment line ends one spec block for scripts/generate-specs.py.)
+/// @spec REMOTE-33.54
+/// When Settings is opened with no main window, the application shall load saved hosts so the Devices pane lists them.
 struct DevicesSettingsPane: View {
     let trustedPeerStore: TrustedPeerStore
     let sshConnectionRegistry: SSHConnectionRegistry
@@ -34,9 +40,12 @@ struct DevicesSettingsPane: View {
 
     static let notReadyMessage = "Graftty is still getting ready to pair. Try again in a moment."
 
-    static func copyInvite(_ make: () throws -> String?) -> InviteCopyResult {
+    /// Copies the invite with `copy` only when one was made.
+    static func copyInvite(_ make: () throws -> String?,
+                           copy: (String) -> Void = Pasteboard.copy) -> InviteCopyResult {
         do {
             guard let invite = try make() else { return .notReady }
+            copy(invite)
             return .copied(invite)
         } catch {
             return .failed(error.localizedDescription)
@@ -73,20 +82,9 @@ struct DevicesSettingsPane: View {
 
             PairedDevicesSection(
                 trustedPeerStore: trustedPeerStore,
-                sshConnectionRegistry: sshConnectionRegistry
+                sshConnectionRegistry: sshConnectionRegistry,
+                trailingRows: AnyView(keepAwakeRows)
             )
-
-            Section {
-                Toggle("Keep Mac awake while Graftty is running", isOn: Binding(
-                    get: { idleSleepController.isEnabled },
-                    set: { idleSleepController.setEnabled($0) }
-                ))
-                Text("Keeps this Mac available for remote connections, including on battery. The display can still turn off. Closing the lid or choosing Sleep can still put the Mac to sleep.")
-                    .font(.caption).foregroundStyle(.secondary)
-                if let error = idleSleepController.errorMessage {
-                    Text(error).font(.caption).foregroundStyle(.red)
-                }
-            }
 
             SavedHostsSection(model: remoteMacsModel, hostSheets: hostSheets)
         }
@@ -98,10 +96,22 @@ struct DevicesSettingsPane: View {
         .task { await remoteMacsModel.loadSavedRemotes() }
     }
 
+    /// The last rows of "Can connect to this Mac".
+    @ViewBuilder private var keepAwakeRows: some View {
+        Toggle("Keep Mac awake while Graftty is running", isOn: Binding(
+            get: { idleSleepController.isEnabled },
+            set: { idleSleepController.setEnabled($0) }
+        ))
+        Text("Keeps this Mac available for remote connections, including on battery. The display can still turn off. Closing the lid or choosing Sleep can still put the Mac to sleep.")
+            .font(.caption).foregroundStyle(.secondary)
+        if let error = idleSleepController.errorMessage {
+            Text(error).font(.caption).foregroundStyle(.red)
+        }
+    }
+
     private func copyInviteTapped() {
         switch Self.copyInvite(makeInvite) {
-        case .copied(let invite):
-            Pasteboard.copy(invite)
+        case .copied:
             inviteError = nil
             copiedInvite = true
             Task { @MainActor in

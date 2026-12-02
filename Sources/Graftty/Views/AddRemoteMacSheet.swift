@@ -24,7 +24,7 @@ struct AddRemoteMacSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Tailcat Invite")
+                Text("Invite")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .textCase(.uppercase)

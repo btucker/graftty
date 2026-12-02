@@ -51,6 +51,9 @@ private struct HostWindowReader: NSViewRepresentable {
 
 /// "Can connect to this Mac" settings section: the devices that hold trust in
 /// this Mac.
+///
+/// @spec REMOTE-33.53
+/// When the Settings window becomes key, the application shall reload the list of devices that can connect to this Mac.
 struct PairedDevicesSection: View {
     let trustedPeerStore: TrustedPeerStore
     /// Same instance `WebRTCHostAgent` registers its live SSH connection
@@ -59,6 +62,8 @@ struct PairedDevicesSection: View {
     /// drops immediately instead of surviving until its next userauth
     /// attempt fails.
     let sshConnectionRegistry: SSHConnectionRegistry
+    /// Rows rendered after the peer rows, inside this section.
+    var trailingRows: AnyView? = nil
 
     @State private var peers: [TrustedPeer] = []
     @State private var listError: String?
@@ -85,6 +90,7 @@ struct PairedDevicesSection: View {
                     peerRow(peer)
                 }
             }
+            if let trailingRows { trailingRows }
         } header: {
             // The lifecycle hooks live on the single header view so the
             // refresh runs once, not once per row of the section.

@@ -4826,6 +4826,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-33.51** When the user removes a saved Linux runner, the confirmation shall say the runner keeps this Mac's key and that Update Runner is lost even if the runner is added again.
 
+**REMOTE-33.52** While an invite was just copied, the Devices pane shall show Copied on the Copy Invite button for 3 seconds.
+
+**REMOTE-33.53** When the Settings window becomes key, the application shall reload the list of devices that can connect to this Mac.
+
+**REMOTE-33.54** When Settings is opened with no main window, the application shall load saved hosts so the Devices pane lists them.
+
+**REMOTE-33.55** The Devices pane shall show each saved host's connection status without a Connect or Retry control, and shall offer Update Runner only while that runner can be maintained.
+
+**REMOTE-33.56** If removing a saved host fails, then the Devices pane shall keep that host's row and show the error for that host until its removal is retried or succeeds.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership
