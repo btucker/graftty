@@ -176,6 +176,20 @@ struct DefaultWorktreeIdentityTests {
         return renderer.cgImage.flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
     }
 
+    @Test("The Mac drops the icons of repositories it no longer has")
+    func removedReposDropTheirIcons() {
+        var kept = RepoEntry(path: "/kept", displayName: "kept", worktrees: [])
+        var gone = RepoEntry(path: "/gone", displayName: "gone", worktrees: [])
+        kept.iconOverride = .image(png(.red))
+        gone.iconOverride = .image(png(.blue))
+        let store = SidebarHostController()
+        store.refreshIcons([kept, gone])
+        #expect(store.icons[gone.id.uuidString] != nil)
+        store.refreshIcons([kept])
+        #expect(store.icons[kept.id.uuidString] != nil)
+        #expect(store.icons[gone.id.uuidString] == nil)
+    }
+
     private func png(_ color: Color) -> Data {
         render(Rectangle().fill(color).frame(width: 32, height: 32))!
     }

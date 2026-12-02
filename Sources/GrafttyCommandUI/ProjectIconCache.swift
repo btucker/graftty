@@ -51,6 +51,16 @@ public final class ProjectIconCache {
         }
     }
 
+    /// Drops what the cache holds for projects outside `projects`, every
+    /// project the hosts report, so images don't accumulate (IOS-4.75).
+    public func retain(_ projects: [SidebarProject]) {
+        let keys = Set(projects.map(Key.init))
+        icons = icons.filter { keys.contains($0.key) }
+        expectedRevisions = expectedRevisions.filter { keys.contains($0.key) }
+        resolvedRevisions = resolvedRevisions.filter { keys.contains($0.key) }
+        requests = requests.filter { keys.contains($0.key) }
+    }
+
     public func load(for project: SidebarProject, fetch: () async -> Data?) async {
         let key = Key(project)
         guard let revision = project.iconRevision, expectedRevisions[key] == revision,

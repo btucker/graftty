@@ -462,6 +462,8 @@ public struct WorktreeListContent: View {
         }
         let members = merged.projects.compactMap(\.iconMember)
         projectIconCache.reconcile(members)
+        projectIconCache.retain(members)
+        worktreeDrawingCache.retain(rows)
         // Each image comes from the host that reported it, and only a host
         // that's answering now: a fetch must not wake a sleeping one.
         let feed = feed
