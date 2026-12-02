@@ -802,7 +802,7 @@ struct MainWindow: View {
             } catch {
                 let alert = NSAlert()
                 alert.messageText = "Could not open remote port"
-                alert.informativeText = "\(error.localizedDescription)\nOn a Mac host, check Settings → Device Pairing → Port forwarding. For a Linux host, rerun setup to enable localhost forwarding unless it was explicitly disabled."
+                alert.informativeText = "\(error.localizedDescription)\nOn a Mac host, check Settings → Devices → Port forwarding. For a Linux host, rerun setup to enable localhost forwarding unless it was explicitly disabled."
                 alert.runModal()
             }
         }
