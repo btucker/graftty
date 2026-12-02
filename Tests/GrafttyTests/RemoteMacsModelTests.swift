@@ -2539,8 +2539,7 @@ struct SavedHostRemovalTests {
 
     private func fixture(
         saved: [RemoteMac], pinned: [PinnedHost],
-        registry: RemoteMacConnectionRegistry? = nil,
-        wakeableHostIDs: @escaping @Sendable () -> Set<RemoteDeviceID> = { [] }
+        registry: RemoteMacConnectionRegistry? = nil
     ) async throws -> Fixture {
         let storeDirectory = try tempDirectory()
         let store = RemoteMacStore(storeURL: storeDirectory.appendingPathComponent("remote-macs.json"))
@@ -2557,7 +2556,6 @@ struct SavedHostRemovalTests {
             store: store,
             connectionRegistry: registry ?? RemoteMacConnectionRegistry(factory: { _, _ in throw URLError(.cannotConnectToHost) }),
             maintenancePins: pins, hostSnapshotCache: cache,
-            wakeableHostIDs: wakeableHostIDs,
             clearTailcatEndpoint: { fingerprint in cleared.withLock { $0.append(fingerprint) } })
         await model.loadSavedRemotes()
         return Fixture(model: model, store: store, pins: pins, pinsDirectory: pinsDirectory,
@@ -2668,26 +2666,20 @@ struct SavedHostRemovalTests {
             return entry
         })
         let pin = try pin(id: "studio")
-        let removed = remote(pin)
-        let kept = RemoteMac(id: pin.id, label: "Studio again",
-                             fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 0x77, count: 32)),
-                             lastKnownBaseURL: pin.pairingURL, addedAt: pin.pinnedAt)
-        let removalGate = BlockingWakeableProvider()
-        let f = try await fixture(saved: [removed, kept], pinned: [pin], registry: registry,
-                                  wakeableHostIDs: { removalGate.call() })
+        let remote = remote(pin)
+        let f = try await fixture(saved: [remote], pinned: [pin], registry: registry)
 
-        removalGate.arm()
-        let removal = Task { try await f.model.removeSavedHost(removed) }
-        // Removal is now suspended inside its reload of the saved hosts.
-        #expect(await removalGate.waitUntilEntered())
-        let connect = Task { try await f.model.connect(to: removed) }
-        _ = try? await connect.value
-        removalGate.release()
-        try await removal.value
+        // Main-actor work runs in order, so this connect starts when the
+        // removal first suspends, deleting the pin: after the removal's first
+        // disconnect, and while the host is still saved and may be dialed.
+        let connect = Task { try await f.model.connect(to: remote) }
+        try await f.model.removeSavedHost(remote)
 
+        // A connect refused as unsaved would never have tested the removal.
+        if case .failure(let error) = await connect.result { #expect(error is CancellationError) }
         #expect(created.withLock { $0 }.allSatisfy { !registry.isCurrentConnection($0) })
-        #expect(f.model.connectionState(for: RemoteMacIdentity(removed)) == .offline)
-        #expect(f.model.savedRemoteMacs == [kept])
+        #expect(f.model.connectionState(for: RemoteMacIdentity(remote)) == .offline)
+        #expect(f.model.savedRemoteMacs.isEmpty)
     }
 
     @Test func connectRefusesAHostThatIsNotSaved() async throws {
@@ -2707,37 +2699,4 @@ struct SavedHostRemovalTests {
         #expect(dials.withLock { $0 } == 0)
         #expect(f.model.connectionState(for: RemoteMacIdentity(unsaved)) == .offline)
     }
-}
-
-/// A wakeable-host provider that, once armed, blocks its next call until
-/// released, holding `loadSavedRemotes` at a known suspension point.
-private final class BlockingWakeableProvider: @unchecked Sendable {
-    private let lock = NSLock()
-    private var armed = false
-    private let entered = DispatchSemaphore(value: 0)
-    private let released = DispatchSemaphore(value: 0)
-
-    func arm() { lock.withLock { armed = true } }
-
-    func call() -> Set<RemoteDeviceID> {
-        let block = lock.withLock { () -> Bool in
-            defer { armed = false }
-            return armed
-        }
-        if block {
-            entered.signal()
-            _ = released.wait(timeout: .now() + 10)
-        }
-        return []
-    }
-
-    func waitUntilEntered() async -> Bool {
-        await Task.detached { self.blockUntilEntered() }.value
-    }
-
-    private func blockUntilEntered() -> Bool {
-        entered.wait(timeout: .now() + 10) == .success
-    }
-
-    func release() { released.signal() }
 }

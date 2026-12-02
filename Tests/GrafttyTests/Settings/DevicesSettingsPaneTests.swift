@@ -19,6 +19,20 @@ struct DevicesSettingsPaneTests {
         #expect(copied == ["graftty-invite-1:abc"])
     }
 
+    @Test("@spec REMOTE-33.52: While an invite was just copied, the Devices pane shall show Copied on the Copy Invite button for 3 seconds.")
+    func copiedLabelLastsThreeSecondsFromTheLatestCopy() {
+        #expect(DevicesSettingsPane.CopiedLabel.duration == .seconds(3))
+        var label = DevicesSettingsPane.CopiedLabel()
+        #expect(!label.isShown)
+        let first = label.show()
+        let second = label.show()
+        // The first copy's timer ends while the second copy's 3 seconds still run.
+        label.expire(first)
+        #expect(label.isShown)
+        label.expire(second)
+        #expect(!label.isShown)
+    }
+
     @Test("@spec REMOTE-33.50: When the user removes a saved Mac, the confirmation shall say its terminals close here and that the other Mac still trusts this Mac until removed there.")
     func macConfirmation() {
         let c = SavedHostsSection.removalConfirmation(label: "Studio Mac", kind: .mac)

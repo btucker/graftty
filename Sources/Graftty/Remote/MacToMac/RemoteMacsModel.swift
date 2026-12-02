@@ -580,7 +580,12 @@ final class RemoteMacsModel: ObservableObject {
                 // A host with no surviving pin is still removable.
             }
         }
-        try? clearTailcatEndpoint(remote.fingerprint)
+        do {
+            try clearTailcatEndpoint(remote.fingerprint)
+        } catch {
+            // Best effort: the host is still removed, with its endpoint left in the Keychain.
+            NSLog("[Graftty] could not delete a removed host's saved Tailcat endpoint: %@", String(describing: error))
+        }
         if !sharesDeviceID {
             hostSnapshotCache.remove(hostID: remote.id)
             hostSnapshots[remote.id] = nil

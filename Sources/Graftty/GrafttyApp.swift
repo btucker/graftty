@@ -421,28 +421,11 @@ struct GrafttyApp: App {
         // `reconcile()` via its Combine subscription.
         Settings {
             TabView {
-                GeneralSettingsPane(
-                    updaterController: updaterController,
-                    editorPreference: terminalManager.editorPreference
-                )
-                    .tabItem { Label(SettingsTab.general.title, systemImage: SettingsTab.general.systemImage) }
-                DevicesSettingsPane(
-                    trustedPeerStore: services.trustedPeerStore,
-                    sshConnectionRegistry: services.sshConnectionRegistry,
-                    makeInvite: {
-                        if let failure = services.tailcatHost.startupFailure { throw failure }
-                        return services.tailcatHost.makeInvite()?.encoded()
-                    },
-                    idleSleepController: services.idleSleepController,
-                    remoteMacsModel: services.remoteMacsModel,
-                    localRepos: { appState.repos }
-                )
-                    .tabItem { Label(SettingsTab.devices.title, systemImage: SettingsTab.devices.systemImage) }
-                AgentsSettingsPane()
-                    .tabItem { Label(SettingsTab.agents.title, systemImage: SettingsTab.agents.systemImage) }
-                AdvancedSettingsPane(onRestartZMX: { restartZMXWithConfirmation() })
-                    .environmentObject(webController)
-                    .tabItem { Label(SettingsTab.advanced.title, systemImage: SettingsTab.advanced.systemImage) }
+                // `SettingsTab` owns the tab order (REMOTE-33.48).
+                ForEach(SettingsTab.allCases, id: \.self) { tab in
+                    settingsPane(tab)
+                        .tabItem { Label(tab.title, systemImage: tab.systemImage) }
+                }
             }
         }
 
@@ -470,6 +453,33 @@ struct GrafttyApp: App {
                     .padding()
                     .frame(minWidth: 480, minHeight: 360)
             }
+        }
+    }
+
+    @ViewBuilder private func settingsPane(_ tab: SettingsTab) -> some View {
+        switch tab {
+        case .general:
+            GeneralSettingsPane(
+                updaterController: updaterController,
+                editorPreference: terminalManager.editorPreference
+            )
+        case .devices:
+            DevicesSettingsPane(
+                trustedPeerStore: services.trustedPeerStore,
+                sshConnectionRegistry: services.sshConnectionRegistry,
+                makeInvite: {
+                    if let failure = services.tailcatHost.startupFailure { throw failure }
+                    return services.tailcatHost.makeInvite()?.encoded()
+                },
+                idleSleepController: services.idleSleepController,
+                remoteMacsModel: services.remoteMacsModel,
+                localRepos: { appState.repos }
+            )
+        case .agents:
+            AgentsSettingsPane()
+        case .advanced:
+            AdvancedSettingsPane(onRestartZMX: { restartZMXWithConfirmation() })
+                .environmentObject(webController)
         }
     }
 

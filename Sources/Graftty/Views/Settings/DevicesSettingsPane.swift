@@ -6,9 +6,6 @@ import SwiftUI
 /// device connect here, connect this Mac elsewhere) above the two lists of
 /// trusted peers.
 ///
-/// @spec REMOTE-33.52
-/// While an invite was just copied, the Devices pane shall show Copied on the Copy Invite button for 3 seconds.
-// (A plain comment line ends one spec block for scripts/generate-specs.py.)
 /// @spec REMOTE-33.54
 /// When Settings is opened with no main window, the application shall load saved hosts so the Devices pane lists them.
 struct DevicesSettingsPane: View {
@@ -20,7 +17,7 @@ struct DevicesSettingsPane: View {
     let localRepos: () -> [RepoEntry]
 
     @StateObject private var hostSheets: RemoteHostSheetController
-    @State private var copiedInvite = false
+    @State private var copiedLabel = CopiedLabel()
     @State private var inviteError: String?
 
     init(trustedPeerStore: TrustedPeerStore, sshConnectionRegistry: SSHConnectionRegistry,
@@ -37,6 +34,27 @@ struct DevicesSettingsPane: View {
     }
 
     enum InviteCopyResult: Equatable { case copied(String), notReady, failed(String) }
+
+    /// Whether the Copy Invite button reads "Copied". Each copy starts its own
+    /// interval, so an earlier copy's timer cannot end a later copy's label early.
+    struct CopiedLabel: Equatable {
+        static let duration: Duration = .seconds(3)
+
+        private(set) var isShown = false
+        private var latestCopy = 0
+
+        /// Shows the label and returns the copy its timer passes to `expire`.
+        mutating func show() -> Int {
+            latestCopy += 1
+            isShown = true
+            return latestCopy
+        }
+
+        /// Hides the label when `copy`'s interval ends, unless a later copy restarted it.
+        mutating func expire(_ copy: Int) {
+            if copy == latestCopy { isShown = false }
+        }
+    }
 
     static let notReadyMessage = "Graftty is still getting ready to pair. Try again in a moment."
 
@@ -56,7 +74,7 @@ struct DevicesSettingsPane: View {
         Form {
             Section {
                 LabeledContent {
-                    Button(copiedInvite ? "Copied" : "Copy Invite") { copyInviteTapped() }
+                    Button(copiedLabel.isShown ? "Copied" : "Copy Invite") { copyInviteTapped() }
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Let a device connect to this Mac")
@@ -113,10 +131,10 @@ struct DevicesSettingsPane: View {
         switch Self.copyInvite(makeInvite) {
         case .copied:
             inviteError = nil
-            copiedInvite = true
+            let copy = copiedLabel.show()
             Task { @MainActor in
-                try? await Task.sleep(for: .seconds(3))
-                copiedInvite = false
+                try? await Task.sleep(for: CopiedLabel.duration)
+                copiedLabel.expire(copy)
             }
         case .notReady:
             inviteError = Self.notReadyMessage
