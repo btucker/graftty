@@ -5,6 +5,7 @@ import GrafttyProtocol
 import os
 
 protocol HostManagedZmxSession: AnyObject {
+    func setRendererVisible(_ visible: Bool)
     func waitForStartup() async -> Bool
     func bindAttachmentFailure(_ handler: @escaping (String) -> Void)
     func bindAttachmentGrid(_ prepareGrid: @escaping (DisplayGrid?) -> Void)
@@ -17,6 +18,7 @@ protocol HostManagedZmxSession: AnyObject {
 }
 
 extension HostManagedZmxSession {
+    func setRendererVisible(_ visible: Bool) {}
     func waitForStartup() async -> Bool { true }
     func bindAttachmentFailure(_ handler: @escaping (String) -> Void) {}
     func bindAttachmentGrid(_ prepareGrid: @escaping (DisplayGrid?) -> Void) {}
@@ -278,6 +280,14 @@ final class HostManagedZmxBackend {
     private var attachmentFailure: (String) -> Void = { _ in }
 
     private var lifecycle: Lifecycle = .idle
+    private var rendererVisible = true
+    func setRendererVisible(_ visible: Bool) {
+        lock.withLock {
+            rendererVisible = visible
+            session?.setRendererVisible(visible)
+        }
+    }
+
     private var session: HostManagedZmxSession?
     private var pendingResize: PendingResize?
 
@@ -455,6 +465,7 @@ final class HostManagedZmxBackend {
         // Teardown can now close the native session even during start or
         // startup writes. Normal input and resize callbacks still queue.
         session = newSession
+        newSession.setRendererVisible(rendererVisible)
         lock.unlock()
 
         do {

@@ -2446,7 +2446,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-7.11** When host detection (`GitOriginHost.detect` or equivalent) throws for a repository — process launch failure, git binary missing from PATH, etc. — the application shall not cache the failure in the `hostByRepo` map. Only successful detections (whether returning a resolved `HostingOrigin` or a legitimate "no origin remote" nil) shall be cached. Otherwise a transient environment glitch at first fetch poisons the repo's PR tracking for the whole session, since the poll tick skips cached-nil repos and no code path re-attempts detection.
 
-**PR-7.12** When the user selects a worktree in the sidebar, the application shall call `PRStatusStore.refresh`, bypassing the per-repo polling cadence. A 60-second base cadence — stretching to 300 seconds after repeated failures — is a worse wait for a freshly-merged PR to appear in the breadcrumb than the click-to-feedback loop a user expects on selection. Sidebar selection is a strong "user cares about this worktree now" signal, and the existing `refresh` path already short-circuits cadence and resets `failureStreak` on success — wiring it to selection closes the stale-UI escape hatch without any new mechanism.
+**PR-7.12** When the user selects a worktree, the application shall refresh its pull request immediately unless a successful repository query covering that worktree completed within five seconds.
 
 **PR-7.13** `PRStatusStore` shall time-bound its per-repo `inFlight` refresh guard so a hung `gh pr list` / `glab mr list` subprocess cannot permanently lock out subsequent polls and user-triggered refreshes. A dispatch whose start timestamp is within the inFlight cap (30 seconds) shall suppress a fresh refresh; beyond that cap, the prior dispatch shall be treated as abandoned and superseded, with the per-repo `generation` counter bumped so the abandoned Task's late write is dropped if it ever returns. Without this, a single stuck subprocess (network flake, rate-limit back-off, expired gh auth refresh loop) freezes that repo's worktrees' sidebar badges and breadcrumb PR buttons at their last-cached state until the app is relaunched — the user-observable shape "PR status only updates when I click between worktrees". Mirrors `WorktreeStatsStore`'s `DIVERGE-4.4` recovery pattern for the equivalent stats-store bug.
 
@@ -6264,6 +6264,34 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.39** When the Mac builds a map of terminal history, the application shall decode captured scrollback rows off the main thread so typing can continue.
 
+**PERF-1.40** When multiple Ghostty wakeups arrive before the main queue drains, the application shall schedule one deferred tick.
+
+**PERF-1.41** When several pane records describe the same live provider thread, the application shall query its activity once per sweep.
+
+**PERF-1.42** When warm terminal panes exceed the pane budget, the Mac shall evict the least recently used worktree outside open windows.
+
+**PERF-1.43** When an origin-ref follow-up discovers the newly created pull request, the application shall skip subsequent retries for that branch.
+
+**PERF-1.44** While the HEAD and upstream commit IDs stay fixed, recurring Git polls shall reuse committed counts for up to one minute and still read working-tree status.
+
+**PERF-1.45** While a Mac terminal window is occluded, the application shall keep its renderer hidden through focus and layout changes and repaint a selected pane when the window is exposed.
+
+**PERF-1.46** When estimated background renderer bytes exceed the warm cache budget or macOS signals memory pressure, the Mac shall evict background surfaces while protecting presented worktrees.
+
+**PERF-1.47** While a warm local pane is hidden, its renderer shall pause history prefetch and resume from its checkpoint when shown.
+
+**PERF-1.51** When Codex cannot confirm a registered thread, the Mac shall back off probes for that thread while continuing to check other live threads.
+
+**PERF-1.52** While a Codex registration file is unchanged, the application shall reuse its decoded record and observe replacements and removals on the next scan.
+
+**PERF-1.53** When a Codex registration fits a native Unix socket address, the Mac shall query its thread activity directly without launching a proxy.
+
+**PERF-1.60** When a Mac sidebar stops referencing a drawing revision, the application shall release its image and discard a pending reply for that revision.
+
+**PERF-1.61** When launch publishes retained contexts in the background, the application shall preserve a newer snapshot published by the current host.
+
+**PERF-1.62** When a discovered project icon file changes, the Mac shall refresh that project's thumbnail without waiting for the discovery fallback.
+
 ## PORTS — PORTS
 
 ### PORTS-1.x
@@ -6277,6 +6305,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-1.5** When scanning worktree ports, the application shall exclude established connections, UDP sockets, regular files, and port zero from the listening port list.
 
 **PORTS-1.6** The application shall bound each `lsof` port-scan subprocess with a 5-second timeout, and if that timeout expires, then the application shall treat the scan as an lsof failure so the next tick can scan again.
+
+**PORTS-1.7** When no registered pane has a resolved shell PID, the scanner shall skip process and socket enumeration.
 
 ### PORTS-2.x
 
@@ -6615,6 +6645,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### SLEEP-34.x
 
 **SLEEP-34** If a terminal closes while wake admission is pending, then the host shall discard delayed input without using its released descriptor or recording new uncommitted bytes.
+
+### SLEEP-35.x
+
+**SLEEP-35** When scoring automatic sleep candidates, the Mac shall enumerate the process table once for all eligible worktrees.
 
 ## SSH — SSH
 

@@ -131,23 +131,27 @@ struct GitAutoTrackingTests {
             let executor = FakeCLIExecutor()
             executor.stub(command: "git", args: ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
                           output: .init(stdout: "origin/main\n", stderr: "", exitCode: 0))
-            executor.stub(command: "git", args: ["show-ref", "--verify", "--quiet", "refs/remotes/origin/\(branch)"],
-                          output: .init(stdout: "", stderr: "", exitCode: hasOwnRemote ? 0 : 1))
-            let defaultRef = local ? "refs/heads/main" : "origin/main"
-            let refs = [defaultRef] + (hasOwnRemote ? ["origin/\(branch)"] : [])
+            let head = String(repeating: "a", count: 40)
+            let base = String(repeating: "b", count: 40)
+            let pushed = String(repeating: "c", count: 40)
+            let defaultRef = local ? "refs/heads/main" : "refs/remotes/origin/main"
+            let args = ["rev-parse", "--is-shallow-repository", "--revs-only", "--end-of-options", "HEAD", defaultRef, "refs/remotes/origin/\(branch)"]
+            let ids = [head, base] + (hasOwnRemote ? [pushed] : [])
+            executor.stub(command: "git", args: args, output: .init(stdout: "false\n" + ids.joined(separator: "\n"), stderr: "", exitCode: 0))
+            let refs = Array(ids.dropFirst())
             if hasOwnRemote {
-                for args in [["rev-list", "--count"] + refs + ["^HEAD"], ["rev-list", "--count", "HEAD"] + refs.map { "^\($0)" }] {
+                for args in [["rev-list", "--count"] + refs + ["^\(head)"], ["rev-list", "--count", head] + refs.map { "^\($0)" }] {
                     executor.stub(command: "git", args: args, output: .init(stdout: "1\n", stderr: "", exitCode: 0))
                 }
             } else {
-                executor.stub(command: "git", args: ["rev-list", "--left-right", "--count", "HEAD...\(defaultRef)"],
+                executor.stub(command: "git", args: ["rev-list", "--left-right", "--count", "\(head)...\(base)"],
                               output: .init(stdout: "1\t1\n", stderr: "", exitCode: 0))
             }
-            let diffRef = hasOwnRemote ? "origin/\(branch)" : defaultRef
-            executor.stub(command: "git", args: ["diff", "--shortstat", "\(diffRef)...HEAD"],
+            let diffRef = hasOwnRemote ? pushed : base
+            executor.stub(command: "git", args: ["diff", "--shortstat", "\(diffRef)...\(head)"],
                           output: .init(stdout: "1 file changed, 7 insertions(+), 3 deletions(-)\n", stderr: "", exitCode: 0))
             if hasOwnRemote {
-                executor.stub(command: "git", args: ["diff", "--shortstat", "\(defaultRef)...HEAD"],
+                executor.stub(command: "git", args: ["diff", "--shortstat", "\(base)...\(head)"],
                               output: .init(stdout: "2 files changed, 20 insertions(+), 5 deletions(-)\n", stderr: "", exitCode: 0))
             }
             executor.stub(command: "git", args: ["status", "--porcelain"], output: .init(stdout: "", stderr: "", exitCode: 0))
@@ -159,9 +163,9 @@ struct GitAutoTrackingTests {
             #expect(result.stats?.deletions == 3)
             #expect(result.stats?.upstreamRefs?.branchRef == (hasOwnRemote ? "origin/\(branch)" : nil))
             // A branch with its own upstream is also measured against the default, so pushed work still counts (CONTEXT-102).
-            let branchTotal = hasOwnRemote ? [["diff", "--shortstat", "\(defaultRef)...HEAD"]] : []
+            let branchTotal = hasOwnRemote ? [["diff", "--shortstat", "\(base)...\(head)"]] : []
             #expect(result.stats?.branchInsertions == (hasOwnRemote ? 20 : 7))
-            #expect(executor.invocations.filter { $0.args.first == "diff" }.map(\.args) == [["diff", "--shortstat", "\(diffRef)...HEAD"]] + branchTotal)
+            #expect(executor.invocations.filter { $0.args.first == "diff" }.map(\.args) == [["diff", "--shortstat", "\(diffRef)...\(head)"]] + branchTotal)
         }
     }
 
@@ -173,13 +177,16 @@ struct GitAutoTrackingTests {
             executor.stub(command: "git", args: ["show-ref", "--verify", "--quiet", "refs/remotes/origin/\(candidate)"],
                           output: .init(stdout: "", stderr: "", exitCode: 1))
         }
+        let head = String(repeating: "a", count: 40)
+        let base = String(repeating: "b", count: 40)
         for name in ["feature", "main"] {
-            let ref = "refs/heads/\(name)"
-            executor.stub(command: "git", args: ["rev-list", "--left-right", "--count", "HEAD...\(ref)"],
-                          output: .init(stdout: "1\t1\n", stderr: "", exitCode: 0))
-            executor.stub(command: "git", args: ["diff", "--shortstat", "\(ref)...HEAD"],
-                          output: .init(stdout: "", stderr: "", exitCode: 0))
+            executor.stub(command: "git", args: ["rev-parse", "--is-shallow-repository", "--revs-only", "--end-of-options", "HEAD", "refs/heads/\(name)", "refs/remotes/origin/role"],
+                          output: .init(stdout: "false\n\(head)\n\(base)\n", stderr: "", exitCode: 0))
         }
+        executor.stub(command: "git", args: ["rev-list", "--left-right", "--count", "\(head)...\(base)"],
+                      output: .init(stdout: "1\t1\n", stderr: "", exitCode: 0))
+        executor.stub(command: "git", args: ["diff", "--shortstat", "\(base)...\(head)"],
+                      output: .init(stdout: "", stderr: "", exitCode: 0))
         executor.stub(command: "git", args: ["status", "--porcelain"], output: .init(stdout: "", stderr: "", exitCode: 0))
         let compute = WorktreeStatsStore.makeDefaultCompute(executor: executor, useLocalDefault: true,
                                                            fallbackDefaultBranch: "feature")

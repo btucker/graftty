@@ -70,6 +70,32 @@ struct CodexAppServerSessionStorageTests {
         #expect(all == [first, second])
     }
 
+    @Test("@spec PERF-1.52: While a Codex registration file is unchanged, the application shall reuse its decoded record and observe replacements and removals on the next scan.")
+    func registrationIndexTracksFileReplacement() throws {
+        let storage = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: storage.rootDirectory) }
+        let writer = CodexAppServerSessionStorage(rootDirectory: storage.rootDirectory)
+        let first = record(appServerPID: 123)
+        let second = record(appServerPID: 456)
+        var reads = 0
+        func scan() throws -> [CodexAppServerSessionRecord] {
+            try storage.listAll { file in
+                reads += 1
+                return try Data(contentsOf: file)
+            }
+        }
+
+        try writer.write(first)
+        #expect(try scan() == [first])
+        #expect(try scan() == [first])
+        #expect(reads == 1)
+        try writer.write(second)
+        #expect(try scan() == [second])
+        #expect(reads == 2)
+        try writer.delete(teamID: second.teamID, worktree: second.worktree, paneSessionName: second.paneSessionName)
+        #expect(try scan().isEmpty)
+    }
+
     @Test("delete is idempotent and removes only the addressed record.")
     func deleteIsIdempotentAndTargeted() throws {
         let storage = try makeStorage()

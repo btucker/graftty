@@ -245,7 +245,7 @@ struct GhosttyTheme: Equatable {
 /// Swift wrapper around `ghostty_app_t`.
 ///
 /// # Threading
-/// libghostty may invoke the wakeup callback from any thread. We hop to the main queue and
+/// libghostty may invoke the wakeup callback from any thread. We
 /// post `Notification.Name.ghosttyWakeup`. GhosttyWakeupBridge always defers `tick()` to
 /// avoid reentering libghostty while the posting stack holds its renderer mutex.
 /// The action callback may also fire from any thread; the supplied `actionHandler`
@@ -290,13 +290,7 @@ final class GhosttyApp {
         // libghostty calls these unconditionally, so each slot holds a C callback;
         // confirm_read_clipboard is a safe no-op until a confirmation prompt exists.
         let wakeupCallback: ghostty_runtime_wakeup_cb = { _ in
-            if Thread.isMainThread {
-                NotificationCenter.default.post(name: .ghosttyWakeup, object: nil)
-            } else {
-                DispatchQueue.main.async {
-                    NotificationCenter.default.post(name: .ghosttyWakeup, object: nil)
-                }
-            }
+            NotificationCenter.default.post(name: .ghosttyWakeup, object: nil)
         }
 
         let actionCallback: ghostty_runtime_action_cb = { appHandle, target, action -> Bool in

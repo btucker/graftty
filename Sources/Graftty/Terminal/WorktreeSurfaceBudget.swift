@@ -6,14 +6,52 @@ import GrafttyKit
 @MainActor
 final class WorktreeSurfaceBudget {
     let capacity: Int
+    private let paneCapacity: Int
+    private let byteCapacity: Int
+    private let retainedBytes: (PaneSlotID) -> Int?
     private let onEvict: @MainActor (PaneSlotID) -> Void
     var isPresented: (String) -> Bool = { _ in false }
+
+    private var currentTrees: (@MainActor () -> [String: SplitTree])?
+    private var trimScheduled = false
+
+    func hiddenHistoryDidGrow() {
+        guard let currentTrees, !trimScheduled else { return }
+        trimScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            trimScheduled = false
+            trim(using: currentTrees())
+        }
+    }
+
+    private var pressureSource: DispatchSourceMemoryPressure?
+
+    func observeMemoryPressure(splitTrees: @escaping @MainActor () -> [String: SplitTree]) {
+        currentTrees = splitTrees
+        pressureSource?.cancel()
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            self?.trimForMemoryPressure(using: splitTrees())
+        }
+        pressureSource = source
+        source.resume()
+    }
+
+    func trimForMemoryPressure(using splitTrees: [String: SplitTree]) {
+        prune(using: splitTrees)
+        evictBackgroundSurfaces(using: splitTrees, underPressure: true)
+    }
 
     /// Most-recently-used first.
     private(set) var lru: [String] = []
 
-    init(capacity: Int = 4, onEvict: @escaping @MainActor (PaneSlotID) -> Void) {
+    init(capacity: Int = 4, paneCapacity: Int = 8, byteCapacity: Int = 96 * 1024 * 1024,
+         retainedBytes: @escaping (PaneSlotID) -> Int? = { _ in 0 }, onEvict: @escaping @MainActor (PaneSlotID) -> Void) {
         self.capacity = capacity
+        self.paneCapacity = paneCapacity
+        self.byteCapacity = byteCapacity
+        self.retainedBytes = retainedBytes
         self.onEvict = onEvict
     }
 
@@ -52,15 +90,34 @@ final class WorktreeSurfaceBudget {
         lru.removeAll { !splitTreesByPath.keys.contains($0) }
     }
 
-    private func evictBackgroundSurfaces(using splitTreesByPath: [String: SplitTree]) {
-        while lru.count > capacity {
-            // Open windows can temporarily exceed the background cache limit.
-            guard let index = lru.lastIndex(where: { !isPresented($0) }) else { return }
-            let evictedPath = lru.remove(at: index)
-            guard let tree = splitTreesByPath[evictedPath] else { continue }
-            for leaf in tree.allLeaves {
-                onEvict(leaf)
+    private func evictBackgroundSurfaces(using splitTreesByPath: [String: SplitTree], underPressure: Bool = false) {
+        var panes = 0
+        var backgroundBytes = 0
+        var background: [(path: String, leaves: [PaneSlotID], residentPanes: Int, bytes: Int)] = []
+        for path in lru {
+            guard let tree = splitTreesByPath[path] else { continue }
+            let leaves = tree.allLeaves
+            var bytes = 0
+            var residentPanes = 0
+            for leaf in leaves {
+                guard let cost = retainedBytes(leaf) else { continue }
+                residentPanes += 1
+                bytes += cost
             }
+            panes += residentPanes
+            if !isPresented(path) {
+                backgroundBytes += bytes
+                background.append((path, leaves, residentPanes, bytes))
+            }
+        }
+        for item in background.reversed() {
+            guard underPressure || lru.count > capacity || panes > paneCapacity || backgroundBytes > byteCapacity else { break }
+            lru.removeAll { $0 == item.path }
+            panes -= item.residentPanes
+            backgroundBytes -= item.bytes
+            // Every leaf in an evicted worktree reattaches to its session,
+            // including panes with no native surface at the time of eviction.
+            for leaf in item.leaves { onEvict(leaf) }
         }
     }
 }

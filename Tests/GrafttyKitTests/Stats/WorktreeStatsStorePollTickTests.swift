@@ -18,6 +18,19 @@ struct WorktreeStatsStorePollTickTests {
     private static let now = Date(timeIntervalSince1970: 1_000_000)
 
     @MainActor
+    @Test func refNotificationsBeforeComputeStartsShareOneRead() async throws {
+        let compute = RecordingCompute()
+        let store = WorktreeStatsStore(compute: compute.function, fetch: { _ in })
+        let work = ManualWorkQueue()
+        store.dispatchWork = work.enqueue
+        store.refresh(worktreePath: "/repo", repoPath: "/repo", branch: "main")
+        store.refresh(worktreePath: "/repo", repoPath: "/repo", branch: "main")
+        await work.runBatch()
+        #expect(compute.callCount(for: "/repo") == 1)
+        #expect(work.count == 0)
+    }
+
+    @MainActor
     @Test func pollTickRefreshesSingleRunningWorktreeOnEveryTick() async throws {
         let compute = RecordingCompute()
         let store = WorktreeStatsStore(compute: compute.function, fetch: { _ in }, now: { Self.now })
@@ -100,6 +113,8 @@ struct WorktreeStatsStorePollTickTests {
     func refreshBoundsConcurrentDivergenceComputations() async throws {
         let compute = ConcurrencyRecordingCompute(delay: .milliseconds(100))
         let store = WorktreeStatsStore(compute: compute.function, fetch: { _ in }, now: { Self.now })
+        var tasks: [Task<Void, Never>] = []
+        store.dispatchWork = { work in tasks.append(Task { await work() }) }
 
         let worktrees = (0..<12).map {
             WorktreeEntry(
@@ -115,8 +130,9 @@ struct WorktreeStatsStorePollTickTests {
                 branch: worktree.branch
             )
         }
-        try await waitUntil(timeout: 3.0) { compute.completedCount == worktrees.count }
+        for task in tasks { await task.value }
 
+        #expect(compute.completedCount == worktrees.count)
         #expect(compute.maximumConcurrentCount <= 4)
     }
 

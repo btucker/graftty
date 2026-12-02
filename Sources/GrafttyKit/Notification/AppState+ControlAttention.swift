@@ -14,9 +14,13 @@ public struct AttentionAutoClear: Sendable, Equatable {
 /// Attention mutations behind the control socket and the provider file
 /// handoff, shared by the Mac app and the headless host.
 public extension AppState {
-    func publishContextSnapshots(handoff: AttentionFileHandoff = AttentionFileHandoff()) {
-        for worktree in repos.flatMap(\.worktrees) {
-            try? publishContextSnapshot(worktree: worktree.path, handoff: handoff)
+    func publishContextSnapshots(handoff: AttentionFileHandoff = AttentionFileHandoff(), initializing: Bool = false) {
+        var published = Set<String>()
+        for repo in repos {
+            for worktree in repo.worktrees where published.insert(worktree.path).inserted {
+                try? handoff.publishContext(worktree.brief, worktree: worktree.path, emoji: worktree.emoji,
+                                            iconDescription: worktree.drawing?.description, initializing: initializing)
+            }
         }
     }
 

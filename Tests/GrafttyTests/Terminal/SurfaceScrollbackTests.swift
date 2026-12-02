@@ -45,12 +45,14 @@ struct SurfaceScrollbackTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         let total = Int(scrollbar.value.total)
-        let decode = SurfaceHandle.captureScrollback(surface, total: total, limit: ScrollbackMap.readLimit)
+        let reader = MacPagedSurface(surface)
+        defer { reader.close() }
+        let decode = SurfaceHandle.captureScrollback(surface, reader: reader, total: total, limit: ScrollbackMap.readLimit)
         let snapshot = try #require(await Task.detached { decode() }.value)
         #expect(snapshot.rows.count == total && snapshot.firstRow == 0)
         // The wrapped line occupies three rows, so the prompt is row 43, not 41.
         #expect(snapshot.rows[43] == "> Please fix the sidebar layout")
-        let decodeTail = SurfaceHandle.captureScrollback(surface, total: total, limit: 10)
+        let decodeTail = SurfaceHandle.captureScrollback(surface, reader: reader, total: total, limit: 10)
         let tail = try #require(decodeTail())
         #expect(tail.firstRow == total - 10 && tail.rows == Array(snapshot.rows.suffix(10)))
         let map = ScrollbackMap.locate([.init(eventID: "a", kind: .input, text: "Please fix the sidebar layout")], in: snapshot)
@@ -66,5 +68,12 @@ struct SurfaceScrollbackTests {
         defer { ghostty_surface_free_text(surface, &text) }
         let topRow = text.text.map { String(decoding: Data(bytes: $0, count: Int(text.text_len)), as: UTF8.self) }
         #expect(topRow == "> Please fix the sidebar layout")
+        #if GRAFTTY_PAGED_HISTORY
+        let extra = Data("\r\nnew output".utf8)
+        extra.withUnsafeBytes { ghostty_surface_write_buffer(surface, $0.baseAddress!.assumingMemoryBound(to: UInt8.self), UInt($0.count)) }
+        #expect(decode() == nil, "discard the old physical row map when output moves the grid")
+        reader.close()
+        #expect(decode() == nil, "a retired surface rejects a queued history scan")
+        #endif
     }
 }

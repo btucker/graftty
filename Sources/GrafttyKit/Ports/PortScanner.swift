@@ -125,6 +125,7 @@ public actor PortScanner {
             }
         }
 
+        guard !registrations.isEmpty else { return }
         let scanRegistrations = registrations
         let scanGenerations = registrationGenerations
         let roots = Array(scanRegistrations.values)

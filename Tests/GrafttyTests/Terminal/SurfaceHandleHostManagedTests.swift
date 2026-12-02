@@ -277,7 +277,7 @@ struct SurfaceHandleHostManagedTests {
         harness.sizeStub = liveSize
         terminalManager.setVisible(true, for: terminalID)
 
-        #expect(harness.setOcclusionCalls == [true])
+        #expect(harness.setOcclusionCalls == [false, true])
         #expect(harness.refreshCalls == 2)
         #expect(session.resizes() == [expectedGrid])
         let snapshot = store.snapshot(

@@ -36,10 +36,15 @@ final class AttentionHandoffDrain {
         repeat {
             drainAgain = false
             do {
-                let handled = try handoff.takeActivities(apply)
+                let (events, handled) = try await OffMainIO.run { [handoff] in
+                    var events: [AttentionFileActivityEvent] = []
+                    let files = try handoff.takeActivities { events.append($0) }
+                    return (events, files)
+                }
                 guard !handled.isEmpty else { continue }
+                for event in events { apply(event) }
                 try await persist()
-                try handoff.remove(handled)
+                try await OffMainIO.run { [handoff] in try handoff.remove(handled) }
             } catch {
                 NSLog("[Graftty] Attention file handoff failed: %@", String(describing: error))
                 return

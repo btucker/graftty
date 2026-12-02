@@ -4,6 +4,48 @@ import Testing
 
 @Suite("CodexAppServerClient", .serialized)
 struct CodexAppServerClientTests {
+    @Test("@spec PERF-1.53: When a Codex registration fits a native Unix socket address, the Mac shall query its thread activity directly without launching a proxy.")
+    func readsActivityOverUnixSocket() async throws {
+        let directory = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let socket = directory.appendingPathComponent("provider.sock")
+        let fake = try makeFakeProxy(threads: [], cwd: "/repo", sleepResponses: [
+            "thread/read": ["result": ["thread": ["id": "exact", "cwd": "/repo", "status": ["type": "active", "activeFlags": []]]]]
+        ])
+        defer { try? FileManager.default.removeItem(at: fake.binaryPath.deletingLastPathComponent()) }
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/ruby")
+        server.arguments = ["--disable-gems", "-rsocket", "-e", """
+            socket = UNIXServer.new(ARGV.shift).accept
+            STDIN.reopen(socket)
+            STDOUT.reopen(socket)
+            exec(ARGV.shift)
+            """, socket.path, fake.binaryPath.path]
+        try server.run()
+        defer { if server.isRunning { server.terminate() } }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !FileManager.default.fileExists(atPath: socket.path), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let client = CodexAppServerClient(timeout: 2)
+        #expect(await client.turnLiveness(binaryPath: "/unavailable", socketPath: socket.path,
+                                          expectedCWD: "/repo", target: .init(threadID: "exact", activeTurnID: nil)) == .busy)
+        #expect(try methods(in: fake.recordedRequests()) == ["initialize", "initialized", "thread/read"])
+    }
+
+    @Test func usesProviderProxyForLongSocketPaths() async throws {
+        let fake = try makeFakeProxy(threads: [], cwd: "/repo", sleepResponses: [
+            "thread/read": ["result": ["thread": ["id": "exact", "cwd": "/repo", "status": ["type": "idle"]]]]
+        ])
+        defer { try? FileManager.default.removeItem(at: fake.binaryPath.deletingLastPathComponent()) }
+        let path = "/tmp/" + String(repeating: "s", count: 128)
+        let client = CodexAppServerClient(timeout: 2)
+        #expect(await client.turnLiveness(binaryPath: fake.binaryPath.path, socketPath: path,
+                                          expectedCWD: "/repo", target: .init(threadID: "exact", activeTurnID: nil)) == .idle)
+        #expect(try fake.recordedArguments() == ["app-server", "proxy", "--sock", path])
+    }
+
     @Test func turnLivenessReadsOnlyTheExactCurrentThreadAndRecognizesWaiting() async throws {
         let statuses: [([String: Any], AgentLiveness?)] = [
             (["type": "active", "activeFlags": []], .busy),

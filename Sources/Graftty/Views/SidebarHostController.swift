@@ -17,8 +17,13 @@ final class SidebarHostController: ObservableObject {
     /// needs them for its breadcrumb and header.
     @Published private(set) var projects: [SidebarProject] = []
     @Published private(set) var remoteSidebar = RemoteSidebar()
-    /// Counts completed refreshes. Each window reconciles its selection
-    /// after one, so it never judges a saved selection against no hosts.
+    /// The initial snapshot and later changes to window navigation inputs.
+    private(set) var navigationLocalRows: [WorktreePanes] = []
+    private var sleepingSnapshot = RemoteMacsModel.SleepingSnapshot()
+    private var navigationProjects: [SidebarProject] = []
+    private var remoteImageTask: Task<Void, Never>?
+    let localMetadata = SidebarLocalWorktreeMetadataCache()
+    let localRowCache = SidebarLocalWorktreeRowCache()
     @Published private(set) var hostDataRevision = 0
 
     struct RemoteSidebar: Equatable {
@@ -30,7 +35,8 @@ final class SidebarHostController: ObservableObject {
     /// Refreshes the host-derived sidebar data every window shows: origin
     /// keys, other hosts' projects and rows, the saved project order, and
     /// remote icons and drawings. The app runs this once per state change.
-    func refreshHostData(state: Binding<AppState>, remoteMacsModel: RemoteMacsModel) async {
+    func refreshHostData(state: Binding<AppState>, remoteMacsModel: RemoteMacsModel,
+                         localRows: (() -> [WorktreePanes])? = nil) async {
         // Git can hang, and this loop is what keeps the sidebar current. The
         // result arrives as a state change, which runs this again.
         Task { await refreshOriginKeys(state: state) }
@@ -43,22 +49,47 @@ final class SidebarHostController: ObservableObject {
         if projects != snapshot.projects { projects = snapshot.projects }
         let next = RemoteSidebar(projects: remote.projects, worktrees: remote.worktrees,
                                  authoritativeOwnerIDs: remote.authoritativeOwnerIDs)
-        if remoteSidebar != next { remoteSidebar = next }
-        hostDataRevision += 1
-        remoteIconCache.reconcile(remote.projects)
-        for project in remote.projects where project.isAvailable {
-            guard let revision = project.iconRevision else { continue }
-            await remoteIconCache.load(for: project) {
-                if case .icon(let data) = await remoteMacsModel.sendRelayedWorktreeManagement(
-                    .projectIcon(repositoryID: project.repositoryID, revision: revision)) { return data }
-                return nil
-            }
+        let remoteChanged = remoteSidebar != next
+        if remoteChanged { remoteSidebar = next }
+        let rows = localRows?() ?? sidebarLocalWorktrees(state: state.wrappedValue, owner: owner, titles: [:], liveness: [:],
+                                                         metadataCache: localMetadata, rowCache: localRowCache)
+        let sleeping = remoteMacsModel.sleepingSnapshot()
+        if hostDataRevision == 0 || navigationProjects != snapshot.projects || remoteChanged
+            || navigationLocalRows != rows || sleepingSnapshot != sleeping {
+            navigationProjects = snapshot.projects
+            navigationLocalRows = rows
+            sleepingSnapshot = sleeping
+            hostDataRevision += 1
         }
-        let availableProjects = Set(remote.projects.filter(\.isAvailable).map(\.id))
-        let worktrees = remote.worktrees.filter { availableProjects.contains(SidebarProjection.projectID($0)) }
-        // Image requests must not delay the next attention or selection update.
-        Task { [weak self] in
-            await self?.loadRemoteDrawings(worktrees) {
+        let localRevisions = Set(state.wrappedValue.repos.flatMap { $0.worktrees.compactMap { $0.drawing?.revision } })
+        requestedDrawings.formIntersection(localRevisions)
+        if drawings.keys.contains(where: { !localRevisions.contains($0) }) {
+            drawings = drawings.filter { localRevisions.contains($0.key) }
+        }
+        let retainedProjects = Set(remote.projects.map(ProjectIconCache.Key.init))
+            .union(snapshot.projects.lazy.filter { !$0.isAvailable }.map(ProjectIconCache.Key.init))
+        remoteIconCache.reconcile(remote.projects, retainingOnly: retainedProjects)
+        let retained = (remote.worktrees + sleeping.rows).compactMap { row -> String? in
+            if case .drawing(let revision, _) = row.iconIdentity { return revision }
+            return nil
+        }
+        remoteDrawingCache.retain(revisions: Set(retained))
+        guard remoteImageTask == nil, !remote.projects.isEmpty else { return }
+        remoteImageTask = Task { [weak self] in
+            guard let self else { return }
+            defer { remoteImageTask = nil }
+            for project in remote.projects where project.isAvailable {
+                guard !Task.isCancelled else { return }
+                guard let revision = project.iconRevision else { continue }
+                await remoteIconCache.load(for: project) {
+                    if case .icon(let data) = await remoteMacsModel.sendRelayedWorktreeManagement(
+                        .projectIcon(repositoryID: project.repositoryID, revision: revision)) { return data }
+                    return nil
+                }
+            }
+            let availableProjects = Set(remote.projects.filter(\.isAvailable).map(ProjectIconCache.Key.init))
+            let worktrees = remote.worktrees.filter { availableProjects.contains(ProjectIconCache.Key($0)) }
+            await loadRemoteDrawings(worktrees) {
                 await remoteMacsModel.sendRelayedWorktreeManagement($0)
             }
         }
@@ -121,7 +152,7 @@ final class SidebarHostController: ObservableObject {
             let data = await Task.detached(priority: .userInitiated) {
                 WorktreeDrawingRenderer.png(for: drawing, hue: hue)
             }.value
-            if let data { drawings[drawing.revision] = data }
+            if let data, requestedDrawings.contains(drawing.revision) { drawings[drawing.revision] = data }
         }
         return nil
     }
@@ -139,6 +170,7 @@ final class SidebarHostController: ObservableObject {
     func loadRemoteDrawings(_ worktrees: [WorktreePanes],
                             send: (WorktreeManagementRequest) async -> WorktreeManagementResponse?) async {
         for worktree in worktrees {
+            guard !Task.isCancelled else { return }
             guard case .drawing(let revision, _) = worktree.iconIdentity else { continue }
             await remoteDrawingCache.load(revision: revision) {
                 if case .icon(let data) = await send(.worktreeIcon(worktreeID: worktree.path, revision: revision)) {
@@ -167,46 +199,80 @@ final class SidebarHostController: ObservableObject {
     private var signatures: [UUID: IconSignature] = [:]
     private var loading: [UUID: (signature: IconSignature, token: UUID)] = [:]
 
+    private var iconWatchers: [UUID: (token: UUID, source: DispatchSourceFileSystemObject)] = [:]
+
     func refreshIcons(_ repos: [RepoEntry], force: Bool = false) {
         let ids = Set(repos.map(\.id))
-        iconMetadata = iconMetadata.filter { ids.contains($0.key) }
+        for id in signatures.keys where !ids.contains(id) {
+            iconWatchers.removeValue(forKey: id)?.source.cancel()
+            signatures[id] = nil
+            resolvedSignatures[id] = nil
+            loading[id] = nil
+            checked[id] = nil
+            iconMetadata[id] = nil
+            if icons[id.uuidString] != nil { icons[id.uuidString] = nil }
+        }
         for repo in repos {
-            let signature = IconSignature(path: repo.path, iconOverride: repo.iconOverride)
-            let previous = signatures[repo.id]
-            guard force || previous != signature
-                || Date().timeIntervalSince(checked[repo.id] ?? .distantPast) > 30 else { continue }
-            signatures[repo.id] = signature
-            if previous != signature { loading[repo.id] = nil }
-            let key = repo.id.uuidString
-            switch repo.iconOverride {
-            case .initials:
-                // Writing nil over nil still publishes, which would rebuild the
-                // sidebar on every 30 s recheck (PERF-1.20).
-                if icons[key] != nil { icons[key] = nil }
-                checked[repo.id] = Date()
-                resolvedSignatures[repo.id] = signature
-            case .image(let data):
-                let image = ProjectIconDiscovery.thumbnail(data)
+            refreshIcon(repo.id, signature: .init(path: repo.path, iconOverride: repo.iconOverride), force: force)
+        }
+    }
+
+    private func refreshIcon(_ id: UUID, signature: IconSignature, force: Bool) {
+        let previous = signatures[id]
+        if signature.iconOverride != nil, previous == signature, resolvedSignatures[id] == signature { return }
+        guard force || previous != signature
+            || Date().timeIntervalSince(checked[id] ?? .distantPast) > 300 else { return }
+        signatures[id] = signature
+        if previous != signature {
+            loading[id] = nil
+            iconWatchers.removeValue(forKey: id)?.source.cancel()
+        }
+        let key = id.uuidString
+        switch signature.iconOverride {
+        case .initials:
+            if icons[key] != nil { icons[key] = nil }
+            checked[id] = Date()
+            resolvedSignatures[id] = signature
+        case .image(let data):
+            let image = ProjectIconDiscovery.thumbnail(data)
+            if icons[key] != image { icons[key] = image }
+            checked[id] = Date()
+            resolvedSignatures[id] = signature
+        case nil:
+            if previous != signature, icons[key] != nil { icons[key] = nil }
+            guard loading[id]?.signature != signature else { return }
+            let token = UUID()
+            loading[id] = (signature, token)
+            Task { [weak self] in
+                let (image, file) = await Task.detached(priority: .utility) { () -> (Data?, FileHandle?) in
+                    guard let icon = ProjectIconDiscovery.discoverIcon(at: URL(fileURLWithPath: signature.path)) else { return (nil, nil) }
+                    let fd = open(icon.url.path, O_EVTONLY | O_CLOEXEC | O_NOFOLLOW)
+                    return (icon.data, fd >= 0 ? FileHandle(fileDescriptor: fd, closeOnDealloc: true) : nil)
+                }.value
+                guard let self, loading[id]?.token == token, signatures[id] == signature else { return }
+                loading[id] = nil
+                watch(file, id: id, token: token)
                 if icons[key] != image { icons[key] = image }
-                checked[repo.id] = Date()
-                resolvedSignatures[repo.id] = signature
-            case nil:
-                if previous != signature { icons[key] = nil }
-                guard loading[repo.id]?.signature != signature else { continue }
-                let token = UUID()
-                loading[repo.id] = (signature, token)
-                Task {
-                    let image = await Task.detached(priority: .utility) {
-                        ProjectIconDiscovery.discover(at: URL(fileURLWithPath: repo.path))
-                    }.value
-                    guard loading[repo.id]?.token == token, signatures[repo.id] == signature else { return }
-                    loading[repo.id] = nil
-                    if icons[key] != image { icons[key] = image }
-                    checked[repo.id] = Date()
-                    resolvedSignatures[repo.id] = signature
-                }
+                checked[id] = Date()
+                resolvedSignatures[id] = signature
             }
         }
+    }
+
+    private func watch(_ file: FileHandle?, id: UUID, token: UUID) {
+        iconWatchers.removeValue(forKey: id)?.source.cancel()
+        guard let file else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: file.fileDescriptor,
+            eventMask: [.write, .delete, .rename, .revoke], queue: .main)
+        source.setCancelHandler { try? file.close() }
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.iconWatchers[id]?.token == token, let signature = self.signatures[id] else { return }
+                self.refreshIcon(id, signature: signature, force: true)
+            }
+        }
+        iconWatchers[id] = (token, source)
+        source.activate()
     }
 
     func localProjects(_ repos: [RepoEntry], owner: WorktreeOrigin) -> [SidebarProject] {

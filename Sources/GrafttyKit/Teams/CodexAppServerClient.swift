@@ -196,38 +196,71 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
                                      currentTurnOnly: currentTurnOnly,
                                      request: sleepRPC.request, notify: sleepRPC.notify)
         }
-        let process = Process()
-        let stdin = Pipe()
-        let stdout = Pipe()
-        process.executableURL = URL(fileURLWithPath: binaryPath)
-        process.arguments = ["app-server", "proxy", "--sock", socketPath]
-        process.standardInput = stdin
-        process.standardOutput = stdout
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        defer { cleanup(process: process, stdin: stdin, stdout: stdout) }
-
         let deadline = Date().addingTimeInterval(timeout)
-        let stdinFD = stdin.fileHandleForWriting.fileDescriptor
-        try setNoSigPipe(stdinFD)
-        try makeNonBlocking(stdinFD)
-        let connection = CodexAppServerWebSocketConnection(
-            inputFD: stdinFD, outputFD: stdout.fileHandleForReading.fileDescriptor
-        )
-        try connection.performHandshake(deadline: deadline)
-        var requestID = 0
-        func request(_ method: String, params: [String: Any]) throws -> [String: Any] {
-            requestID += 1
-            try sendRequest(["id": requestID, "method": method, "params": params], to: connection, deadline: deadline)
-            return try resultObject(
-                from: readResponse(connection: connection, deadline: deadline, expectedID: requestID, method: method),
-                method: method
-            )
+        func query(_ connection: CodexAppServerWebSocketConnection) throws -> ProviderSleepActivity {
+            try connection.performHandshake(deadline: deadline)
+            var requestID = 0
+            func request(_ method: String, params: [String: Any]) throws -> [String: Any] {
+                requestID += 1
+                try sendRequest(["id": requestID, "method": method, "params": params], to: connection, deadline: deadline)
+                return try resultObject(
+                    from: readResponse(connection: connection, deadline: deadline, expectedID: requestID, method: method),
+                    method: method
+                )
+            }
+            return try readActivity(expectedCWD: expectedCWD, target: target,
+                                     currentTurnOnly: currentTurnOnly, request: request) { method in
+                try sendRequest(["method": method], to: connection, deadline: deadline)
+            }
         }
-        return try readActivity(expectedCWD: expectedCWD, target: target,
-                                 currentTurnOnly: currentTurnOnly, request: request) { method in
-            try sendRequest(["method": method], to: connection, deadline: deadline)
+        // The provider proxy copies bytes between stdio and this Unix socket.
+        // A read-only observation can use the same WebSocket directly.
+        var address = sockaddr_un()
+        let bytes = Array(socketPath.utf8) + [0]
+        guard !socketPath.isEmpty, !socketPath.utf8.contains(0) else { return .unknown }
+        if bytes.count > MemoryLayout.size(ofValue: address.sun_path) {
+            // Some providers resolve a long registered path internally. Keep
+            // their supported route when Darwin cannot address it directly.
+            let process = Process()
+            let stdin = Pipe()
+            let stdout = Pipe()
+            process.executableURL = URL(fileURLWithPath: binaryPath)
+            process.arguments = ["app-server", "proxy", "--sock", socketPath]
+            process.standardInput = stdin
+            process.standardOutput = stdout
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            defer { cleanup(process: process, stdin: stdin, stdout: stdout) }
+            let fd = stdin.fileHandleForWriting.fileDescriptor
+            try setNoSigPipe(fd)
+            try makeNonBlocking(fd)
+            return try query(CodexAppServerWebSocketConnection(inputFD: fd, outputFD: stdout.fileHandleForReading.fileDescriptor))
         }
+        address.sun_family = sa_family_t(AF_UNIX)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return .unknown }
+        defer { Darwin.close(fd) }
+        guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 else { return .unknown }
+        guard GrafttyPOSIX.configureNoSigPipe(fd) == 0 else { return .unknown }
+        try makeNonBlocking(fd)
+        let connection = CodexAppServerWebSocketConnection(inputFD: fd, outputFD: fd)
+        let addressLength = socklen_t(address.sun_len)
+        let result = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, addressLength) }
+        }
+        if result != 0 {
+            guard errno == EINPROGRESS else { return .unknown }
+            try connection.waitForWritable(deadline: deadline)
+            var error: Int32 = 0
+            var length = socklen_t(MemoryLayout.size(ofValue: error))
+            guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0, error == 0 else { return .unknown }
+        }
+        var uid: uid_t = 0
+        var gid: gid_t = 0
+        guard getpeereid(fd, &uid, &gid) == 0, uid == geteuid() else { return .unknown }
+        return try query(connection)
     }
 
     /// Runs the read-only activity exchange independently of process startup
@@ -1032,7 +1065,7 @@ final class CodexAppServerWebSocketConnection: @unchecked Sendable {
         }
     }
 
-    private func waitForWritable(deadline: Date) throws {
+    fileprivate func waitForWritable(deadline: Date) throws {
         while true {
             let remaining = deadline.timeIntervalSinceNow
             guard remaining > 0 else {

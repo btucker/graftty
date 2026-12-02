@@ -27,6 +27,24 @@ struct ProjectIconCacheTests {
         // Reconciling only one host's projects leaves the other's image alone.
         cache.reconcile([a])
         #expect(cache.icon(for: b) == imageB)
+
+        var offline = b
+        offline.isAvailable = false
+        offline.iconRevision = nil
+        let keepB: Set<ProjectIconCache.Key> = [.init(b)]
+        cache.reconcile([offline], retainingOnly: keepB)
+        #expect(cache.icon(for: a) == nil)
+        #expect(cache.icon(for: offline) == imageB)
+
+        cache.reconcile([a, b])
+        await cache.load(for: a) {
+            cache.reconcile([offline], retainingOnly: keepB)
+            return first
+        }
+        #expect(cache.icon(for: a) == nil)
+        #expect(cache.icon(for: b) == imageB)
+        cache.reconcile([], retainingOnly: [])
+        #expect(cache.icons.isEmpty)
     }
 
     private func png(gray: UInt8) throws -> Data {

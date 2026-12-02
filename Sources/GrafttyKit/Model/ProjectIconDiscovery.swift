@@ -78,13 +78,17 @@ public enum ProjectIconDiscovery {
         return output
     }
     public static func discover(at root: URL) -> Data? {
-        discover(at: root, transform: thumbnail)
+        discoverIcon(at: root)?.data
+    }
+
+    public static func discoverIcon(at root: URL) -> (url: URL, data: Data)? {
+        discover(at: root) { url, bytes in thumbnail(bytes).map { (url, $0) } }
     }
     #endif
 
     /// Headless hosts send bounded original images for the viewing device to decode.
     public static func discoverSource(at root: URL) -> Data? {
-        discover(at: root, transform: { hasImageSignature($0) ? $0 : nil })
+        discover(at: root) { _, bytes in hasImageSignature(bytes) ? bytes : nil }
     }
 
     // Reject common non-image placeholders without requiring a graphics framework on Linux.
@@ -100,7 +104,7 @@ public enum ProjectIconDiscovery {
                 && data.dropFirst(8).starts(with: Array("WEBP".utf8)))
     }
 
-    private static func discover(at root: URL, transform: (Data) -> Data?) -> Data? {
+    private static func discover<T>(at root: URL, transform: (URL, Data) -> T?) -> T? {
         let fm = FileManager.default
         var candidates = [String]()
         for directory in ["", "public/", "static/", "app/", "src/app/"] {
@@ -108,10 +112,10 @@ public enum ProjectIconDiscovery {
         }
         candidates += ["Resources/AppIcon.png", "Resources/AppIcon.icns"]
         let rootPrefix = root.resolvingSymlinksInPath().standardizedFileURL.path + "/"
-        func load(_ url: URL) -> Data? {
+        func load(_ url: URL) -> T? {
             guard url.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(rootPrefix),
                   let data = readImageData(at: url) else { return nil }
-            return transform(data)
+            return transform(url, data)
         }
         for candidate in candidates { if let image = load(root.appendingPathComponent(candidate)) { return image } }
         // Search a bounded set of directories for nested icons and logos. Never descend

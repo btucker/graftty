@@ -23,6 +23,7 @@ final class RepoPollScheduler {
         var inFlightSince: Date?
         /// When the most recent dispatch finished, successfully or not.
         var lastCompletion: Date?
+        var lastSuccess: Date?
         var failureStreak = 0
         var generation = 0
     }
@@ -119,6 +120,11 @@ final class RepoPollScheduler {
         return now().timeIntervalSince(last) < Self.seconds(cadence(slot.failureStreak))
     }
 
+    func recentlySucceeded(_ key: String, within interval: TimeInterval) -> Bool {
+        guard let last = slots[key]?.lastSuccess else { return false }
+        return (0..<interval).contains(now().timeIntervalSince(last))
+    }
+
     func isCurrent(_ key: String, generation: Int) -> Bool {
         slots[key]?.generation == generation
     }
@@ -158,11 +164,14 @@ final class RepoPollScheduler {
     }
 
     func recordSuccess(_ key: String) {
-        slots[key, default: Slot()].lastCompletion = now()
+        let date = now()
+        slots[key, default: Slot()].lastCompletion = date
+        slots[key, default: Slot()].lastSuccess = date
         slots[key, default: Slot()].failureStreak = 0
     }
 
     func recordFailure(_ key: String) {
+        slots[key]?.lastSuccess = nil
         slots[key, default: Slot()].lastCompletion = now()
         slots[key, default: Slot()].failureStreak += 1
     }
@@ -171,6 +180,7 @@ final class RepoPollScheduler {
     /// an unsupported hosting provider): the cadence restarts and the
     /// failure streak is unchanged.
     func recordCompletion(_ key: String) {
+        slots[key]?.lastSuccess = nil
         slots[key, default: Slot()].lastCompletion = now()
     }
 

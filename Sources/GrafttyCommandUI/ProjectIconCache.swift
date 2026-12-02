@@ -31,7 +31,15 @@ public final class ProjectIconCache {
 
     public func icon(for project: SidebarProject) -> Data? { icons[Key(project)] }
 
-    public func reconcile(_ projects: [SidebarProject]) {
+    public func reconcile(_ projects: [SidebarProject], retainingOnly keys: Set<Key>? = nil) {
+        if let keys {
+            for key in expectedRevisions.keys where !keys.contains(key) {
+                expectedRevisions[key] = nil
+                requests[key] = nil
+                resolvedRevisions[key] = nil
+                if icons[key] != nil { icons[key] = nil }
+            }
+        }
         for project in projects where project.isAvailable {
             let key = Key(project)
             if expectedRevisions[key] != project.iconRevision {

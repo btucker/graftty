@@ -37,6 +37,8 @@ final class WorktreeMonitorBridge: WorktreeMonitorDelegate {
     let prStatusStore: PRStatusStore
     let remoteBranchStore: RemoteBranchStore
     private let discoverWorktrees: DiscoverWorktrees
+    private var initialOriginEvents: Set<String> = []
+    private var pendingFollowUps: [String: (id: UUID, branches: Set<String>)] = [:]
     private let originRefPRFollowUpScheduler: FollowUpScheduler
 
     init(
@@ -53,6 +55,12 @@ final class WorktreeMonitorBridge: WorktreeMonitorDelegate {
         self.remoteBranchStore = remoteBranchStore
         self.discoverWorktrees = discoverWorktrees
         self.originRefPRFollowUpScheduler = originRefPRFollowUpScheduler
+        remoteBranchStore.onSnapshotChange = { [weak self] path, previous, current in
+            guard let self else { return }
+            let observedPush = self.initialOriginEvents.remove(path) != nil
+            guard previous != nil || observedPush else { return }
+            self.refreshPushedPRs(repoPath: path, refs: current, previous: previous)
+        }
     }
 
     /// Called when `.git/worktrees/` changes (new worktree added, existing
@@ -218,31 +226,61 @@ final class WorktreeMonitorBridge: WorktreeMonitorDelegate {
             for wt in repo.worktrees where wt.state == .running {
                 store.refresh(worktreePath: wt.path, repoPath: repoPath, branch: wt.branch)
             }
-            remoteBranchStore.refresh(repoPath: repoPath) { [weak self = self] in
-                self?.refreshPushedPRs(repoPath: repoPath)
-                self?.scheduleOriginRefPRFollowUps(repoPath: repoPath)
-            }
+            // The ref store delivers the transition even when its polling scan
+            // observes the push just before this FSEvent arrives.
+            if remoteBranchStore.branchesByRepo[repoPath] == nil { initialOriginEvents.insert(repoPath) }
+            remoteBranchStore.refresh(repoPath: repoPath)
         }
     }
 
-    private func refreshPushedPRs(repoPath: String) {
-        guard let repo = appState.wrappedValue.repos.first(where: { $0.path == repoPath }) else { return }
+    private func refreshPushedPRs(repoPath: String, refs: RemoteBranchSnapshot, previous: RemoteBranchSnapshot?) {
+        let changed = refs.changedRemoteBranches(since: previous)
+        guard !changed.isEmpty, let repo = appState.wrappedValue.repos.first(where: { $0.path == repoPath }) else { return }
+        var pushed: Set<String> = []
+        var first: WorktreeEntry?
         for wt in repo.worktrees where wt.state.hasOnDiskWorktree {
-            guard remoteBranchStore.hasRemote(repoPath: repoPath, branch: wt.branch) else { continue }
+            let remote = refs.upstreams[wt.branch] ?? wt.branch
+            guard changed.contains(remote) else { continue }
+            if first == nil { first = wt }
+            // A local push advances the remote ref to this worktree's tip.
+            // A fetch that only advances a collaborator's tip needs one refresh.
+            if let tip = refs.remoteTips[remote], tip == refs.localTips[wt.branch],
+               prStatusStore.infos[wt.path]?.state != .open {
+                pushed.insert(wt.branch)
+            }
+        }
+        // A merge may advance only the default branch while the open PR
+        // belongs to another worktree in this repository.
+        if first == nil, let base = refs.defaultBranch, changed.contains(base) {
+            first = repo.worktrees.first { $0.state.hasOnDiskWorktree && prStatusStore.infos[$0.path]?.state == .open }
+        }
+        if let wt = first {
             prStatusStore.refresh(worktreePath: wt.path, repoPath: repoPath, branch: wt.branch)
         }
-    }
-
-    private func scheduleOriginRefPRFollowUps(repoPath: String) {
-        // Detached so a starved MainActor (heavy app startup, CI
-        // test parallelism) can't push the sleep out by many
-        // seconds; only the eventual `refreshPushedPRs` hops back.
-        let delays: [Duration] = [.seconds(1), .seconds(5)]
-        for delay in delays {
+        guard !pushed.isEmpty else { return }
+        let id = UUID()
+        pushed.formUnion(pendingFollowUps[repoPath]?.branches ?? [])
+        pendingFollowUps[repoPath] = (id, pushed)
+        for delay: Duration in [.seconds(1), .seconds(5)] {
             originRefPRFollowUpScheduler(delay) { [weak self] in
-                await self?.refreshPushedPRs(repoPath: repoPath)
+                await self?.retryMissingPR(repoPath: repoPath, id: id, last: delay == .seconds(5))
             }
         }
+    }
+
+    private func retryMissingPR(repoPath: String, id: UUID, last: Bool) {
+        guard let pending = pendingFollowUps[repoPath], pending.id == id else { return }
+        defer { if last { pendingFollowUps[repoPath] = nil } }
+        guard let repo = appState.wrappedValue.repos.first(where: { $0.path == repoPath }),
+              let wt = repo.worktrees.first(where: { wt in
+                  wt.state.hasOnDiskWorktree && pending.branches.contains(wt.branch)
+                      && prStatusStore.infos[wt.path]?.state != .open
+                      && remoteBranchStore.hasRemote(repoPath: repoPath, branch: wt.branch)
+              }) else {
+            pendingFollowUps[repoPath] = nil
+            return
+        }
+        prStatusStore.refresh(worktreePath: wt.path, repoPath: repoPath, branch: wt.branch)
     }
 
     nonisolated func worktreeMonitorDidDetectBranchChange(_ monitor: WorktreeMonitor, worktreePath: String) {

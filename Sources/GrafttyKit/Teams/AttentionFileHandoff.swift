@@ -135,8 +135,34 @@ public struct AttentionFileHandoff: Sendable {
         self.rootDirectory = rootDirectory
     }
 
+    private static let contextWrites = DispatchQueue(label: "com.graftty.context-publication", qos: .userInitiated)
+
     /// Atomic and unchanged-content aware so the observer does not trigger itself forever.
-    public func publishContext(_ brief: WorktreeBrief?, worktree: String, emoji: String?, iconDescription: String? = nil) throws {
+    public func publishContext(_ brief: WorktreeBrief?, worktree: String, emoji: String?, iconDescription: String? = nil,
+                               initializing: Bool = false) throws {
+        try Self.contextWrites.sync {
+            try writeContext(brief, worktree: worktree, emoji: emoji, iconDescription: iconDescription,
+                             initializing: initializing)
+        }
+    }
+
+    /// Preserve admission order with synchronous socket updates. The main actor
+    /// can enqueue the current brief without doing file I/O while applying a batch.
+    public func enqueueContext(_ brief: WorktreeBrief?, worktree: String, emoji: String?, iconDescription: String?) {
+        Self.contextWrites.async {
+            try? writeContext(brief, worktree: worktree, emoji: emoji, iconDescription: iconDescription,
+                              initializing: false)
+        }
+    }
+
+    public func finishContextWrites() async {
+        await withCheckedContinuation { continuation in
+            Self.contextWrites.async { continuation.resume() }
+        }
+    }
+
+    private func writeContext(_ brief: WorktreeBrief?, worktree: String, emoji: String?, iconDescription: String?,
+                              initializing: Bool) throws {
         try ensureDirectory()
         let pid = ProcessInfo.processInfo.processIdentifier
         guard let start = ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) else {
@@ -145,10 +171,13 @@ public struct AttentionFileHandoff: Sendable {
         let snapshot = WorktreeContextSnapshot(version: 1, worktree: worktree, brief: brief, emoji: emoji,
                                                iconDescription: iconDescription, hostPID: pid, hostStart: start)
         let url = contextURL(worktree: worktree)
-        let data = try JSONEncoder().encode(snapshot)
-        if let previous = try? Data(contentsOf: url),
-           (try? JSONDecoder().decode(WorktreeContextSnapshot.self, from: previous)) == snapshot { return }
-        try data.write(to: url, options: .atomic)
+        if let data = try? Data(contentsOf: url),
+           let previous = try? JSONDecoder().decode(WorktreeContextSnapshot.self, from: data) {
+            // A launch snapshot captured before a live update can run later.
+            if initializing, previous.hostPID == pid, previous.hostStart == start { return }
+            if previous == snapshot { return }
+        }
+        try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
     }
 
     public func context(worktree: String,
@@ -555,6 +584,7 @@ public final class AttentionFileHandoffObserver: @unchecked Sendable {
         try handoff.ensureDirectory()
         queue.sync {
             guard timer == nil else { return }
+            var recoverySeconds = 1
             #if !os(Linux)
             let fd = open(handoff.rootDirectory.path, O_EVTONLY)
             if fd >= 0 {
@@ -565,10 +595,11 @@ public final class AttentionFileHandoffObserver: @unchecked Sendable {
                 source.setCancelHandler { _ = close(fd) }
                 source.resume()
                 self.source = source
+                recoverySeconds = 10
             }
             #endif
             let timer = DispatchSource.makeTimerSource(queue: queue)
-            timer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
+            timer.schedule(deadline: .now() + .seconds(recoverySeconds), repeating: .seconds(recoverySeconds))
             timer.setEventHandler(handler: onChange)
             timer.resume()
             self.timer = timer

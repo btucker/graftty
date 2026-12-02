@@ -22,6 +22,19 @@ struct StubProcessTreeWalker: ProcessTreeWalking {
 
 @Suite("PortScanner")
 struct PortScannerTests {
+    @Test("@spec PORTS-1.7: When no registered pane has a resolved shell PID, the scanner shall skip process and socket enumeration.")
+    func unresolvedRootsSkipEnumeration() async {
+        struct UnusedWalker: ProcessTreeWalking {
+            func descendants(of root: pid_t) -> [pid_t] { Issue.record("unexpected shell scan"); return [] }
+            func descendants(rootedAt roots: [pid_t]) -> [pid_t: [pid_t]] { Issue.record("unexpected census"); return [:] }
+        }
+        let runner = StubLsofRunner()
+        let scanner = PortScanner(runner: runner, walker: UnusedWalker())
+        await scanner.registerPanePending(PaneSlotID())
+        await scanner.tick()
+        #expect(await runner.calls.isEmpty)
+    }
+
     @Test func authenticationRetainsBothListenerAddresses() async throws {
         let runner = StubLsofRunner(output: """
         codex 1234 alice 23u IPv4 0x1 0t0 TCP 127.0.0.1:43210 (LISTEN)

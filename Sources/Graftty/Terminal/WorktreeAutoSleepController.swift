@@ -14,6 +14,7 @@ final class WorktreeSleepState: ObservableObject {
 final class WorktreeAutoSleepController {
     private weak var terminalManager: TerminalManager?
     private var timer: Timer?
+    private var scan: Task<Void, Never>?
     private var state: (() -> AppState)?
     private var isPresented: (UUID) -> Bool = { _ in false }
     private var windows: [String: WorktreeSleepActivityWindow] = [:]
@@ -39,6 +40,8 @@ final class WorktreeAutoSleepController {
     }
 
     func start(isPresented: @escaping (UUID) -> Bool, state: @escaping () -> AppState) {
+        scan?.cancel()
+        scan = nil
         self.state = state
         self.isPresented = isPresented
         verifiedAwakeGeneration.removeAll()
@@ -122,6 +125,8 @@ final class WorktreeAutoSleepController {
 
     func shutdown() {
         timer?.invalidate()
+        scan?.cancel()
+        scan = nil
         verifiedAwakeGeneration.removeAll()
         _ = coordinator.wakeAll()
         publish()
@@ -133,6 +138,8 @@ final class WorktreeAutoSleepController {
         let defaults = UserDefaults.standard
         let enabled = defaults.bool(forKey: SettingsKeys.worktreeAutoSleep)
         guard enabled else {
+            scan?.cancel()
+            scan = nil
             _ = coordinator.wakeAll()
             windows.removeAll()
             verifiedAwakeGeneration.removeAll()
@@ -140,8 +147,7 @@ final class WorktreeAutoSleepController {
             return
         }
         guardian.start()
-        let duration = WorktreeSleepPreferences.duration(defaults: defaults)
-        let now = ProcessInfo.processInfo.systemUptime
+        var candidates: [String: [String]] = [:]
         let running = state.repos.flatMap(\.worktrees).filter { $0.state == .running }
         let paths = Set(running.map(\.path))
         for oldPath in coordinator.suspendedPaths.subtracting(paths) { _ = coordinator.wake(path: oldPath) }
@@ -154,7 +160,38 @@ final class WorktreeAutoSleepController {
                 continue
             }
             guard basicEligibility(worktree, state: state, manager: tm),
-                  let samples = samples(worktree, manager: tm) else { windows[path] = nil; continue }
+                  let sessions = sessions(for: worktree, manager: tm) else { windows[path] = nil; continue }
+            candidates[path] = sessions
+        }
+        guard scan == nil, !candidates.isEmpty, let launcher = tm.zmxLauncher else { publish(); return }
+        scan = Task { [weak self, coordinator, candidates] in
+            let observations = await Task.detached(priority: .utility) {
+                WorktreeSleepObservation.read(candidates, launcher: launcher, coordinator: coordinator)
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.scan = nil
+            self.apply(observations, candidates: candidates)
+        }
+        publish()
+    }
+
+    private func sessions(for worktree: WorktreeEntry, manager: TerminalManager) -> [String]? {
+        let panes = worktree.splitTree.allLeaves
+        let sessions = panes.compactMap { manager.zmxSessionName(for: $0) }
+        return sessions.count == panes.count ? sessions : nil
+    }
+
+    private func apply(_ observations: [String: WorktreeSleepObservation], candidates: [String: [String]]) {
+        guard let state = state?(), let tm = terminalManager, let launcher = tm.zmxLauncher else { return }
+        let duration = WorktreeSleepPreferences.duration(defaults: .standard)
+        let now = ProcessInfo.processInfo.systemUptime
+        for (path, observation) in observations {
+            let noJobs = jobTracker.observe(path: path, descendants: observation.jobs, isAlive: SleepProcessReader.identityExists)
+            guard noJobs, observation.eligible, let worktree = state.worktree(forPath: path),
+                  basicEligibility(worktree, state: state, manager: tm),
+                  let sessions = sessions(for: worktree, manager: tm), sessions == candidates[path],
+                  !coordinator.isSleeping(path: path) else { windows[path] = nil; continue }
+            let samples = observation.shells
             var window = windows[path] ?? WorktreeSleepActivityWindow()
             let idle = window.observe(samples, at: now, duration: duration)
             windows[path] = window
@@ -165,8 +202,12 @@ final class WorktreeAutoSleepController {
                       let current = state.worktree(forPath: path),
                       current.splitTree.allLeaves == worktree.splitTree.allLeaves,
                       self.basicEligibility(current, state: state, manager: tm),
-                      let currentSamples = self.samples(current, manager: tm),
-                      currentSamples.map(\.identity) == samples.map(\.identity) else { return false }
+                      self.sessions(for: current, manager: tm) == sessions,
+                      let fresh = WorktreeSleepObservation.read([path: sessions], launcher: launcher,
+                          coordinator: self.coordinator, forAdmission: true)[path] else { return false }
+                let noJobs = self.jobTracker.observe(path: path, descendants: fresh.jobs, isAlive: SleepProcessReader.identityExists)
+                let currentSamples = fresh.shells
+                guard noJobs, fresh.eligible, currentSamples.map(\.identity) == samples.map(\.identity) else { return false }
                 if let last = self.coordinator.lastInteractionUptime(path: path),
                    ProcessInfo.processInfo.systemUptime - last < duration { return false }
                 return zip(samples, currentSamples).allSatisfy { old, new in
@@ -197,48 +238,6 @@ final class WorktreeAutoSleepController {
             }
         }
         return true
-    }
-
-    private func samples(_ worktree: WorktreeEntry, manager: TerminalManager) -> [SleepProcessSample]? {
-        guard let launcher = manager.zmxLauncher, launcher.isAvailable else { return nil }
-        var result: [SleepProcessSample] = []
-        var jobIdentities: [SleepProcessIdentity] = []
-        var busy = false
-        var incomplete = false
-        for pane in worktree.splitTree.allLeaves {
-            guard let session = manager.zmxSessionName(for: pane),
-                  let pid = ZmxPIDLookup.shellPID(logFile: launcher.logFile(forSession: session), sessionName: session),
-                  let sample = SleepProcessReader.sample(pid: pid),
-                  SleepProcessReader.ownedShell(pid: pid, sessionSocket: launcher.zmxDir.appendingPathComponent(session), zmxExecutable: launcher.executable) else { incomplete = true; continue }
-            result.append(sample)
-            if !ShellSleepActivity.isAtPrompt(file: ShellSleepActivity.file(directory: launcher.zmxDir, session: session), identity: sample.identity,
-                minimumBoundary: coordinator.lastInputBoundary(session: session)) { incomplete = true }
-        }
-        let subtrees = ProcessTreeWalker().descendants(rootedAt: result.map { $0.identity.pid })
-        for sample in result {
-            let pid = sample.identity.pid
-            let descendants = subtrees[pid] ?? []
-            if !descendants.contains(pid) { incomplete = true }
-            // Any job is unverified for suspension, regardless of its name,
-            // foreground status, output, or CPU usage. Retain escaped jobs
-            // observed in earlier samples until their exact identity exits.
-            for child in descendants where child != pid {
-                guard let childSample = SleepProcessReader.sample(pid: child) else { incomplete = true; continue }
-                jobIdentities.append(childSample.identity)
-                busy = true
-            }
-            var children = [Int32](repeating: 0, count: 256)
-            let childResult = proc_listchildpids(pid, &children, Int32(children.count * MemoryLayout<Int32>.size))
-            if childResult < 0 { incomplete = true }
-            if childResult > 0 { busy = true }
-        }
-        let noJobs = jobTracker.observe(path: worktree.path, descendants: jobIdentities) {
-            if let start = ProcessIdentityReader.startTimeMicroseconds(ofPID: $0.pid) { return start == $0.startTime }
-            if kill($0.pid, 0) == -1 && errno == ESRCH { return false }
-            return nil
-        }
-        guard !incomplete, !busy, noJobs, !SleepKeepAwakeRegistration.hasLiveRegistration(path: worktree.path) else { return nil }
-        return result
     }
 
     private func publish() {
