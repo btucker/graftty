@@ -4816,6 +4816,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-33.46** While another saved host record has the same device ID, removing one record shall keep the shared trust pin.
 
+**REMOTE-33.47** When the saved host a window is showing is removed, the application shall clear that window's remote selection and return it to local content.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership

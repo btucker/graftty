@@ -22,6 +22,33 @@ struct RemoteWorktreeViewerControllerTests {
         #expect(viewer.surfaces.liveTerminal(forSession: "a") != nil)
     }
 
+    @Test("@spec REMOTE-33.47: When the saved host a window is showing is removed, the application shall clear that window's remote selection and return it to local content.")
+    func removedHostClearsSelection() async throws {
+        let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
+        #expect(viewer.controller.selectedRemoteIdentity == viewer.identity)
+        #expect(viewer.controller.selectedRemoteWorktreePath == ViewerHarness.path)
+        #expect(viewer.surfaces.liveTerminal(forSession: "a") != nil)
+        viewer.model.savedRemoteMacs = []
+        #expect(viewer.controller.selectedRemoteIdentity == nil)
+        #expect(viewer.controller.selectedRemoteWorktreePath == nil)
+        #expect(viewer.surfaces.liveTerminal(forSession: "a") == nil)
+    }
+
+    @Test("A saved-host list change that leaves the selected host saved does not publish")
+    func unrelatedSavedListChangeDoesNotPublish() async throws {
+        let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
+        var publishes = 0
+        let sub = viewer.controller.objectWillChange.sink { publishes += 1 }
+        let other = RemoteMac(
+            id: RemoteDeviceID(value: "other-mac"), label: "Other Mac",
+            fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 0x33, count: 32)),
+            lastKnownBaseURL: nil, addedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        viewer.model.savedRemoteMacs = [viewer.mac, other]
+        #expect(publishes == 0)
+        #expect(viewer.controller.selectedRemoteIdentity == viewer.identity)
+        _ = sub
+    }
+
     @Test("@spec REMOTE-24.18: While a legacy split waits for a pane snapshot, the viewer shall continue sending pane mutations for other worktrees.")
     func legacySplitDoesNotBlockAnotherWorktree() async throws {
         let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
@@ -941,7 +968,8 @@ private final class FakePaneControl {
 
 @MainActor
 private final class FakeViewerModel: RemoteWorktreeViewerModel {
-    var savedRemoteMacs: [RemoteMac]
+    @Published var savedRemoteMacs: [RemoteMac]
+    var savedRemoteMacsChanges: AnyPublisher<[RemoteMac], Never> { $savedRemoteMacs.eraseToAnyPublisher() }
     var worktreePanesByRemote: [RemoteMacIdentity: [WorktreePanes]] = [:]
     var openWorktreeResponse: WorktreeManagementResponse = .ok
     var failingTerminalOpens = 0
