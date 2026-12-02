@@ -31,7 +31,6 @@ public struct IPadRootLayout: View {
     @State private var presentationHostID: UUID?
     @State private var paneEnvironment: PaneEnvironment = .empty
     @State private var mobilePaneCommandError: String?
-    @State private var explicitSelectionGeneration: UInt64 = 0
     @State private var paneMutations = RemotePaneMutationQueue<UUID>(replyTimeout: nil)
     @State private var pendingAgentSelection: (key: RemotePaneMutationQueue<UUID>.Key, session: String)?
     @State private var paneEnvironmentHostID: UUID?
@@ -58,7 +57,7 @@ public struct IPadRootLayout: View {
     }
 
     public var body: some View {
-        let selectionGeneration = explicitSelectionGeneration
+        let selectionGeneration = appState.worktreeList.selectionGeneration
         let displayedHostID = selectedHost?.id
         let displayedWorktreePath = appState.selectedWorktreePath
         // `.balanced` locks in column-style (sidebar permanently to the
@@ -134,7 +133,7 @@ public struct IPadRootLayout: View {
                     paneEnvironment: selectedPaneEnvironment,
                     ghosttyCommandContext: ghosttyCommandContext,
                     onSelectPane: { sessionName in
-                        guard selectionGeneration == explicitSelectionGeneration,
+                        guard selectionGeneration == appState.worktreeList.selectionGeneration,
                               appState.selectedHostId == displayedHostID,
                               appState.selectedWorktreePath == displayedWorktreePath else { return }
                         selectPane(sessionName: sessionName)
@@ -149,7 +148,7 @@ public struct IPadRootLayout: View {
                     },
                     liveRows: { feed?.state.liveRows ?? [] },
                     canSelectPane: { session in
-                        selectionGeneration == explicitSelectionGeneration
+                        selectionGeneration == appState.worktreeList.selectionGeneration
                             && appState.selectedHostId == displayedHostID
                             && appState.selectedWorktreePath == displayedWorktreePath
                             && canSelectWorkspacePane(session)
@@ -403,7 +402,7 @@ public struct IPadRootLayout: View {
     }
 
     private func recordExplicitSelection() {
-        explicitSelectionGeneration &+= 1
+        appState.worktreeList.selectionGeneration &+= 1
         pendingAgentSelection = nil
         paneMutations.invalidateFocus()
     }
