@@ -132,7 +132,7 @@ struct AgentsSettingsPaneTests {
     @spec TEAM-1.13: When the user activates Restore Graftty Default for the per-event prompt editor, the application shall immediately replace the editor text with the built-in prompt and remove the persistent `UserDefaults` key so later built-in updates continue to apply.
     """)
     func restoreButtonRepopulatesEditorAndRemovesOverride() {
-        let suite = "AgentTeamsPaneTests-Restore-\(UUID().uuidString)"
+        let suite = "AgentsSettingsPaneTests-Restore-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.register(defaults: DefaultPrompts.registrations)
@@ -155,7 +155,7 @@ struct AgentsSettingsPaneTests {
     @spec AGENT-6.46: While the current Codex and Claude provider plugin integration is not installed, the Agents Settings pane shall warn that agents will not be connected to Graftty until the plugins are installed and offer the install action; once the current integration is installed, the warning shall disappear.
     """)
     func warnsUntilProviderPluginsAreInstalled() throws {
-        let suite = "AgentTeamsPaneTests-PluginWarning-\(UUID().uuidString)"
+        let suite = "AgentsSettingsPaneTests-PluginWarning-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
