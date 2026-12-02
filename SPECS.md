@@ -2670,6 +2670,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.72** When a mobile terminal client is released during a suspended socket send, the application shall close the socket and release the client.
 
+**IOS-4.73** While a fullscreen mobile terminal shows its Back badge, the application shall count pending worktrees on every live paired host that Back's worktree list shows, not only on the terminal's own host.
+
 ### IOS-5.x — Multi-pane layout
 
 **IOS-5.4** When multiple panes exist, only one pane shall be focused at a time. The keyboard accessory bar and hardware keyboard routing shall deliver input only to the focused pane.

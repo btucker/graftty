@@ -878,7 +878,8 @@ struct SingleSessionView: View {
                         .map(Float.init)
                 }
             }
-            .task(id: AttentionObservationKey(dial: dialKey, focused: parentPaneFocused)) { await observeAttention() }
+            // The worktree list beneath reconciles navigation with every host's rows.
+            .onChange(of: observedHostRows, initial: true) { _, rows in applyHostRows(rows) }
             .task(id: notificationRecoveryKey) {
                 guard !Task.isCancelled, notificationRecoveryKey.isReady, let client,
                       client.sessionName == step.sessionName,
@@ -1027,11 +1028,6 @@ struct SingleSessionView: View {
         let dial: DialKey
         let completionID: String?
         let assignmentID: String?
-    }
-
-    private struct AttentionObservationKey: Hashable {
-        let dial: DialKey
-        let focused: Bool
     }
 
     private func driveConnection() async {
@@ -1211,7 +1207,8 @@ struct SingleSessionView: View {
             $0.layout?.leaves.contains { $0.sessionName == step.sessionName } == true
         }?.path
         let projectID = showsProjectRail ? step.worktreeProject?.id : nil
-        let destinationWorktrees = attentionWorktrees.filter {
+        // Back's list shows every live host's worktrees, not only this terminal's host.
+        let destinationWorktrees = (multiHostFeed?.state.liveRows ?? attentionWorktrees).filter {
             if !sidebarNavigation.query.isEmpty {
                 return sidebarNavigation.worktreeContext($0).matches(query: sidebarNavigation.query)
             }
@@ -1221,26 +1218,23 @@ struct SingleSessionView: View {
             currentWorktree: current, navigation: sidebarNavigation)
     }
 
-    private func observeAttention() async {
-        guard isFullScreen, parentPaneFocused, let coordinator,
-              LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) else { return }
-        for await update in coordinator.worktreeUpdates(for: step.host) {
-            // An update already handed over when SwiftUI cancelled this task
-            // belongs to an observation that has ended.
-            guard !Task.isCancelled else { return }
-            switch update {
-            case .unavailable:
-                // Do not present a stale count while the host is unreachable.
-                attentionWorktrees = []
-            case let .frame(.snapshot(rows, metadata)):
-                let projects = metadata?.projects ?? SidebarProjection.projects(rows)
-                sidebarNavigation?.reconcile(worktrees: rows, projects: projects)
-                recentPaneActions?.history.reconcile(hostID: step.host.id, worktrees: rows, projects: projects)
-                attentionWorktrees = rows
-                if let current = rows.first(where: { $0.path == step.worktreePath }) { terminalSheetWorktree = current }
-                recordRecentVisit()
-            }
-        }
+    /// The terminal's host rows from the shared feed while a focused
+    /// fullscreen terminal follows them; nil while it doesn't. Empty while
+    /// the host is unreachable, so no stale count shows.
+    private var observedHostRows: [WorktreePanes]? {
+        guard isFullScreen, parentPaneFocused, let multiHostFeed,
+              LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) else { return nil }
+        return multiHostFeed.state.rawRows(of: step.host.id)
+    }
+
+    private func applyHostRows(_ rows: [WorktreePanes]?) {
+        guard let rows else { return }
+        attentionWorktrees = rows
+        guard !rows.isEmpty else { return }
+        let projects = multiHostFeed?.state.snapshot(of: step.host.id)?.projects ?? SidebarProjection.projects(rows)
+        recentPaneActions?.history.reconcile(hostID: step.host.id, worktrees: rows, projects: projects)
+        if let current = rows.first(where: { $0.path == step.worktreePath }) { terminalSheetWorktree = current }
+        recordRecentVisit()
     }
 
     private func recordRecentVisit() {
