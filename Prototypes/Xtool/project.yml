@@ -1,0 +1,37 @@
+name: GrafttyMobile
+options:
+  deploymentTarget:
+    iOS: "17.0"
+  developmentLanguage: en
+
+packages:
+  GrafttyMobileKit:
+    path: ../..
+
+targets:
+  GrafttyMobile:
+    type: application
+    platform: iOS
+    sources:
+      - path: ../../Apps/GrafttyMobile/GrafttyMobile
+        excludes:
+          - Assets.xcassets
+          - LaunchScreen.storyboard
+    settings:
+      base:
+        INFOPLIST_FILE: ../../Apps/GrafttyMobile/GrafttyMobile/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: net.graftty.xtool-check
+        CODE_SIGNING_ALLOWED: "NO"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.10"
+        TARGETED_DEVICE_FAMILY: "1,2"
+    dependencies:
+      - package: GrafttyMobileKit
+        product: GrafttyMobileKit
+
+schemes:
+  GrafttyMobile:
+    build:
+      targets:
+        GrafttyMobile: all
