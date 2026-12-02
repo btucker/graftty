@@ -1,33 +1,35 @@
 # Remote Macs
 
 Graftty can connect two Macs so you can use one Mac's existing worktrees
-and persistent terminal sessions from the other. Pairing starts on the
-local network; after that, the same key-authenticated connection works
-over either LAN or Tailscale. This is terminal access, not screen sharing.
-Both Macs run the normal Graftty app; no separate server or system SSH
-setup is required.
+and persistent terminal sessions from the other. Pairing uses a one-time
+invite, and both Macs must be on the same tailnet. This is terminal access,
+not screen sharing. Both Macs run the normal Graftty app; no separate server
+or system SSH setup is required.
 
 ## Pair two Macs
 
-Graftty advertises its dedicated local remote-access service with Bonjour
-while it is running. To add another Mac:
-
-1. Open Graftty on both Macs and allow Local Network access when macOS asks.
-2. On the Mac you want to work from, click the **Manage Remote Hosts**
-   button (the computer icon at the bottom of the sidebar), then
+1. On the Mac you want to reach, open **Settings → Devices** and click
+   **Copy Invite**.
+2. Send the invite to the Mac you work from.
+3. On the Mac you work from, open **Settings → Devices** and click
+   **Paste Invite…**. You can also click the **Manage Remote Hosts** button
+   (the computer icon at the bottom of the sidebar), then
    **Add Remote Mac…**.
-3. Select the discovered Mac. If Bonjour/mDNS is unavailable on the
-   network, enter its LAN listener URL instead.
-4. Click **Pair** and compare the verification code shown on both Macs.
-   Accept the request on the host Mac and confirm it on the client only
-   when the codes match.
 
-The client saves the paired Mac by its stable device ID, full public key,
-and signed LAN/Tailscale routes—not by one changeable hostname or IP address.
-Only paired Macs are saved in the **Remote Hosts** list; nearby, unpaired
-Bonjour results remain inside the Add Remote Mac sheet.
+The client saves the paired Mac by its stable device ID and full public key,
+not by one changeable hostname or IP address. Paired Macs appear under
+**This Mac connects to** in **Settings → Devices** and in the sidebar's
+**Remote Hosts** list.
 
-Click **Connect** beside a saved Mac to connect on demand. Once connected, its
+**Settings → Devices** has two lists. **Can connect to this Mac** shows the
+devices paired to this Mac, with their port-forwarding permission and a
+**Remove** button, plus the **Keep Mac awake while Graftty is running**
+toggle. **This Mac connects to** shows the saved hosts with a read-only
+connection status, **Update Runner…** for Linux runners with saved setup
+details, **Remove**, and **Add Remote Runner…**. To connect, retry, or pair
+again, use the sidebar's **Manage Remote Hosts** list.
+
+Click **Connect** beside a saved Mac in **Manage Remote Hosts** to connect on demand. Once connected, its
 worktrees and panes appear in the sidebar. Selecting a remote pane opens an
 interactive terminal attached to that pane's persistent `zmx` session.
 Graftty keeps one client connection per saved Mac and carries terminal,
@@ -60,34 +62,35 @@ channel must still work. If the connection is completely broken, run
 `graftty remote reconnect` on the viewing Mac instead. Neither command resends
 team messages.
 
+## Remove a host
+
+Under **This Mac connects to** in **Settings → Devices**, click **Remove**
+beside a saved host and confirm. Its terminals close on this Mac. Removing a
+Mac does not remove this Mac from that Mac's trust list: it still trusts this
+Mac until you remove this Mac under **Settings → Devices** there. For a Linux
+runner, the runner keeps this Mac's key, and the saved setup details behind
+**Update Runner…** are forgotten; adding the runner again with an invite does
+not bring **Update Runner…** back.
+
 ## Trust, revocation, and recovery
 
-Bonjour discovery is only an address hint—it does not establish trust.
-Pairing exchanges public identity keys, requires approval on the host, and
-uses the matching verification code to prevent an untrusted LAN peer from
-silently adding itself. The dedicated paired-access listener runs on port
-8800 over LAN and Tailscale and exposes only pairing and signaling routes.
-Every signaling challenge, WebRTC offer, and answer is signed with the keys
+Pairing exchanges public identity keys through a one-time invite. Every
+signaling challenge, WebRTC offer, and answer is signed with the keys
 established during pairing; captured challenges are short-lived and
 single-use.
 
 Every later connection verifies the host's SSH key against the fingerprint
 pinned during pairing. If the key does not match, Graftty fails closed and
-marks the saved Mac **Pairing required** in the **Remote Hosts** list. A later
-Bonjour announcement does not clear that warning. Use **Pair…** to pair
-again only after confirming why the host identity changed—for example,
-after the other Mac's Graftty identity data was intentionally reset.
+marks the saved Mac **Pairing required** in the **Remote Hosts** list. Use
+**Pair…** there to pair again, with a new invite, only after confirming why
+the host identity changed, for example after the other Mac's Graftty
+identity data was intentionally reset.
 
-The host can revoke a paired client under **Settings → Web Access → Device
-Pairing**. Removing it also closes that client's active SSH connection.
+The host can revoke a paired client under **Settings → Devices → Can connect
+to this Mac**. Removing it also closes that client's active SSH connection.
 The current host accepts one active incoming remote connection at a time;
-another client receives a retryable “host busy” failure without displacing
+another client receives a retryable "host busy" failure without displacing
 the active connection.
 
-If a Mac does not appear during initial pairing, confirm that both apps are
-running on the same LAN, Local Network permission is enabled for Graftty,
-and the network allows Bonjour/mDNS. Corporate and guest networks often
-block peer discovery or device-to-device traffic; use the manual LAN URL
-when one is available. For later remote connections, both devices must be
-online in the same tailnet and the host must still be reachable on port
-8800.
+If a connection fails, confirm that both devices are online in the same
+tailnet and that Graftty is running on the host.

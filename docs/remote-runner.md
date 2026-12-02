@@ -142,7 +142,7 @@ Linux setup grants the enrolled Mac permission to forward localhost ports.
 For a host enrolled before this feature, update the Mac app and Linux host, then
 run setup again.
 Setup preserves an explicit disabled permission. On a Mac host, choose
-**Settings → Device Pairing → Port forwarding → Allow localhost** for the client.
+**Settings → Devices → Port forwarding → Allow localhost** for the client.
 Changing this setting disconnects that client's current session; reconnect to
 use the new permission.
 

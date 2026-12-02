@@ -95,7 +95,7 @@ remote Mac.
 
 Agents connect to Graftty through the Codex and Claude provider plugins.
 Graftty offers to install them on first launch; you can also install them
-from **Settings → Agent Teams**, which warns until they are installed. The
+from **Settings → Agents**, which warns until they are installed. The
 plugins add Graftty's skills and lifecycle hooks, and Graftty refreshes them
 automatically after app updates. Start new agent sessions after installing.
 
@@ -103,8 +103,8 @@ To use Antigravity from Mac or GrafttyMobile, install the
 [Antigravity CLI](https://antigravity.google/download#antigravity-cli) on the
 host that owns the worktree. Run `agy` there and sign in. On a Mac host,
 Graftty installs its Antigravity plugin the next time it launches; to install
-it right away, choose **Install** beside Antigravity in **Settings → Agent
-Teams**. From a host terminal, use `graftty agent install-antigravity`.
+it right away, choose **Install** beside Antigravity in **Settings →
+Agents**. From a host terminal, use `graftty agent install-antigravity`.
 
 Choose **New Antigravity agent** in Graftty or pass
 `--provider antigravity` to `graftty agent add`. The plugin connects
@@ -113,7 +113,7 @@ can read queued team messages with `graftty team inbox`; automatic delivery
 to an already open agent and native transcript capture are available for
 Codex and Claude.
 
-In **Settings → Agent Teams** you also choose which events (PR state,
+In **Settings → Agents** you also choose which events (PR state,
 merges, CI conclusion, mergability) get routed to the root agent, the
 per-worktree agent, peer worktrees, or any combination, and customize the
 templated per-event prompt each agent receives with an automated event.
