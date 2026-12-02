@@ -47,10 +47,10 @@ struct WorktreeListContentTests {
         }
         #expect(railScrollView != nil)
         let project = SidebarProjection.projects(rows)[0]
-        var generation: UInt64 = 0
-        WorktreeListContent.applyProjectSelection(project, navigation: navigation, selectionGeneration: &generation)
+        let session = MobileWorktreeListSession()
+        WorktreeListContent.applyProjectSelection(project, navigation: navigation, session: session, keepsCreations: false)
         #expect(navigation.selectedProjectID == project.id)
-        #expect(generation == 1)
+        #expect(session.selectionGeneration == 1)
     }
 
     @Test("@spec IOS-4.38: When a compact mobile project is selected, the application shall push its worktrees as a separate native navigation destination so the system Back button and edge swipe return to the project list.")
@@ -96,12 +96,12 @@ struct WorktreeListContentTests {
     func projectChangesCancelReportOpen() {
         let defaults = UserDefaults(suiteName: "selection-\(UUID())")!
         let navigation = SidebarNavigationState(prefix: "test", defaults: defaults)
-        var generation: UInt64 = 7
+        let session = MobileWorktreeListSession()
         for isAvailable in [true, false] {
-            let pending = generation
+            let pending = session.selectionGeneration
             let project = SidebarProject(id: "project", repositoryID: "repo", name: "Project", isAvailable: isAvailable)
-            WorktreeListContent.applyProjectSelection(project, navigation: navigation, selectionGeneration: &generation)
-            #expect(!WorktreeListContent.shouldApplySelectionIntent(capturedGeneration: pending, currentGeneration: generation))
+            WorktreeListContent.applyProjectSelection(project, navigation: navigation, session: session, keepsCreations: true)
+            #expect(!WorktreeListContent.shouldApplySelectionIntent(capturedGeneration: pending, currentGeneration: session.selectionGeneration))
             #expect(navigation.selectedProjectID == "project")
             #expect(!navigation.compactShowsProjects)
         }
@@ -416,6 +416,77 @@ struct WorktreeListContentTests {
         frames.continuation.yield(.frame(.snapshot([existing, ready], sidebar: SidebarSnapshot(projects: [member]))))
         for _ in 0..<150 where selected.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         #expect(selected == ["/repo/fresh"])
+    }
+
+    @Test("@spec IOS-9.23: When the user goes back from or browses past a mobile worktree list while a creation started there is running, the application shall still open the created worktree when it finishes, unless the user opened another worktree or pane meanwhile.", .timeLimit(.minutes(1)))
+    func creationSurvivesGoingBackToProjects() async throws {
+        let suite = "worktree-creation-pop-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let member = SidebarProject(id: "member", repositoryID: "/repo", name: "repo")
+        let existing = WorktreePanes(path: "/repo/first", displayName: "first", repoDisplayName: "repo", repositoryID: "/repo",
+            displayBranch: "main", state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
+            sidebar: SidebarWorktreeMetadata(id: "member:first", projectID: member.id))
+        let placeholder = WorktreePanes(path: "creating-pop", displayName: "fresh-tree", repoDisplayName: "repo", repositoryID: "/repo",
+            displayBranch: "fresh", state: .creating, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
+            sidebar: SidebarWorktreeMetadata(id: "creating-pop", projectID: member.id))
+        let session = MobileWorktreeListSession()
+        let frames = AsyncStream<RemoteWorktreeUpdate>.makeStream()
+        frames.continuation.yield(.frame(.snapshot([existing], sidebar: SidebarSnapshot(projects: [member]))))
+        let feed = makeFeed(frames.stream)
+        var selected: [String] = []
+        // The Projects list stays under the pushed project list.
+        let projects = try host(WorktreeListContent(
+            feed: feed, onSelect: { selected.append($1.path) }, onSelectPane: { _, _, _ in },
+            navigation: SidebarNavigationState(prefix: "projects", defaults: defaults, collapsed: true), session: session
+        ), defaults: defaults)
+        defer { projects.isHidden = true }
+        let pushedNavigation = SidebarNavigationState(prefix: "pushed", defaults: defaults, collapsed: true)
+        pushedNavigation.selectedProjectID = member.id
+        let pushed = try host(WorktreeListContent(
+            feed: feed, onSelect: { selected.append($1.path) }, onSelectPane: { _, _, _ in },
+            navigation: pushedNavigation, project: member, session: session
+        ), defaults: defaults)
+        try await waitUntilRendered(pushed, ["first"])
+        let creation = session.creation.begin(placeholder: placeholder, knownPaths: [existing.path], generation: session.selectionGeneration)
+
+        // Back to Projects: the pushed list disappears before the host finishes.
+        pushed.rootViewController = nil
+        pushed.isHidden = true
+        for _ in 0..<50 where session.selectionGeneration == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(session.selectionGeneration > 0)
+        session.creation.complete(creation, worktreePath: "/repo/fresh")
+        let ready = existing.with(path: "/repo/fresh",
+            layout: .leaf(sessionName: "fresh-pane", title: "Codex", attentionText: nil, isBusy: false, attentionSource: nil),
+            sidebar: SidebarWorktreeMetadata(id: "member:fresh", projectID: member.id))
+        frames.continuation.yield(.frame(.snapshot([existing, ready], sidebar: SidebarSnapshot(projects: [member]))))
+        for _ in 0..<150 where selected.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(selected == ["/repo/fresh"])
+    }
+
+    @Test func browsingToAProjectKeepsACreationButOpeningATerminalDoesNot() throws {
+        let defaults = try #require(UserDefaults(suiteName: "creation-browse-\(UUID())"))
+        let placeholder = sampleWorktree(path: "creating-browse")
+        let ready = sampleWorktree(path: "/repo/fresh").with(path: "/repo/fresh",
+            layout: .leaf(sessionName: "fresh-pane", title: "Codex", attentionText: nil, isBusy: false, attentionSource: nil))
+        let project = SidebarProject(id: "project", repositoryID: "repo", name: "Project")
+
+        // Pushing a project on iPhone is browsing, not a choice of worktree.
+        let session = MobileWorktreeListSession()
+        let browsed = session.creation.begin(placeholder: placeholder, knownPaths: [], generation: session.selectionGeneration)
+        WorktreeListContent.applyProjectSelection(project, navigation: SidebarNavigationState(prefix: "a", defaults: defaults),
+                                                  session: session, keepsCreations: true)
+        session.creation.complete(browsed, worktreePath: ready.path)
+        #expect(session.creation.takeReadySelection(in: [ready], generation: session.selectionGeneration)?.path == ready.path)
+
+        // A notification or pane switch can reopen the selected worktree, which
+        // changes no list selection, so it supersedes the creation itself.
+        let state = MobileAppModel(defaults: defaults)
+        let superseded = state.worktreeList.creation.begin(placeholder: placeholder, knownPaths: [],
+                                                           generation: state.worktreeList.selectionGeneration)
+        RootView.applyCompactSession(SessionStep(host: sampleHost(), worktreePath: "/repo/first", sessionName: "pane", title: "Pane"), to: state)
+        state.worktreeList.creation.complete(superseded, worktreePath: ready.path)
+        #expect(state.worktreeList.creation.takeReadySelection(in: [ready], generation: state.worktreeList.selectionGeneration) == nil)
     }
 
     @Test(.timeLimit(.minutes(1)))

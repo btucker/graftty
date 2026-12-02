@@ -340,7 +340,7 @@ public struct WorktreeListContent: View {
         .onChange(of: navigation.query) { _, _ in closeReport() }
         .onChange(of: navigation.selectedProjectID) { _, _ in closeReport() }
         .onDisappear {
-            selectionIntentGeneration &+= 1
+            session.supersedeOpens(keepingCreations: true)
             errorToastTask?.cancel()
             closeReport()
         }
@@ -878,7 +878,9 @@ public struct WorktreeListContent: View {
     }
 
     private func selectProject(_ project: SidebarProject) {
-        Self.applyProjectSelection(project, navigation: navigation, selectionGeneration: &selectionIntentGeneration)
+        // A sidebar pick opens one of the project's worktrees; an iPhone pick
+        // only shows the project's list.
+        Self.applyProjectSelection(project, navigation: navigation, session: session, keepsCreations: !isSidebar)
         if selectedWorktreePath != nil, let previous = feed.state.rows.first(where: isSelected) {
             navigation.rememberedWorktrees[merged.mergedID(forMember: SidebarProjection.projectID(previous))] = MergedWorktreeList.identity(previous)
         }
@@ -891,10 +893,11 @@ public struct WorktreeListContent: View {
         }
     }
 
-    static func applyProjectSelection(_ project: SidebarProject, navigation: SidebarNavigationState, selectionGeneration: inout UInt64) {
+    static func applyProjectSelection(_ project: SidebarProject, navigation: SidebarNavigationState,
+                                      session: MobileWorktreeListSession, keepsCreations: Bool) {
         // Invalidate before changing modes: offline and compact project picks
         // do not call beginSelectingWorktree, but must still cancel old opens.
-        selectionGeneration &+= 1
+        session.supersedeOpens(keepingCreations: keepsCreations)
         navigation.showProject(project.id)
     }
 
