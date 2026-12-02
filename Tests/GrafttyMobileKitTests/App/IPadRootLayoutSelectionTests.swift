@@ -440,84 +440,24 @@ struct IPadRootLayoutSelectionTests {
     }
 
     @Test("""
-@spec IPAD-1.11: When the sidebar is collapsed (`IPadAppState.columnVisibility != .all`) and any worktree carries attention (worktree-scoped `attentionText`, any pane leaf with `attentionText`, or an unseen agent stop), the application shall surface a red attention dot in the detail column's leading toolbar position next to the system sidebar-toggle button — so a user with a hidden sidebar sees something needs review without re-opening it. The dot is derived from `IPadAppState.anyWorktreeHasAttention`, which `onWorktreeListChanged` maintains from each authenticated panes-state snapshot.
+@spec IPAD-1.11: When the sidebar is collapsed (`IPadAppState.columnVisibility != .all`) and any live paired host's worktree carries attention (worktree-scoped `attentionText`, any pane leaf with `attentionText`, or an unseen agent stop), the application shall surface a red attention dot in the detail column's leading toolbar position next to the system sidebar-toggle button — so a user with a hidden sidebar sees something needs review without re-opening it. The dot is derived from the shared feed's live rows on every render.
 """)
     func ipad_1_11_attentionDotWhenSidebarCollapsed() {
-        let appState = freshAppState()
-        // Default: no attention.
-        #expect(appState.anyWorktreeHasAttention == false)
-
-        let attentionPanes = WorktreePanes(
-            path: "/repo/feat",
-            displayName: "feat",
-            repoDisplayName: "repo",
-            displayBranch: "feature",
-            state: .running,
-            isMainCheckout: false,
-            prBadge: nil,
-            stats: nil,
-            attentionText: "tests failed",
-            layout: nil
-        )
-        IPadRootLayout.onWorktreeListChanged(
-            appState: appState,
-            list: [attentionPanes]
-        )
-        #expect(appState.anyWorktreeHasAttention == true)
-
-        // Pane-scoped attention also flips the flag.
-        let paneAttentionPanes = WorktreePanes(
-            path: "/repo/feat2",
-            displayName: "feat2",
-            repoDisplayName: "repo",
-            displayBranch: "feature2",
-            state: .running,
-            isMainCheckout: false,
-            prBadge: nil,
-            stats: nil,
-            attentionText: nil,
-            layout: .leaf(sessionName: "s", title: "shell", attentionText: "build broken", isBusy: false, attentionSource: nil)
-        )
-        let appState2 = freshAppState()
-        IPadRootLayout.onWorktreeListChanged(
-            appState: appState2,
-            list: [paneAttentionPanes]
-        )
-        #expect(appState2.anyWorktreeHasAttention == true)
-
-        let stoppedPanes = WorktreePanes(
-            path: "/repo/stopped", displayName: "stopped", repoDisplayName: "repo",
-            displayBranch: "stopped", state: .running, isMainCheckout: false,
-            prBadge: nil, stats: nil, attentionText: nil, layout: nil,
-            sidebar: .init(id: "stopped", projectID: "repo",
-                unseenAgentStop: .init(agentName: "Codex", stoppedAt: Date()))
-        )
-        let stoppedState = freshAppState()
-        IPadRootLayout.onWorktreeListChanged(appState: stoppedState, list: [stoppedPanes])
-        #expect(stoppedState.anyWorktreeHasAttention)
-
-        // No attention anywhere → false.
-        let cleanPanes = WorktreePanes(
-            path: "/repo/clean",
-            displayName: "clean",
-            repoDisplayName: "repo",
-            displayBranch: "clean",
-            state: .running,
-            isMainCheckout: false,
-            prBadge: nil,
-            stats: nil,
-            attentionText: nil,
-            layout: .leaf(sessionName: "s", title: "shell", attentionText: nil, isBusy: false, attentionSource: nil)
-        )
-        let appState3 = freshAppState()
-        appState3.anyWorktreeHasAttention = true  // pretend something stale
-        IPadRootLayout.onWorktreeListChanged(
-            appState: appState3,
-            list: [cleanPanes]
-        )
-        #expect(appState3.anyWorktreeHasAttention == false)
-        IPadRootLayout.onWorktreeListChanged(appState: stoppedState, list: [cleanPanes])
-        #expect(!stoppedState.anyWorktreeHasAttention)
+        func row(_ name: String, attention: String? = nil, paneAttention: String? = nil, stopped: Bool = false) -> WorktreePanes {
+            WorktreePanes(path: "/repo/\(name)", displayName: name, repoDisplayName: "repo", displayBranch: name,
+                state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: attention,
+                layout: .leaf(sessionName: "s", title: "shell", attentionText: paneAttention, isBusy: false, attentionSource: nil),
+                sidebar: .init(id: name, projectID: "repo",
+                    unseenAgentStop: stopped ? .init(agentName: "Codex", stoppedAt: Date()) : nil))
+        }
+        let clean = row("clean")
+        for needsYou in [row("feat", attention: "tests failed"), row("feat2", paneAttention: "build broken"), row("stopped", stopped: true)] {
+            // Attention on any host's row shows the dot only while the sidebar is collapsed.
+            #expect(IPadRootLayout.showsAttentionDot(columnVisibility: .detailOnly, liveRows: [clean, needsYou]))
+            #expect(!IPadRootLayout.showsAttentionDot(columnVisibility: .all, liveRows: [clean, needsYou]))
+        }
+        #expect(!IPadRootLayout.showsAttentionDot(columnVisibility: .detailOnly, liveRows: [clean]))
+        #expect(!IPadRootLayout.showsAttentionDot(columnVisibility: .detailOnly, liveRows: []))
     }
 
     @Test("""

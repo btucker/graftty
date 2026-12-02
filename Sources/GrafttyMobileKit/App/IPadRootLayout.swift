@@ -147,6 +147,7 @@ public struct IPadRootLayout: View {
                     onOpenNextPending: {
                         Self.openNextPendingWorktree(appState: appState, liveRows: feed?.state.liveRows ?? [])
                     },
+                    liveRows: { feed?.state.liveRows ?? [] },
                     canSelectPane: { session in
                         selectionGeneration == explicitSelectionGeneration
                             && appState.selectedHostId == displayedHostID
@@ -280,12 +281,6 @@ public struct IPadRootLayout: View {
                 }
             }
         }
-        // IPAD-1.11: recompute the "anything needs attention?" flag from
-        // worktree-scoped and pane-scoped attention, including unseen agent
-        // stops. The detail column toolbar reads this to decide whether to show a
-        // collapsed-sidebar attention indicator.
-        let hasAttention = list.contains(where: IPadWorktreeNavigation.hasAttention)
-        appState.anyWorktreeHasAttention = hasAttention
     }
 
     static func applyWorktreeSelection(appState: IPadAppState, worktree: WorktreePanes) {
@@ -317,8 +312,15 @@ public struct IPadRootLayout: View {
                         paneID: leaf.sessionName, requestsTerminalFocus: true)
     }
 
-    /// The dot reflects every live host (IPadWorktreeFeed), so its tap searches
-    /// them all. The sidebar list stays alive while hidden and opens the route.
+    /// The collapsed-sidebar dot (IPAD-1.11): shown while the sidebar is
+    /// hidden and any live host's worktree needs attention. A sleeping host's
+    /// last report says nothing about what needs attention now.
+    static func showsAttentionDot(columnVisibility: NavigationSplitViewVisibility, liveRows: [WorktreePanes]) -> Bool {
+        columnVisibility != .all && liveRows.contains(where: IPadWorktreeNavigation.hasAttention)
+    }
+
+    /// The dot reflects every live host, so its tap searches them all. The
+    /// sidebar list stays alive while hidden and opens the route.
     @discardableResult
     static func openNextPendingWorktree(appState: IPadAppState, liveRows: [WorktreePanes]) -> SidebarActivityItem? {
         MobilePaneAttention.open(worktrees: liveRows,
@@ -787,6 +789,8 @@ struct IPadDetailColumn: View {
     var onNewTerminal: () -> Void = {}
     var onNavigateHistory: (Bool) -> Void = { _ in }
     var onOpenNextPending: () -> Void = {}
+    /// Every live host's rows, which the collapsed-sidebar dot reflects.
+    var liveRows: () -> [WorktreePanes] = { [] }
     var canSelectPane: (String) -> Bool = { _ in true }
     @State private var identityHeight: CGFloat = 0
     @State private var detailWidth: CGFloat = 0
@@ -990,7 +994,7 @@ struct IPadDetailColumn: View {
 
 
     private var shouldShowAttentionDot: Bool {
-        appState.columnVisibility != .all && appState.anyWorktreeHasAttention
+        IPadRootLayout.showsAttentionDot(columnVisibility: appState.columnVisibility, liveRows: liveRows())
     }
 
     private var shouldShowSplitControls: Bool {
