@@ -9,7 +9,7 @@ import GrafttyRemoteClient
 @MainActor
 protocol RemoteWorktreeViewerModel: AnyObject {
     var savedRemoteMacs: [RemoteMac] { get }
-    /// Emits the new list whenever the saved hosts change.
+    /// Emits the current list on subscription and the new list on every change.
     var savedRemoteMacsChanges: AnyPublisher<[RemoteMac], Never> { get }
     var worktreePanesByRemote: [RemoteMacIdentity: [WorktreePanes]] { get }
     func queuePaneControl(on remoteMac: RemoteMac, request: PaneControlRequest) -> Task<PaneControlResponse, Never>
@@ -245,6 +245,7 @@ final class RemoteWorktreeViewerController: ObservableObject {
     /// A removed host can no longer back the selection; return to local content
     /// as a user-initiated deselect does (REMOTE-33.47).
     private func leaveSelectionIfHostRemoved(savedHosts: [RemoteMac]) {
+        routeSelector.cancelIfHostRemoved(savedHosts: savedHosts)
         guard let identity = selectedRemoteIdentity,
               !savedHosts.contains(where: { RemoteMacIdentity($0) == identity }) else { return }
         leaveForLocalSelection()

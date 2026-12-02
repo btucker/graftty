@@ -1154,6 +1154,19 @@ struct RemoteRouteSelectorTests {
         #expect(route.viewer.controller.selectedRemoteWorktreePath == SelectorHarness.other)
     }
 
+    @Test func removingTheConnectingHostCancelsTheSelection() async throws {
+        let route = try await SelectorHarness()
+        route.selectWorktree()
+        #expect(route.selector.wakeFlow?.phase == .waking)
+        route.viewer.model.savedRemoteMacs = []
+        #expect(route.selector.wakeFlow == nil)
+        route.gate.open()
+        await route.viewer.settle()
+        #expect(route.applied == 0)
+        #expect(route.viewer.controller.selectedRemoteIdentity == nil)
+        #expect(route.viewer.controller.selectedRemoteWorktreePath == nil)
+    }
+
     @Test func failedPaneSelectionRemovesAnEarlierConnectingScreen() async throws {
         let route = try await SelectorHarness()
         route.selectWorktree()

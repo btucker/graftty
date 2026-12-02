@@ -89,6 +89,16 @@ final class RemoteRouteSelector: ObservableObject {
         phase = .idle
     }
 
+    /// Abandons a selection, connecting or failed, whose host is not in `savedHosts`.
+    func cancelIfHostRemoved(savedHosts: [RemoteMac]) {
+        let request: Request
+        switch phase {
+        case .idle: return
+        case .resolving(let current, _, _), .failed(let current, _): request = current
+        }
+        if !savedHosts.contains(where: { RemoteMacIdentity($0) == RemoteMacIdentity(request.remoteMac) }) { cancel() }
+    }
+
     /// Abandons a pane selection still connecting, for when the user focuses
     /// a terminal instead. A pane selection shows no connecting screen, so
     /// the terminals stay in reach. A worktree selection covers them, so a
