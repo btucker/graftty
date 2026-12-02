@@ -1,6 +1,7 @@
 #if canImport(AppKit)
 import AppKit
 import Foundation
+import GrafttyProtocol
 
 /// @spec LAYOUT-2.201
 /// Turns a validated drawing into the PNG every client shows. Clients never
@@ -17,11 +18,11 @@ public enum WorktreeDrawingRenderer {
     public static func palette(hue: Double) -> [String: String] {
         let accent = (hue + 40).truncatingRemainder(dividingBy: 360)
         return [
-            "primary": hex(oklch: (0.60, 0.15, hue)),
-            "primary-light": hex(oklch: (0.88, 0.06, hue)),
-            "primary-dark": hex(oklch: (0.42, 0.12, hue)),
-            "accent": hex(oklch: (0.74, 0.16, accent)),
-            "accent-light": hex(oklch: (0.90, 0.08, accent)),
+            "primary": OKLCHColor.hex(lightness: 0.60, chroma: 0.15, hue: hue),
+            "primary-light": OKLCHColor.hex(lightness: 0.88, chroma: 0.06, hue: hue),
+            "primary-dark": OKLCHColor.hex(lightness: 0.42, chroma: 0.12, hue: hue),
+            "accent": OKLCHColor.hex(lightness: 0.74, chroma: 0.16, hue: accent),
+            "accent-light": OKLCHColor.hex(lightness: 0.90, chroma: 0.08, hue: accent),
             "ink": "#24242c",
             "white": "#ffffff",
             "none": "none",
@@ -90,21 +91,14 @@ public enum WorktreeDrawingRenderer {
         guard let image = NSBitmapImageRep(data: data)?.cgImage else { return nil }
         let side = 32
         var bytes = [UInt8](repeating: 0, count: side * side * 4)
-        guard let context = CGContext(data: &bytes, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
-        var sumA = 0.0, sumB = 0.0, weight = 0.0
-        for offset in stride(from: 0, to: bytes.count, by: 4) where bytes[offset + 3] > 0 {
-            let alpha = Double(bytes[offset + 3]) / 255
-            let (a, b) = oklab(red: Double(bytes[offset]) / 255 / alpha, green: Double(bytes[offset + 1]) / 255 / alpha,
-                               blue: Double(bytes[offset + 2]) / 255 / alpha)
-            let chroma = (a * a + b * b).squareRoot()
-            guard chroma > 0.04 else { continue }
-            sumA += a * alpha; sumB += b * alpha; weight += alpha
+        let drew = bytes.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
         }
-        guard weight > 0 else { return nil }
-        let hue = atan2(sumB, sumA) * 180 / .pi
-        return hue < 0 ? hue + 360 : hue
+        guard drew else { return nil }
+        return OKLCHColor.dominantHue(premultipliedRGBA: bytes)
     }
 
     private static func bitmap(_ width: Int, _ height: Int, _ draw: (CGContext) -> Void) -> CGImage? {
@@ -114,35 +108,6 @@ public enum WorktreeDrawingRenderer {
         draw(context)
         NSGraphicsContext.restoreGraphicsState()
         return context.makeImage()
-    }
-
-    private static func hex(oklch: (lightness: Double, chroma: Double, hue: Double)) -> String {
-        let radians = oklch.hue * .pi / 180
-        let a = oklch.chroma * cos(radians), b = oklch.chroma * sin(radians)
-        let l = pow(oklch.lightness + 0.3963377774 * a + 0.2158037573 * b, 3)
-        let m = pow(oklch.lightness - 0.1055613458 * a - 0.0638541728 * b, 3)
-        let s = pow(oklch.lightness - 0.0894841775 * a - 1.2914855480 * b, 3)
-        let linear = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-                      -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-                      -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s]
-        return "#" + linear.map { value -> String in
-            let clamped = min(max(value, 0), 1)
-            let encoded = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * pow(clamped, 1 / 2.4) - 0.055
-            return String(format: "%02x", Int((encoded * 255).rounded()))
-        }.joined()
-    }
-
-    private static func oklab(red: Double, green: Double, blue: Double) -> (a: Double, b: Double) {
-        func linear(_ value: Double) -> Double {
-            let v = min(max(value, 0), 1)
-            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
-        }
-        let (r, g, b) = (linear(red), linear(green), linear(blue))
-        let l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
-        let m = cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
-        let s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
-        return (1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
-                0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s)
     }
 }
 #endif

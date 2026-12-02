@@ -14,6 +14,8 @@ public enum AttentionReportIdentity {
             session = (.codex, id)
         } else if let id = claudeSessionID(environment: environment) {
             session = (.claude, id)
+        } else if let id = antigravitySessionID(environment: environment) {
+            session = (.antigravity, id)
         } else {
             session = nil
         }
@@ -36,6 +38,12 @@ public enum AttentionReportIdentity {
     /// `CLAUDE_SESSION_ID` (AGENT-3.32).
     static func claudeSessionID(environment: [String: String]) -> String? {
         firstNonEmpty(["CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID"], in: environment)
+    }
+
+    /// Antigravity exports its conversation ID to tool commands, matching the
+    /// `conversationId` its lifecycle hooks register (AGENT-3.54).
+    static func antigravitySessionID(environment: [String: String]) -> String? {
+        firstNonEmpty(["ANTIGRAVITY_CONVERSATION_ID"], in: environment)
     }
 
     private static func firstNonEmpty(_ keys: [String], in environment: [String: String]) -> String? {
@@ -92,6 +100,8 @@ public enum AttentionReportIdentity {
                 nativeID = codexSessionID(environment: environment)
             } else if record.runtime == .claude {
                 nativeID = claudeSessionID(environment: environment)
+            } else if record.runtime == .antigravity {
+                nativeID = antigravitySessionID(environment: environment)
             } else {
                 nativeID = nil
             }

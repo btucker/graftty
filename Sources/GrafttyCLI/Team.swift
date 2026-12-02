@@ -218,21 +218,17 @@ struct TeamHook: ParsableCommand {
             print(runtime == .antigravity ? AntigravityHook.output(output, event: event) : output)
         }
         let antigravity: AntigravityHook?
-        let antigravityPID: Int32?
         if runtime == .antigravity {
             guard environment["GRAFTTY_DISABLE_AGENT_HOOKS"] != "1",
                   environment["GRAFTTY_SOCK"]?.isEmpty == false,
                   paneSessionName != nil,
-                  let hook = AntigravityHook(event: event, payload: stdinPayload),
-                  let pid = AntigravityHook.providerPID() else {
+                  let hook = AntigravityHook(event: event, payload: stdinPayload) else {
                 emit("{}")
                 return
             }
             antigravity = hook
-            antigravityPID = pid
         } else {
             antigravity = nil
-            antigravityPID = nil
         }
         let attentionReason = AgentHookAttentionClassifier.reason(
             runtime: runtime,
@@ -263,9 +259,16 @@ struct TeamHook: ParsableCommand {
         // file handoff works even when the provider cannot reach the app socket.
         try? AgentResponseCapture().capture(payload: stdinPayload, runtime: runtime,
             worktree: worktreePath, sessionID: resolvedSessionID, turnCompleted: event == .stop)
-        if let antigravity, let antigravityPID, let paneSessionName, event != .stop {
-            antigravity.register(worktree: worktreePath, pane: paneSessionName, pid: antigravityPID)
+        let antigravityRegistration: AntigravityHook.RegistrationResult
+        if let antigravity, let paneSessionName, event != .stop,
+           let antigravityPID = AntigravityHook.providerPID() {
+            antigravityRegistration = antigravity.register(
+                worktree: worktreePath, pane: paneSessionName, pid: antigravityPID
+            )
+        } else {
+            antigravityRegistration = .unavailable
         }
+        let effectiveEvent = antigravity?.effectiveEvent(registration: antigravityRegistration) ?? event
         func attentionAgentID() -> String? {
             AttentionReportIdentity.currentAgentID(worktreePath: worktreePath, runtime: runtime, sessionID: resolvedSessionID)
                 ?? resolvedSessionID.map { TeamAgentIdentity(runtime: runtime, nativeSessionID: $0).rawValue }
@@ -276,44 +279,44 @@ struct TeamHook: ParsableCommand {
                 agentID: attentionAgentID(),
                 runtime: runtime,
                 sessionID: resolvedSessionID,
-                userPrompt: event == .userPromptSubmit ? WorktreeUserPrompt.text(
+                userPrompt: effectiveEvent == .userPromptSubmit ? WorktreeUserPrompt.text(
                     from: antigravity?.prompt.map { ["prompt": $0] } ?? stdinPayload, runtime: runtime.rawValue
                 ) : nil,
-                startsTurn: event == .sessionStart || event == .userPromptSubmit,
+                startsTurn: effectiveEvent == .sessionStart || effectiveEvent == .userPromptSubmit,
                 paneSessionName: paneSessionName,
-                hookEvent: event,
+                hookEvent: effectiveEvent,
                 attentionReason: attentionReason
             )
         }
         if runtime == .claude,
-           event == .sessionStart || event == .postToolUse || event == .stop,
+           effectiveEvent == .sessionStart || effectiveEvent == .postToolUse || effectiveEvent == .stop,
            let resolvedSessionID {
             updateClaudeNativePresence(
-                event: event,
+                event: effectiveEvent,
                 sessionID: resolvedSessionID,
                 worktreePath: worktreePath,
                 paneSessionName: paneSessionName
             )
         }
         if runtime == .codex,
-           event == .sessionStart || event == .postToolUse,
+           effectiveEvent == .sessionStart || effectiveEvent == .postToolUse,
            let resolvedSessionID {
             bindCodexNativeSession(
-                event: event,
+                event: effectiveEvent,
                 sessionID: resolvedSessionID,
                 worktreePath: worktreePath,
                 paneSessionName: paneSessionName
             )
         }
-        if event == .sessionStart || event == .userPromptSubmit || attentionReason != nil {
+        if effectiveEvent == .sessionStart || effectiveEvent == .userPromptSubmit || attentionReason != nil {
             stageAttentionProgress()
         }
-        let stopTurnID = event == .stop ? antigravity?.turnID ?? AgentStopHookFilter.turnID(stdinJSON: stdinPayload) : nil
+        let stopTurnID = effectiveEvent == .stop ? antigravity?.turnID ?? AgentStopHookFilter.turnID(stdinJSON: stdinPayload) : nil
         // AGENT-2.12: background subagents keep the worktree running past this Stop.
-        let subagentsRunning = event == .stop && (antigravity?.fullyIdle == false
+        let subagentsRunning = effectiveEvent == .stop && (antigravity?.fullyIdle == false
             || (runtime == .claude && AgentStopHookFilter.hasRunningSubagent(stdinJSON: stdinPayload)))
         let providerSleepActivity: ProviderSleepActivity = runtime == .claude
-            ? .claudeHook(payload: stdinPayload, event: event.camelCaseKey)
+            ? .claudeHook(payload: stdinPayload, event: effectiveEvent.camelCaseKey)
             : .unknown
         // Send before Attention's Stop handoff, which can return without a team hook.
         // This one-way message only supplies provider evidence; it does not change liveness.
@@ -324,7 +327,7 @@ struct TeamHook: ParsableCommand {
             paneSessionName: paneSessionName,
             activity: providerSleepActivity
         ))
-        if event == .stop,
+        if effectiveEvent == .stop,
            let action = try? AttentionFileHandoff().stop(
                 worktree: worktreePath,
                 agentID: attentionAgentID(),
@@ -338,7 +341,7 @@ struct TeamHook: ParsableCommand {
             emit(action == .requestRecap ? TeamHookRenderer.requestRecap() : "{}")
             return
         }
-        let fallbackAgentID = event == .stop ? attentionAgentID() : nil
+        let fallbackAgentID = effectiveEvent == .stop ? attentionAgentID() : nil
         let fallbackReport = fallbackAgentID.flatMap {
             AttentionFileHandoff().publishedReport(worktree: worktreePath, agentID: $0)
         }
@@ -346,11 +349,11 @@ struct TeamHook: ParsableCommand {
             let response = try SocketClient.sendExpectingResponse(
                 .teamHook(
                     callerWorktree: worktreePath,
-                    callerAgentID: event == .stop || antigravity != nil
+                    callerAgentID: effectiveEvent == .stop || antigravity != nil
                         ? attentionAgentID()
                         : TeamMessageInput.currentAgentID(worktreePath: worktreePath),
                     runtime: runtime,
-                    event: event,
+                    event: effectiveEvent,
                     sessionID: resolvedSessionID,
                     paneSessionName: paneSessionName,
                     attentionReason: attentionReason,
@@ -363,7 +366,7 @@ struct TeamHook: ParsableCommand {
             )
             switch response {
             case .teamHookOutput(let output):
-                if event == .stop, output == "{}" {
+                if effectiveEvent == .stop, output == "{}" {
                     // The socket already committed completion. Cleanup failure
                     // cannot turn that success into another correction request.
                     try? AttentionFileHandoff().acknowledgeSocketStop(
@@ -372,18 +375,20 @@ struct TeamHook: ParsableCommand {
                 }
                 emit(output)
             case .error, .serverBusy:
-                if event == .postToolUse || event == .postToolUseFailure {
+                if effectiveEvent == .postToolUse || effectiveEvent == .postToolUseFailure
+                    || (runtime == .antigravity && effectiveEvent == .preToolUse) {
                     stageAttentionProgress()
                 }
-                emit(Self.unrenderedHookOutput(runtime: runtime, event: event))
+                emit(Self.unrenderedHookOutput(runtime: runtime, event: effectiveEvent))
             default:
-                emit(Self.unrenderedHookOutput(runtime: runtime, event: event))
+                emit(Self.unrenderedHookOutput(runtime: runtime, event: effectiveEvent))
             }
         } catch {
-            if event == .postToolUse || event == .postToolUseFailure {
+            if effectiveEvent == .postToolUse || effectiveEvent == .postToolUseFailure
+                || (runtime == .antigravity && effectiveEvent == .preToolUse) {
                 stageAttentionProgress()
             }
-            emit(Self.unrenderedHookOutput(runtime: runtime, event: event))
+            emit(Self.unrenderedHookOutput(runtime: runtime, event: effectiveEvent))
         }
     }
 

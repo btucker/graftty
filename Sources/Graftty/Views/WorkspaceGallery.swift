@@ -40,8 +40,6 @@ struct WorkspaceRightColumn<Gallery: View>: View {
             let width = WorkspaceGalleryColumn.resized(stored, by: 0)
             gallery()
                 .frame(width: width)
-                // The worktree's colour runs on from the header (LAYOUT-2.265).
-                .background(alignment: .top) { WorktreeColumnWash() }
                 .overlay(alignment: .leading) {
                     Color.clear.frame(width: 7).contentShape(Rectangle())
                         .onHover { setResizeCursor($0) }
@@ -139,46 +137,34 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
     @AppStorage(AgentGalleryFinished.expandedKey) private var showsFinished = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Worktree").font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.foreground.opacity(0.55))
-                Spacer()
-            }
-            .padding(.horizontal, 10).frame(height: 28)
-            // Cards scroll unclipped so previews can spill out; they pass under the header.
-            // The opaque header repeats the column's wash, which starts at the same top edge.
-            .background {
-                theme.background.overlay(theme.foreground.opacity(0.03))
-                    .overlay(alignment: .top) { WorktreeColumnWash() }.clipped()
-            }
-            .zIndex(1)
-            ScrollView(.vertical) {
-                VStack(spacing: 10) {
-                    let split = AgentGalleryFinished.split(tiles) { $0.status }
-                    let finished = AgentGalleryFinished.awaitingReview(split.finished) { $0.request != nil }
-                    if let purpose { purpose }
-                    if let notices { notices }
-                    AgentsSectionHeader(agents: split.active.count,
-                                        waiting: split.active.count { $0.request != nil } + finished.awaiting.count + (notices == nil ? 0 : 1),
-                                        foreground: theme.foreground)
-                    let byID = Dictionary(split.active.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-                    ForEach(AgentCardTree.ordered(split.active.map(\.id)) { byID[$0]?.parentID }, id: \.id) { entry in
-                        if let tile = byID[entry.id] { card(tile, depth: entry.depth, finished: false) }
-                    }
-                    ForEach(finished.awaiting) { card($0, depth: 0, finished: true) }
-                    newAgent()
-                        .frame(height: 44)
-                    if !finished.folded.isEmpty {
-                        AgentGalleryFinishedHeader(count: finished.folded.count, isExpanded: $showsFinished,
-                                                   foreground: theme.foreground)
-                        if showsFinished { ForEach(finished.folded) { card($0, depth: 0, finished: true) } }
-                    }
+        ScrollView(.vertical) {
+            VStack(spacing: 10) {
+                let split = AgentGalleryFinished.split(tiles) { $0.status }
+                let finished = AgentGalleryFinished.awaitingReview(split.finished) { $0.request != nil }
+                if let purpose { purpose }
+                if let notices { notices }
+                AgentsSectionHeader(agents: split.active.count,
+                                    waiting: split.active.count { $0.request != nil } + finished.awaiting.count + (notices == nil ? 0 : 1),
+                                    foreground: theme.foreground)
+                let byID = Dictionary(split.active.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                ForEach(AgentCardTree.ordered(split.active.map(\.id)) { byID[$0]?.parentID }, id: \.id) { entry in
+                    if let tile = byID[entry.id] { card(tile, depth: entry.depth, finished: false) }
                 }
-                .padding(.horizontal, 10).padding(.bottom, 10)
+                ForEach(finished.awaiting) { card($0, depth: 0, finished: true) }
+                newAgent()
+                    .frame(height: 44)
+                if !finished.folded.isEmpty {
+                    AgentGalleryFinishedHeader(count: finished.folded.count, isExpanded: $showsFinished,
+                                               foreground: theme.foreground)
+                    if showsFinished { ForEach(finished.folded) { card($0, depth: 0, finished: true) } }
+                }
             }
-            // Message previews extend past the cards, over the stage.
-            .scrollClipDisabled()
+            .padding(.horizontal, 10).padding(.vertical, 10)
         }
+        // Message previews extend past the cards, over the stage.
+        .scrollClipDisabled()
+        // The worktree's colour runs on from the header above the column's 3% tint (LAYOUT-2.265).
+        .background(alignment: .top) { WorktreeColumnWash() }
         .background(theme.foreground.opacity(0.03))
         .overlay(alignment: .leading) { theme.foreground.opacity(0.08).frame(width: 1) }
     }

@@ -197,32 +197,27 @@ struct MobileAgentGalleryColumn: View {
     var chatSwitch: (String) -> AnyView? = { _ in nil }
 
     var body: some View {
-        VStack(spacing: 0) {
-            // The toolbar's sidebar button hides the column (IPAD-1.41).
-            Text("Worktree").font(.footnote.weight(.semibold)).foregroundStyle(theme.foreground.opacity(0.55))
-                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                .padding(.leading, 12)
-            // Tiles scroll unclipped so rail cards can spill out; they pass under the header.
-            .background { theme.background.overlay(theme.foreground.opacity(0.03)) }
-            .zIndex(1)
-            ScrollView(.vertical) {
-                VStack(spacing: 10) {
-                    if let brief = context.brief {
-                        WorktreePurposeBlock(brief: brief, foreground: theme.foreground,
-                                             stats: worktree.stats, prBadge: worktree.prBadge,
-                                             showsNowSummary: WorktreePurposeBlock.showsStatus(
-                                                 leadIsShown: agents.contains { $0.isPrimary && !$0.status.isFinished }))
-                    }
-                    MobileAgentGalleryGrid(host: host, worktree: worktree, context: context, agents: agents, onStage: onStage,
-                        columns: 1, tileSize: CGSize(width: Self.width - 20, height: 150), theme: theme,
-                        onSelect: onSelect, onNewAgent: onNewAgent, onMove: onMove, chatSwitch: chatSwitch)
+        ScrollView(.vertical) {
+            VStack(spacing: 10) {
+                if let brief = context.brief {
+                    WorktreePurposeBlock(brief: brief, foreground: theme.foreground,
+                                         stats: worktree.stats, prBadge: worktree.prBadge,
+                                         showsNowSummary: WorktreePurposeBlock.showsStatus(
+                                             leadIsShown: agents.contains { $0.isPrimary && !$0.status.isFinished }))
                 }
-                .padding(.horizontal, 10).padding(.bottom, 10)
+                MobileAgentGalleryGrid(host: host, worktree: worktree, context: context, agents: agents, onStage: onStage,
+                    columns: 1, tileSize: CGSize(width: Self.width - 20, height: 150), theme: theme,
+                    onSelect: onSelect, onNewAgent: onNewAgent, onMove: onMove, chatSwitch: chatSwitch)
             }
-            .scrollClipDisabled()
+            .padding(.horizontal, 10).padding(.vertical, 10)
         }
+        .scrollClipDisabled()
         .frame(width: Self.width)
-        .background { theme.background.overlay(theme.foreground.opacity(0.03)) }
+        .background {
+            theme.background
+                .overlay(theme.foreground.opacity(0.03))
+                .overlay(alignment: .top) { WorktreeColumnWash() }
+        }
         .overlay(alignment: .leading) { theme.foreground.opacity(0.08).frame(width: 1) }
         // The cards follow the terminal theme's lightness, not the system's (LAYOUT-2.307).
         .environment(\.colorScheme, theme.isDark ? .dark : .light)

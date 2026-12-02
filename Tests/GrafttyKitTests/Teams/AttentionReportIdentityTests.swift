@@ -153,3 +153,31 @@ struct ClaudeNativeSessionIdentityTests {
         #expect(resolve("other") == nil)
     }
 }
+
+@Suite("Antigravity native session identity")
+struct AntigravityNativeSessionIdentityTests {
+    @Test("@spec AGENT-3.54: When an Antigravity session exports ANTIGRAVITY_CONVERSATION_ID, the application shall derive the same canonical report identity from it that a registered presence record carries and scope pane ownership to that conversation.")
+    func antigravityConversationIDProvidesFallbackAndOwnership() throws {
+        let conversationID = "f349f869-d37f-406c-b505-5b03b9dfd9dc"
+        let agent = try #require(AttentionReportIdentity.unmanagedAgent(environment: [
+            "ANTIGRAVITY_CONVERSATION_ID": conversationID,
+        ]))
+        #expect(agent.runtime == .antigravity)
+        #expect(agent.sessionID == conversationID)
+        let expectedID = TeamAgentIdentity(runtime: .antigravity, nativeSessionID: conversationID).rawValue
+        #expect(agent.agentID == expectedID)
+
+        let pid = Int32(ProcessInfo.processInfo.processIdentifier)
+        let presence = TeamPresenceRecord(teamID: "/repo", worktree: "/repo", runtime: .antigravity,
+            paneSessionName: "pane", pid: pid,
+            processStartTimeMicroseconds: ProcessIdentityReader.startTimeMicroseconds(ofPID: pid),
+            registeredAt: Date(), runtimeSessionID: conversationID, agentID: expectedID)
+        let resolve: (String) -> String? = { id in
+            AttentionReportIdentity.currentAgentID(worktreePath: "/repo",
+                environment: ["ZMX_SESSION": "pane", "ANTIGRAVITY_CONVERSATION_ID": id],
+                records: [presence], isReachable: AttentionReportIdentity.hasCurrentProcessIdentity)
+        }
+        #expect(resolve(conversationID) == expectedID)
+        #expect(resolve("other-conversation") == nil)
+    }
+}

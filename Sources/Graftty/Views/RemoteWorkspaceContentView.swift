@@ -84,6 +84,7 @@ struct RemoteWorkspaceContentView: View {
     var body: some View {
         HStack(spacing: 0) {
             stage
+                .worktreeHeaderWatermarkOverflow()
             WorkspaceRightColumn(showsGallery: showsGallery) { gallery }
         }
         .onAppear {
@@ -462,6 +463,7 @@ struct RemoteWorkspaceContentView: View {
             .padding(.horizontal, 10).frame(minHeight: 24)
             .background { terminalManager.theme.background.worktreeHeaderWash() }
             .overlay(alignment: .bottom) { terminalManager.theme.foreground.opacity(0.08).frame(height: 1) }
+            .preference(key: WorkspaceTabRowHeightKey.self, value: 24)
         }
     }
     private func toggleDrawer() {
