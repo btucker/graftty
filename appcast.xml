@@ -6,6 +6,26 @@
         <description>Updates for Graftty.</description>
         <language>en</language>
         <item>
+            <title>Version 0.8.2</title>
+            <sparkle:version>100.87.00</sparkle:version>
+            <sparkle:shortVersionString>0.8.2</sparkle:shortVersionString>
+            <pubDate>Wed, 02 Dec 2026 02:27:37 +0000</pubDate>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[<h2 dir="auto">Upgrade note</h2>
+<p dir="auto">Native connections now use Tailcat SSH. If an older pairing never saved the host's Tailcat address, copy a new Tailcat invite from the host and pair again. Update the host and the Graftty apps you use to connect to it. <a href="https://github.com/btucker/graftty/pull/919" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/919/hovercard">Pairing change</a> · <a href="https://github.com/btucker/graftty/blob/v0.8.2/docs/remote-runner.md">Runner setup and upgrades</a></p>
+<h2 dir="auto">What's new</h2>
+<ul dir="auto">
+<li>The Mac sidebar gives each agent its own row and brings worktree purpose, status, and milestones together. <a href="https://github.com/btucker/graftty/pull/915" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/915/hovercard">#915</a></li>
+<li>Switch Codex conversations between Chat and Terminal on Mac and iPhone. Chat follows your Ghostty theme. <a href="https://github.com/btucker/graftty/pull/898" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/898/hovercard">#898</a> · <a href="https://github.com/btucker/graftty/pull/916" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/916/hovercard">#916</a></li>
+<li>Mac terminal typing and scrollback stay more responsive while the app is busy. <a href="https://github.com/btucker/graftty/pull/920" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/920/hovercard">#920</a> · <a href="https://github.com/btucker/graftty/pull/922" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/922/hovercard">#922</a></li>
+<li>Open multiple Graftty windows on Mac. On iPhone, select terminal text with native handles and open links on the device. <a href="https://github.com/btucker/graftty/pull/901" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/901/hovercard">#901</a> · <a href="https://github.com/btucker/graftty/pull/897" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/897/hovercard">#897</a></li>
+<li>See agent attention on Apple Watch, reply, and view terminal output. <a href="https://github.com/btucker/graftty/pull/887" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/887/hovercard">#887</a></li>
+<li>Connect to Linux runners over Tailcat and add them with invites. The new command is <code class="notranslate">graftty-runner</code>, and the <code class="notranslate">graftty-host</code> launcher remains available for existing scripts. <a href="https://github.com/btucker/graftty/pull/904" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/904/hovercard">#904</a> · <a href="https://github.com/btucker/graftty/pull/906" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/906/hovercard">#906</a></li>
+</ul>
+<p dir="auto"><a href="https://github.com/btucker/graftty/compare/v0.8.1...v0.8.2">Full changelog</a></p>]]></description>
+            <enclosure url="https://github.com/btucker/graftty/releases/download/v0.8.2/Graftty-0.8.2.zip" length="53212039" type="application/octet-stream" sparkle:edSignature="inpbx7P0Dg67D3JTzKOnb0MdwU1s0qNk6faezjxtPY7xSjruT1admr5fWzwK0k4mmZSIvLfYov6Sq4JXsiP8BA=="/>
+        </item>
+        <item>
             <title>Version 0.8.1</title>
             <sparkle:version>100.85.00</sparkle:version>
             <sparkle:shortVersionString>0.8.1</sparkle:shortVersionString>
