@@ -21,7 +21,7 @@ public struct IPadRootLayout: View {
     }
 
     @Bindable public var hostStore: HostStore
-    @Bindable public var appState: IPadAppState
+    @Bindable public var appState: MobileAppModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.biometricGate) private var gate
     @Environment(\.remoteConnectionCoordinator) private var coordinator
@@ -31,7 +31,6 @@ public struct IPadRootLayout: View {
     @State private var presentationHostID: UUID?
     @State private var paneEnvironment: PaneEnvironment = .empty
     @State private var mobilePaneCommandError: String?
-    @State private var explicitSelectionGeneration: UInt64 = 0
     @State private var paneMutations = RemotePaneMutationQueue<UUID>(replyTimeout: nil)
     @State private var pendingAgentSelection: (key: RemotePaneMutationQueue<UUID>.Key, session: String)?
     @State private var paneEnvironmentHostID: UUID?
@@ -43,7 +42,7 @@ public struct IPadRootLayout: View {
 
     public init(
         hostStore: HostStore,
-        appState: IPadAppState
+        appState: MobileAppModel
     ) {
         self.hostStore = hostStore
         self.appState = appState
@@ -58,7 +57,7 @@ public struct IPadRootLayout: View {
     }
 
     public var body: some View {
-        let selectionGeneration = explicitSelectionGeneration
+        let selectionGeneration = appState.worktreeList.selectionGeneration
         let displayedHostID = selectedHost?.id
         let displayedWorktreePath = appState.selectedWorktreePath
         // `.balanced` locks in column-style (sidebar permanently to the
@@ -93,7 +92,8 @@ public struct IPadRootLayout: View {
                                 selectPane(leaf)
                             },
                             navigation: appState.sidebarNavigation,
-                            navigationWindowWidth: appState.navigationWindowWidth
+                            navigationWindowWidth: appState.navigationWindowWidth,
+                            session: appState.worktreeList
                         )
                     } else {
                         HostPickerView(store: hostStore)
@@ -133,7 +133,7 @@ public struct IPadRootLayout: View {
                     paneEnvironment: selectedPaneEnvironment,
                     ghosttyCommandContext: ghosttyCommandContext,
                     onSelectPane: { sessionName in
-                        guard selectionGeneration == explicitSelectionGeneration,
+                        guard selectionGeneration == appState.worktreeList.selectionGeneration,
                               appState.selectedHostId == displayedHostID,
                               appState.selectedWorktreePath == displayedWorktreePath else { return }
                         selectPane(sessionName: sessionName)
@@ -143,8 +143,12 @@ public struct IPadRootLayout: View {
                     },
                     onNewTerminal: createDrawerTerminal,
                     onNavigateHistory: navigateHistory,
+                    onOpenNextPending: {
+                        Self.openNextPendingWorktree(appState: appState, liveRows: feed?.state.liveRows ?? [])
+                    },
+                    liveRows: { feed?.state.liveRows ?? [] },
                     canSelectPane: { session in
-                        selectionGeneration == explicitSelectionGeneration
+                        selectionGeneration == appState.worktreeList.selectionGeneration
                             && appState.selectedHostId == displayedHostID
                             && appState.selectedWorktreePath == displayedWorktreePath
                             && canSelectWorkspacePane(session)
@@ -240,7 +244,7 @@ public struct IPadRootLayout: View {
         appState.latestWorktrees = feed?.state.rawRows(of: host.id) ?? []
     }
 
-    static func onWorktreeListChanged(appState: IPadAppState, list: [WorktreePanes]) {
+    static func onWorktreeListChanged(appState: MobileAppModel, list: [WorktreePanes]) {
         // @Observable skips a write of an equal value, so a repeated frame
         // leaves views observing these rows alone (IPAD-1.26).
         let previous = appState.latestWorktrees.first { $0.path == appState.selectedWorktreePath }
@@ -276,15 +280,9 @@ public struct IPadRootLayout: View {
                 }
             }
         }
-        // IPAD-1.11: recompute the "anything needs attention?" flag from
-        // worktree-scoped and pane-scoped attention, including unseen agent
-        // stops. The detail column toolbar reads this to decide whether to show a
-        // collapsed-sidebar attention indicator.
-        let hasAttention = list.contains(where: IPadWorktreeNavigation.hasAttention)
-        appState.anyWorktreeHasAttention = hasAttention
     }
 
-    static func applyWorktreeSelection(appState: IPadAppState, worktree: WorktreePanes) {
+    static func applyWorktreeSelection(appState: MobileAppModel, worktree: WorktreePanes) {
         guard !worktree.state.isInFlight || worktree.showsCreationProgress else { return }
         let leaves = worktree.layout?.leaves ?? []
         func presentable(_ session: String?) -> String? {
@@ -304,7 +302,7 @@ public struct IPadRootLayout: View {
                         requestsTerminalFocus: !worktree.showsCreationProgress)
     }
 
-    static func applyPaneSelection(appState: IPadAppState, leaf: PaneLayoutNode.Leaf) {
+    static func applyPaneSelection(appState: MobileAppModel, leaf: PaneLayoutNode.Leaf) {
         let worktree = appState.latestWorktrees.first { wt in
             wt.layout?.leaves.contains { $0.sessionName == leaf.sessionName } ?? false
         }
@@ -313,7 +311,25 @@ public struct IPadRootLayout: View {
                         paneID: leaf.sessionName, requestsTerminalFocus: true)
     }
 
-    static func applyBackToWorktrees(appState: IPadAppState) {
+    /// The collapsed-sidebar dot (IPAD-1.11): shown while the sidebar is
+    /// hidden and any live host's worktree needs attention. A sleeping host's
+    /// last report says nothing about what needs attention now.
+    static func showsAttentionDot(columnVisibility: NavigationSplitViewVisibility, liveRows: [WorktreePanes]) -> Bool {
+        columnVisibility != .all && liveRows.contains(where: IPadWorktreeNavigation.hasAttention)
+    }
+
+    /// The dot reflects every live host, so its tap searches them all. The
+    /// sidebar list stays alive while hidden and opens the route.
+    @discardableResult
+    static func openNextPendingWorktree(appState: MobileAppModel, liveRows: [WorktreePanes]) -> SidebarActivityItem? {
+        MobilePaneAttention.open(worktrees: liveRows,
+            projects: SidebarProjection.projects(liveRows),
+            navigation: appState.sidebarNavigation,
+            session: appState.worktreeList,
+            currentWorktree: appState.selectedWorktreePath)
+    }
+
+    static func applyBackToWorktrees(appState: MobileAppModel) {
         appState.select(hostID: appState.selectedHostId, worktreePath: nil, paneID: nil)
         appState.columnVisibility = .all
     }
@@ -372,7 +388,7 @@ public struct IPadRootLayout: View {
     }
 
     @discardableResult
-    static func applyWorkspaceSelection(_ session: String, hostID: UUID, worktree: WorktreePanes, appState: IPadAppState) -> Bool {
+    static func applyWorkspaceSelection(_ session: String, hostID: UUID, worktree: WorktreePanes, appState: MobileAppModel) -> Bool {
         guard let needsTerminal = appState.workspaceStore.select(session, hostID: hostID, worktree: worktree) else { return false }
         appState.select(hostID: hostID, worktreePath: worktree.path, paneID: session, requestsTerminalFocus: needsTerminal)
         return true
@@ -386,7 +402,7 @@ public struct IPadRootLayout: View {
     }
 
     private func recordExplicitSelection() {
-        explicitSelectionGeneration &+= 1
+        appState.worktreeList.selectionGeneration &+= 1
         pendingAgentSelection = nil
         paneMutations.invalidateFocus()
     }
@@ -762,7 +778,7 @@ struct IPadDetailColumn: View {
     @Environment(\.projectIconCache) private var projectIconCache
     @Environment(\.worktreeDrawingCache) private var worktreeDrawingCache
     let host: Host?
-    @Bindable var appState: IPadAppState
+    @Bindable var appState: MobileAppModel
     /// Still needed after the toolbar splits moved onto
     /// `ghosttyCommandContext`: `shouldShowSplitControls` gates the toolbar
     /// group on `paneControlClient` availability.
@@ -772,6 +788,9 @@ struct IPadDetailColumn: View {
     let onBackToWorktrees: () -> Void
     var onNewTerminal: () -> Void = {}
     var onNavigateHistory: (Bool) -> Void = { _ in }
+    var onOpenNextPending: () -> Void = {}
+    /// Every live host's rows, which the collapsed-sidebar dot reflects.
+    var liveRows: () -> [WorktreePanes] = { [] }
     var canSelectPane: (String) -> Bool = { _ in true }
     @State private var identityHeight: CGFloat = 0
     @State private var detailWidth: CGFloat = 0
@@ -797,12 +816,7 @@ struct IPadDetailColumn: View {
                 // reserve a dead leading slot when no attention is set.
                 if shouldShowAttentionDot {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            MobilePaneAttention.open(worktrees: appState.latestWorktrees,
-                                projects: SidebarProjection.projects(appState.latestWorktrees),
-                                navigation: appState.sidebarNavigation,
-                                currentWorktree: appState.selectedWorktreePath)
-                        } label: {
+                        Button(action: onOpenNextPending) {
                             Circle().fill(Color.red).frame(width: 8, height: 8)
                                 .frame(minWidth: 44, minHeight: 44)
                         }
@@ -980,7 +994,7 @@ struct IPadDetailColumn: View {
 
 
     private var shouldShowAttentionDot: Bool {
-        appState.columnVisibility != .all && appState.anyWorktreeHasAttention
+        IPadRootLayout.showsAttentionDot(columnVisibility: appState.columnVisibility, liveRows: liveRows())
     }
 
     private var shouldShowSplitControls: Bool {

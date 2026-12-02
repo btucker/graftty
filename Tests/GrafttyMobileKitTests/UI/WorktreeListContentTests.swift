@@ -381,6 +381,43 @@ struct WorktreeListContentTests {
                                              unseenAgentStop: stop, isPinned: pinned))
     }
 
+    @Test("@spec IOS-9.22: While a mobile worktree creation is running, the application shall show its creating row and auto-select the created worktree from whichever worktree list is displayed, since the iPhone Projects list and a pushed project list are separate screens.", .timeLimit(.minutes(1)))
+    func creationStartedInAnotherListIsShown() async throws {
+        let suite = "worktree-shared-creation-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let member = SidebarProject(id: "member", repositoryID: "/repo", name: "repo")
+        let existing = WorktreePanes(path: "/repo/first", displayName: "first", repoDisplayName: "repo", repositoryID: "/repo",
+            displayBranch: "main", state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
+            sidebar: SidebarWorktreeMetadata(id: "member:first", projectID: member.id))
+        let placeholder = WorktreePanes(path: "creating-test", displayName: "fresh-tree", repoDisplayName: "repo", repositoryID: "/repo",
+            displayBranch: "fresh", state: .creating, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
+            sidebar: SidebarWorktreeMetadata(id: "creating-test", projectID: member.id))
+        // Another list, such as the Projects screen under this one, began the creation.
+        let session = MobileWorktreeListSession()
+        let creation = session.creation.begin(placeholder: placeholder, knownPaths: [existing.path], generation: session.selectionGeneration)
+        let navigation = SidebarNavigationState(prefix: "test", defaults: defaults, collapsed: true)
+        navigation.selectedProjectID = member.id
+        let frames = AsyncStream<RemoteWorktreeUpdate>.makeStream()
+        frames.continuation.yield(.frame(.snapshot([existing], sidebar: SidebarSnapshot(projects: [member]))))
+        var selected: [String] = []
+        let hosted = try host(WorktreeListContent(
+            feed: makeFeed(frames.stream), onSelect: { selected.append($1.path) }, onSelectPane: { _, _, _ in },
+            navigation: navigation, project: member, session: session
+        ), defaults: defaults)
+        defer { hosted.isHidden = true }
+        try await waitUntilRendered(hosted, ["first", "fresh-tree"])
+
+        // The host finished it and its first pane is running.
+        session.creation.complete(creation, worktreePath: "/repo/fresh")
+        let ready = existing.with(path: "/repo/fresh",
+            layout: .leaf(sessionName: "fresh-pane", title: "Codex", attentionText: nil, isBusy: false, attentionSource: nil),
+            sidebar: SidebarWorktreeMetadata(id: "member:fresh", projectID: member.id))
+        frames.continuation.yield(.frame(.snapshot([existing, ready], sidebar: SidebarSnapshot(projects: [member]))))
+        for _ in 0..<150 where selected.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(selected == ["/repo/fresh"])
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func aProjectListKeepsItsSearch() async throws {
         let suite = "worktree-project-search-\(UUID())"

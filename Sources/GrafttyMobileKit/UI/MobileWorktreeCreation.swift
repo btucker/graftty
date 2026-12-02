@@ -90,3 +90,20 @@ struct MobileWorktreeCreation {
         return selected
     }
 }
+
+/// List state every mobile worktree list shares. On iPhone the Projects list
+/// and a pushed project's list are separate views, so a creation started in
+/// one, or a worktree opened in one, must stay known to the other.
+@MainActor @Observable
+public final class MobileWorktreeListSession {
+    var creation = MobileWorktreeCreation()
+    /// Bumped by each navigation intent; a creation only auto-selects if no
+    /// newer intent superseded it (IOS-9.3).
+    var selectionGeneration: UInt64 = 0
+    /// The worktree opened last, whose finished turn clears once another opens.
+    var lastOpenedWorktree: WorktreePanes?
+    /// A pending worktree that pending navigation chose; the list opens it.
+    var pendingRoute: SidebarActivityItem?
+
+    public init() {}
+}

@@ -12,6 +12,71 @@ final class SidebarHostController: ObservableObject {
     private var originKeysChecked: [String: Date] = [:]
     /// Origins whose project lives on more than one host right now.
     @Published var multiHostOriginKeys: Set<String> = []
+    /// The app's projects and other hosts' rows, refreshed once for every
+    /// window by `refreshHostData`. A window with a collapsed sidebar still
+    /// needs them for its breadcrumb and header.
+    @Published private(set) var projects: [SidebarProject] = []
+    @Published private(set) var remoteSidebar = RemoteSidebar()
+    /// Counts completed refreshes. Each window reconciles its selection
+    /// after one, so it never judges a saved selection against no hosts.
+    @Published private(set) var hostDataRevision = 0
+
+    struct RemoteSidebar: Equatable {
+        var projects: [SidebarProject] = []
+        var worktrees: [WorktreePanes] = []
+        var authoritativeOwnerIDs: Set<RemoteDeviceID> = []
+    }
+
+    /// Refreshes the host-derived sidebar data every window shows: origin
+    /// keys, other hosts' projects and rows, the saved project order, and
+    /// remote icons and drawings. The app runs this once per state change.
+    func refreshHostData(state: Binding<AppState>, remoteMacsModel: RemoteMacsModel) async {
+        // Git can hang, and this loop is what keeps the sidebar current. The
+        // result arrives as a state change, which runs this again.
+        Task { await refreshOriginKeys(state: state) }
+        var remote = await remoteMacsModel.sidebarRelaySnapshot(includeRelayed: true)
+        remote.projects.removeAll { $0.owner?.deviceID == owner.deviceID }
+        remote.worktrees.removeAll { $0.origin?.deviceID == owner.deviceID }
+        let snapshot = snapshot(state: state, owner: owner, remote: remote.projects,
+            authoritativeRemoteOwners: remote.authoritativeOwnerIDs,
+            savedRemoteOwners: Set(remoteMacsModel.savedRemoteMacs.map(\.id)).union(remote.projects.compactMap { $0.owner?.deviceID }))
+        if projects != snapshot.projects { projects = snapshot.projects }
+        let next = RemoteSidebar(projects: remote.projects, worktrees: remote.worktrees,
+                                 authoritativeOwnerIDs: remote.authoritativeOwnerIDs)
+        if remoteSidebar != next { remoteSidebar = next }
+        hostDataRevision += 1
+        remoteIconCache.reconcile(remote.projects)
+        for project in remote.projects where project.isAvailable {
+            guard let revision = project.iconRevision else { continue }
+            await remoteIconCache.load(for: project) {
+                if case .icon(let data) = await remoteMacsModel.sendRelayedWorktreeManagement(
+                    .projectIcon(repositoryID: project.repositoryID, revision: revision)) { return data }
+                return nil
+            }
+        }
+        let availableProjects = Set(remote.projects.filter(\.isAvailable).map(\.id))
+        let worktrees = remote.worktrees.filter { availableProjects.contains(SidebarProjection.projectID($0)) }
+        // Image requests must not delay the next attention or selection update.
+        Task { [weak self] in
+            await self?.loadRemoteDrawings(worktrees) {
+                await remoteMacsModel.sendRelayedWorktreeManagement($0)
+            }
+        }
+    }
+
+    /// An older host's project move keeps this device's order.
+    func showLocallyOrderedProjects(_ projects: [SidebarProject]) {
+        if self.projects != projects { self.projects = projects }
+    }
+
+    /// One tracker for every window, so each repair goes out once however
+    /// many sidebars report it.
+    private var rankRepairs = ProjectRankRepairTracker()
+
+    func dueRankRepairs(_ repairs: [(member: SidebarProject, rank: String, changedAt: Double)])
+        -> [(member: SidebarProject, rank: String, changedAt: Double)] {
+        rankRepairs.due(repairs)
+    }
     /// The process-wide origin of local projects (also `GrafttyApp`'s
     /// `localWorktreeOrigin`). It must exist synchronously, so it is the one
     /// caller that still falls back to a non-persisted ID; remote identity

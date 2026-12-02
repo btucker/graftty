@@ -176,6 +176,20 @@ public struct SidebarMergedRows: Sendable {
                 .map { (member: $0, rank: write.rank, changedAt: changedAt) }
         }
     }
+
+    /// Moves a project whose hosts are all asleep by waking `member`'s host
+    /// and giving it the rank. The rows are read after the wake, since the
+    /// woken host's report can change the ranks the project lands between.
+    /// Nil when the host doesn't wake.
+    public static func projectMoveAfterWaking(
+        id: String, target: String, after: Bool, member: SidebarProject,
+        wake: () async -> Bool, current: () -> SidebarMergedRows,
+        now: () -> Double = { Date().timeIntervalSinceReferenceDate },
+        isolation: isolated (any Actor)? = #isolation
+    ) async -> [(member: SidebarProject, rank: String, changedAt: Double)]? {
+        guard await wake() else { return nil }
+        return current().projectMove(id: id, target: target, after: after, changedAt: now(), isReachable: { $0.id == member.id })
+    }
 }
 
 /// Sends each repair once: a host's next report is what clears it.

@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import SwiftUI
+import GrafttyCommandUI
 import GrafttyProtocol
 
 /// Manual worktree library. Browsing a snapshot never takes terminal ownership.
@@ -10,6 +11,9 @@ struct WorktreePreviewMenu: View {
     var openLatest: (() -> Void)? = nil
     var latestFilename: String? = nil
     var isLatestBusy = false
+    /// Lists through the enclosing browser button's transport, which the
+    /// shared poll may use in its place.
+    var managementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)? = nil
     @Environment(\.remoteConnectionCoordinator) private var coordinator
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.biometricGate) private var gate
@@ -24,6 +28,7 @@ struct WorktreePreviewMenu: View {
     private var collections: [WorktreePreviewCollection] { RemoteOpenOffer.previewCollections(in: offers) }
     private var ready: Bool { LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) }
     private var scope: String { "\(host.id):\(worktree):\(ready)" }
+    private var pollKey: String { ResourceOfferPolls.key(hostID: host.id, worktree: worktree) }
 
     var body: some View {
         Group {
@@ -45,18 +50,17 @@ struct WorktreePreviewMenu: View {
         .task(id: scope) {
             offers = []
             guard ready, let coordinator else { return }
-            while !Task.isCancelled {
-                do {
-                    let response = try await coordinator.sendWorktreeManagement(.openResource(worktreeID: worktree, request: .list), to: host, wake: .never)
-                    guard !Task.isCancelled else { return }
-                    if case .openResource(.offers(let incoming)) = response {
-                        offers = incoming
-                        refreshPresented()
-                    }
-                    if case .error = response { return }
-                } catch { if Task.isCancelled { return } }
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            // Each pane's browser button on this worktree shares this poll.
+            await coordinator.resourceOfferPolls.watch(pollKey) { [host, worktree, managementTransport] in
+                let request = WorktreeManagementRequest.openResource(worktreeID: worktree, request: .list)
+                if let managementTransport { return try ResourceOfferPolls.offers(in: await managementTransport(request, host)) }
+                return try ResourceOfferPolls.offers(in: await coordinator.sendWorktreeManagement(request, to: host, wake: .never))
             }
+        }
+        .onChange(of: coordinator?.resourceOfferPolls.snapshots[pollKey], initial: true) { _, snapshot in
+            guard ready, let snapshot else { return }
+            offers = snapshot.offers
+            refreshPresented()
         }
         .sheet(item: $presented, onDismiss: { refresh?.cancel() }) { item in
             NativeImagePreview(urls: item.files, dismiss: { presented = nil })

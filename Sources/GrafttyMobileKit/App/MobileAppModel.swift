@@ -24,12 +24,12 @@ import GrafttyRemoteClient
 ///
 /// @spec IPAD-1.4
 /// When the user opens a pane from an attention request at iPad regular
-/// width, the application shall set `IPadAppState.focusedPaneId` to
+/// width, the application shall set `MobileAppModel.focusedPaneId` to
 /// that leaf's `sessionName` without pushing a new navigation stack
 /// frame.
 @Observable
 @MainActor
-public final class IPadAppState {
+public final class MobileAppModel {
 
     public var selectedHostId: UUID? {
         didSet {
@@ -51,6 +51,8 @@ public final class IPadAppState {
     /// IPAD-1.32: toolbar back/forward through visited worktrees.
     var worktreeHistory = NavigationHistory<String>()
     public var latestWorktrees: [WorktreePanes] = []
+    /// Shared by the iPhone Projects list and each pushed project list.
+    let worktreeList = MobileWorktreeListSession()
     /// Preserve the compact picker across layout changes before iPad data loads.
     /// A different selected project invalidates this fallback; host switches clear it.
     var worktreePickerProject: SidebarProject?
@@ -74,15 +76,6 @@ public final class IPadAppState {
     /// visible; user-driven hide/show during a session lives here so the
     /// binding survives view-tree rebuilds.
     public var columnVisibility: NavigationSplitViewVisibility = .all
-
-    /// Cached `true` iff any worktree (or any pane leaf) in the most
-    /// recent authenticated panes-state snapshot has a non-nil
-    /// `attentionText`. Maintained by `IPadRootLayout
-    /// .onWorktreeListChanged`. The detail-column toolbar reads this
-    /// to decide whether to show an attention dot beside the system
-    /// sidebar-toggle button while `columnVisibility != .all`
-    /// (IPAD-1.11).
-    public var anyWorktreeHasAttention: Bool = false
 
     public var sidebarWidth: Double {
         didSet {

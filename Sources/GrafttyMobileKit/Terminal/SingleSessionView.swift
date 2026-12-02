@@ -878,7 +878,8 @@ struct SingleSessionView: View {
                         .map(Float.init)
                 }
             }
-            .task(id: AttentionObservationKey(dial: dialKey, focused: parentPaneFocused)) { await observeAttention() }
+            // The worktree list beneath reconciles navigation with every host's rows.
+            .onChange(of: observedHostRows, initial: true) { _, rows in applyHostRows(rows) }
             .task(id: notificationRecoveryKey) {
                 guard !Task.isCancelled, notificationRecoveryKey.isReady, let client,
                       client.sessionName == step.sessionName,
@@ -1027,11 +1028,6 @@ struct SingleSessionView: View {
         let dial: DialKey
         let completionID: String?
         let assignmentID: String?
-    }
-
-    private struct AttentionObservationKey: Hashable {
-        let dial: DialKey
-        let focused: Bool
     }
 
     private func driveConnection() async {
@@ -1211,36 +1207,43 @@ struct SingleSessionView: View {
             $0.layout?.leaves.contains { $0.sessionName == step.sessionName } == true
         }?.path
         let projectID = showsProjectRail ? step.worktreeProject?.id : nil
-        let destinationWorktrees = attentionWorktrees.filter {
+        // With the rail, Back opens the merged project, whose rows can come
+        // from every host that has a checkout of it.
+        let merged = projectID == nil ? nil : multiHostFeed?.state.merged(localDeviceID: nil)
+        let destination = projectID.map { merged?.selectedProjectID(for: $0) ?? $0 }
+        func listed(_ row: WorktreePanes) -> Bool {
             if !sidebarNavigation.query.isEmpty {
-                return sidebarNavigation.worktreeContext($0).matches(query: sidebarNavigation.query)
+                return sidebarNavigation.worktreeContext(row).matches(query: sidebarNavigation.query)
             }
-            return projectID == nil || SidebarProjection.projectID($0) == projectID
+            guard let destination else { return true }
+            let member = SidebarProjection.projectID(row)
+            return (merged?.mergedID(forMember: member) ?? member) == destination
         }
-        return MobilePaneAttention.pendingCount(worktrees: destinationWorktrees,
-            currentWorktree: current, navigation: sidebarNavigation)
+        // Back's list shows every live host's worktrees, not only this terminal's host.
+        let otherHostRows = multiHostFeed.map { feed in
+            feed.state.liveRows.filter { feed.state.hostID(for: $0) != step.host.id }
+        } ?? []
+        return MobilePaneAttention.pendingCount(hostRows: attentionWorktrees.filter(listed),
+            otherHostRows: otherHostRows.filter(listed), currentWorktree: current, navigation: sidebarNavigation)
     }
 
-    private func observeAttention() async {
-        guard isFullScreen, parentPaneFocused, let coordinator,
-              LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) else { return }
-        for await update in coordinator.worktreeUpdates(for: step.host) {
-            // An update already handed over when SwiftUI cancelled this task
-            // belongs to an observation that has ended.
-            guard !Task.isCancelled else { return }
-            switch update {
-            case .unavailable:
-                // Do not present a stale count while the host is unreachable.
-                attentionWorktrees = []
-            case let .frame(.snapshot(rows, metadata)):
-                let projects = metadata?.projects ?? SidebarProjection.projects(rows)
-                sidebarNavigation?.reconcile(worktrees: rows, projects: projects)
-                recentPaneActions?.history.reconcile(hostID: step.host.id, worktrees: rows, projects: projects)
-                attentionWorktrees = rows
-                if let current = rows.first(where: { $0.path == step.worktreePath }) { terminalSheetWorktree = current }
-                recordRecentVisit()
-            }
-        }
+    /// The terminal's host rows from the shared feed while a focused
+    /// fullscreen terminal follows them; nil while it doesn't. Empty while
+    /// the host is unreachable, so no stale count shows.
+    private var observedHostRows: [WorktreePanes]? {
+        guard isFullScreen, parentPaneFocused, let multiHostFeed,
+              LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) else { return nil }
+        return multiHostFeed.state.rawRows(of: step.host.id)
+    }
+
+    private func applyHostRows(_ rows: [WorktreePanes]?) {
+        guard let rows else { return }
+        attentionWorktrees = rows
+        guard !rows.isEmpty else { return }
+        let projects = multiHostFeed?.state.snapshot(of: step.host.id)?.projects ?? SidebarProjection.projects(rows)
+        recentPaneActions?.history.reconcile(hostID: step.host.id, worktrees: rows, projects: projects)
+        if let current = rows.first(where: { $0.path == step.worktreePath }) { terminalSheetWorktree = current }
+        recordRecentVisit()
     }
 
     private func recordRecentVisit() {
@@ -1554,11 +1557,11 @@ struct SingleSessionView: View {
                 client?.pasteFromClipboard()
             },
             onBackRequested: terminalBackSwipeAction,
-            captureContainer: { [paneContainerBox, client] view in
+            captureContainer: { [paneContainerBox, client, hostID = step.host.id] view in
                 if paneContainerBox.view !== view || paneContainerBox.controlAttachmentID != view.controlAttachmentID {
                     paneContainerBox.view = view
                     paneContainerBox.controlAttachmentID = view.controlAttachmentID
-                    MobileTerminalRegistry.shared.register(view, sessionName: client.sessionName)
+                    MobileTerminalRegistry.shared.register(view, hostID: hostID, sessionName: client.sessionName)
                     let mapModel = view.scrollbackMapModel
                     DispatchQueue.main.async { if scrollbackMapModel !== mapModel { scrollbackMapModel = mapModel } }
                     let shiftSelected = view.isTrayShiftSelected

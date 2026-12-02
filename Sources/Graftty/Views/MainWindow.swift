@@ -28,7 +28,6 @@ struct MainWindow: View {
     @ObservedObject private var iconStore = SidebarHostController.shared
     @ObservedObject private var previewWindows = FilePreviewWindows.shared
     @ObservedObject var remoteMacsModel: RemoteMacsModel
-    let appStateChanges: AppStateChanges
 
     @EnvironmentObject private var updaterController: UpdaterController
     @Environment(\.agentWorkspaceRequest) private var agentWorkspaceRequest
@@ -83,8 +82,7 @@ struct MainWindow: View {
         remoteBranchStore: RemoteBranchStore,
         worktreeMonitor: WorktreeMonitor,
         teamEventDispatcher: TeamEventDispatcher,
-        remoteMacsModel: RemoteMacsModel,
-        appStateChanges: AppStateChanges
+        remoteMacsModel: RemoteMacsModel
     ) {
         _appState = appState
         self.terminalManager = terminalManager
@@ -100,7 +98,6 @@ struct MainWindow: View {
         self.worktreeMonitor = worktreeMonitor
         self.teamEventDispatcher = teamEventDispatcher
         self.remoteMacsModel = remoteMacsModel
-        self.appStateChanges = appStateChanges
         let workspaceWindow = WorkspaceWindowSelection()
         _workspaceWindow = State(initialValue: workspaceWindow)
         _remoteViewer = StateObject(wrappedValue: RemoteWorktreeViewerController(
@@ -170,7 +167,6 @@ struct MainWindow: View {
                 claudeSessionRegistry: claudeSessionRegistry,
                 remoteBranchStore: remoteBranchStore,
                 remoteMacsModel: remoteMacsModel,
-                appStateChanges: appStateChanges,
                 selectedLocalWorktreePath: selectedLocalWorktreePath,
                 selectedRemoteIdentity: selectedRemoteIdentity,
                 selectedRemoteWorktreePath: selectedRemoteWorktreePath,

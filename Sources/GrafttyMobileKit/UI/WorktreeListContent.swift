@@ -36,14 +36,28 @@ public struct WorktreeListContent: View {
     @State private var errorToast: String?
     @State private var errorToastTask: Task<Void, Never>?
     @State private var openingWorktrees: [String: UInt64] = [:]
-    @State private var selectionIntentGeneration: UInt64 = 0
-    @State private var worktreeCreation = MobileWorktreeCreation()
+    /// Creation, navigation intent and the last opened worktree are shared
+    /// with the app's other worktree lists; a local session stands in when
+    /// none is provided.
+    private let providedSession: MobileWorktreeListSession?
+    @State private var localSession = MobileWorktreeListSession()
+    private var session: MobileWorktreeListSession { providedSession ?? localSession }
+    private var worktreeCreation: MobileWorktreeCreation {
+        get { session.creation }
+        nonmutating set { session.creation = newValue }
+    }
+    private var selectionIntentGeneration: UInt64 {
+        get { session.selectionGeneration }
+        nonmutating set { session.selectionGeneration = newValue }
+    }
+    private var lastOpenedWorktree: WorktreePanes? {
+        get { session.lastOpenedWorktree }
+        nonmutating set { session.lastOpenedWorktree = newValue }
+    }
 
     @Bindable private var navigation: SidebarNavigationState
     /// The project New worktree was tapped in, so the sheet starts there.
     @State private var newWorktreeProjectID: String?
-    /// The worktree opened last, whose finished turn clears once another opens.
-    @State private var lastOpenedWorktree: WorktreePanes?
     /// Shared with the screens pushed above the list, so their headers draw
     /// the same images; a local cache stands in when none is provided.
     @Environment(\.projectIconCache) private var sharedProjectIconCache
@@ -166,8 +180,10 @@ public struct WorktreeListContent: View {
         navigationWindowWidth: Double = 1100,
         project: SidebarProject? = nil,
         onSelectWorktreeDetail: ((Host, WorktreePanes) -> Void)? = nil,
-        onSelectPaneTakingControl: ((Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void)? = nil
+        onSelectPaneTakingControl: ((Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void)? = nil,
+        session: MobileWorktreeListSession? = nil
     ) {
+        self.providedSession = session
         self.feed = feed
         self.isSidebar = isSidebar
         self.project = project
@@ -307,7 +323,7 @@ public struct WorktreeListContent: View {
         presentedContent
         .onChange(of: feed.state) { _, _ in rowsChanged() }
         .task(id: selectedMergedID) { syncNavigation() }
-        .task(id: PendingWorktreeRouteKey(item: MobilePaneAttention.pendingRoute(for: navigation), loaded: isLoaded)) {
+        .task(id: PendingWorktreeRouteKey(item: session.pendingRoute, loaded: isLoaded)) {
             consumePendingWorktreeRoute()
         }
         .onChange(of: selectedWorktreePath) { _, path in
@@ -520,10 +536,10 @@ public struct WorktreeListContent: View {
     private func consumePendingWorktreeRoute() {
         let merged = merged
         guard isSidebar || !showsProjectRail || destinationProjectID(in: merged) == selectedMergedID(in: merged),
-              let item = MobilePaneAttention.pendingRoute(for: navigation),
+              let item = session.pendingRoute,
               case .loaded(let rows) = state,
               rows.contains(where: { $0.path == item.worktreeID && SidebarProjection.projectID($0) == item.projectID }) else { return }
-        MobilePaneAttention.consumePendingRoute(for: navigation)
+        session.pendingRoute = nil
         // Consuming the route changes the task identity. Keep opening outside
         // that task so its cancellation cannot interrupt navigation.
         Task { await openReportTarget(item, worktrees: rows) }
@@ -790,11 +806,11 @@ public struct WorktreeListContent: View {
         // stored, so wake one; it only moves once that host has it.
         if project.availability == .wakeable, let member = project.members.first(where: { $0.rank != nil }), let host = feed.host(for: member) {
             Task { @MainActor in
-                guard await feed.wake(host) else {
+                guard let writes = await SidebarMergedRows.projectMoveAfterWaking(id: id, target: target, after: after, member: member,
+                        wake: { await feed.wake(host) }, current: { self.merged }) else {
                     showErrorToast("\(host.label) didn't respond, so the project stayed in place.")
                     return
                 }
-                let writes = self.merged.projectMove(id: id, target: target, after: after, changedAt: Date().timeIntervalSinceReferenceDate, isReachable: { $0.id == member.id })
                 performOrderMutations(writes.map { (host, .setProjectRank(repositoryID: $0.member.repositoryID, rank: $0.rank, changedAt: $0.changedAt)) })
             }
             return

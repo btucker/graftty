@@ -9,6 +9,8 @@ public struct WorktreePromptImages<Editor: View>: View {
     @Binding private var isLoading: Bool
     @State private var error: String?
     @State private var pasteTask: Task<Void, Never>?
+    /// Decoded once per change to `images`, not on every keystroke's render.
+    @State private var thumbnails: [CGImage?] = []
     private let editor: Editor
 
     public init(images: Binding<[Data]>, isLoading: Binding<Bool>, @ViewBuilder editor: () -> Editor) {
@@ -24,7 +26,7 @@ public struct WorktreePromptImages<Editor: View>: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         ForEach(images.indices, id: \.self) { index in
-                            preview(images[index], index: index)
+                            preview(index < thumbnails.count ? thumbnails[index] : nil, index: index)
                         }
                     }
                 }
@@ -41,6 +43,9 @@ public struct WorktreePromptImages<Editor: View>: View {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
         }
+        .onChange(of: images, initial: true) { _, images in
+            thumbnails = images.map { Self.thumbnail(from: $0, maximumPixelSize: 144) }
+        }
         .onDisappear { pasteTask?.cancel() }
     }
 
@@ -52,9 +57,9 @@ public struct WorktreePromptImages<Editor: View>: View {
         #endif
     }
 
-    private func preview(_ data: Data, index: Int) -> some View {
+    private func preview(_ image: CGImage?, index: Int) -> some View {
         ZStack(alignment: .topTrailing) {
-            if let image = Self.thumbnail(from: data, maximumPixelSize: 144) {
+            if let image {
                 Image(decorative: image, scale: 1)
                     .resizable().scaledToFit().frame(width: 72, height: 56)
                     .accessibilityHidden(true)

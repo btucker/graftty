@@ -1,6 +1,7 @@
 import SwiftUI
 import GrafttyKit
 import GrafttyProtocol
+import GrafttyCommandUI
 
 @MainActor
 struct FilePreviewToolbarButton: View {
@@ -109,16 +110,13 @@ struct FilePreviewToolbarButton: View {
         }
         .task(id: worktreePath) {
             catalog = []
-            while !Task.isCancelled {
-                do {
-                    if case .offers(let offers) = try await request(.list) {
-                        guard !Task.isCancelled else { return }
-                        catalog = RemoteOpenOffer.previewCollections(in: offers)
-                        windows.syncCatalog(catalog, worktreePath: worktreePath) { try await self.request($0) }
-                    }
-                } catch { if Task.isCancelled { return } }
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            }
+            // The preview window for this worktree shares this poll.
+            await windows.offerPolls.watch(worktreePath) { try ResourceOfferPolls.offers(in: await request(.list)) }
+        }
+        .onChange(of: windows.offerPolls.snapshots[worktreePath], initial: true) { _, snapshot in
+            guard let snapshot else { return }
+            catalog = RemoteOpenOffer.previewCollections(in: snapshot.offers)
+            windows.syncCatalog(catalog, worktreePath: worktreePath) { try await self.request($0) }
         }
         .onChange(of: worktreePath) { _, _ in cancelDownload() }
         .onDisappear { cancelDownload() }

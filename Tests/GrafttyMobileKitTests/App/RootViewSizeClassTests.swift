@@ -10,7 +10,7 @@ import UIKit
 @Suite("RootView size-class router — IPAD-1.1 + IPAD-7.1")
 struct RootViewSizeClassTests {
     @Test func pendingCreationKeepsDiagnosticsAcrossSizeClasses() throws {
-        let state = IPadAppState(defaults: try #require(UserDefaults(suiteName: "creation-resize-\(UUID())")))
+        let state = MobileAppModel(defaults: try #require(UserDefaults(suiteName: "creation-resize-\(UUID())")))
         let host = Host(label: "Mac", baseURL: URL(string: "https://mac.local")!)
         var progress = WorktreeCreationProgress()
         progress.transition(to: .startingPane)
@@ -29,7 +29,7 @@ struct RootViewSizeClassTests {
 
     @Test("@spec IOS-4.67: When an iPhone opens an agent's terminal, the application shall start the terminal screen with the rows it already has for that host, so the terminal is not rebuilt and left blank when the worktree's agents arrive.")
     func terminalScreenStartsWithKnownRows() throws {
-        let state = IPadAppState(defaults: try #require(UserDefaults(suiteName: "session-rows-\(UUID())")))
+        let state = MobileAppModel(defaults: try #require(UserDefaults(suiteName: "session-rows-\(UUID())")))
         let host = Host(label: "Mac", baseURL: URL(string: "https://mac.local")!)
         let row = WorktreePanes(path: "/repo/emoji-clarify", displayName: "emoji-clarify", repoDisplayName: "graftty",
             displayBranch: "emoji-clarify", state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
@@ -46,7 +46,7 @@ struct RootViewSizeClassTests {
     }
 
     @Test func recentPaneChoiceUpdatesTheActualHostWorktreeAndPaneRoute() throws {
-        let state = IPadAppState(defaults: try #require(UserDefaults(suiteName: "recent-selection-\(UUID())")))
+        let state = MobileAppModel(defaults: try #require(UserDefaults(suiteName: "recent-selection-\(UUID())")))
         let host = Host(label: "Other Mac", baseURL: URL(string: "https://other.invalid")!)
         let row = WorktreePanes(path: "/other/target", displayName: "Target", repoDisplayName: "Project", displayBranch: "target",
             state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
@@ -71,7 +71,7 @@ struct RootViewSizeClassTests {
 """)
     func preservesEquivalentLeafAcrossLayouts() {
         let defaults = UserDefaults(suiteName: "adaptive-\(UUID())")!
-        let state = IPadAppState(defaults: defaults)
+        let state = MobileAppModel(defaults: defaults)
         let host = Host(label: "Mac", baseURL: URL(string: "https://mac.local")!)
         let worktree = WorktreePanes(path: "worktree", displayName: "Feature", repoDisplayName: "Repo", displayBranch: "feature", state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: .split(direction: .horizontal, ratio: 0.5, left: .leaf(sessionName: "first", title: "First", attentionText: nil, isBusy: false, attentionSource: nil), right: .leaf(sessionName: "second", title: "Second", attentionText: nil, isBusy: false, attentionSource: nil)))
         state.latestWorktrees = [worktree]
@@ -112,7 +112,7 @@ struct RootViewSizeClassTests {
 """)
     func ipad_1_1_regularRendersIPadRootLayout() {
         let store = HostStore(storeURL: URL(fileURLWithPath: "/tmp/RootViewSizeClassTests-\(UUID()).json"))
-        let appState = IPadAppState(defaults: UserDefaults(suiteName: "RootViewSizeClassTests-\(UUID().uuidString)")!)
+        let appState = MobileAppModel(defaults: UserDefaults(suiteName: "RootViewSizeClassTests-\(UUID().uuidString)")!)
         let layout = IPadRootLayout(hostStore: store, appState: appState)
         _ = layout
         #expect(true)
@@ -127,28 +127,14 @@ struct RootViewSizeClassTests {
         #expect(true)
     }
 
-    @Test("IPadAppState is lifted to RootView level (survives recreation of children)")
+    @Test("MobileAppModel is lifted to RootView level (survives recreation of children)")
     func appStateLifted() {
         let defaults = UserDefaults(suiteName: "appStateLifted-\(UUID().uuidString)")!
-        let appState = IPadAppState(defaults: defaults)
+        let appState = MobileAppModel(defaults: defaults)
         appState.selectedHostId = UUID()
         #expect(appState.selectedHostId != nil)
     }
 
-    /// Views built without a coordinator (previews, focused tests) get no
-    /// remote wiring rather than a fresh coordinator.
-    @Test("Without an injected coordinator, a worktree list gets no remote providers")
-    func absentCoordinatorBuildsNoRemoteProviders() {
-        let host = Host(label: "test", baseURL: URL(string: "https://test.local")!)
-        let none = RemoteWorktreeProviders(coordinator: nil, host: host, worktreeUpdates: nil)
-        #expect(!none.includeRemoteWorktrees)
-        #expect(none.connection == nil && none.snapshot == nil && none.sidebar == nil && none.updates == nil)
-
-        // An unpaired host gets no push stream even when a feed is injected.
-        let wired = RemoteWorktreeProviders(coordinator: RemoteConnectionCoordinator(connectionsAllowedInitially: false),
-                                            host: host, worktreeUpdates: RemoteWorktreeUpdatesProvider { _ in nil })
-        #expect(wired.connection != nil && wired.snapshot != nil && wired.sidebar != nil && wired.updates == nil)
-    }
 }
 
 #endif

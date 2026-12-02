@@ -127,37 +127,27 @@ struct WorktreeCreationContentTests {
                 displayBranch: "feature", state: state, isMainCheckout: false, prBadge: nil, stats: nil,
                 attentionText: nil, layout: layout, creationProgress: progress)
         }
-        var continuations: [AsyncStream<RemoteWorktreeUpdate>.Continuation] = []
-        var latest: RemoteWorktreeUpdate?
-        let subscribed = XCTestExpectation(description: "Creation screen subscribed")
+        let feed = MultiHostFeed(coordinator: nil)
+        feed.setHosts([host])
         let opened = XCTestExpectation(description: "Created pane selected")
         let repeated = XCTestExpectation(description: "Replayed readiness must not select the pane again")
         repeated.isInverted = true
         var selected: [String] = []
-        let provider = RemoteWorktreeUpdatesProvider { _ in
-            let stream = AsyncStream<RemoteWorktreeUpdate>.makeStream(bufferingPolicy: .unbounded)
-            if continuations.isEmpty { subscribed.fulfill() }
-            continuations.append(stream.continuation)
-            if let latest { stream.continuation.yield(latest) }
-            return stream.stream
-        }
         let lifecycle = Lifecycle()
         let view = WorktreeDetailView(host: host, worktree: row(progress)) { session in
             selected.append(session)
             if selected.count == 1 { opened.fulfill() } else { repeated.fulfill() }
         }
-        .environment(\.remoteWorktreeUpdates, provider)
+        .environment(\.multiHostFeed, feed)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 600))
         window.rootViewController = UIHostingController(rootView: LifecycleView(lifecycle: lifecycle, content: view))
         window.makeKeyAndVisible()
         defer {
-            continuations.forEach { $0.finish() }
             window.isHidden = true
             window.rootViewController = nil
         }
-        #expect(await XCTWaiter.fulfillment(of: [subscribed], timeout: 5) == .completed)
         progress.output = "waiting for setup lock"
-        continuations.last?.yield(.frame(.snapshot([row(progress)])))
+        feed.receive(.frame(.snapshot([row(progress)])), from: host)
         #expect(selected.isEmpty)
         // A ready-looking frame from a later creation at this path is not ours.
         var other = WorktreeCreationProgress()
@@ -166,15 +156,15 @@ struct WorktreeCreationContentTests {
             isBusy: false, attentionSource: nil)
         let unrelated = PaneLayoutNode.leaf(sessionName: "wrong-operation", title: "other", attentionText: nil,
             isBusy: false, attentionSource: nil)
-        continuations.last?.yield(.frame(.snapshot([row(other, state: .running, layout: unrelated)])))
+        feed.receive(.frame(.snapshot([row(other, state: .running, layout: unrelated)])), from: host)
+        try await Task.sleep(for: .milliseconds(50))
         #expect(selected.isEmpty)
         progress.transition(to: .ready)
-        latest = .frame(.snapshot([row(progress, state: .running, layout: pane)]))
-        continuations.last?.yield(try #require(latest))
+        feed.receive(.frame(.snapshot([row(progress, state: .running, layout: pane)])), from: host)
         #expect(await XCTWaiter.fulfillment(of: [opened], timeout: 5) == .completed)
         #expect(selected == ["created"])
-        // The coordinator replays its latest snapshot whenever a lifecycle
-        // task restarts. Readiness must navigate only once for this operation.
+        // The screen sees the feed's latest rows again when it becomes ready
+        // again. Readiness must navigate only once for this operation.
         lifecycle.phase = .background
         try await Task.sleep(for: .milliseconds(50))
         lifecycle.phase = .active

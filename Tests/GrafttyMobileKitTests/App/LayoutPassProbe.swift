@@ -35,7 +35,7 @@ final class SplitLayoutFixture {
     private let storeURL: URL
     let defaults: UserDefaults
     let store: HostStore
-    let state: IPadAppState
+    let state: MobileAppModel
     let gate = BiometricGate(authenticator: UnlockedAuthenticator())
     let notifications: MobileAgentNotifications
     /// Replaces the real sidebar-width persistence debounce when set.
@@ -47,7 +47,7 @@ final class SplitLayoutFixture {
         store = HostStore(storeURL: storeURL)
         // The sidebar lists every paired host, so no host content means none saved.
         let host = hasHost ? try store.add(Host(label: "mac", baseURL: URL(string: "http://127.0.0.1:9")!)) : nil
-        state = IPadAppState(defaults: defaults)
+        state = MobileAppModel(defaults: defaults)
         state.select(hostID: host?.id, worktreePath: nil, paneID: nil)
         state.columnVisibility = sidebarShown ? .all : .detailOnly
         notifications = MobileAgentNotifications(defaults: defaults)

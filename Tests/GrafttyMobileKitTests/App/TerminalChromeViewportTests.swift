@@ -479,6 +479,50 @@ struct RenderedTerminalViewportTests {
         return makeHostingFixture(content: content, embedded: embedded, size: size)
     }
 
+    @Test("@spec IOS-4.73: While a fullscreen mobile terminal shows its Back badge, the application shall count pending worktrees on every live paired host that Back's worktree list shows, not only on the terminal's own host.", arguments: [false, true])
+    func backBadgeCountsPendingWorktreesOnOtherHosts(showsProjectRail: Bool) async throws {
+        let client = SessionClient(sessionName: "viewport", webSocketFactory: { ViewportLegacySocket() })
+        client.start()
+        defer { client.stop() }
+        let studio = Host(label: "Studio", baseURL: URL(string: "https://studio.local")!, remoteDeviceID: .init(value: "studio"))
+        let laptop = Host(label: "Laptop", baseURL: URL(string: "https://laptop.local")!, remoteDeviceID: .init(value: "laptop"))
+        func row(_ name: String, project: String, pending: Bool) -> WorktreePanes {
+            WorktreePanes(path: "/\(name)", displayName: name, repoDisplayName: project, displayBranch: name,
+                state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+                layout: .leaf(sessionName: "\(name)-pane", title: "Codex", attentionText: nil, isBusy: false, attentionSource: nil),
+                sidebar: .init(id: name, projectID: project, unseenAgentStop: pending
+                    ? .init(agentName: "Codex", stoppedAt: Date(timeIntervalSince1970: 100),
+                        recap: .init(title: "Check", completed: "Done", next: "Review", need: "Which device?")) : nil))
+        }
+        let current = row("current", project: "studio-project", pending: false)
+        let waiting = row("waiting", project: "laptop-project", pending: true)
+        // One repository checked out on both Macs is one project in Back's list.
+        let studioProject = SidebarProject(id: "studio-project", repositoryID: "/app", name: "app",
+            owner: .init(deviceID: .init(value: "studio"), deviceLabel: "Studio", relayDepth: 0), originKey: "k/app")
+        let laptopProject = SidebarProject(id: "laptop-project", repositoryID: "/app", name: "app",
+            owner: .init(deviceID: .init(value: "laptop"), deviceLabel: "Laptop", relayDepth: 0), originKey: "k/app")
+        let feed = MultiHostFeed(coordinator: nil)
+        feed.setHosts([studio, laptop])
+        feed.receive(.frame(.snapshot([current], sidebar: SidebarSnapshot(projects: [studioProject]))), from: studio)
+        feed.receive(.frame(.snapshot([waiting], sidebar: SidebarSnapshot(projects: [laptopProject]))), from: laptop)
+        let navigation = SidebarNavigationState(prefix: "back-badge-hosts.\(UUID())")
+        // Without the project rail, Back opens the list of every host's
+        // worktrees; with it, the merged project's list on both hosts.
+        let terminal = SingleSessionView(
+            step: SessionStep(host: studio, worktreePath: current.path, sessionName: "viewport", title: "Shell",
+                              worktreeProject: showsProjectRail ? studioProject : nil),
+            navigationPath: .constant(NavigationPath()), showsProjectRail: showsProjectRail, sidebarNavigation: navigation,
+            initialClient: client, initialController: MobileTerminalControllerFactory.make(configText: "font-size = 14"))
+        let fixture = makeHostingFixture(content: AnyView(terminal.environment(\.multiHostFeed, feed)))
+        defer { fixture.window.isHidden = true }
+        try await waitForLayout("Back badge counting the other host's pending worktree") {
+            fixture.host.view.layoutIfNeeded()
+            return accessibilityObjects(in: fixture.host.view).contains {
+                $0.accessibilityLabel == "Back to worktrees, 1 pending worktree"
+            }
+        }
+    }
+
     private func makeHostingFixture(content: AnyView,
                                     embedded: Bool = false, size: CGSize? = nil) -> (window: UIWindow, host: UIHostingController<AnyView>) {
         let host = UIHostingController(rootView: AnyView(content

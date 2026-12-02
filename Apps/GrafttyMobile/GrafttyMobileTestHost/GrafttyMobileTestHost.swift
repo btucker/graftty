@@ -100,7 +100,7 @@ private struct DelayedAgentMenuFixture: View {
 @MainActor
 private struct IPadWorkspaceFixture: View {
     private let host = Host(label: "Studio", baseURL: URL(string: "https://fixture.invalid")!)
-    @State private var state = IPadAppState(defaults: UserDefaults(suiteName: "ipad-workspace-fixture-\(UUID())")!)
+    @State private var state = MobileAppModel(defaults: UserDefaults(suiteName: "ipad-workspace-fixture-\(UUID())")!)
     @State private var coordinator = RemoteConnectionCoordinator()
 
     private var row: WorktreePanes {
@@ -483,7 +483,7 @@ private struct RecentPaneFixture: View {
 @MainActor @Observable
 private final class RecentPaneFixtureModel {
     let host = Host(label: "Studio", baseURL: URL(string: "https://fixture.invalid")!)
-    let state = IPadAppState(defaults: UserDefaults(suiteName: "recent-pane-fixture-\(UUID())")!)
+    let state = MobileAppModel(defaults: UserDefaults(suiteName: "recent-pane-fixture-\(UUID())")!)
     var path = NavigationPath()
     var error: String?
     var clients: [String: SessionClient] = [:]
@@ -637,7 +637,7 @@ private struct TerminalReadabilityFixture: View {
             try? await Task.sleep(for: .seconds(5))
             let args = ProcessInfo.processInfo.arguments
             let requested = args.firstIndex(of: "--rows").map { Int(args[$0 + 1]) ?? 2 } ?? 2
-            let count = requested > 0 ? requested : Int(MobileTerminalRegistry.shared.container(for: "readability")?.terminalGridMetrics?.rows ?? 20)
+            let count = requested > 0 ? requested : Int(MobileTerminalRegistry.shared.container(hostID: fixture.host.id, sessionName: "readability")?.terminalGridMetrics?.rows ?? 20)
             let words = ["APRICOT", "BANANA", "COCONUT", "DRAGONFRUIT", "ELDERBERRY"]
             let text = (0..<count).map { "\(words[$0 % words.count])\(String(format: "%02d", $0 + 1)) readable row" }.joined(separator: "\r\n")
             fixture.client.session.receive(Data(("\u{1b}[3J\u{1b}[2J\u{1b}[H" + text).utf8))

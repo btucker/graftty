@@ -265,8 +265,7 @@ struct GrafttyApp: App {
                 remoteBranchStore: services.remoteBranchStore,
                 worktreeMonitor: services.worktreeMonitor,
                 teamEventDispatcher: services.teamEventDispatcher,
-                remoteMacsModel: services.remoteMacsModel,
-                appStateChanges: services.appStateChanges
+                remoteMacsModel: services.remoteMacsModel
             )
                 .environment(\.agentWorkspaceRequest, { request in
                     let router = SocketRequestRouter(appState: $appState, terminalManager: terminalManager, services: services)
@@ -585,6 +584,15 @@ struct GrafttyApp: App {
             _ = services.claudeSessionRegistry.livenessBySession
             _ = services.remoteBranchStore.branchesByRepo
         })
+        // The sidebar's host-derived data (other hosts' projects and rows, the
+        // saved order, remote icons) refreshes once for the app, so each window
+        // doesn't run its own copy and a collapsed sidebar doesn't stop it.
+        let sidebarState = $appState
+        Task { [services] in
+            await changes.observe {
+                await SidebarHostController.shared.refreshHostData(state: sidebarState, remoteMacsModel: services.remoteMacsModel)
+            }
+        }
 
         // 2s cadence for port-binding scans. Cheap (one batched lsof
         // across all registered shell PIDs per tick) and only meaningful

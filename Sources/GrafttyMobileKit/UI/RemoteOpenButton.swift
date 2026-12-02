@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import GrafttyCommandUI
 import GrafttyProtocol
 import QuickLook
 import SwiftUI
@@ -55,6 +56,7 @@ struct RemoteOpenButton: View {
     @State private var operationID = UUID()
     @State var chromePresentation = ChromeOfferPresentation()
 
+    private var pollKey: String { ResourceOfferPolls.key(hostID: host.id, worktree: worktree) }
     private var pollScope: PollScope {
         PollScope(hostID: host.id, worktree: worktree, sessionName: sessionName)
     }
@@ -155,28 +157,21 @@ struct RemoteOpenButton: View {
         resourceControls
         .task(id: PollTaskScope(route: pollScope, ownerDeviceID: ownerDeviceID, active: isActive)) {
             guard isActive else { return }
-            while !Task.isCancelled {
-                do {
-                    let response = try await sendWorktreeManagement(
-                        .openResource(worktreeID: worktree, request: .list), to: host, wake: .never
-                    )
-                    guard !Task.isCancelled else { return }
-                    if case .openResource(.offers(let value)) = response {
-                        offerSnapshot.update(value, in: browserScope)
-                        let authentication = coordinator.consumeAuthenticationOffer(RemoteImageOffers.browserResources(in: value), sessionName: sessionName,
-                                                                           ownerDeviceID: ownerDeviceID,
-                                                                           canPresent: isPaneFocused && isPaneOwner() && preview == nil && chromePresentation.canPresent && !isDownloading && error == nil && canPresentAuthentication())
-                        if let authentication { open(authentication, automatically: true) }
-                        autoOpenPreviewIfReady()
-                        refreshMountedPreview()
-                    }
-                    // Older hosts reject the new operation. Do not keep polling them.
-                    if case .error = response { return }
-                } catch {
-                    if Task.isCancelled { return }
-                }
-                do { try await pollingClock.sleep(for: 3) } catch { return }
+            // Other panes' buttons and the worktree preview menu share this poll.
+            await coordinator.resourceOfferPolls.watch(pollKey, sleep: { [pollingClock] in try await pollingClock.sleep(for: $0) }) {
+                try ResourceOfferPolls.offers(in: await sendWorktreeManagement(
+                    .openResource(worktreeID: worktree, request: .list), to: host, wake: .never))
             }
+        }
+        .onChange(of: coordinator.resourceOfferPolls.snapshots[pollKey], initial: true) { _, snapshot in
+            guard isActive, let snapshot else { return }
+            offerSnapshot.update(snapshot.offers, in: browserScope)
+            let authentication = coordinator.consumeAuthenticationOffer(RemoteImageOffers.browserResources(in: snapshot.offers), sessionName: sessionName,
+                                                               ownerDeviceID: ownerDeviceID,
+                                                               canPresent: isPaneFocused && isPaneOwner() && preview == nil && chromePresentation.canPresent && !isDownloading && error == nil && canPresentAuthentication())
+            if let authentication { open(authentication, automatically: true) }
+            autoOpenPreviewIfReady()
+            refreshMountedPreview()
         }
         .background {
             if let item = preview {
@@ -277,7 +272,8 @@ struct RemoteOpenButton: View {
         if showsPreviewLibrary {
             WorktreePreviewMenu(host: host, worktree: worktree, usesFloatingStyle: true,
                 openLatest: imageReady ? imageOffer.map { offer in { open(offer, actionID: actionID) } } : nil,
-                latestFilename: imageOffer?.filename, isLatestBusy: isDownloading)
+                latestFilename: imageOffer?.filename, isLatestBusy: isDownloading,
+                managementTransport: managementTransport)
         } else if imageReady, let offer = imageOffer {
             TerminalFloatingGlyphButton(systemName: "doc.richtext", accessibilityLabel: "Preview",
                                         isBusy: imageDownload != nil) {

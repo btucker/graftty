@@ -102,7 +102,7 @@ struct MobileWorktreeIdentityTests {
         let second = Host(label: "Second", baseURL: URL(string: "https://second.invalid")!, remoteDeviceID: .generate())
         try store.add(first)
         try store.add(second)
-        let state = IPadAppState(defaults: defaults)
+        let state = MobileAppModel(defaults: defaults)
         state.selectedHostId = first.id
         let image = try solidPNG(.systemPink, side: 64)
         let project = project(icon: image)

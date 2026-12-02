@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import CryptoKit
 import Foundation
+import GrafttyCommandUI
 import GrafttyProtocol
 import os
 
@@ -77,6 +78,8 @@ public final class RemoteConnectionCoordinator {
     private var authenticationOffers = RemoteAuthenticationOffers()
     private var previewAutoOpen = RemotePreviewAutoOpen()
     let previewHistory = RemotePreviewHistory()
+    /// One open-resource poll per worktree for every control that shows it.
+    let resourceOfferPolls = ResourceOfferPolls()
 
     func reservePreviewAutoOpen(_ offer: RemoteOpenOffer?, isReady: Bool, canPresent: Bool) -> Bool {
         previewAutoOpen.take(offer, isReady: isReady, canPresent: canPresent)

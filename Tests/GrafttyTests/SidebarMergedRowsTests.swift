@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import GrafttyKit
 import GrafttyProtocol
@@ -173,6 +174,50 @@ struct SidebarMergedMoveTests {
         let rows = railMerged([project("one", local, key: "k/one", rank: "a"), project("two-m", local, key: "k/two", rank: "b"), project("two-b", box, key: "k/two", rank: "b")])
         let plan = rows.projectMove(id: "origin:k/two", target: "origin:k/one", after: false, changedAt: 50, isReachable: { $0.id == "two-m" })
         #expect(plan.map(\.member.id) == ["two-m"])
+    }
+    @Test("@spec LAYOUT-2.312: When a project whose hosts are all asleep is moved, the application shall wake one host and place the project using the ranks reported after the wake, not the ranks from before it.")
+    func sleepingProjectMoveUsesRanksReportedAfterWaking() async throws {
+        let stale = railMerged([project("one", box, key: "k/one", rank: "a"), project("two", box, key: "k/two", rank: "b"),
+                                project("three", box, key: "k/three", rank: "c")])
+        // While the host slept, another device moved "three" far down.
+        let fresh = railMerged([project("one", box, key: "k/one", rank: "a"), project("two", box, key: "k/two", rank: "b"),
+                                project("three", box, key: "k/three", rank: "y")])
+        var current = stale
+        let member = try #require(stale.project(id: "origin:k/two")?.members.first)
+        let plan = await SidebarMergedRows.projectMoveAfterWaking(id: "origin:k/two", target: "origin:k/three", after: true,
+            member: member, wake: { current = fresh; return true }, current: { current }, now: { 50 })
+        #expect(plan?.map(\.member.id) == ["two"])
+        #expect((plan?.first?.rank ?? "") > "y")
+        let failed = await SidebarMergedRows.projectMoveAfterWaking(id: "origin:k/two", target: "origin:k/three", after: true,
+            member: member, wake: { false }, current: { current }, now: { 50 })
+        #expect(failed == nil)
+    }
+    @Test("@spec LAYOUT-2.313: While several Mac windows show the sidebar, the application shall send each project rank repair to its host once, not once per window.")
+    @MainActor func windowsShareRankRepairs() {
+        let controller = SidebarHostController()
+        let repair = (member: project("b", box, key: "k/a", rank: "c", at: 1), rank: "d", changedAt: 5.0)
+        #expect(controller.dueRankRepairs([repair]).count == 1, "first window")
+        #expect(controller.dueRankRepairs([repair]).isEmpty, "second window")
+    }
+    @Test("@spec LAYOUT-2.314: While Graftty runs, the application shall refresh the sidebar's projects and other hosts' rows once for the whole app, so every window shares them and a window whose sidebar is collapsed still has them, and each window shall reconcile its selection only after a refresh completes.")
+    @MainActor func hostDataRefreshesOnceForTheApp() async throws {
+        let controller = SidebarHostController()
+        var state = AppState()
+        state.repos = [RepoEntry(path: "/r", displayName: "r", worktrees: [WorktreeEntry(path: "/r", branch: "main", state: .running)])]
+        let binding = Binding(get: { state }, set: { state = $0 })
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sidebar-host-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let remotes = RemoteMacsModel(store: RemoteMacStore(storeURL: url),
+            connectionRegistry: RemoteMacConnectionRegistry(factory: { _, _ in throw URLError(.cannotConnectToHost) }))
+        #expect(controller.projects.isEmpty)
+        // A window repairs its selection only after this, so a restored
+        // remote selection isn't replaced before other hosts' projects load.
+        #expect(controller.hostDataRevision == 0)
+        await controller.refreshHostData(state: binding, remoteMacsModel: remotes)
+        #expect(controller.hostDataRevision == 1)
+        #expect(controller.projects.map(\.name) == ["r"])
+        #expect(controller.remoteSidebar == .init())
+        #expect(state.sidebarNavigation?.cachedProjects.map(\.name) == ["r"])
     }
     @Test func repairCopiesNewestOnce() {
         var tracker = ProjectRankRepairTracker()

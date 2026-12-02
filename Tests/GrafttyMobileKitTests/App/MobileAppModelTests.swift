@@ -5,11 +5,11 @@ import Foundation
 @testable import GrafttyMobileKit
 
 @MainActor
-@Suite("IPadAppState — selection state + UserDefaults persistence")
-struct IPadAppStateTests {
+@Suite("MobileAppModel — selection state + UserDefaults persistence")
+struct MobileAppModelTests {
 
     private func freshDefaults() -> UserDefaults {
-        let suiteName = "IPadAppStateTests-\(UUID().uuidString)"
+        let suiteName = "MobileAppModelTests-\(UUID().uuidString)"
         let suite = UserDefaults(suiteName: suiteName)!
         suite.removePersistentDomain(forName: suiteName)
         return suite
@@ -18,7 +18,7 @@ struct IPadAppStateTests {
     @Test("defaults: nil host, nil worktree, nil pane, 320 sidebar width, fallback theme")
     func defaults() {
         let defaults = freshDefaults()
-        let state = IPadAppState(defaults: defaults)
+        let state = MobileAppModel(defaults: defaults)
         #expect(state.selectedHostId == nil)
         #expect(state.selectedWorktreePath == nil)
         #expect(state.focusedPaneId == nil)
@@ -32,27 +32,27 @@ struct IPadAppStateTests {
     func selectedHostIdRoundTrip() {
         let defaults = freshDefaults()
         let id = UUID()
-        let a = IPadAppState(defaults: defaults)
+        let a = MobileAppModel(defaults: defaults)
         a.selectedHostId = id
 
-        let b = IPadAppState(defaults: defaults)
+        let b = MobileAppModel(defaults: defaults)
         #expect(b.selectedHostId == id)
     }
 
     @Test("writing sidebarWidth persists across instantiation")
     func sidebarWidthRoundTrip() {
         let defaults = freshDefaults()
-        let a = IPadAppState(defaults: defaults)
+        let a = MobileAppModel(defaults: defaults)
         a.sidebarWidth = 412.5
 
-        let b = IPadAppState(defaults: defaults)
+        let b = MobileAppModel(defaults: defaults)
         #expect(b.sidebarWidth == 412.5)
     }
 
     @Test("selectedWorktreePath, focusedPaneId, and theme are in-memory only")
     func inMemoryFieldsResetOnRecreate() {
         let defaults = freshDefaults()
-        let a = IPadAppState(defaults: defaults)
+        let a = MobileAppModel(defaults: defaults)
         a.selectedWorktreePath = "/Users/me/projects/foo"
         a.focusedPaneId = "session-xyz"
         a.theme = GhosttyThemeColors(
@@ -60,7 +60,7 @@ struct IPadAppStateTests {
             foregroundRGB: .init(r: 0.9, g: 0.9, b: 0.9)
         )
 
-        let b = IPadAppState(defaults: defaults)
+        let b = MobileAppModel(defaults: defaults)
         #expect(b.selectedWorktreePath == nil)
         #expect(b.focusedPaneId == nil)
         #expect(b.theme == GhosttyThemeColors.fallback)
@@ -69,17 +69,17 @@ struct IPadAppStateTests {
     @Test("nil-ing selectedHostId removes it from defaults")
     func nilSelectedHostIdClears() {
         let defaults = freshDefaults()
-        let a = IPadAppState(defaults: defaults)
+        let a = MobileAppModel(defaults: defaults)
         a.selectedHostId = UUID()
         a.selectedHostId = nil
 
-        let b = IPadAppState(defaults: defaults)
+        let b = MobileAppModel(defaults: defaults)
         #expect(b.selectedHostId == nil)
     }
 
     @Test("requesting active terminal increments keyboard focus only")
     func activeRequestCounters() {
-        let state = IPadAppState(defaults: freshDefaults())
+        let state = MobileAppModel(defaults: freshDefaults())
         #expect(state.focusRequestCount == 0)
 
         state.requestActiveTerminal()
@@ -87,13 +87,13 @@ struct IPadAppStateTests {
         #expect(state.focusRequestCount == 1)
     }
 
-    @Test("@spec IPAD-1.30: When IPadAppState is constructed with an injected UserDefaults suite, the application shall read and write the nested sidebar navigation state through that same suite rather than the standard defaults.")
+    @Test("@spec IPAD-1.30: When MobileAppModel is constructed with an injected UserDefaults suite, the application shall read and write the nested sidebar navigation state through that same suite rather than the standard defaults.")
     func sidebarNavigationUsesInjectedDefaults() {
         let defaults = freshDefaults()
         defaults.set(240.0, forKey: "sidebar.mobile.railWidth")
         defaults.set(false, forKey: "sidebar.mobile.collapsed")
 
-        let state = IPadAppState(defaults: defaults)
+        let state = MobileAppModel(defaults: defaults)
         #expect(state.sidebarNavigation.railExpandedWidth == 240)
         #expect(state.sidebarNavigation.railCollapsed == false)
 

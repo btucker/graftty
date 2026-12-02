@@ -13,29 +13,12 @@ private struct RemoteConnectionCoordinatorKey: EnvironmentKey {
     static let defaultValue: RemoteConnectionCoordinator? = nil
 }
 
-/// A paired host's pushed worktree frames, or nil when the host is not
-/// paired. Worktree lists and the iPad layout subscribe through this value;
-/// `SingleSessionView` still asks the coordinator directly. A struct rather
-/// than a bare closure so reading it from the environment needs no function
-/// conversion under strict concurrency.
-struct RemoteWorktreeUpdatesProvider: Sendable {
-    let updates: @MainActor @Sendable (Host) -> AsyncStream<RemoteWorktreeUpdate>?
-
-    @MainActor func callAsFunction(_ host: Host) -> AsyncStream<RemoteWorktreeUpdate>? {
-        updates(host)
-    }
-}
-
 private struct ProjectIconCacheKey: EnvironmentKey {
     static let defaultValue: ProjectIconCache? = nil
 }
 
 private struct WorktreeDrawingCacheKey: EnvironmentKey {
     static let defaultValue: WorktreeDrawingCache? = nil
-}
-
-private struct RemoteWorktreeUpdatesKey: EnvironmentKey {
-    static let defaultValue: RemoteWorktreeUpdatesProvider? = nil
 }
 
 private struct MobileNotificationPaneActivationKey: EnvironmentKey {
@@ -70,13 +53,6 @@ extension EnvironmentValues {
     var remoteConnectionCoordinator: RemoteConnectionCoordinator? {
         get { self[RemoteConnectionCoordinatorKey.self] }
         set { self[RemoteConnectionCoordinatorKey.self] = newValue }
-    }
-
-    /// RootView derives this from `remoteConnectionCoordinator`; previews and
-    /// tests may inject frames without a coordinator.
-    var remoteWorktreeUpdates: RemoteWorktreeUpdatesProvider? {
-        get { self[RemoteWorktreeUpdatesKey.self] }
-        set { self[RemoteWorktreeUpdatesKey.self] = newValue }
     }
 }
 
@@ -227,89 +203,6 @@ func makeRemoteConnectionProvider(
             "authenticated connection unavailable for host \(host.id, privacy: .public); refusing terminal session \(sessionName, privacy: .public)"
         )
         return nil
-    }
-}
-
-public typealias RemoteWorktreeSnapshotProvider =
-    @MainActor @Sendable (
-        RemoteWorktreeLoadProgress?,
-        _ reconnect: Bool
-    ) async throws -> [WorktreePanes]
-
-@MainActor
-func makeRemoteWorktreeSnapshotProvider(
-    coordinator: RemoteConnectionCoordinator?,
-    host: Host
-) -> RemoteWorktreeSnapshotProvider? {
-    guard let coordinator else { return nil }
-    return { [weak coordinator] onProgress, reconnect in
-        guard let coordinator else {
-            throw RemoteConnectionCoordinator.ConnectionError.unavailable
-        }
-        return try await coordinator.worktreePanes(
-            for: host,
-            onProgress: onProgress,
-            reconnect: reconnect
-        )
-    }
-}
-
-/// The remote I/O a worktree list needs for one host. The compact picker and
-/// the iPad sidebar both build it from the shared coordinator, so the two
-/// surfaces cannot wire a host differently.
-public struct RemoteWorktreeProviders {
-    public var includeRemoteWorktrees: Bool
-    public var connection: RemoteConnectionProvider?
-    public var snapshot: RemoteWorktreeSnapshotProvider?
-    public var sidebar: (@MainActor ([WorktreePanes]) async -> PanesStateMessage?)?
-    /// Pushed frames for the host, so the list never polls (IOS-4.52).
-    public var updates: (@MainActor () -> AsyncStream<RemoteWorktreeUpdate>?)?
-
-    public init(
-        includeRemoteWorktrees: Bool = false,
-        connection: RemoteConnectionProvider? = nil,
-        snapshot: RemoteWorktreeSnapshotProvider? = nil,
-        sidebar: (@MainActor ([WorktreePanes]) async -> PanesStateMessage?)? = nil,
-        updates: (@MainActor () -> AsyncStream<RemoteWorktreeUpdate>?)? = nil
-    ) {
-        self.includeRemoteWorktrees = includeRemoteWorktrees
-        self.connection = connection
-        self.snapshot = snapshot
-        self.sidebar = sidebar
-        self.updates = updates
-    }
-
-    @MainActor
-    init(
-        coordinator: RemoteConnectionCoordinator?,
-        host: Host,
-        worktreeUpdates: RemoteWorktreeUpdatesProvider?
-    ) {
-        // `isPaired` reads the pin file, and this runs on every render.
-        // Without a coordinator (previews, tests) an injected feed stands
-        // in for pairing.
-        let paired = coordinator?.isPaired(host) ?? (worktreeUpdates != nil)
-        // Not a ternary: Swift 6.4 fails to type-check `cond ? { … } : nil`
-        // for a main-actor closure ("failed to produce diagnostic").
-        var updates: (@MainActor () -> AsyncStream<RemoteWorktreeUpdate>?)?
-        if paired, let worktreeUpdates {
-            updates = { worktreeUpdates(host) }
-        }
-        guard let coordinator else { self.init(updates: updates); return }
-        self.init(
-            includeRemoteWorktrees: paired,
-            connection: makeRemoteConnectionProvider(
-                coordinator: coordinator,
-                host: host,
-                sessionName: "worktree-management"
-            ),
-            snapshot: makeRemoteWorktreeSnapshotProvider(coordinator: coordinator, host: host),
-            sidebar: { rows in
-                guard coordinator.isPaired(host) else { return .snapshot(rows) }
-                return await coordinator.navigationSnapshot(for: host, matching: rows)
-            },
-            updates: updates
-        )
     }
 }
 

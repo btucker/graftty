@@ -24,6 +24,26 @@ public final class MultiHostFeed {
     private let cache: HostSnapshotCache
     private var settledHosts: Set<UUID> = []
     private var savedAt: [UUID: Date] = [:]
+    /// Callers currently running `observe()`. A restarted SwiftUI task can
+    /// begin before the one it replaces has finished.
+    private var observers = 0
+    /// One stream per host, restarted only when how it dials the host changes.
+    private var observations: [UUID: (dial: DialIdentity, task: Task<Void, Never>)] = [:]
+
+    /// What a host's stream dials with. A stream keeps its `Host`, and the
+    /// coordinator's failure cooldown is keyed by its address, so a moved
+    /// host gets a new stream; a rename or use does not.
+    private struct DialIdentity: Equatable {
+        let deviceID: RemoteDeviceID?
+        let baseURL: URL
+        let routes: [RemoteConnectionRoute]
+
+        init(_ host: Host) {
+            deviceID = host.remoteDeviceID
+            baseURL = host.baseURL
+            routes = host.routes
+        }
+    }
 
     public init(coordinator: RemoteConnectionCoordinator?,
                 updates: (@MainActor (Host) -> AsyncStream<RemoteWorktreeUpdate>?)? = nil,
@@ -46,14 +66,36 @@ public final class MultiHostFeed {
         state.loadCaches { cache.load(hostID: $0) }
         settledHosts.formIntersection(paired.map(\.id))
         hasSettled = settledHosts.count == paired.count
+        syncObservations()
     }
 
-    /// Runs until cancelled, with one observation per host.
+    /// Runs until cancelled, with one observation per host. A change to the
+    /// host list starts or stops only the hosts it adds or removes (IOS-10.13).
     public func observe() async {
-        await withTaskGroup(of: Void.self) { group in
-            for host in hosts {
-                group.addTask { @MainActor [weak self] in await self?.observe(host) }
+        observers += 1
+        syncObservations()
+        let (cancelled, finish) = AsyncStream<Never>.makeStream()
+        await withTaskCancellationHandler {
+            for await _ in cancelled {}
+        } onCancel: {
+            finish.finish()
+        }
+        observers -= 1
+        syncObservations()
+    }
+
+    private func syncObservations() {
+        let wanted = observers > 0 ? hosts : []
+        for (id, observation) in observations {
+            guard let host = wanted.first(where: { $0.id == id }),
+                  DialIdentity(host) == observation.dial else {
+                observation.task.cancel()
+                observations[id] = nil
+                continue
             }
+        }
+        for host in wanted where observations[host.id] == nil {
+            observations[host.id] = (DialIdentity(host), Task { [weak self] in await self?.observe(host) })
         }
     }
 
@@ -62,7 +104,8 @@ public final class MultiHostFeed {
         guard let stream else { markSettled(host.id); return }
         for await update in stream {
             guard !Task.isCancelled else { return }
-            receive(update, from: host)
+            // The saved host may have been renamed since this stream opened.
+            receive(update, from: self.host(id: host.id) ?? host)
         }
     }
 

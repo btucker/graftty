@@ -57,7 +57,7 @@ public enum GrafttyDeepLink {
 /// @spec URL-1.2
 /// Result of resolving a deep link against an iOS worktree-panes
 /// snapshot. The focus key on iOS is the pane `sessionName` string
-/// (see `IPadAppState.focusedPaneId`).
+/// (see `MobileAppModel.focusedPaneId`).
 public enum SnapshotDeepLinkOutcome: Equatable, Sendable {
     case resolved(worktreePath: String, sessionName: String?)
     case notFound(DeepLinkNotFoundReason)
