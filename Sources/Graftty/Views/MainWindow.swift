@@ -632,7 +632,7 @@ struct MainWindow: View {
 
     private var selectedProjectIconData: Data? {
         if selectedRemoteWorktreeSnapshot != nil {
-            return selectedIdentityProject.flatMap { iconStore.remoteIcons[$0.id] }
+            return selectedIdentityProject.flatMap { iconStore.remoteIcons[.init($0)] }
         }
         return selectedRepo.flatMap { iconStore.iconData(for: $0) }
     }

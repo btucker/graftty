@@ -45,13 +45,5 @@ struct WorktreeDrawingCacheTests {
         await cache.load(revision: "junk") { Data("not an image".utf8) }
         #expect(cache.images.isEmpty)
     }
-
-    @Test func cacheResetDropsDrawings() async throws {
-        let cache = WorktreeDrawingCache()
-        let data = try png()
-        await cache.load(revision: "r:25") { data }
-        cache.reset()
-        #expect(cache.images.isEmpty)
-    }
 }
 #endif

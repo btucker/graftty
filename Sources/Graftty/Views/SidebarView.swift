@@ -155,9 +155,11 @@ struct SidebarView: View {
         return opened
     }
 
-    private var projectIcons: [String: Data] {
+    private var projectIcons: [ProjectIconCache.Key: Data] {
         var result = iconStore.remoteIcons
-        for repo in appState.repos { result[localProjectID(repo)] = iconStore.iconData(for: repo) }
+        for repo in appState.repos {
+            result[.init(projectID: localProjectID(repo), owner: owner.deviceID)] = iconStore.iconData(for: repo)
+        }
         return result
     }
     /// This window's part of the sidebar refresh. The host-derived data
@@ -637,7 +639,7 @@ struct SidebarView: View {
         let icons = projectIcons
         var result: [String: Data] = [:]
         for project in merged.projects {
-            if let member = project.iconMember { result[project.id] = icons[member.id] }
+            if let member = project.iconMember { result[project.id] = icons[.init(member)] }
         }
         return result
     }

@@ -2652,7 +2652,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.62** When a project image has loaded into the shared icon cache, the application shall draw it in the phone terminal header wash for the home checkout.
 
-**IOS-4.63** When the selected host changes, the application shall discard the project images loaded from the previous host, whose project identifiers another host may reuse.
+**IOS-4.63** When the selected host changes, the application shall keep the project images loaded from every host, keyed by the host that owns each project, since another host may reuse its project identifiers.
 
 **IOS-4.64** If the user leaves the worktree list while a project image is loading, then the application shall still finish loading it so the screens above the list can draw it.
 

@@ -18,8 +18,9 @@ struct MobileWorktreeIdentityTests {
         }.pngData())
     }
 
-    private func project(icon: Data) -> SidebarProject {
+    private func project(icon: Data, owner: Host? = nil) -> SidebarProject {
         SidebarProject(id: "repo", repositoryID: "/repo", name: "repo",
+            owner: owner.flatMap { host in host.remoteDeviceID.map { WorktreeOrigin(deviceID: $0, deviceLabel: host.label, relayDepth: 0) } },
             iconRevision: SHA256.hash(data: icon).map { String(format: "%02x", $0) }.joined())
     }
 
@@ -33,7 +34,8 @@ struct MobileWorktreeIdentityTests {
                 sidebar: .init(id: "wt", projectID: "repo", emoji: emoji))
         }
         func glyph(_ worktree: WorktreePanes, icons: [String: Data]) -> WorktreeHeaderWash.Glyph? {
-            MobileWorktreeIdentity.wash(for: worktree, icons: icons, background: .black, isDark: true)?.glyph
+            let keyed = Dictionary(uniqueKeysWithValues: icons.map { (ProjectIconCache.Key(projectID: $0.key, owner: nil), $0.value) })
+            return MobileWorktreeIdentity.wash(for: worktree, icons: keyed, background: .black, isDark: true)?.glyph
         }
 
         #expect(glyph(row(main: true), icons: ["repo": image]) == .image(image))
@@ -64,7 +66,7 @@ struct MobileWorktreeIdentityTests {
         let cache = ProjectIconCache()
         cache.reconcile([project])
         await cache.load(for: project) { image }
-        try #require(cache.icons["repo"] != nil)
+        try #require(cache.icon(for: project) != nil)
         let theme = GhosttyThemeColors(backgroundRGB: .init(r: 0.16, g: 0.17, b: 0.2), foregroundRGB: .init(r: 0.9, g: 0.9, b: 0.9))
         let row = WorktreePanes(path: "/repo", displayName: "main", repoDisplayName: "repo", displayBranch: "main",
             state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
@@ -90,8 +92,8 @@ struct MobileWorktreeIdentityTests {
         #expect(pink > 500, "pink pixels: \(pink)")
     }
 
-    @Test("@spec IOS-4.63: When the selected host changes, the application shall discard the project images loaded from the previous host, whose project identifiers another host may reuse.", .timeLimit(.minutes(1)))
-    func changingHostsDiscardsLoadedProjectImages() async throws {
+    @Test("@spec IOS-4.63: When the selected host changes, the application shall keep the project images loaded from every host, keyed by the host that owns each project, since another host may reuse its project identifiers.", .timeLimit(.minutes(1)))
+    func changingHostsKeepsEachHostsProjectImages() async throws {
         let suite = "project-icon-host-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -104,12 +106,16 @@ struct MobileWorktreeIdentityTests {
         try store.add(second)
         let state = MobileAppModel(defaults: defaults)
         state.selectedHostId = first.id
-        let image = try solidPNG(.systemPink, side: 64)
-        let project = project(icon: image)
+        // Both hosts report a project with the same identifier.
+        let pink = try solidPNG(.systemPink, side: 64), blue = try solidPNG(.systemBlue, side: 64)
+        let firstProject = project(icon: pink, owner: first), secondProject = project(icon: blue, owner: second)
         let cache = ProjectIconCache()
-        cache.reconcile([project])
-        await cache.load(for: project) { image }
-        try #require(cache.icons["repo"] != nil)
+        cache.reconcile([firstProject, secondProject])
+        await cache.load(for: firstProject) { pink }
+        await cache.load(for: secondProject) { blue }
+        let firstImage = try #require(cache.icon(for: firstProject))
+        let secondImage = try #require(cache.icon(for: secondProject))
+        #expect(firstImage != secondImage)
         let root = RootView(hostStore: store, gate: BiometricGate(), notifications: MobileAgentNotifications(defaults: defaults),
             appState: state, notificationIO: .init(fetch: { _ in [] }, reopen: { _, _ in }), projectIconCache: cache)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 834, height: 844))
@@ -121,15 +127,17 @@ struct MobileWorktreeIdentityTests {
         defer { window.isHidden = true; window.rootViewController = nil }
         window.rootViewController?.view.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(100))
-        #expect(cache.icons["repo"] != nil, "Mounting the host's own screens must not discard its images")
+        #expect(cache.icon(for: firstProject) == firstImage, "Mounting the host's own screens must not discard its images")
 
         state.selectedHostId = second.id
-        for _ in 0..<100 where cache.icons["repo"] != nil {
+        for _ in 0..<5 {
             window.rootViewController?.view.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(cache.icons["repo"] == nil)
+        #expect(cache.icon(for: firstProject) == firstImage)
+        #expect(cache.icon(for: secondProject) == secondImage)
     }
+
 
     @Test("@spec IOS-4.64: If the user leaves the worktree list while a project image is loading, then the application shall still finish loading it so the screens above the list can draw it.", .timeLimit(.minutes(1)))
     func leavingTheListDoesNotAbandonAnIconFetch() async throws {
@@ -150,10 +158,10 @@ struct MobileWorktreeIdentityTests {
         try #require(await startedIterator.next() != nil)
         list.cancel()
         release.continuation.yield()
-        for _ in 0..<100 where cache.icons["repo"] == nil {
+        for _ in 0..<100 where cache.icon(for: project) == nil {
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(cache.icons["repo"] != nil)
+        #expect(cache.icon(for: project) != nil)
     }
 }
 #endif
