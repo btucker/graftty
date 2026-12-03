@@ -48,8 +48,6 @@ struct PairedDevicesSection: View {
     /// drops immediately instead of surviving until its next userauth
     /// attempt fails.
     let sshConnectionRegistry: SSHConnectionRegistry
-    /// Rows rendered after the peer rows, inside this section.
-    var trailingRows: AnyView? = nil
     /// Changes when a device was just accepted, so the list reloads.
     var reloadToken: Int = 0
 
@@ -57,6 +55,8 @@ struct PairedDevicesSection: View {
     @State private var listError: String?
     /// The window hosting this section; only its becoming key refreshes peers.
     @State private var hostWindow = WeakWindow()
+    /// Peer whose detail popover is currently open.
+    @State private var inspectedPeerID: RemoteDeviceID?
 
     /// Guards against a double-tap on a single row's Remove button firing
     /// two overlapping `performRemove` calls: `remove(_:)` spawns a `Task`
@@ -70,25 +70,39 @@ struct PairedDevicesSection: View {
         Section {
             errorText(listError)
             if peers.isEmpty {
-                Text("No paired devices yet.")
-                    .foregroundStyle(.secondary)
-                    .font(.caption)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("No paired devices yet.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Text("Copy an invite above or pair from a nearby device.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
             } else {
                 ForEach(peers) { peer in
                     peerRow(peer)
                 }
             }
-            if let trailingRows { trailingRows }
         } header: {
             // The lifecycle hooks live on the single header view so the
             // refresh runs once, not once per row of the section.
-            Text("Can connect to this Mac")
-                .background(HostWindowReader { hostWindow.window = $0 })
-                .onAppear { refreshPeers() }
-                .onChange(of: reloadToken) { _, _ in refreshPeers() }
-                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
-                    if let window = hostWindow.window, (note.object as? NSWindow) === window { refreshPeers() }
+            HStack(alignment: .firstTextBaseline) {
+                Text("Can connect to this Mac")
+                Spacer()
+                if !peers.isEmpty {
+                    Text("Port forwarding")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.trailing, 32)
                 }
+            }
+            .background(HostWindowReader { hostWindow.window = $0 })
+            .onAppear { refreshPeers() }
+            .onChange(of: reloadToken) { _, _ in refreshPeers() }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+                if let window = hostWindow.window, (note.object as? NSWindow) === window { refreshPeers() }
+            }
         }
     }
 
@@ -100,34 +114,111 @@ struct PairedDevicesSection: View {
         }
     }
 
+    private func portBinding(for peer: TrustedPeer) -> Binding<PairedDeviceCapabilities.PortTunnel> {
+        Binding(
+            get: { peer.capabilities.portTunnel },
+            set: { updatePortPermission(peer, permission: $0) }
+        )
+    }
+
     @ViewBuilder private func peerRow(_ peer: TrustedPeer) -> some View {
-        HStack(alignment: .top) {
+        let isBusy = removingPeerIDs.contains(peer.id)
+        let pairedRelative = Self.relativeFormatter.localizedString(for: peer.pairedAt, relativeTo: Date())
+        HStack(alignment: .center, spacing: 10) {
+            SettingsIconBadge(deviceKind: peer.kind)
+
             VStack(alignment: .leading, spacing: 2) {
                 Text(peer.displayName)
-                Text("\(peer.kind.displayLabel) · \(peer.fingerprint.display)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                Picker("Port forwarding", selection: Binding(
-                    get: { peer.capabilities.portTunnel },
-                    set: { updatePortPermission(peer, permission: $0) }
-                )) {
-                    Text("Ask through host").tag(PairedDeviceCapabilities.PortTunnel.askEachTime)
-                    Text("Allow localhost").tag(PairedDeviceCapabilities.PortTunnel.allowedLoopback)
-                    Text("Disabled").tag(PairedDeviceCapabilities.PortTunnel.disabled)
+                    .font(.body.weight(.medium))
+                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(peer.kind.displayLabel)
+                    Text("·")
+                    Text("Paired \(pairedRelative)")
+                    Text("·")
+                    Text(SettingsFingerprintFormat.short(peer.fingerprint))
+                        .font(.system(.caption, design: .monospaced))
                 }
-                .disabled(removingPeerIDs.contains(peer.id))
-                .help("Changing this permission disconnects the device. Reconnect to use the new setting.")
-                Text("Paired \(Self.relativeFormatter.localizedString(for: peer.pairedAt, relativeTo: Date()))")
-                    .font(.caption2)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            Picker("Port forwarding", selection: portBinding(for: peer)) {
+                Text("Ask through host").tag(PairedDeviceCapabilities.PortTunnel.askEachTime)
+                Text("Allow localhost").tag(PairedDeviceCapabilities.PortTunnel.allowedLoopback)
+                Text("Disabled").tag(PairedDeviceCapabilities.PortTunnel.disabled)
+            }
+            .labelsHidden()
+            .controlSize(.small)
+            .frame(width: 146)
+            .disabled(isBusy)
+            .help("Changing port forwarding disconnects the device. Reconnect to use the new setting.")
+
+            Button {
+                inspectedPeerID = peer.id
+            } label: {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 14))
                     .foregroundStyle(.secondary)
             }
-            Spacer()
-            Button("Remove") { remove(peer) }
-                .buttonStyle(.borderless)
-                .disabled(removingPeerIDs.contains(peer.id))
+            .buttonStyle(.borderless)
+            .help("Device details and removal")
+            .accessibilityLabel("Details for \(peer.displayName)")
+            .disabled(isBusy)
+            .popover(
+                isPresented: Binding(
+                    get: { inspectedPeerID == peer.id },
+                    set: { if !$0 && inspectedPeerID == peer.id { inspectedPeerID = nil } }
+                ),
+                arrowEdge: .trailing
+            ) {
+                PairedDeviceDetailPopover(
+                    peer: peer,
+                    portSelection: portBinding(for: peer),
+                    isBusy: isBusy,
+                    relativePairedDate: pairedRelative,
+                    onRemove: {
+                        inspectedPeerID = nil
+                        remove(peer)
+                    }
+                )
+            }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
+        .contextMenu {
+            Button("Device Details…") { inspectedPeerID = peer.id }
+            Button("Copy Fingerprint") { Pasteboard.copy(peer.fingerprint.display) }
+            Menu("Port Forwarding") {
+                portMenuButton(peer, title: "Ask through host", permission: .askEachTime)
+                portMenuButton(peer, title: "Allow localhost", permission: .allowedLoopback)
+                portMenuButton(peer, title: "Disabled", permission: .disabled)
+            }
+            Divider()
+            Button("Remove Device", role: .destructive) { remove(peer) }
+                .disabled(isBusy)
+        }
+    }
+
+    @ViewBuilder
+    private func portMenuButton(
+        _ peer: TrustedPeer,
+        title: String,
+        permission: PairedDeviceCapabilities.PortTunnel
+    ) -> some View {
+        Button {
+            if peer.capabilities.portTunnel != permission {
+                updatePortPermission(peer, permission: permission)
+            }
+        } label: {
+            if peer.capabilities.portTunnel == permission {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
+            }
+        }
     }
 
     // MARK: - Actions
@@ -218,4 +309,87 @@ struct PairedDevicesSection: View {
         f.unitsStyle = .full
         return f
     }()
+}
+
+// MARK: - PairedDeviceDetailPopover
+
+/// Inspector popover for a paired device: full SHA-256 fingerprint with copy,
+/// port forwarding control with explanation, and destructive removal.
+private struct PairedDeviceDetailPopover: View {
+    let peer: TrustedPeer
+    let portSelection: Binding<PairedDeviceCapabilities.PortTunnel>
+    let isBusy: Bool
+    let relativePairedDate: String
+    let onRemove: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                SettingsIconBadge(deviceKind: peer.kind, tint: .accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(peer.displayName)
+                        .font(.headline)
+                        .lineLimit(2)
+                    Text("\(peer.kind.displayLabel) · Paired \(relativePairedDate)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(peer.pairedAt.formatted(date: .abbreviated, time: .shortened))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                LabeledContent("Port forwarding") {
+                    Picker("Port forwarding", selection: portSelection) {
+                        Text("Ask through host").tag(PairedDeviceCapabilities.PortTunnel.askEachTime)
+                        Text("Allow localhost").tag(PairedDeviceCapabilities.PortTunnel.allowedLoopback)
+                        Text("Disabled").tag(PairedDeviceCapabilities.PortTunnel.disabled)
+                    }
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .disabled(isBusy)
+                }
+                Text("Changing this permission disconnects the device. Reconnect to use the new setting.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Key fingerprint")
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
+                    SettingsCopyButton(
+                        value: peer.fingerprint.display,
+                        helpText: "Copy fingerprint",
+                        accessibilityText: "Copy fingerprint"
+                    )
+                }
+                SettingsCodeWell(padding: 8) {
+                    Text(SettingsFingerprintFormat.multiline(peer.fingerprint))
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            Divider()
+
+            HStack(alignment: .center, spacing: 12) {
+                Text("Disconnects immediately. The device must pair again to reconnect.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button("Remove", role: .destructive, action: onRemove)
+                    .disabled(isBusy)
+            }
+        }
+        .padding(16)
+        .frame(width: 340)
+    }
 }

@@ -62,9 +62,15 @@ struct SavedHostsSection: View {
     var body: some View {
         Section {
             if model.savedRemoteMacs.isEmpty {
-                Text("No remote hosts added yet.")
-                    .foregroundStyle(.secondary)
-                    .font(.caption)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("No remote hosts added yet.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Text("Paste an invite or add a Linux runner to connect.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
             } else {
                 // Two records can share a device ID, so key rows on the full identity.
                 ForEach(model.savedRemoteMacs.map { (RemoteMacIdentity($0), $0) }, id: \.0) { row in
@@ -74,7 +80,12 @@ struct SavedHostsSection: View {
             ForEach(removalErrors.entries) { entry in
                 Text(entry.message).foregroundStyle(.red).font(.caption)
             }
-            Button("Add Remote Runner…") { hostSheets.presentLinuxHostSetup() }
+            LabeledContent {
+                Button("Add Remote Runner…") { hostSheets.presentLinuxHostSetup() }
+            } label: {
+                Text("Linux runner")
+                Text("Set up a headless Linux host over SSH.")
+            }
         } header: {
             // The dialog hangs on the single header view: a Section-level
             // modifier can be applied once per row.
@@ -104,29 +115,47 @@ struct SavedHostsSection: View {
         let state = model.connectionState(for: identity)
         let feedFailure = model.paneFeedFailure(for: identity)
         let isRemoving = removingHostIDs.contains(identity)
+        let pairedKind = model.pairedKind(for: remote)
+        let canMaintain = model.maintenanceHost(for: remote) != nil
         return HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(remote.label).lineLimit(1)
+            SettingsIconBadge(deviceKind: pairedKind ?? .mac)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(remote.label)
+                    .font(.body.weight(.medium))
+                    .lineLimit(1)
                 HStack(spacing: 5) {
-                    Text(kind(of: remote) == .mac ? "Mac · " : "Linux runner · ")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Circle().fill(feedFailure == nil ? state.statusColor : .orange).frame(width: 6, height: 6)
-                    Text(feedFailure == nil ? state.statusText : "Worktree feed unavailable")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text(kind(of: remote) == .mac ? "Mac" : "Linux runner")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("·")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    SettingsStatusIndicator(
+                        color: feedFailure == nil ? state.statusColor : .orange,
+                        text: feedFailure == nil ? state.statusText : "Worktree feed unavailable"
+                    )
                 }
             }
             Spacer(minLength: 8)
-            if model.maintenanceHost(for: remote) != nil {
+            if canMaintain {
                 Button("Update Runner…") { hostSheets.presentMaintenance(for: remote) }
                     .controlSize(.small)
                     .accessibilityIdentifier("updateHost-\(remote.id.value)")
             }
             Button("Remove") { pendingRemoval = remote }
-                .buttonStyle(.borderless)
+                .controlSize(.small)
                 .disabled(isRemoving)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
         .help(feedFailure ?? remote.lastKnownBaseURL?.host ?? remote.label)
+        .contextMenu {
+            if canMaintain {
+                Button("Update Runner…") { hostSheets.presentMaintenance(for: remote) }
+            }
+            Button("Remove…", role: .destructive) { pendingRemoval = remote }
+                .disabled(isRemoving)
+        }
     }
 
     private func remove(_ remote: RemoteMac) {

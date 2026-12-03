@@ -91,10 +91,16 @@ public struct WorktreePurposeBlock: View {
         let totalChurn = stats?.totalCodeChurn
         VStack(alignment: .leading, spacing: 7) {
             VStack(alignment: .leading, spacing: 5) {
-                Text(brief.title).font(.system(size: 15, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+                Text(brief.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .worktreeHeaderWashText()
                 if let now = Self.now(in: brief, showsNowSummary: showsNowSummary) {
-                    Text(now).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(ink(0.75)))
+                    Text(now)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(foreground.opacity(ink(0.75)))
                         .fixedSize(horizontal: false, vertical: true)
+                        .worktreeHeaderWashText()
                 }
                 if let next = Self.next(in: brief) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -102,6 +108,7 @@ public struct WorktreePurposeBlock: View {
                         Text(next).foregroundStyle(accentNextColor).fixedSize(horizontal: false, vertical: true)
                     }
                     .font(.system(size: 12))
+                    .worktreeHeaderWashText()
                 }
             }
             .accessibilityElement(children: .combine)
@@ -124,16 +131,20 @@ public struct WorktreePurposeBlock: View {
                             .background(foreground.opacity(0.08), in: Capsule())
                     }
                 }
+                .worktreeHeaderWashText()
             }
 
             if let more = Self.moreLabel(in: brief) {
                 Button {
                     withAnimation(.snappy(duration: 0.18)) { showsMore.toggle() }
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(more)
-                        Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .semibold))
-                            .rotationEffect(.degrees(showsMore ? 90 : 0))
+                    HStack(spacing: 0) {
+                        HStack(spacing: 4) {
+                            Text(more)
+                            Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .semibold))
+                                .rotationEffect(.degrees(showsMore ? 90 : 0))
+                        }
+                        .worktreeHeaderWashText()
                         Spacer(minLength: 0)
                     }
                     .font(.system(size: 11)).foregroundStyle(foreground.opacity(ink(0.5)))
@@ -162,6 +173,7 @@ public struct WorktreePurposeBlock: View {
             if let why = Self.why(in: brief) {
                 Text(why).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(ink(0.7)))
                     .fixedSize(horizontal: false, vertical: true)
+                    .worktreeHeaderWashText()
             }
             if !settled.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -175,6 +187,7 @@ public struct WorktreePurposeBlock: View {
                         .font(.system(size: 11))
                     }
                 }
+                .worktreeHeaderWashText()
             }
             if !shown.changes.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
@@ -196,6 +209,7 @@ public struct WorktreePurposeBlock: View {
                         .accessibilityElement(children: .combine)
                     }
                 }
+                .worktreeHeaderWashText()
             }
         }
         .padding(.top, 1)

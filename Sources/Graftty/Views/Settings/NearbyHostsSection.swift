@@ -31,15 +31,23 @@ struct NearbyHostsSection: View {
             let rows = NearbyHostRows.rows(found: browser.hosts, savedDeviceIDs: Set(model.savedRemoteMacs.map(\.id.value)),
                                            ownDeviceID: ownDeviceID)
             ForEach(rows) { row in
-                LabeledContent {
+                HStack(alignment: .center, spacing: 10) {
+                    SettingsIconBadge(deviceKind: .mac)
+                    Text(row.host.displayName)
+                        .font(.body.weight(.medium))
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
                     if row.isAdded {
-                        Text(NearbyHostRows.alreadyAdded).foregroundStyle(.secondary)
+                        Text(NearbyHostRows.alreadyAdded)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
                     } else {
-                        Button(NearbyHostRows.connect) { connect(to: row.host) }.disabled(connectingID != nil)
+                        Button(NearbyHostRows.connect) { connect(to: row.host) }
+                            .controlSize(.small)
+                            .disabled(connectingID != nil)
                     }
-                } label: {
-                    Label(row.host.displayName, systemImage: "desktopcomputer")
                 }
+                .padding(.vertical, 2)
             }
             if rows.isEmpty, connectingID == nil { emptyState }
             if let errorMessage {
@@ -47,7 +55,14 @@ struct NearbyHostsSection: View {
             }
         } header: {
             // On the one header view, so it is heard once and not once per row.
-            Text("Nearby").onHostWindowClose { attempt?.cancel() }
+            HStack(spacing: 6) {
+                Text("Nearby")
+                if browser.state == .looking {
+                    ProgressView()
+                        .controlSize(.mini)
+                }
+            }
+            .onHostWindowClose { attempt?.cancel() }
         }
         // Leaving the pane stops asking; a later Accept there must not pair this Mac.
         // Closing the window leaves it too, though the pane stays mounted behind it.
@@ -57,42 +72,68 @@ struct NearbyHostsSection: View {
     @ViewBuilder private var emptyState: some View {
         switch browser.state {
         case .denied:
-            Text("Graftty needs Local Network access to find hosts nearby.").font(.callout).foregroundStyle(.secondary)
+            Label("Graftty needs Local Network access to find hosts nearby.", systemImage: "exclamationmark.triangle")
+                .font(.callout)
+                .foregroundStyle(.secondary)
         case .failed(let message):
-            Text("Could not look for hosts on this network: \(message)").font(.callout).foregroundStyle(.secondary)
+            Text("Could not look for hosts on this network: \(message)")
+                .font(.callout)
+                .foregroundStyle(.secondary)
         case .stopped:
-            Text("Not looking while this Mac is not visible.").font(.callout).foregroundStyle(.secondary)
+            Text("Not looking while this Mac is not visible.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
         case .looking:
             VStack(alignment: .leading, spacing: 2) {
-                Text(NearbyHostRows.lookingTitle).font(.callout).foregroundStyle(.secondary)
-                Text(NearbyHostRows.lookingHint).font(.caption).foregroundStyle(.secondary)
+                Text(NearbyHostRows.lookingTitle)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Text(NearbyHostRows.lookingHint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
+            .padding(.vertical, 2)
         }
     }
 
     @ViewBuilder private func waitingRow(hostID: String) -> some View {
-        HStack(alignment: .top) {
-            ProgressView().controlSize(.small)
-            VStack(alignment: .leading, spacing: 4) {
+        HStack(alignment: .top, spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 8) {
                 if let waiting {
-                    Text(confirmed ? waiting.title : NearbyHostRows.confirmTitle(hostName: waiting.hostName))
-                    Text(confirmed ? waiting.instruction : NearbyHostRows.confirmInstruction(hostName: waiting.hostName))
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text(waiting.codeDisplay).font(.system(size: 22, weight: .semibold, design: .monospaced))
-                        .textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(confirmed ? waiting.title : NearbyHostRows.confirmTitle(hostName: waiting.hostName))
+                            .font(.body.weight(.medium))
+                        Text(confirmed ? waiting.instruction : NearbyHostRows.confirmInstruction(hostName: waiting.hostName))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    SettingsCodeWell(padding: 8) {
+                        Text(waiting.codeDisplay)
+                            .font(.system(size: 22, weight: .semibold, design: .monospaced))
+                            .tracking(3)
+                            .textSelection(.enabled)
+                    }
                     if !confirmed {
                         Button(NearbyHostRows.codesMatch) {
                             confirmed = true
                             confirmation?.resolve(true)
-                        }.controlSize(.small)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
                     }
                 } else {
                     Text("Asking \(connectingName)…")
+                        .font(.callout)
                 }
             }
-            Spacer()
-            Button("Cancel") { attempt?.cancel() }.controlSize(.small)
+            Spacer(minLength: 8)
+            Button("Cancel") { attempt?.cancel() }
+                .controlSize(.small)
         }
+        .padding(.vertical, 2)
     }
 
     private func connect(to host: NearbyHost) {

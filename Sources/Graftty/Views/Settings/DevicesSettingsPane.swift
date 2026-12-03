@@ -124,7 +124,15 @@ struct DevicesSettingsPane: View {
             Section {
                 acceptanceStatusRow
                 LabeledContent {
-                    Button(copiedLabel.isShown ? "Copied" : "Copy Invite") { copyInviteTapped() }
+                    Button {
+                        copyInviteTapped()
+                    } label: {
+                        Label(
+                            copiedLabel.isShown ? "Copied" : "Copy Invite",
+                            systemImage: copiedLabel.isShown ? "checkmark" : "doc.on.doc"
+                        )
+                        .contentTransition(.symbolEffect(.replace))
+                    }
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Let a device connect to this Mac")
@@ -138,11 +146,8 @@ struct DevicesSettingsPane: View {
                 LabeledContent {
                     Button("Paste Invite…") { hostSheets.presentAddRemoteMac() }
                 } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Connect this Mac to another host")
-                        Text("Paste an invite from another Mac or a Linux runner.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text("Connect this Mac to another host")
+                    Text("Paste an invite from another Mac or a Linux runner.")
                 }
             } header: {
                 Text("Pair")
@@ -154,14 +159,26 @@ struct DevicesSettingsPane: View {
             PairedDevicesSection(
                 trustedPeerStore: trustedPeerStore,
                 sshConnectionRegistry: sshConnectionRegistry,
-                trailingRows: AnyView(keepAwakeRows),
                 reloadToken: pairingRequests.enrolledCount
             )
+
+            Section("Availability") {
+                Toggle(isOn: Binding(
+                    get: { idleSleepController.isEnabled },
+                    set: { idleSleepController.setEnabled($0) }
+                )) {
+                    Text("Keep Mac awake while Graftty is running")
+                    Text("Keeps this Mac available for remote connections, including on battery. The display can still turn off; closing the lid or choosing Sleep still puts the Mac to sleep.")
+                }
+                if let error = idleSleepController.errorMessage {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                }
+            }
 
             SavedHostsSection(model: remoteMacsModel, hostSheets: hostSheets)
         }
         .formStyle(.grouped)
-        .frame(minWidth: 420, minHeight: 440)
+        .settingsPaneSizing()
         .remoteHostSheets(hostSheets, model: remoteMacsModel, localRepos: localRepos)
         .background(PairingVisibilityObserver(visibility: pairingVisibility, isSelected: isSelected))
         // Answered only with the sheet's buttons; Escape is Decline.
@@ -188,13 +205,28 @@ struct DevicesSettingsPane: View {
             // The gate allows it, but nothing can find this Mac until the listener is up.
             nearby: nearbyGate.state == .visible && nearbyListener.port == nil ? .starting : nearbyGate.state,
             localNetworkDenied: nearbyListener.localNetworkDenied || nearbyBrowser.state == .denied)
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Circle().fill(status.isOn ? Color.green : Color.secondary).frame(width: 6, height: 6)
+        let dotColor: Color = if status.isOn {
+            .green
+        } else if status.action != .none {
+            .orange
+        } else {
+            .secondary
+        }
+        HStack(alignment: .center, spacing: 8) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 2) {
-                Text(status.text).font(.callout).foregroundStyle(.secondary)
-                if let detail = status.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                Text(status.text)
+                    .font(.callout)
+                    .foregroundStyle(status.isOn || status.action != .none ? .primary : .secondary)
+                if let detail = status.detail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
-            Spacer()
+            Spacer(minLength: 8)
             switch status.action {
             case .none: EmptyView()
             case .makeVisible: Button("Make Visible") { nearbyGate.makeVisible() }.controlSize(.small)
@@ -204,19 +236,7 @@ struct DevicesSettingsPane: View {
                 }.controlSize(.small)
             }
         }
-    }
-
-    /// The last rows of "Can connect to this Mac".
-    @ViewBuilder private var keepAwakeRows: some View {
-        Toggle("Keep Mac awake while Graftty is running", isOn: Binding(
-            get: { idleSleepController.isEnabled },
-            set: { idleSleepController.setEnabled($0) }
-        ))
-        Text("Keeps this Mac available for remote connections, including on battery. The display can still turn off. Closing the lid or choosing Sleep can still put the Mac to sleep.")
-            .font(.caption).foregroundStyle(.secondary)
-        if let error = idleSleepController.errorMessage {
-            Text(error).font(.caption).foregroundStyle(.red)
-        }
+        .padding(.vertical, 1)
     }
 
     private func copyInviteTapped() {

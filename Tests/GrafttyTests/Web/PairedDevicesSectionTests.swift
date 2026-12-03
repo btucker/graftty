@@ -20,6 +20,31 @@ struct RemoteDeviceKindDisplayLabelTests {
     }
 }
 
+// MARK: - SettingsFingerprintFormat
+
+@Suite("SettingsFingerprintFormat Tests")
+struct SettingsFingerprintFormatTests {
+    @Test("extracts the leading 8-character hex block for compact rows")
+    func shortExtractsLeadingBlock() {
+        let display = "F4B8863A 8E7D1F99 1893540A A583944D 59B04A48 7ACCFD7E 28BC2199 F67BC083"
+        #expect(SettingsFingerprintFormat.short(display) == "F4B8863A")
+    }
+
+    @Test("splits an 8-block fingerprint into two balanced lines of four blocks")
+    func multilineSplitsEightBlocksEvenly() {
+        let display = "F4B8863A 8E7D1F99 1893540A A583944D 59B04A48 7ACCFD7E 28BC2199 F67BC083"
+        #expect(
+            SettingsFingerprintFormat.multiline(display)
+                == "F4B8863A 8E7D1F99 1893540A A583944D\n59B04A48 7ACCFD7E 28BC2199 F67BC083"
+        )
+    }
+
+    @Test("passes through unexpected block counts unchanged")
+    func multilinePreservesUnexpectedInput() {
+        #expect(SettingsFingerprintFormat.multiline("ABCD 1234") == "ABCD 1234")
+    }
+}
+
 // MARK: - PairedDevicesSection.performRemove
 
 /// Collects the device IDs passed to a spy `revoke` closure. An actor

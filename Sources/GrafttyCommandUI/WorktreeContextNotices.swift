@@ -18,7 +18,9 @@ struct WorktreeContextNotices: View {
             ForEach(items ?? paneID.map(context.notices(session:)) ?? context.pending.filter { $0.agentStop?.notice != nil }) { item in
                 VStack(alignment: .leading, spacing: 8) {
                     Text("For review").font(.caption).foregroundStyle(secondary)
+                        .worktreeHeaderWashText()
                     Text(item.agentStop?.notice ?? item.title).fixedSize(horizontal: false, vertical: true)
+                        .worktreeHeaderWashText()
                     if let dismiss = actions?.dismissNotice, let occurrence = item.occurrence {
                         Button("Dismiss") {
                             isSending = true

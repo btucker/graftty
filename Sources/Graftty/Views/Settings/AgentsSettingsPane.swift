@@ -82,10 +82,18 @@ struct AgentsSettingsPane: View {
                     }
                 }
                 if AgentPreference.needsMigrationChoice(in: defaults) {
-                    Text("Your previous startup command includes custom options. Choose a default agent; the original command is retained for reference.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text(defaults.string(forKey: "defaultCommand") ?? "")
-                        .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Your previous startup command includes custom options. Choose a default agent; the original command is retained for reference.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        SettingsCodeWell(padding: 8) {
+                            Text(defaults.string(forKey: "defaultCommand") ?? "")
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .padding(.vertical, 2)
                 }
             } header: {
                 Text("New agents")
@@ -96,8 +104,25 @@ struct AgentsSettingsPane: View {
 
             Section {
                 if let pluginsWarning, !isRefreshingStatuses {
-                    Label(pluginsWarning, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .font(.callout)
+                        Text(pluginsWarning)
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.orange.opacity(0.1))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.orange.opacity(0.25), lineWidth: 0.5)
+                    )
                 }
 
                 ForEach(TeamHookRuntime.allCases, id: \.rawValue) { provider in
@@ -109,15 +134,6 @@ struct AgentsSettingsPane: View {
                         installAllAvailableProviders()
                     }
                     .disabled(pluginSetupIsBusy || isRefreshingStatuses || availableProviders.isEmpty)
-
-                    Button {
-                        Task { await refreshStatuses() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .help("Refresh plugin status")
-                    .accessibilityLabel("Refresh plugin status")
-                    .disabled(pluginSetupIsBusy || isRefreshingStatuses)
 
                     Spacer()
 
@@ -139,26 +155,37 @@ struct AgentsSettingsPane: View {
                                 .foregroundStyle(.red)
                                 .textSelection(.enabled)
                         } else if manualCommands.isEmpty {
-                            Text("Preparing commands…")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.mini)
+                                Text("Preparing commands…")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         } else {
-                            Text(manualCommands)
-                                .font(.system(.caption, design: .monospaced))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            SettingsCodeWell(padding: 10) {
+                                Text(manualCommands)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                             HStack {
-                                Button(copiedManualCommands ? "Copied" : "Copy Commands") {
+                                Button {
                                     NSPasteboard.general.clearContents()
                                     NSPasteboard.general.setString(manualCommands, forType: .string)
                                     copiedManualCommands = true
+                                } label: {
+                                    Label(
+                                        copiedManualCommands ? "Copied" : "Copy Commands",
+                                        systemImage: copiedManualCommands ? "checkmark" : "doc.on.doc"
+                                    )
+                                    .contentTransition(.symbolEffect(.replace))
                                 }
                                 .controlSize(.small)
                                 Spacer()
                             }
                         }
                     }
-                    .padding(.top, 4)
+                    .padding(.top, 6)
                 }
                 .onChange(of: showingManualCommands) { _, isExpanded in
                     if isExpanded && manualCommands.isEmpty {
@@ -166,7 +193,20 @@ struct AgentsSettingsPane: View {
                     }
                 }
             } header: {
-                Text("Provider plugins")
+                HStack {
+                    Text("Provider plugins")
+                    Spacer()
+                    Button {
+                        Task { await refreshStatuses() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Refresh plugin status")
+                    .accessibilityLabel("Refresh plugin status")
+                    .disabled(pluginSetupIsBusy || isRefreshingStatuses)
+                }
             } footer: {
                 Text("Plugins connect agents to Graftty's skills, Attention, and agent teams, and refresh automatically after app updates. Start new agent sessions after installing. Add `.graftty/GRAFTTY.md` to customize agents per repository.")
                     .font(.caption)
@@ -179,14 +219,21 @@ struct AgentsSettingsPane: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                PromptSectionHeader(title: "Per-event prompt") {
-                    DefaultPrompts.restoreEventPrompt(in: defaults) {
-                        teamPrompt = $0
+                VStack(alignment: .leading, spacing: 6) {
+                    PromptSectionHeader(title: "Per-event prompt") {
+                        DefaultPrompts.restoreEventPrompt(in: defaults) {
+                            teamPrompt = $0
+                        }
+                    }
+                    SettingsCodeWell(padding: 4) {
+                        TextEditor(text: $teamPrompt)
+                            .scrollContentBackground(.hidden)
+                            .frame(minHeight: 110)
+                            .font(.system(.callout, design: .monospaced))
                     }
                 }
-                TextEditor(text: $teamPrompt)
-                    .frame(minHeight: 100)
-                    .font(.system(.body, design: .monospaced))
+                .padding(.vertical, 2)
+
                 AgentVariablesDocs()
             } header: {
                 Text("Team events")
@@ -201,9 +248,7 @@ struct AgentsSettingsPane: View {
             }
         }
         .formStyle(.grouped)
-        // Tall enough to fit the pane without scrolling on a typical laptop;
-        // macOS clamps to the screen, so smaller displays still scroll.
-        .frame(minWidth: 540, minHeight: 640)
+        .settingsPaneSizing()
         // Launch-time plugin work changes what the providers report, so read
         // the statuses once it has finished.
         .task(id: automaticUpdate.isRunning) {
@@ -216,13 +261,16 @@ struct AgentsSettingsPane: View {
     private func providerRow(for provider: AgentPluginProvider) -> some View {
         let state = providerStates[provider] ?? .checking
         HStack(spacing: 10) {
-            AgentProviderIcon(provider: provider.rawValue)
-                .frame(width: 18, height: 18)
+            SettingsIconBadge {
+                AgentProviderIcon(provider: provider.rawValue)
+                    .frame(width: 18, height: 18)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(provider.displayName)
+                    .font(.body.weight(.medium))
                 providerStatusLabel(for: provider, state: state)
             }
-            Spacer()
+            Spacer(minLength: 8)
             switch state {
             case .checking, .installing:
                 ProgressView()
@@ -239,7 +287,7 @@ struct AgentsSettingsPane: View {
                     .disabled(pluginSetupIsBusy || isRefreshingStatuses)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
     }
 
     @ViewBuilder
@@ -254,11 +302,11 @@ struct AgentsSettingsPane: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         case .status(.installed):
-            statusDot(color: .green, text: "Installed")
+            SettingsStatusIndicator(color: .green, text: "Installed")
         case .status(.disabled):
-            statusDot(color: .orange, text: "Disabled in \(provider.displayName)")
+            SettingsStatusIndicator(color: .orange, text: "Disabled in \(provider.displayName)")
         case .status(.notInstalled):
-            statusDot(color: .secondary, text: "Not installed")
+            SettingsStatusIndicator(color: .secondary, text: "Not installed")
         case .status(.cliNotFound):
             Text("`\(provider.executable)` CLI not found")
                 .font(.caption)
@@ -269,17 +317,6 @@ struct AgentsSettingsPane: View {
                 .foregroundStyle(.red)
                 .lineLimit(2)
                 .help(message)
-        }
-    }
-
-    private func statusDot(color: Color, text: String) -> some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(color)
-                .frame(width: 7, height: 7)
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
     }
 
@@ -472,23 +509,47 @@ private struct PromptSectionHeader: View {
 private struct AgentVariablesDocs: View {
     var body: some View {
         DisclosureGroup("Available variables in your template") {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("agent.branch (String) — agent's branch.")
-                Text("agent.main_worktree (Bool) — true iff this agent is in the repo's main worktree.")
-                Text("agent.this_worktree (Bool) — true iff event is about agent's own worktree.")
-                Text("agent.other_worktree (Bool) — true iff event is about a different worktree.")
-                Text("event.type (String) — wire-format event type. One of:")
-                Text(verbatim: "    \"\(TeamChannelEvents.WireType.prStateChanged)\" — PR opened/closed/draft/merged.")
-                Text(verbatim: "    \"\(TeamChannelEvents.WireType.ciConclusionChanged)\" — PR's CI conclusion changed.")
-                Text(verbatim: "    \"\(TeamChannelEvents.WireType.mergeStateChanged)\" — branch mergeability vs. default branch changed.")
-                Text(verbatim: "    \"\(TeamChannelEvents.EventType.memberJoined)\" — new worktree joined the team.")
-                Text(verbatim: "    \"\(TeamChannelEvents.EventType.memberLeft)\" — worktree left the team.")
-                Text("body (String) — original event body.")
-                Text("event.attrs (Object) — event attribute dictionary.")
-                Text("event.body (String) — original event body.")
+            VStack(alignment: .leading, spacing: 6) {
+                variableRow("agent.branch", "String — agent's branch.")
+                variableRow("agent.main_worktree", "Bool — true if in the repo's main worktree.")
+                variableRow("agent.this_worktree", "Bool — true if event is about agent's own worktree.")
+                variableRow("agent.other_worktree", "Bool — true if event is about another worktree.")
+                variableRow("event.type", "String — wire-format event type:")
+                VStack(alignment: .leading, spacing: 3) {
+                    wireTypeRow(TeamChannelEvents.WireType.prStateChanged, "PR opened/closed/draft/merged.")
+                    wireTypeRow(TeamChannelEvents.WireType.ciConclusionChanged, "PR's CI conclusion changed.")
+                    wireTypeRow(TeamChannelEvents.WireType.mergeStateChanged, "Branch mergeability vs. default branch changed.")
+                    wireTypeRow(TeamChannelEvents.EventType.memberJoined, "New worktree joined the team.")
+                    wireTypeRow(TeamChannelEvents.EventType.memberLeft, "Worktree left the team.")
+                }
+                .padding(.leading, 12)
+                variableRow("body", "String — original event body.")
+                variableRow("event.attrs", "Object — event attribute dictionary.")
+                variableRow("event.body", "String — original event body.")
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .padding(.top, 6)
+        }
+    }
+
+    private func variableRow(_ name: String, _ detail: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(verbatim: name)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.primary)
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func wireTypeRow(_ value: String, _ detail: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(verbatim: "\"\(value)\"")
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundStyle(.primary)
+            Text("— \(detail)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 }

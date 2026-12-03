@@ -373,10 +373,14 @@ public struct AgentsSectionHeader: View {
 
     public var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(Self.title(agents: agents).uppercased()).foregroundStyle(foreground.opacity(ink(0.45)))
+            Text(Self.title(agents: agents).uppercased())
+                .foregroundStyle(foreground.opacity(ink(0.45)))
+                .worktreeHeaderWashText()
             Spacer(minLength: 6)
             if let waiting = Self.waitingLabel(waiting) {
-                Text(waiting.uppercased()).foregroundStyle(AgentSidebarInk.attention(isDark: colorScheme == .dark))
+                Text(waiting.uppercased())
+                    .foregroundStyle(AgentSidebarInk.attention(isDark: colorScheme == .dark))
+                    .worktreeHeaderWashText()
             }
         }
         .font(.system(size: 10, weight: .semibold)).kerning(0.6)

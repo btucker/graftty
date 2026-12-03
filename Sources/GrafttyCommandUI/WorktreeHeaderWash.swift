@@ -81,12 +81,15 @@ public struct WorktreeHeaderWashView: View {
     private let drawsWatermark: Bool
     /// Header text frames in this view's coordinates; the watermark is shaded beneath them.
     private let textFrames: [CGRect]
+    /// Leading edge of the open right-hand column in band coordinates, when one is open.
+    private let columnLeadingX: CGFloat?
 
     public init(wash: WorktreeHeaderWash, fadesToBackground: Bool = false,
                 isLowPower: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled, drawsWatermark: Bool = true,
-                textFrames: [CGRect] = []) {
+                textFrames: [CGRect] = [], columnLeadingX: CGFloat? = nil) {
         self.wash = wash
         self.textFrames = textFrames
+        self.columnLeadingX = columnLeadingX
         self.fadesToBackground = fadesToBackground
         self.drawsSmear = !isLowPower
         self.drawsWatermark = drawsWatermark
@@ -141,11 +144,16 @@ public struct WorktreeHeaderWashView: View {
                     startPoint: .top, endPoint: .bottom
                 )
                 if drawsWatermark {
-                    WorktreeHeaderWatermarkCanvas(wash: wash, bandSize: proxy.size, fadesToBackground: fadesToBackground)
+                    WorktreeHeaderWatermarkCanvas(wash: wash, bandSize: proxy.size, fadesToBackground: fadesToBackground,
+                                                  columnLeadingX: columnLeadingX)
                     if !textFrames.isEmpty {
                         WorktreeHeaderTextShade(frames: textFrames, color: wash.background)
-                            .mask(WorktreeHeaderWatermarkCanvas(wash: wash, bandSize: proxy.size,
-                                                                fadesToBackground: fadesToBackground, drawsShadow: false))
+                            .mask(alignment: .topLeading) {
+                                WorktreeHeaderWatermarkCanvas(wash: wash, bandSize: proxy.size,
+                                                              fadesToBackground: fadesToBackground,
+                                                              columnLeadingX: columnLeadingX,
+                                                              drawsShadow: false)
+                            }
                     }
                 }
             }
@@ -157,60 +165,110 @@ public struct WorktreeHeaderWashView: View {
 }
 
 /// @spec LAYOUT-2.265
-/// While the selected worktree has a header wash and its right-hand column is open, the application shall continue the header's predominant-color wash down the top of that column from the colours at the header's bottom edge, fading into the column's background, and carry any overhanging lower portion of the header watermark behind the column's content.
+/// While the selected worktree has a header wash and its right-hand column is open, the application shall continue the header's predominant-color wash down the top of that column from the colours at the header's bottom edge, fading into the column's background, anchor the header watermark near the column's top-left edge so it moves as the column resizes, and carry any overhanging lower portion of the header watermark behind the column's content.
 public struct WorktreeColumnWash: View {
     /// The wash has faded out by this depth, whatever the column's height.
     public static let depth: CGFloat = 420
-    @Environment(\.worktreeHeaderWashBand) private var band
+    /// Coordinate space shared by a right-hand column and its `WorktreeColumnWash`.
+    public static let coordinateSpace = "worktreeColumnWash"
+    /// Vertical reach of any overhanging header watermark inside the column.
+    fileprivate static let watermarkOverhangDepth: CGFloat = 180
 
-    public init() {}
+    let textFrames: [CGRect]
+    @Environment(\.worktreeHeaderWashBand) private var band
+    @State private var columnLeadingX: CGFloat?
+
+    public init(textFrames: [CGRect] = []) {
+        self.textFrames = textFrames
+    }
 
     /// How far the header band is stretched to reach `depth`. Negative: the band
     /// is mirrored about its bottom edge, so the two meet in the same colours.
     public static func stretch(bandHeight: CGFloat) -> CGFloat { bandHeight > 0 ? -depth / bandHeight : 0 }
 
     public var body: some View {
-        if let band, band.size.height > 0 {
-            GeometryReader { proxy in
-                let origin = proxy.frame(in: .named(WorktreeHeaderWash.coordinateSpace)).origin
-                // Mirror from the header edge directly above this column (which may sit above a sibling tab row).
-                let seamY = origin.y + band.topExtension
-                let mirrorHeight = seamY > 0 ? min(band.size.height, seamY) : band.size.height
-                ZStack(alignment: .topLeading) {
-                    // Composite over the header's own background inside the mask so
-                    // y = 0 matches the header's bottom edge pixel-for-pixel even
-                    // when the column behind it carries a subtle surface tint.
-                    band.wash.background
-                        .overlay(alignment: .topLeading) {
-                            WorktreeHeaderWashView(wash: band.wash, drawsWatermark: false)
-                                .frame(width: band.size.width, height: band.size.height)
-                                .frame(width: band.size.width, height: mirrorHeight, alignment: .topLeading)
-                                .clipped()
-                                .scaleEffect(x: 1, y: Self.stretch(bandHeight: mirrorHeight), anchor: .bottom)
-                                .offset(x: -origin.x, y: -mirrorHeight)
+        Color.clear
+            .frame(maxWidth: .infinity, maxHeight: Self.depth)
+            .overlay(alignment: .topLeading) {
+                if let band, band.size.height > 0 {
+                    GeometryReader { proxy in
+                        let origin = proxy.frame(in: .named(WorktreeHeaderWash.coordinateSpace)).origin
+                        // Mirror from the header edge directly above this column (which may sit above a sibling tab row).
+                        let seamY = origin.y + band.topExtension
+                        let mirrorHeight = seamY > 0 ? min(band.size.height, seamY) : band.size.height
+                        let anchorX = band.columnLeadingX ?? origin.x
+                        ZStack(alignment: .topLeading) {
+                            WorktreeColumnWashBackdrop(
+                                wash: band.wash,
+                                bandSize: band.size,
+                                mirrorHeight: mirrorHeight,
+                                originX: origin.x,
+                                width: proxy.size.width
+                            )
+                            WorktreeHeaderWatermarkCanvas(wash: band.wash, bandSize: band.size, columnLeadingX: anchorX)
+                                .offset(x: -origin.x, y: -seamY)
+                            if !textFrames.isEmpty {
+                                WorktreeHeaderTextShade(frames: textFrames, color: band.wash.background)
+                                    .frame(width: proxy.size.width, height: Self.depth, alignment: .topLeading)
+                                    .mask(alignment: .topLeading) {
+                                        WorktreeHeaderWatermarkCanvas(wash: band.wash, bandSize: band.size,
+                                                                      columnLeadingX: anchorX,
+                                                                      drawsShadow: false)
+                                            .offset(x: -origin.x, y: -seamY)
+                                            .frame(width: proxy.size.width, height: Self.depth, alignment: .topLeading)
+                                    }
+                            }
                         }
                         .frame(width: proxy.size.width, height: Self.depth, alignment: .topLeading)
-                        .mask(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .black, location: 0),
-                                    .init(color: .black.opacity(0.52), location: 0.36),
-                                    .init(color: .black.opacity(0.14), location: 0.72),
-                                    .init(color: .clear, location: 1),
-                                ],
-                                startPoint: .top, endPoint: .bottom
-                            )
-                        )
-                    WorktreeHeaderWatermarkCanvas(wash: band.wash, bandSize: band.size)
-                        .offset(x: -origin.x, y: -seamY)
+                    }
+                    .frame(height: Self.depth)
+                    .clipped()
                 }
-                .frame(width: proxy.size.width, height: Self.depth, alignment: .topLeading)
             }
-            .frame(height: Self.depth)
-            .clipped()
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(WorktreeHeaderWash.coordinateSpace)).minX } action: {
+                if band != nil { columnLeadingX = $0 }
+            }
+            .preference(key: WorktreeColumnLeadingXKey.self, value: band != nil ? columnLeadingX : nil)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-        }
+    }
+}
+
+/// Mirrored predominant-color backdrop for `WorktreeColumnWash`, isolated from
+/// scrolling `textFrames` updates so the blurred wash layer does not re-render
+/// when column text moves across the watermark.
+private struct WorktreeColumnWashBackdrop: View, Equatable {
+    let wash: WorktreeHeaderWash
+    let bandSize: CGSize
+    let mirrorHeight: CGFloat
+    let originX: CGFloat
+    let width: CGFloat
+
+    var body: some View {
+        // Composite over the header's own background inside the mask so
+        // y = 0 matches the header's bottom edge pixel-for-pixel even
+        // when the column behind it carries a subtle surface tint.
+        wash.background
+            .overlay(alignment: .topLeading) {
+                WorktreeHeaderWashView(wash: wash, drawsWatermark: false)
+                    .frame(width: bandSize.width, height: bandSize.height)
+                    .frame(width: bandSize.width, height: mirrorHeight, alignment: .topLeading)
+                    .clipped()
+                    .scaleEffect(x: 1, y: WorktreeColumnWash.stretch(bandHeight: mirrorHeight), anchor: .bottom)
+                    .offset(x: -originX, y: -mirrorHeight)
+            }
+            .frame(width: width, height: WorktreeColumnWash.depth, alignment: .topLeading)
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black.opacity(0.52), location: 0.36),
+                        .init(color: .black.opacity(0.14), location: 0.72),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: .top, endPoint: .bottom
+                )
+            )
     }
 }
 
@@ -238,12 +296,12 @@ public struct WorktreeHeaderWatermark: View {
     fileprivate struct Geometry {
         let size: CGFloat
         let rotatedWidth: CGFloat
+        let centerX: CGFloat
         let centerY: CGFloat
-        let inset: CGFloat
         let totalHeight: CGFloat
     }
 
-    fileprivate static func layout(bandSize: CGSize, fadesToBackground: Bool) -> Geometry? {
+    fileprivate static func layout(bandSize: CGSize, fadesToBackground: Bool, columnLeadingX: CGFloat? = nil) -> Geometry? {
         guard bandSize.width > 0, bandSize.height > 0 else { return nil }
         let inset = min(WorktreeHeaderWash.watermarkTrailingInset, bandSize.width / 3)
         let rotationScale = abs(cos(Self.tilt.radians)) + abs(sin(Self.tilt.radians))
@@ -258,9 +316,15 @@ public struct WorktreeHeaderWatermark: View {
         let size = max(0, min(targetSize, maxWidth / rotationScale))
         guard size > 0 else { return nil }
         let rotatedWidth = size * rotationScale
+        let defaultCenterX = bandSize.width - inset - rotatedWidth / 2
+        let centerX: CGFloat = if let columnLeadingX {
+            min(max(rotatedWidth / 2 + 4, columnLeadingX + WorktreeHeaderWash.columnWatermarkLeadingInset + rotatedWidth / 2), defaultCenterX)
+        } else {
+            defaultCenterX
+        }
         let centerY: CGFloat = fadesToBackground ? bandSize.height * 0.42 : bandSize.height * 0.72
         let totalHeight = max(bandSize.height, ceil(centerY + rotatedWidth / 2 + 12))
-        return Geometry(size: size, rotatedWidth: rotatedWidth, centerY: centerY, inset: inset, totalHeight: totalHeight)
+        return Geometry(size: size, rotatedWidth: rotatedWidth, centerX: centerX, centerY: centerY, totalHeight: totalHeight)
     }
 }
 
@@ -270,16 +334,18 @@ private struct WorktreeHeaderWatermarkCanvas: View {
     let wash: WorktreeHeaderWash
     let bandSize: CGSize
     var fadesToBackground: Bool = false
+    var columnLeadingX: CGFloat? = nil
     var drawsShadow: Bool = true
 
     var body: some View {
-        if let layout = WorktreeHeaderWatermark.layout(bandSize: bandSize, fadesToBackground: fadesToBackground) {
+        if let layout = WorktreeHeaderWatermark.layout(bandSize: bandSize, fadesToBackground: fadesToBackground,
+                                                       columnLeadingX: columnLeadingX) {
             WorktreeHeaderWashGlyph(glyph: wash.glyph, size: wash.glyph.hasSideBearing ? layout.size * 0.85 : layout.size)
                 .frame(width: layout.size, height: layout.size)
                 .rotationEffect(WorktreeHeaderWatermark.tilt)
                 .shadow(color: drawsShadow ? .black.opacity(wash.isDark ? 0.24 : 0.12) : .clear, radius: drawsShadow ? 6 : 0, x: 0, y: drawsShadow ? 3 : 0)
                 .frame(width: layout.rotatedWidth, height: layout.rotatedWidth)
-                .position(x: bandSize.width - layout.inset - layout.rotatedWidth / 2, y: layout.centerY)
+                .position(x: layout.centerX, y: layout.centerY)
                 .frame(width: bandSize.width, height: layout.totalHeight, alignment: .topLeading)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -294,14 +360,16 @@ private struct WorktreeHeaderWatermarkOverflow: View {
 
     var body: some View {
         if let band,
-           let layout = WorktreeHeaderWatermark.layout(bandSize: band.size, fadesToBackground: false) {
+           let layout = WorktreeHeaderWatermark.layout(bandSize: band.size, fadesToBackground: false,
+                                                       columnLeadingX: band.columnLeadingX) {
             let overflowHeight = max(0, layout.totalHeight - band.size.height)
             if overflowHeight > 0 {
                 GeometryReader { proxy in
                     let origin = proxy.frame(in: .named(WorktreeHeaderWash.coordinateSpace)).origin
                     // Skip any top tab row inside this surface that already drew its own slice.
                     let cutY = max(0, band.size.height - band.topExtension - origin.y)
-                    WorktreeHeaderWatermarkCanvas(wash: band.wash, bandSize: band.size)
+                    WorktreeHeaderWatermarkCanvas(wash: band.wash, bandSize: band.size,
+                                                  columnLeadingX: band.columnLeadingX)
                         .offset(x: -origin.x, y: -band.size.height)
                         .frame(width: proxy.size.width, height: overflowHeight, alignment: .topLeading)
                         .clipped()
@@ -315,8 +383,8 @@ private struct WorktreeHeaderWatermarkOverflow: View {
 }
 
 /// @spec LAYOUT-2.244
-/// While header text overlaps the header watermark, the application shall shade the watermark beneath that text, leaving the rest of the watermark and the header outside it unshaded.
-/// Soft patches under header text; the caller masks them to the watermark.
+/// While header or right-column text overlaps the header watermark, the application shall shade the watermark beneath that text, leaving the rest of the watermark and the surface outside it unshaded.
+/// Soft patches under overlapping text; the caller masks them to the watermark.
 private struct WorktreeHeaderTextShade: View {
     let frames: [CGRect]
     let color: Color
@@ -324,9 +392,12 @@ private struct WorktreeHeaderTextShade: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             ForEach(Array(frames.enumerated()), id: \.offset) { _, frame in
-                Capsule().fill(color.opacity(0.85))
-                    .frame(width: frame.width + 12, height: frame.height + 4)
-                    .offset(x: frame.minX - 6, y: frame.minY - 2)
+                let paddedWidth = frame.width + 16
+                let paddedHeight = frame.height + 6
+                RoundedRectangle(cornerRadius: min(10, paddedHeight / 2), style: .continuous)
+                    .fill(color.opacity(0.88))
+                    .frame(width: paddedWidth, height: paddedHeight)
+                    .offset(x: frame.minX - 8, y: frame.minY - 3)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -381,6 +452,9 @@ extension WorktreeHeaderWash {
     public static let watermarkTrailingInset: CGFloat = 12
     #endif
 
+    /// Inset from the right-hand column's leading edge when anchored to an open column.
+    public static let columnWatermarkLeadingInset: CGFloat = 18
+
     /// Header surfaces draw slices of one band in this coordinate space, so
     /// the header and every top-row tab header line up seamlessly.
     public static let coordinateSpace = "worktreeHeaderWash"
@@ -393,8 +467,10 @@ public struct WorktreeHeaderWashBand: Equatable {
     /// Space above the coordinate origin the band also covers, such as a
     /// navigation bar the header extends beneath.
     public let topExtension: CGFloat
-    /// Frames of header text in the band's coordinate space.
+    /// Frames of header and right-column text in the band's coordinate space.
     public var textFrames: [CGRect] = []
+    /// Leading X of the open right-hand column in the band's coordinate space.
+    public var columnLeadingX: CGFloat? = nil
 
     public init(wash: WorktreeHeaderWash, size: CGSize, topExtension: CGFloat = 0) {
         self.wash = wash
@@ -420,6 +496,36 @@ private struct WorktreeHeaderTextFramesKey: PreferenceKey {
     static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value += nextValue() }
 }
 
+/// Right-column text frames kept local to the column so scrolling never dirties
+/// or ghost-shades the header band above it.
+private struct WorktreeColumnTextFramesKey: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value += nextValue() }
+}
+
+private enum WorktreeWashTextScope: Equatable {
+    case none, header, column
+}
+
+private struct WorktreeWashTextScopeKey: EnvironmentKey {
+    static let defaultValue: WorktreeWashTextScope = .none
+}
+
+private extension EnvironmentValues {
+    var worktreeWashTextScope: WorktreeWashTextScope {
+        get { self[WorktreeWashTextScopeKey.self] }
+        set { self[WorktreeWashTextScopeKey.self] = newValue }
+    }
+}
+
+/// Open right-hand column leading X reported to the band provider.
+private struct WorktreeColumnLeadingXKey: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
 extension View {
     /// Provides one header wash band to the surfaces below, measured in the
     /// band's coordinate space, with the header text frames it shades.
@@ -427,7 +533,7 @@ extension View {
         modifier(WorktreeHeaderWashBandProvider(band: band))
     }
 
-    /// Marks header text so the wash shades the watermark beneath it.
+    /// Marks text so any overlapping header or column watermark shades beneath it.
     public func worktreeHeaderWashText() -> some View {
         modifier(WorktreeHeaderWashTextFrame())
     }
@@ -436,6 +542,13 @@ extension View {
     /// band, such as tab headers of lower split panes, draw nothing.
     public func worktreeHeaderWash() -> some View {
         overlay { WorktreeHeaderWashSlice() }
+    }
+
+    /// Continues the header wash and overhanging watermark behind a right-hand
+    /// column, scoping `.worktreeHeaderWashText()` frames locally so scrolling
+    /// column text shades only the column overhang and never touches the header.
+    public func worktreeColumnWash() -> some View {
+        modifier(WorktreeColumnWashModifier())
     }
 
     /// Overlays the unclipped lower portion of the header watermark that extends
@@ -558,26 +671,72 @@ private enum WorktreeWashColorExtractor {
 private struct WorktreeHeaderWashBandProvider: ViewModifier {
     let band: WorktreeHeaderWashBand?
     @State private var textFrames: [CGRect] = []
+    @State private var columnLeadingX: CGFloat?
 
     func body(content: Content) -> some View {
         content
-            .onPreferenceChange(WorktreeHeaderTextFramesKey.self) { textFrames = $0 }
+            .onPreferenceChange(WorktreeHeaderTextFramesKey.self) {
+                guard band != nil else { return }
+                textFrames = $0
+            }
+            .onPreferenceChange(WorktreeColumnLeadingXKey.self) {
+                guard band != nil else { return }
+                columnLeadingX = $0
+            }
             .coordinateSpace(name: WorktreeHeaderWash.coordinateSpace)
+            .environment(\.worktreeWashTextScope, band == nil ? .none : .header)
             .environment(\.worktreeHeaderWashBand, band.map {
                 var band = $0
                 band.textFrames = textFrames
+                band.columnLeadingX = columnLeadingX
                 return band
             })
     }
 }
 
-private struct WorktreeHeaderWashTextFrame: ViewModifier {
-    @State private var frame: CGRect?
+private struct WorktreeColumnWashModifier: ViewModifier {
+    @Environment(\.worktreeHeaderWashBand) private var band
+    @State private var textFrames: [CGRect] = []
 
     func body(content: Content) -> some View {
         content
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(WorktreeHeaderWash.coordinateSpace)) } action: { frame = $0 }
-            .preference(key: WorktreeHeaderTextFramesKey.self, value: frame.map { [$0] } ?? [])
+            .environment(\.worktreeWashTextScope, band == nil ? .none : .column)
+            .coordinateSpace(name: WorktreeColumnWash.coordinateSpace)
+            .onPreferenceChange(WorktreeColumnTextFramesKey.self) {
+                guard band != nil else { return }
+                textFrames = $0
+            }
+            .background(alignment: .top) { WorktreeColumnWash(textFrames: textFrames) }
+    }
+}
+
+private struct WorktreeHeaderWashTextFrame: ViewModifier {
+    @Environment(\.worktreeWashTextScope) private var scope
+    @State private var frame: CGRect?
+
+    func body(content: Content) -> some View {
+        switch scope {
+        case .none:
+            content
+        case .header:
+            content
+                .onGeometryChange(for: CGRect.self) {
+                    $0.frame(in: .named(WorktreeHeaderWash.coordinateSpace))
+                } action: { frame = $0 }
+                .preference(key: WorktreeHeaderTextFramesKey.self, value: frame.map { [$0] } ?? [])
+        case .column:
+            content
+                .onGeometryChange(for: CGRect?.self) { proxy in
+                    let raw = proxy.frame(in: .named(WorktreeColumnWash.coordinateSpace))
+                    // Clip to the column's top overhang zone (y >= 0) so scrolled-off
+                    // or far-below rows return nil and stop triggering preference updates.
+                    let clipped = raw.intersection(
+                        CGRect(x: -1000, y: 0, width: 10000, height: WorktreeColumnWash.watermarkOverhangDepth)
+                    )
+                    return clipped.isNull || clipped.isEmpty ? nil : clipped
+                } action: { frame = $0 }
+                .preference(key: WorktreeColumnTextFramesKey.self, value: frame.map { [$0] } ?? [])
+        }
     }
 }
 
@@ -589,9 +748,11 @@ private struct WorktreeHeaderWashSlice: View {
             GeometryReader { proxy in
                 let origin = proxy.frame(in: .named(WorktreeHeaderWash.coordinateSpace)).origin
                 if origin.y < band.size.height - band.topExtension {
-                    WorktreeHeaderWashView(wash: band.wash, textFrames: band.textFrames.map {
-                        $0.offsetBy(dx: 0, dy: band.topExtension)
-                    })
+                    WorktreeHeaderWashView(
+                        wash: band.wash,
+                        textFrames: band.textFrames.map { $0.offsetBy(dx: 0, dy: band.topExtension) },
+                        columnLeadingX: band.columnLeadingX
+                    )
                         .frame(width: band.size.width, height: band.size.height)
                         .offset(x: -origin.x, y: -origin.y - band.topExtension)
                 }
