@@ -12,7 +12,12 @@ public final class AgentChatModel {
     public private(set) var notice: String?
     public private(set) var isSending = false
     public var draft = "" {
-        didSet { if draft != oldValue { notice = nil } }
+        didSet {
+            if draft != oldValue {
+                pendingSend?.draftWasEdited = true
+                notice = nil
+            }
+        }
     }
     /// The draft fills the view for a long message. Kept with the draft, so
     /// it is still expanded when the viewer switches back from Terminal.
@@ -23,6 +28,15 @@ public final class AgentChatModel {
     /// The connection the current feed came from. Sends and answers go to
     /// it, so they reach the channel this viewer attached through.
     private var connection: AgentChatConnection?
+    private static let uncertainNotice = "The agent may have received this message. Check the conversation before sending it again."
+
+    /// Keep the echo across a dropped feed, even if submit is still awaiting its result.
+    private struct PendingSend {
+        let submission: AgentChatSubmission
+        var draftWasEdited = false
+        var sawEcho = false
+    }
+    private var pendingSend: PendingSend?
 
     public init() {}
 
@@ -50,9 +64,19 @@ public final class AgentChatModel {
             unavailable = nil
             var transcript = AgentChatTranscript(snapshot: initial)
             snapshot = initial
+            if let pendingSend, pendingSend.submission.binding != initial.binding {
+                self.pendingSend = nil
+                if notice == Self.uncertainNotice { notice = nil }
+            }
+            observeUserRows(in: initial)
             for await update in updates {
                 if Task.isCancelled { return }
-                if transcript.apply(update) { snapshot = transcript.snapshot }
+                if transcript.apply(update) {
+                    snapshot = transcript.snapshot
+                    if case .item(let item) = update.event, item.kind == .user {
+                        observeUserRows(in: transcript.snapshot)
+                    }
+                }
             }
             // The feed stopped while the conversation is still going: the
             // link to the host dropped. A stale transcript would look live.
@@ -73,19 +97,51 @@ public final class AgentChatModel {
         guard canSend, let connection, let binding = snapshot?.binding else { return }
         let text = draft
         isSending = true
-        defer { isSending = false }
+        notice = nil
         let submission = AgentChatSubmission(binding: binding, submissionID: UUID().uuidString, text: text)
-        switch await connection.submit(submission) {
+        pendingSend = PendingSend(submission: submission)
+        let result = await connection.submit(submission)
+        isSending = false
+        guard let pendingSend else { return } // Chat attached to a different conversation.
+        switch result {
         case .accepted:
+            self.pendingSend = nil
             // Only the text that was sent is cleared; later typing stays.
             if draft.hasPrefix(text) { draft.removeFirst(text.count) }
             if draft.isEmpty { isDraftExpanded = false }
             notice = nil
         case .uncertain:
-            notice = "The agent may have received this message. Check the conversation before sending it again."
+            if pendingSend.sawEcho {
+                finishConfirmedSend(pendingSend)
+            } else {
+                notice = Self.uncertainNotice
+            }
         case .rejected(let reason):
+            self.pendingSend = nil
             notice = Self.message(for: reason)
         }
+    }
+
+    private func observeUserRows(in snapshot: AgentChatSnapshot) {
+        guard let pendingSend, pendingSend.submission.binding == snapshot.binding,
+              snapshot.items.contains(where: { $0.kind == .user && $0.submissionID == pendingSend.submission.submissionID })
+        else { return }
+        if isSending {
+            self.pendingSend?.sawEcho = true
+        } else {
+            finishConfirmedSend(pendingSend)
+        }
+    }
+
+    private func finishConfirmedSend(_ send: PendingSend) {
+        pendingSend = nil
+        // Clearing a confirmed draft must not dismiss a newer answer error.
+        let remainingNotice = notice == Self.uncertainNotice ? nil : notice
+        if !send.draftWasEdited {
+            draft = ""
+            isDraftExpanded = false
+        }
+        notice = remainingNotice
     }
 
     public func answer(_ request: AgentChatPendingRequest, _ decision: AgentChatDecision) async {

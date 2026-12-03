@@ -5,6 +5,7 @@ import GrafttyProtocol
 /// yields its width to the device, including larger accessibility text.
 struct AgentChatTranscriptView: View {
     let snapshot: AgentChatSnapshot
+    let disclosureForeground: Color
 
     var body: some View {
         let rows = AgentChatPresentation.rows(snapshot.items)
@@ -12,7 +13,8 @@ struct AgentChatTranscriptView: View {
         LazyVStack(alignment: .leading, spacing: 24) {
             ForEach(rows) { row in
                 if row.isActivity {
-                    AgentChatActivityRow(row: row, currentStep: row.id == rows.last?.id ? currentStep : nil)
+                    AgentChatActivityRow(row: row, disclosureForeground: disclosureForeground,
+                                         currentStep: row.id == rows.last?.id ? currentStep : nil)
                 } else if let item = row.items.first {
                     AgentChatMessageRow(item: item)
                 }
@@ -110,6 +112,7 @@ struct AgentChatUserMessage: View {
 
 struct AgentChatActivityRow: View {
     let row: AgentChatPresentation.Row
+    let disclosureForeground: Color
     var currentStep: AgentChatItem? = nil
     @State private var expanded = false
 
@@ -125,7 +128,7 @@ struct AgentChatActivityRow: View {
                     Text(currentStep == nil ? "Work details" : "Working")
                     Text("\(row.items.count) \(row.items.count == 1 ? "step" : "steps")")
                 }
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(disclosureForeground)
                 .frame(minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }

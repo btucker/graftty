@@ -44,13 +44,23 @@ public struct GhosttyThemeColors: Sendable, Equatable {
     /// sufficient text contrast against this terminal's background.
     public var chatTintRGB: RGB {
         guard let paletteBlueRGB else { return foregroundRGB }
-        let blue = Self.relativeLuminance(paletteBlueRGB)
-        let base = Self.relativeLuminance(backgroundRGB)
-        let contrast = (max(blue, base) + 0.05) / (min(blue, base) + 0.05)
-        return contrast >= 4.5 ? paletteBlueRGB : foregroundRGB
+        return contrastWithBackground(paletteBlueRGB) >= 4.5 ? paletteBlueRGB : foregroundRGB
     }
 
     public var chatTint: Color { Self.color(chatTintRGB) }
+
+    public var chatDisclosureForeground: Color {
+        if contrastWithBackground(foregroundRGB) >= 4.5 { return foreground }
+        let black = RGB(r: 0, g: 0, b: 0)
+        let white = RGB(r: 1, g: 1, b: 1)
+        return contrastWithBackground(black) >= contrastWithBackground(white) ? .black : .white
+    }
+
+    private func contrastWithBackground(_ rgb: RGB) -> Double {
+        let ink = Self.relativeLuminance(rgb)
+        let base = Self.relativeLuminance(backgroundRGB)
+        return (max(ink, base) + 0.05) / (min(ink, base) + 0.05)
+    }
 
     private static func relativeLuminance(_ rgb: RGB) -> Double {
         func linear(_ channel: Double) -> Double {
