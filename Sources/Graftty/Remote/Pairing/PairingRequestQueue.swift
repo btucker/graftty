@@ -108,6 +108,14 @@ final class PairingRequestQueue: ObservableObject {
         return currentSince.duration(to: now()) >= acceptDelay
     }
 
+    /// The sheet for this request has reached the screen. The accept delay
+    /// counts from here: another sheet on the window can hold a request back
+    /// long after it became the current one.
+    func noteShown(_ id: UUID) {
+        guard current?.id == id else { return }
+        currentSince = now()
+    }
+
     /// Accepts the shown request. Ignored for a waiting request and for one
     /// that only just appeared.
     func accept(_ id: UUID) {
@@ -151,6 +159,10 @@ final class PairingRequestQueue: ObservableObject {
     }
 
     private func publishCurrent() {
+        // REMOTE-34.16: a shown request suspends the idle limit, so when it ends the
+        // limit is checked before the next is shown. Past the limit this refuses every
+        // waiting request, re-entering this method through `resolveAll`.
+        if let shown = current, entries.first?.request != shown { visibility.setRequestShown(false) }
         let next = entries.first?.request
         if current != next {
             current = next

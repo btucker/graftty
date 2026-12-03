@@ -64,6 +64,41 @@ struct PairingVisibilityTests {
         #expect(visibility.isVisible)
     }
 
+    @Test func reopeningAClosedWindowRestartsTheIdleLimit() {
+        let (visibility, clock) = Self.make(idle: .seconds(600))
+        visibility.update(paneShown: true, windowOnScreen: true)
+        // Settings keeps its panes mounted while its window is closed, so the pane never reports as closed.
+        visibility.windowClosed()
+        #expect(!visibility.isVisible)
+        clock.now += .seconds(5000)
+        visibility.update(windowOnScreen: true)
+        #expect(visibility.isVisible)
+        #expect(!visibility.isPausedForIdle)
+    }
+
+    @Test func aCoveredWindowComingBackDoesNotRestartTheIdleLimit() {
+        let (visibility, clock) = Self.make(idle: .seconds(600))
+        visibility.update(paneShown: true, windowOnScreen: true)
+        visibility.update(windowOnScreen: false)
+        clock.now += .seconds(5000)
+        // Nobody opened anything: the window was only uncovered.
+        visibility.update(windowOnScreen: true)
+        #expect(!visibility.isVisible)
+        #expect(visibility.isPausedForIdle)
+    }
+
+    @Test func aSelectionChangeReachesTheModelAfterTheViewUpdate() async {
+        var clockReads = 0
+        let visibility = PairingVisibility(now: { clockReads += 1; return .now })
+        let view = PairingVisibilityObserver.ObserverView(visibility: visibility)
+        let before = clockReads
+        // SwiftUI sets this from updateNSView; the model publishes, so it must not hear of it yet.
+        view.isSelected = true
+        #expect(clockReads == before)
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        #expect(clockReads > before)
+    }
+
     @Test func aShownRequestNeverIdlesOut() {
         let (visibility, clock) = Self.make(idle: .seconds(600))
         visibility.update(paneShown: true, windowOnScreen: true)

@@ -19,6 +19,7 @@ final class PairingVisibility: ObservableObject {
     private let now: () -> ContinuousClock.Instant
     private var paneShown = false
     private var windowOnScreen = false
+    private var windowWasClosed = false
     private var screenLocked = false
     private var requestShown = false
     private var lastInteraction: ContinuousClock.Instant
@@ -35,9 +36,24 @@ final class PairingVisibility: ObservableObject {
             if paneShown, !self.paneShown { lastInteraction = now() }
             self.paneShown = paneShown
         }
-        if let windowOnScreen { self.windowOnScreen = windowOnScreen }
+        if let windowOnScreen {
+            // Opening a closed window is an interaction too; a window that was only covered coming back is not.
+            if windowOnScreen, windowWasClosed {
+                windowWasClosed = false
+                lastInteraction = now()
+            }
+            self.windowOnScreen = windowOnScreen
+        }
         if let screenLocked { self.screenLocked = screenLocked }
         evaluate()
+    }
+
+    /// The person closed the window the pane is in. Settings keeps its panes
+    /// mounted behind a closed window, so the pane itself never reports as
+    /// closed; opening the window again restarts the idle limit instead.
+    func windowClosed() {
+        windowWasClosed = true
+        update(windowOnScreen: false)
     }
 
     func noteInteraction() {

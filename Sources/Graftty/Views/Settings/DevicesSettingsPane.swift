@@ -136,6 +136,7 @@ struct DevicesSettingsPane: View {
         .sheet(item: Binding(get: { pairingRequests.current }, set: { _ in })) { request in
             PairingRequestSheet(request: request,
                                 canAccept: { pairingRequests.canAccept(request.id) },
+                                onShown: { pairingRequests.noteShown(request.id) },
                                 onAccept: { pairingRequests.accept(request.id) },
                                 onDecline: { pairingRequests.decline(request.id) })
         }

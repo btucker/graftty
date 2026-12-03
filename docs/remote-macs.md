@@ -118,5 +118,6 @@ earlier connection.
 If a connection fails, confirm that both Macs have outbound internet access
 and that Graftty is running on the host. If pairing reports that the host did
 not accept, open **Settings → Devices** on the host and try again. Both
-devices need a version of Graftty that asks for acceptance; an older client
-gives up before anyone can accept.
+devices need a version of Graftty that asks for acceptance; the host turns an
+older client away at once, and that client reports that the host refused the
+invite.

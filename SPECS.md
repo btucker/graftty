@@ -4870,6 +4870,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-34.14** When a pairing request appears, the application shall ignore Accept for a moment, and shall accept only the request that is shown.
 
+**REMOTE-34.15** When a pairing request carries a long, multi-line or blank device name, the Devices pane shall show the name as one short line, or as an unnamed device.
+
+**REMOTE-34.16** When the shown pairing request ends without an answer from a person after the idle limit has passed, the application shall refuse the requests still waiting instead of showing the next one.
+
+**REMOTE-34.17** While a sign-in on a connection waits for approval, the host shall refuse every other sign-in on that connection without asking anyone.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership

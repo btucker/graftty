@@ -33,13 +33,14 @@ struct PairingVisibilityObserver: NSViewRepresentable {
         return (session["CGSSessionScreenIsLocked"] as? Bool) ?? false
     }
 
-    private final class ObserverView: NSView {
+    final class ObserverView: NSView {
         private let visibility: PairingVisibility
         private var observers: [NSObjectProtocol] = []
         private var distributedObservers: [NSObjectProtocol] = []
         private var eventMonitor: Any?
         private var timer: Timer?
-        var isSelected = false { didSet { if isSelected != oldValue { reportPane() } } }
+        private var isStopped = false
+        var isSelected = false { didSet { if isSelected != oldValue { reportPaneLater() } } }
 
         init(visibility: PairingVisibility) {
             self.visibility = visibility
@@ -92,8 +93,18 @@ struct PairingVisibilityObserver: NSViewRepresentable {
             report(closing: false)
         }
 
-        override func viewDidHide() { super.viewDidHide(); reportPane() }
-        override func viewDidUnhide() { super.viewDidUnhide(); reportPane() }
+        override func viewDidHide() { super.viewDidHide(); reportPaneLater() }
+        override func viewDidUnhide() { super.viewDidUnhide(); reportPaneLater() }
+
+        /// Deferred like `attach`: SwiftUI selects and hides panes inside an
+        /// update pass, and the model publishes what it is told. The report
+        /// reads the view's state when it runs, so a late one is still right.
+        private func reportPaneLater() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.isStopped else { return }
+                self.reportPane()
+            }
+        }
 
         private func reportPane() {
             visibility.update(paneShown: PairingVisibilityObserver.isPaneShown(
@@ -101,7 +112,12 @@ struct PairingVisibilityObserver: NSViewRepresentable {
         }
 
         private func report(closing: Bool) {
-            guard let window, !closing else {
+            // A closed Settings window keeps this view, so the close is the only sign the pane went away.
+            if closing {
+                visibility.windowClosed()
+                return
+            }
+            guard let window else {
                 visibility.update(windowOnScreen: false)
                 return
             }
@@ -110,7 +126,10 @@ struct PairingVisibilityObserver: NSViewRepresentable {
                 occluded: !window.occlusionState.contains(.visible)))
         }
 
+        /// Reports at once, unlike the pane reports: a deferred "closed" could
+        /// land after the "shown" of a view that replaced this one.
         func stop() {
+            isStopped = true
             stopObserving()
             visibility.update(paneShown: false, windowOnScreen: false)
         }

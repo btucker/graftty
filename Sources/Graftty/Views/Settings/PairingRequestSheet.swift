@@ -9,6 +9,8 @@ struct PairingRequestSheet: View {
     let request: PairingRequest
     /// Accept stays off until the request has been on screen for a moment.
     let canAccept: () -> Bool
+    /// Called when the sheet reaches the screen, which starts the wait before Accept.
+    var onShown: () -> Void = {}
     let onAccept: () -> Void
     let onDecline: () -> Void
 
@@ -19,9 +21,32 @@ struct PairingRequestSheet: View {
         let code: String
     }
 
+    /// The longest device name the sheet shows, in characters and in the
+    /// scalars that make them up: one character can carry any number of
+    /// combining marks, which draw over the lines around it.
+    static let nameLimit = 40
+    static let nameScalarLimit = 160
+
+    /// The requesting device chooses its own name, so it is shown as one
+    /// short line: it cannot add lines of its own text to the sheet or push
+    /// the code and buttons out of view.
+    static func shownName(_ name: String) -> String {
+        let words = name.split { character in
+            character.isWhitespace || character.unicodeScalars.contains {
+                $0.properties.generalCategory == .control || $0.properties.isBidiControl
+            }
+        }
+        let line = words.joined(separator: " ")
+        var shown = String.UnicodeScalarView()
+        shown.append(contentsOf: String(line.prefix(nameLimit)).unicodeScalars.prefix(nameScalarLimit))
+        return shown.count == line.unicodeScalars.count ? line : String(shown) + "\u{2026}"
+    }
+
     static func copy(for request: PairingRequest) -> Copy {
-        Copy(
-            title: "\u{201C}\(request.displayName)\u{201D} wants to connect to this Mac",
+        let name = shownName(request.displayName)
+        return Copy(
+            title: name.isEmpty ? "A device wants to connect to this Mac"
+                                : "\u{201C}\(name)\u{201D} wants to connect to this Mac",
             detail: request.origin == .invite
                 ? "\(request.kind.displayLabel) · using an invite from this Mac"
                 : "\(request.kind.displayLabel) · found this Mac nearby",
@@ -35,7 +60,7 @@ struct PairingRequestSheet: View {
     var body: some View {
         let copy = Self.copy(for: request)
         VStack(alignment: .leading, spacing: 14) {
-            Text(copy.title).font(.headline)
+            Text(copy.title).font(.headline).lineLimit(2)
             Text(copy.detail).font(.callout).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
                 Text(copy.prompt)
@@ -59,6 +84,7 @@ struct PairingRequestSheet: View {
         .padding(20)
         .frame(width: 420)
         .task(id: request.id) {
+            onShown()
             acceptEnabled = false
             while !canAccept() {
                 guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return }

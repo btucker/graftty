@@ -93,6 +93,28 @@ struct DevicesSettingsPaneTests {
         #expect(copy.detail.contains("invite"))
     }
 
+    @Test("@spec REMOTE-34.15: When a pairing request carries a long, multi-line or blank device name, the Devices pane shall show the name as one short line, or as an unnamed device.")
+    @MainActor func pairingRequestSheetFlattensTheDeviceName() throws {
+        func title(_ name: String) throws -> String {
+            PairingRequestSheet.copy(for: PairingRequest(
+                id: UUID(), deviceID: RemoteDeviceID(value: "phone"), displayName: name, kind: .iphone,
+                publicKey: try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 2, count: 32)),
+                origin: .invite, code: "471926")).title
+        }
+        // The requesting device chooses its own name, so it cannot be trusted to be a name.
+        let hostile = try title("Phone\n\nAccept to finish\tthe update.\u{0007}" + String(repeating: "x", count: 500))
+        #expect(!hostile.contains(where: { $0.isNewline || $0 == "\t" || $0 == "\u{0007}" }))
+        #expect(hostile.hasPrefix("\u{201C}Phone Accept to finish the update."))
+        #expect(hostile.hasSuffix("\u{2026}\u{201D} wants to connect to this Mac"))
+        #expect(hostile.count <= 80)
+        // One character can carry any number of combining marks, which draw over the lines around it.
+        let stacked = try title("a" + String(repeating: "\u{0301}", count: 5000))
+        #expect(stacked.unicodeScalars.count <= 250)
+        #expect(stacked.hasSuffix("\u{2026}\u{201D} wants to connect to this Mac"))
+        #expect(try title(" \n\t ") == "A device wants to connect to this Mac")
+        #expect(try title("Ben's iPhone") == "\u{201C}Ben's iPhone\u{201D} wants to connect to this Mac")
+    }
+
     @Test @MainActor func acceptanceStatusRow() {
         typealias Status = DevicesSettingsPane.AcceptanceStatus
         #expect(Status.make(isVisible: true, isPausedForIdle: false)

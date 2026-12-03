@@ -58,7 +58,7 @@ struct RunnerInviteRedemption {
         let hostName = invite.identity.displayName
         try await client.redeem(invite: invite, clientKey: clientKey, clientDeviceID: clientDeviceID,
                                 clientDisplayName: clientDisplayName, clientDeviceKind: .mac,
-                                onAwaitingApproval: onAwaitingApproval.map { notify in { code in notify(hostName, code) } })
+                                onAwaitingApproval: onAwaitingApproval.map { notify in { @Sendable code in notify(hostName, code) } })
         return try save(identity: invite.identity, endpoint: invite.endpoint, hostKind: invite.effectiveHostKind, model: model)
     }
 }

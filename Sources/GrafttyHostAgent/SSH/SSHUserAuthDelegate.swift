@@ -2,6 +2,7 @@ import Foundation
 import GrafttyKit
 import GrafttyProtocol
 import NIO
+import NIOConcurrencyHelpers
 import NIOSSH
 
 /// How a host answers a key that presents a one-time invite.
@@ -59,6 +60,12 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate {
     private let onAuthenticatedPeer: (@Sendable (TrustedPeer) -> Void)?
     private let enroll: InviteEnrollment?
     private let onEnrollmentPending: InviteEnrollmentPending?
+    /// True while a sign-in on this connection waits for a person's answer.
+    /// The delegate belongs to one connection.
+    ///
+    /// @spec REMOTE-34.17
+    /// While a sign-in on a connection waits for approval, the host shall refuse every other sign-in on that connection without asking anyone.
+    private let undecided = NIOLockedValueBox(false)
 
     public init(
         store: TrustedPeerStore,
@@ -102,6 +109,12 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate {
         request: NIOSSHUserAuthenticationRequest,
         responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>
     ) {
+        // REMOTE-34.17: one answer at a time, so a second sign-in cannot be
+        // approved onto a connection that is already in use.
+        guard !undecided.withLockedValue({ $0 }) else {
+            responsePromise.succeed(.failure)
+            return
+        }
         // The username never selects a trusted peer — REMOTE-8.3.
         switch request.request {
         case .publicKey(let publicKeyRequest):
@@ -127,10 +140,11 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate {
                     // REMOTE-34.2: the promise stays open while a person decides.
                     let loop = responsePromise.futureResult.eventLoop
                     // Answered once: by the decision, or by the connection ending first.
-                    let answered = NIOLoopBoundBox(false, eventLoop: loop)
+                    undecided.withLockedValue { $0 = true }
+                    let answered = NIOLockedValueBox(false)
                     let finish: @Sendable (TrustedPeer?) -> Void = { peer in
-                        guard !answered.value else { return }
-                        answered.value = true
+                        guard !answered.withLockedValue({ was in defer { was = true }; return was }) else { return }
+                        undecided.withLockedValue { $0 = false }
                         complete(peer, fingerprint: fingerprint, responsePromise)
                     }
                     // The owner calls this on the channel's loop when the connection ends.
@@ -140,6 +154,8 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate {
                     })
                     Task {
                         let peer = await decision()
+                        // The connection may have ended, and its loop with it.
+                        guard !answered.withLockedValue({ $0 }) else { return }
                         loop.execute { finish(peer) }
                     }
                 }
