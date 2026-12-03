@@ -16,7 +16,7 @@ final class RemoteHostSheetController: ObservableObject {
     }
 
     @Published var isShowingAddRemoteMac = false
-    /// Non-nil presents the Linux runner setup sheet.
+    /// Non-nil swaps the Add Remote Host sheet's content for Linux runner setup.
     @Published var linuxSetup: LinuxSetupPresentation?
     @Published var pendingMaintenance: LinuxHostMaintenanceRequest?
     /// Shown as an alert by `remoteHostSheets` when runner setup could not be prepared.
@@ -48,6 +48,9 @@ final class RemoteHostSheetController: ObservableObject {
     func presentLinuxHostSetup() {
         do {
             linuxSetup = LinuxSetupPresentation(client: try makeSetupClient())
+            // One sheet, as on main: setup replaces the Add Remote Host content
+            // rather than stacking a second sheet on a dismissing one.
+            isShowingAddRemoteMac = true
         } catch {
             setupError = LinuxHostSetupError.message(for: error)
         }
@@ -85,26 +88,26 @@ private struct RemoteHostSheetsModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(isPresented: $controller.isShowingAddRemoteMac) {
-                AddRemoteMacSheet(
-                    model: model,
-                    onCancel: { controller.isShowingAddRemoteMac = false },
-                    onPaired: { controller.isShowingAddRemoteMac = false }
-                )
-            }
-            // `item:` keeps the sheet's content through the dismiss animation.
-            .sheet(item: $controller.linuxSetup) { setup in
-                LinuxHostSetupSheet(
-                    client: setup.client,
-                    initialProjects: localRepos().filter(\.isGitTracked).map { repo in
-                        LinuxHostProject(
-                            localPath: repo.path,
-                            branch: repo.worktrees.first { $0.path == repo.path }?.branch ?? repo.defaultBranchHint ?? "",
-                            directoryName: URL(fileURLWithPath: repo.path).lastPathComponent
-                        )
-                    },
-                    onConnect: controller.completeLinuxHostSetup
-                )
+            .sheet(isPresented: $controller.isShowingAddRemoteMac, onDismiss: { controller.linuxSetup = nil }) {
+                if let setup = controller.linuxSetup {
+                    LinuxHostSetupSheet(
+                        client: setup.client,
+                        initialProjects: localRepos().filter(\.isGitTracked).map { repo in
+                            LinuxHostProject(
+                                localPath: repo.path,
+                                branch: repo.worktrees.first { $0.path == repo.path }?.branch ?? repo.defaultBranchHint ?? "",
+                                directoryName: URL(fileURLWithPath: repo.path).lastPathComponent
+                            )
+                        },
+                        onConnect: controller.completeLinuxHostSetup
+                    )
+                } else {
+                    AddRemoteMacSheet(
+                        model: model,
+                        installLinux: controller.presentLinuxHostSetup,
+                        onDismiss: { controller.isShowingAddRemoteMac = false }
+                    )
+                }
             }
             .sheet(item: $controller.pendingMaintenance) { request in
                 LinuxHostMaintenanceSheet(remote: request.remote, pinnedHost: request.pinnedHost,

@@ -54,7 +54,6 @@ struct SidebarView: View {
     let onWakeRemoteWorktree: (RemoteMac, String) -> Void
     let onDeleteRemoteWorktree: (RemoteMac, WorktreePanes) -> Void
     let onAddRemoteMac: () -> Void
-    var onSetupLinuxHost: (() -> Void)? = nil
     var onUpdateHost: ((RemoteMac) -> Void)? = nil
     let onAddRepo: () -> Void
     let onAddPath: (String) -> Void
@@ -88,9 +87,6 @@ struct SidebarView: View {
     @State private var collapsedMergedFolders: Set<String> = []
     @ObservedObject private var iconStore = SidebarHostController.shared
     private var projects: [SidebarProject] { iconStore.projects }
-    // Non-observable caches: filling them during body evaluation must not publish.
-    @State private var localMetadata = SidebarLocalWorktreeMetadataCache()
-    @State private var localRows = SidebarLocalWorktreeRowCache()
     @State private var navigationError: String?
     @State private var remoteProjectOperationInProgress = false
     @State private var showsRemoteManagement = false
@@ -101,7 +97,7 @@ struct SidebarView: View {
     private var localWorktrees: [WorktreePanes] {
         sidebarLocalWorktrees(state: appState, owner: owner, titles: terminalManager.displayTitles,
             liveness: claudeSessionRegistry.livenessBySession, prBadges: prStatusStore.infos.mapValues { PRBadge(from: $0) },
-            metadataCache: localMetadata, rowCache: localRows,
+            metadataCache: iconStore.localMetadata, rowCache: iconStore.localRowCache,
             defaultBranch: { remoteBranchStore.resolvedDefaultBranch(forRepoAt: $0.path, hint: $0.defaultBranchHint) })
     }
     /// Working agents per project. Waiting counts come from `SidebarWaitingCounts`.
@@ -168,7 +164,7 @@ struct SidebarView: View {
             .union(remote.projects.filter {
                 $0.owner.map { remote.authoritativeOwnerIDs.contains($0.deviceID) } == true
             }.map(\.id))
-        let local = localWorktrees
+        let local = iconStore.navigationLocalRows
         navigation.reconcile(worktrees: local + remote.worktrees, projects: projects,
             authoritativeProjectIDs: authoritativeProjects)
         // Store the merged id, so the selection outlives whichever host set it.
@@ -337,7 +333,6 @@ struct SidebarView: View {
                           onSelectRemoteAgent: { onSelectAgent(.init(remoteMac: $0, worktreePath: $1, agentID: $2)) },
                           onAddRemoteWorktree: { pendingAddWorktree = AddWorktreeRequest(target: .remote($0, $1)) },
                           onDeleteRemoteWorktree: onDeleteRemoteWorktree, onAddRemoteMac: onAddRemoteMac,
-                          onSetupLinuxHost: onSetupLinuxHost,
                           projectFilter: projectFilter, query: query,
                           showsMacHierarchy: false,
                           showsRepositoryHeaders: !query.isEmpty,
@@ -362,7 +357,7 @@ struct SidebarView: View {
 
     private var remoteManagementButton: some View {
         Button { showsRemoteManagement.toggle() } label: {
-            Image(systemName: "desktopcomputer")
+            Image(systemName: "network")
                 .frame(minWidth: 28, minHeight: 32).contentShape(Rectangle())
                 .help("View and manage remote host connections")
         }
@@ -372,11 +367,6 @@ struct SidebarView: View {
             RemoteMacConnectionsPopover(model: remoteMacsModel, onAddRemoteMac: {
                 showsRemoteManagement = false
                 onAddRemoteMac()
-            }, onSetupLinuxHost: onSetupLinuxHost.map { action in
-                {
-                    showsRemoteManagement = false
-                    action()
-                }
             }, onUpdateHost: onUpdateHost.map { action in
                 { host in showsRemoteManagement = false; action(host) }
             })
@@ -542,7 +532,7 @@ struct SidebarView: View {
         } else {
             remoteSection(contexts: remoteContexts, projectFilter: nil, query: navigation.query)
             ForEach(appState.repos) { repo in
-                let labels = localMetadata.metadata(for: repo,
+                let labels = iconStore.localMetadata.metadata(for: repo,
                     defaultBranch: remoteBranchStore.resolvedDefaultBranch(forRepoAt: repo.path, hint: repo.defaultBranchHint)).labels
                 ForEach(SidebarHostNavigation.displayedWorktrees(in: repo).filter {
                     contextForLocalWorktree($0, repo: repo, displayName: labels[$0.id] ?? $0.branch).matches(query: navigation.query)
@@ -925,17 +915,22 @@ struct SidebarView: View {
     }
 
     private func addWorktreeTarget(for project: MergedProject, merged: SidebarMergedRows) -> SidebarProject? {
-        guard let choice = AddWorktreeHostChoice.defaultChoice(addWorktreeChoices(project, merged: merged), lastUsedID: lastUsedHost(project))?.choice else { return nil }
+        guard let choice = AddWorktreeHostChoice.defaultChoice(addWorktreeChoices(project, merged: merged), lastUsedID: lastUsedHost(project))?.choice else {
+            return setupChoices(project).isEmpty ? nil : project.members.first(where: { $0.supportsWorktreeEditing == true })
+        }
         return project.members.first { $0.id == choice.id }
     }
 
     /// One sheet for every host, so choosing another host swaps the
     /// request instead of waiting for one presenter to dismiss.
     @ViewBuilder private func addWorktreeSheet(_ request: AddWorktreeRequest, merged: SidebarMergedRows) -> some View {
+        let hostContext = hostContext(request, merged: merged)?.presenting(request)
         switch request.target {
+        case .chooseHost:
+            AddWorktreeSheet(repoDisplayName: hostContext?.projectName ?? "Project",
+                             onSubmit: { _, _, _ in "Choose a host to create this worktree." },
+                             onCancel: { pendingAddWorktree.dismiss(request.id) }, draft: request.draft, hostContext: hostContext)
         case .local(let repo):
-            // Every way in gets the Host row, including the menu command.
-            let hostContext = request.hostContext ?? localHostContext(repo, merged: merged)
             AddWorktreeSheet(
                 repoDisplayName: repo.displayName,
                 initialWorktreeName: request.prefill,
@@ -951,8 +946,7 @@ struct SidebarView: View {
                     return err
                 },
                 onCancel: { pendingAddWorktree.dismiss(request.id) },
-                existingBranch: request.existingBranch,
-                initialAgent: request.agent,
+                draft: request.draft,
                 hostContext: hostContext
             )
         case .remote(let mac, let repository):
@@ -974,16 +968,15 @@ struct SidebarView: View {
                     let response = await remoteMacsModel.createWorktree(on: mac, repositoryID: repository.id,
                         worktreeName: worktreeName, branch: branch, agent: agent)
                     if case .created = response {
-                        request.hostContext?.onCreated()
+                        hostContext?.onCreated()
                         pendingAddWorktree.dismiss(request.id)
                         return nil
                     }
-                    return response.errorMessage ?? "The remote Mac returned an unexpected response."
+                    return response.errorMessage ?? "The remote host returned an unexpected response."
                 },
                 onCancel: { pendingAddWorktree.dismiss(request.id) },
-                existingBranch: request.existingBranch,
-                initialAgent: request.agent,
-                hostContext: request.hostContext
+                draft: request.draft,
+                hostContext: hostContext
             )
         }
     }
@@ -993,55 +986,87 @@ struct SidebarView: View {
     }
 
     private func addWorktreeChoices(_ project: MergedProject, merged: SidebarMergedRows) -> [AddWorktreeHostChoice] {
-        AddWorktreeHostChoice.labeled(project.members.filter { $0.supportsWorktreeEditing == true || $0.owner?.deviceID == owner.deviceID }.map { member in
+        project.members.filter { $0.supportsWorktreeEditing == true || $0.owner?.deviceID == owner.deviceID }.map { member in
             let isLocal = member.owner?.deviceID == owner.deviceID
             return AddWorktreeHostChoice(
                 id: member.id,
                 host: isLocal ? "This Mac" : member.owner?.deviceLabel ?? member.name,
                 path: isLocal ? member.repositoryID : remoteMacsModel.relayRouter.resolveRepository(member.repositoryID)?.repositoryID,
-                availability: merged.availability(ofMember: member.id))
-        })
+                availability: merged.availability(ofMember: member.id), owner: member.owner?.deviceID)
+        }
     }
 
-    /// The Host row, for a project with more than one checkout to choose from.
-    private func hostContext(member: SidebarProject, project: MergedProject, merged: SidebarMergedRows) -> AddWorktreeHostContext? {
-        let choices = addWorktreeChoices(project, merged: merged)
-        guard choices.count > 1 else { return nil }
-        return AddWorktreeHostContext(projectName: project.name, choices: choices, selectedID: member.id, onSelect: { id, name, branch, agent in
-            guard let next = project.members.first(where: { $0.id == id }) else { return }
-            // Close this sheet now, so nothing is created on the old host while
-            // the new one loads; its sheet then opens unless another has.
-            pendingAddWorktree = nil
-            presentAddWorktree(member: next, project: project, name: name, branch: branch, agent: agent)
-        }, onCreated: {
-            UserDefaults.standard.set(member.id, forKey: "addWorktree.lastHost.\(project.id)")
-        })
+    private func setupChoices(_ project: MergedProject) -> [AddWorktreeHostChoice] {
+        let candidates = remoteMacsModel.savedRemoteMacs.compactMap { host -> AddWorktreeHostChoice? in
+            let state = remoteMacsModel.connectionState(for: RemoteMacIdentity(host))
+            guard state != .needsPairing else { return nil }
+            return .init(setupHost: host.id, host: host.label, availability: state == .connected ? .reachable : .offline)
+        }
+        return AddWorktreeHostChoice.missing(candidates, choice: \.self, existing: Set(project.members.compactMap { $0.owner?.deviceID }))
     }
 
-    private func localHostContext(_ repo: RepoEntry, merged: SidebarMergedRows) -> AddWorktreeHostContext? {
-        let id = localProjectID(repo)
-        guard let project = merged.project(id: merged.mergedID(forMember: id)),
-              let member = project.members.first(where: { $0.id == id }) else { return nil }
-        return hostContext(member: member, project: project, merged: merged)
+    private func hostContext(_ request: AddWorktreeRequest, merged: SidebarMergedRows) -> AddWorktreeHostContext? {
+        func member(_ mac: RemoteMac, _ repository: RemoteRepositoryInfo, in merged: SidebarMergedRows) -> SidebarProject? {
+            merged.projects.lazy.flatMap(\.members).first {
+                let route = remoteMacsModel.relayRouter.resolveRepository($0.repositoryID)
+                return route?.identity == RemoteMacIdentity(mac) && route?.repositoryID == repository.id
+            }
+        }
+        let currentID: String?
+        switch request.target {
+        case .chooseHost: currentID = nil
+        case .local(let repo): currentID = localProjectID(repo)
+        case .remote(let mac, let repo): currentID = member(mac, repo, in: merged)?.id
+        }
+        guard let projectID = currentID.map({ merged.mergedID(forMember: $0) }) ?? request.projectID,
+              let project = merged.project(id: projectID) else { return nil }
+        var choices = addWorktreeChoices(project, merged: merged) + setupChoices(project)
+        var selectedID = currentID ?? ""
+        // The setup reply can arrive before the checkout's first sidebar snapshot.
+        if currentID == nil, case .remote(let host, let repo) = request.target {
+            selectedID = request.id
+            choices.removeAll { $0.setupHost == host.id }
+            choices.append(.init(id: selectedID, host: host.label, path: repo.id, availability: .reachable))
+        }
+        guard choices.count > 1 || selectedID.isEmpty || request.loadingHostID != nil || request.hostLoadError != nil else { return nil }
+        let hosts = remoteMacsModel.savedRemoteMacs
+        return AddWorktreeHostContext(projectName: project.name, choices: AddWorktreeHostChoice.labeled(choices), selectedID: selectedID,
+            onSelect: { id, draft in
+                guard let next = project.members.first(where: { $0.id == id }) else { return }
+                presentAddWorktree(member: next, project: project, draft: draft)
+            }, originKey: project.representative.originKey, setup: { id, setup in
+                guard let host = hosts.first(where: { $0.id == id }) else { throw RemoteMacsModel.ProjectControlError.unavailable }
+                try await remoteMacsModel.connectHost(host)
+                return try await remoteMacsModel.sendWorktreeManagement(identity: RemoteMacIdentity(host), request: .setupProject(setup))
+            }, onSetup: { id, repository, draft in
+                guard pendingAddWorktree?.id == request.id, let host = hosts.first(where: { $0.id == id }) else { return }
+                pendingAddWorktree = AddWorktreeRequest(target: .remote(host, repository), projectID: project.id, draft: draft)
+            }, onCreated: {
+                var id = currentID
+                if id == nil, case .remote(let mac, let repo) = request.target { id = AddWorktreeHostChoice.checkoutID(mac.id, repo.id) }
+                if let id { UserDefaults.standard.set(id, forKey: "addWorktree.lastHost.\(project.id)") }
+            })
     }
 
-    /// Opens Add Worktree on one host. A project on several hosts gets a Host row.
-    private func presentAddWorktree(member: SidebarProject, project: MergedProject, name: String = "",
-                                    branch: String? = nil, agent: WorktreeAgentConfiguration = .init()) {
-        let context = hostContext(member: member, project: project, merged: mergedSidebar)
+    private func presentAddWorktree(member: SidebarProject, project: MergedProject, draft: AddWorktreeFormController? = nil) {
         if let repo = appState.repos.first(where: { localProjectID($0) == member.id }) {
             guard SidebarMenuVisibility.showsAddWorktree(repo: repo) else { return }
             remoteBranchStore.pulse()
             prStatusStore.pulse()
-            pendingAddWorktree = AddWorktreeRequest(target: .local(repo), prefill: name, existingBranch: branch, hostContext: context, agent: agent)
+            pendingAddWorktree = AddWorktreeRequest(target: .local(repo), projectID: project.id, draft: draft)
+            return
+        }
+        if mergedSidebar.availability(ofMember: member.id) == .offline, !setupChoices(project).isEmpty {
+            pendingAddWorktree = AddWorktreeRequest(target: .chooseHost(project.id), projectID: project.id, draft: draft)
             return
         }
         guard !remoteProjectOperationInProgress else { return }
         remoteProjectOperationInProgress = true
         navigationError = nil
-        // The host may take seconds to wake, and the person may open
-        // another sheet meanwhile; this host's sheet doesn't replace it.
+        // The host may take seconds to wake. The open sheet waits, with
+        // Create disabled, so nothing is created on the old host meanwhile.
         let replacing = pendingAddWorktree?.id
+        pendingAddWorktree.beginLoading(host: member.id)
         Task { @MainActor in
             defer { remoteProjectOperationInProgress = false }
             do {
@@ -1053,11 +1078,18 @@ struct SidebarView: View {
                 var target = member
                 target.isAvailable = true
                 let (mac, repository) = try await remoteMacsModel.addWorktreeRepository(for: target)
-                pendingAddWorktree.replace(replacing, with: AddWorktreeRequest(target: .remote(mac, repository), prefill: name,
-                                                                              existingBranch: branch, hostContext: context, agent: agent))
+                let next = AddWorktreeRequest(target: .remote(mac, repository), projectID: project.id, draft: draft)
+                pendingAddWorktree.finishLoading(replacing, host: member.id, with: next)
             } catch {
-                if let replacing { pendingAddWorktree.dismiss(replacing) }
-                navigationError = error.localizedDescription
+                if let replacing {
+                    pendingAddWorktree.failLoading(replacing, host: member.id, message: error.localizedDescription)
+                } else if !setupChoices(project).isEmpty {
+                    let picker = AddWorktreeRequest(target: .chooseHost(project.id), projectID: project.id,
+                                                    draft: draft, hostLoadError: error.localizedDescription)
+                    pendingAddWorktree.open(picker)
+                } else if pendingAddWorktree == nil {
+                    navigationError = error.localizedDescription
+                }
             }
         }
     }
@@ -1068,6 +1100,8 @@ struct SidebarView: View {
         }
         // Opening the sheet wakes a sleeping host to load its branches.
         if merged.availability(ofMember: project.id) == .wakeable { return project.supportsWorktreeEditing == true }
+        if merged.availability(ofMember: project.id) == .offline, project.supportsWorktreeEditing == true,
+           let group = merged.project(id: merged.mergedID(forMember: project.id)) { return !setupChoices(group).isEmpty }
         return remoteMacsModel.editableRepositoryTarget(for: project) != nil
     }
 

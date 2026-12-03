@@ -74,6 +74,7 @@ final class MacDisplayControlPresentation {
 }
 
 protocol SurfaceHandleZmxBackend: AnyObject {
+    func setRendererVisible(_ visible: Bool)
     @MainActor func bindPagedHistory(_ handler: @escaping (PagedTerminalCoordinator?) -> Void)
     @MainActor func historyViewportDidChange(requestHistory: Bool)
     func bindOwnershipLoss(_ handler: @escaping () -> Void)
@@ -129,6 +130,7 @@ protocol SurfaceHandleZmxBackend: AnyObject {
 }
 
 extension SurfaceHandleZmxBackend {
+    func setRendererVisible(_ visible: Bool) {}
     func start(surface: ghostty_surface_t, initialWindowSize: PtyProcess.WindowSize?) throws {
         try start(surface: surface)
     }
@@ -212,6 +214,13 @@ struct SurfaceHandleGhosttySurfaceFactory {
 final class SurfaceHandle {
     let terminalID: PaneSlotID
     let surface: ghostty_surface_t
+    private var scrollbackReader: MacPagedSurface?
+    func readerForScrollback() -> MacPagedSurface {
+        if let scrollbackReader { return scrollbackReader }
+        let reader = MacPagedSurface(surface)
+        scrollbackReader = reader
+        return reader
+    }
     let actionIdentity: GhosttyActionBridge.SurfaceIdentity
     private let actionBridge: GhosttyActionBridge?
     private let app: ghostty_app_t
@@ -506,6 +515,7 @@ final class SurfaceHandle {
         // The view weakly references the surface via this unmanaged handle;
         // it forwards keystrokes/mouse events back into libghostty.
         surfaceView.surface = newSurface
+        surfaceView.windowVisibilityChanged = { [weak self] in self?.windowVisibilityChanged($0) }
 
         if let backend {
             backend.bindAttachmentFailure { [weak self] message in
@@ -589,6 +599,7 @@ final class SurfaceHandle {
     /// TERM-11.10 path.
     @discardableResult
     func startForBackgroundLaunch() -> Bool {
+        if view.window == nil { setVisible(false) }
         guard zmxBackend != nil else { return true }
         return startZmxBackendIfNeeded(useInheritedSize: view.window == nil)
     }
@@ -715,6 +726,7 @@ final class SurfaceHandle {
         actionBridge?.unregister(surface, identity: actionIdentity)
         let userdata = Unmanaged<SurfaceUserdataBox>.fromOpaque(userdataPointer)
         let pendingClipboardRequests = userdata.takeUnretainedValue().retireClipboardRequests()
+        scrollbackReader?.close()
         zmxBackend?.close()
         for state in pendingClipboardRequests { ghostty_surface_deny_clipboard_request(surface, state) }
         surfaceFactory.free(surface)
@@ -759,14 +771,40 @@ final class SurfaceHandle {
         surfaceFactory.size(surface)
     }
 
+    /// A BGRA backing buffer and an approximate eight bytes per loaded terminal
+    /// cell. Used only to rank memory pressure against the warm cache budget.
+    var estimatedRendererBytes: Int {
+        let grid = queryGridSize()
+        let pixels = UInt64(grid.width_px) * UInt64(grid.height_px)
+        let rows = min(followerScrollbar.total, UInt64(UInt32.max))
+        let cells = UInt64(grid.columns) * rows
+        return Int(clamping: min(pixels, UInt64(UInt32.max)) * 4 + cells * 8)
+    }
+
     /// The visibility last applied with `setVisible`, nil before the first.
     private(set) var isVisible: Bool?
+    private var requestedVisible = true
+    private var windowExposed = true
+
+    func windowVisibilityChanged(_ exposed: Bool) {
+        guard windowExposed != exposed else { return }
+        windowExposed = exposed
+        setVisible(requestedVisible)
+        if isVisible == true {
+            resyncVisibleGrid()
+            refresh()
+        }
+    }
 
     /// Tell libghostty whether this surface is currently visible. Despite
     /// the C symbol's name, the boolean is `visible`, not `occluded`.
     func setVisible(_ visible: Bool) {
-        isVisible = visible
-        surfaceFactory.setOcclusion(surface, visible)
+        requestedVisible = visible
+        let effective = visible && windowExposed
+        guard isVisible != effective else { return }
+        isVisible = effective
+        surfaceFactory.setOcclusion(surface, effective)
+        zmxBackend?.setRendererVisible(effective)
     }
 
     /// Force a full repaint on libghostty's next draw cycle.
@@ -1182,6 +1220,7 @@ final class SurfaceNSView: NSView {
     /// Fired on every accepted (nonzero, surface-bound) frame change; the
     /// backend's one-shot makes it the TERM-11.1 layout-settled signal.
     var hostManagedLayoutNotifier: (() -> Void)?
+    var windowVisibilityChanged: ((Bool) -> Void)?
     var visibleForInputNotifier: (() -> Void)?
     var userInteractionNotifier: (() -> Void)?
     var historyScrollChords: () -> [ShortcutChord] = { [] }
@@ -1227,7 +1266,11 @@ final class SurfaceNSView: NSView {
         super.viewDidMoveToWindow()
         NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        windowVisibilityChanged?(window?.occlusionState.contains(.visible) == true)
         if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(updateWindowVisibility(_:)),
+                                                  name: NSWindow.didChangeOcclusionStateNotification, object: window)
             NotificationCenter.default.addObserver(self, selector: #selector(windowLostTextInputFocus(_:)),
                                                   name: NSWindow.didResignKeyNotification, object: window)
             NotificationCenter.default.addObserver(self, selector: #selector(windowGainedTextInputFocus(_:)),
@@ -1244,6 +1287,10 @@ final class SurfaceNSView: NSView {
         if !(window.firstResponder is SurfaceNSView) {
             window.makeFirstResponder(self)
         }
+    }
+
+    @objc private func updateWindowVisibility(_ notification: Notification) {
+        windowVisibilityChanged?(window?.occlusionState.contains(.visible) == true)
     }
 
     override func viewDidChangeBackingProperties() {

@@ -92,6 +92,12 @@ struct SSHHostSessionConfiguration: Sendable {
                                 }
                                 return await authenticatedSkillMutator(transfer, .init(deviceID: peer.id, fingerprint: peer.fingerprint))
                             }
+                            if case .setupProject = request {
+                                guard let peer = peerBox.peer, peer.capabilities.worktreeManagement == .allowed,
+                                      SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore) else {
+                                    return .error(code: "setup-forbidden", message: "Project setup requires current worktree-management permission.", forceAllowed: false, shortStatus: nil)
+                                }
+                            }
                             if case .placement = request {
                                 guard !Task.isCancelled, let peer = peerBox.peer,
                                       peer.capabilities.worktreeManagement == .allowed,

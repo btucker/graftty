@@ -3,7 +3,7 @@ import GrafttyProtocol
 import GrafttyCommandUI
 import SwiftUI
 
-/// @spec REMOTE-13.10: When GrafttyMobile creates a worktree, the Add Worktree sheet shall ask for the project first, then the host when the project is on several, loading each host's own branches.
+/// @spec REMOTE-13.10: When GrafttyMobile creates a worktree, the Add Worktree sheet shall ask for the project first, then the destination host, loading that host's branches after any confirmed project setup.
 public struct AddWorktreeSheetView: View {
 
     /// One checkout of the project, reached through the host that reported it.
@@ -11,7 +11,7 @@ public struct AddWorktreeSheetView: View {
         public let choice: AddWorktreeHostChoice
         public let host: Host
         public let provider: RemoteConnectionProvider
-        public let repositoryID: String
+        public let repositoryID: String?
         public var id: String { choice.id }
     }
 
@@ -19,6 +19,7 @@ public struct AddWorktreeSheetView: View {
         public let id: String
         public let name: String
         public let routes: [Route]
+        public var originKey: String? = nil
     }
 
     public let targets: [Target]
@@ -31,10 +32,12 @@ public struct AddWorktreeSheetView: View {
     }
 
     public let onSubmit: (Submission) -> Void
-    private let repositoryLoader: (Route) async throws -> [RemoteRepositoryInfo]
+    private let send: (Route, WorktreeManagementRequest) async throws -> WorktreeManagementResponse
 
     @Environment(\.dismiss) private var dismiss
     @State private var selectedProjectID: String?
+    @State private var setupRoute: Route?
+    @State private var prepared: (project: String, route: Route)?
     @State private var selectedRouteID: String?
     @State private var loadGeneration = 0
     @State private var repositoryLoad: (id: LoadID, state: ReposState)?
@@ -58,25 +61,32 @@ public struct AddWorktreeSheetView: View {
         initialProjectID: String?,
         onSubmit: @escaping (Submission) -> Void
     ) {
-        self.init(targets: targets, initialProjectID: initialProjectID, repositoryLoader: { route in
-            try await Self.loadRepositories(using: route.provider)
+        self.init(targets: targets, initialProjectID: initialProjectID, send: { route, request in
+            try await RelayedWorktreeManagementClient.send(request, using: route.provider)
         }, onSubmit: onSubmit)
     }
 
     init(
         targets: [Target],
         initialProjectID: String?,
-        repositoryLoader: @escaping (Route) async throws -> [RemoteRepositoryInfo],
+        send: @escaping (Route, WorktreeManagementRequest) async throws -> WorktreeManagementResponse,
         onSubmit: @escaping (Submission) -> Void
     ) {
         self.targets = targets
         self.initialProjectID = initialProjectID
-        self.repositoryLoader = repositoryLoader
+        self.send = send
         self.onSubmit = onSubmit
         _selectedProjectID = State(initialValue: initialProjectID ?? (targets.count == 1 ? targets[0].id : nil))
     }
 
-    private var routes: [Route] { targets.first { $0.id == selectedProjectID }?.routes ?? [] }
+    private var target: Target? { targets.first { $0.id == selectedProjectID } }
+    private var routes: [Route] {
+        let routes = target?.routes ?? []
+        guard let prepared, prepared.project == selectedProjectID else { return routes }
+        // The first host snapshot containing the checkout may arrive before or after the setup reply.
+        return routes.filter { $0.host.id != prepared.route.host.id ||
+            ($0.choice.setupHost == nil && $0.repositoryID != prepared.route.repositoryID) } + [prepared.route]
+    }
     private var selectedRoute: Route? { routes.first { $0.id == selectedRouteID } }
 
     /// Opening the sheet only dials a cached host when every host needs reconnection.
@@ -88,6 +98,10 @@ public struct AddWorktreeSheetView: View {
     private func selectRoute(_ routeID: String?) {
         guard selectedRouteID != routeID else { return }
         focusedField = nil
+        if let route = routes.first(where: { $0.id == routeID }), route.choice.setupHost != nil {
+            setupRoute = route
+            return
+        }
         selectedRouteID = routeID
         loadGeneration += 1
     }
@@ -110,7 +124,7 @@ public struct AddWorktreeSheetView: View {
     private struct LoadID: Equatable {
         let routeID: String
         let hostID: UUID
-        let repositoryID: String
+        let repositoryID: String?
         let generation: Int
     }
 
@@ -151,7 +165,7 @@ public struct AddWorktreeSheetView: View {
                     ContentUnavailableView(
                         "No repositories tracked",
                         systemImage: "folder.badge.questionmark",
-                        description: Text("Open a repository in Graftty on the Mac first.")
+                        description: Text("Add a repository on a paired host first.")
                     )
                     .listRowBackground(Color.clear)
                 case .noSelection, .loaded:
@@ -183,8 +197,23 @@ public struct AddWorktreeSheetView: View {
                 if selectedRoute == nil { chooseDefaultRoute() }
             }
             .task(id: id) {
-                guard let route, let id else { return }
+                guard let route, let id, repositoryLoad?.id != id else { return }
                 await loadRepos(for: route, id: id)
+            }
+            .sheet(item: $setupRoute) { route in
+                if let target, let hostID = route.choice.setupHost {
+                    RemoteProjectSetupSheet(host: route.choice.host, project: target.name, originKey: target.originKey,
+                        send: { try await send(route, .setupProject($0)) },
+                        ready: { repository, installed in
+                            agent.selectInstalledAgent(installed)
+                            let id = AddWorktreeHostChoice.checkoutID(hostID, repository.id)
+                            let choice = AddWorktreeHostChoice(id: id, host: route.choice.host, path: repository.id, availability: .reachable)
+                            prepared = (target.id, Route(choice: choice, host: route.host, provider: route.provider, repositoryID: repository.id))
+                            selectedRouteID = id
+                            loadGeneration += 1
+                            if let loadID { repositoryLoad = (loadID, .loaded(repository)) }
+                        })
+                }
             }
             .onDisappear { submissionTask?.cancel() }
         }
@@ -259,12 +288,7 @@ public struct AddWorktreeSheetView: View {
             }
         }
         Section("Agent") {
-            Picker("Agent", selection: $agent.provider) {
-                Text("Default agent").tag(String?.none)
-                Text("Codex").tag(Optional("codex"))
-                Text("Claude").tag(Optional("claude"))
-                Text("Antigravity").tag(Optional("antigravity"))
-            }
+            WorktreeAgentPicker(agent: $agent)
         }
         Section {
             WorktreePromptImages(images: $agent.promptImages, isLoading: $isPreparingImages) {
@@ -272,7 +296,7 @@ public struct AddWorktreeSheetView: View {
                     .submitLabel(.return)
                     .frame(minHeight: 100)
                     .accessibilityLabel("What do you want to do?")
-            }
+            }.disabled(!agent.launchAgent)
         } header: {
             Text("What do you want to do?")
         } footer: {
@@ -296,39 +320,21 @@ public struct AddWorktreeSheetView: View {
         )
     }
 
-    enum RepositoryLoadError: Error {
-        case unexpectedResponse
-    }
-
-    /// IOS-9.17: repositories come only from the authenticated paired
-    /// connection; with none, the list fails closed.
-    static func loadRepositories(
-        using provider: RemoteConnectionProvider?
-    ) async throws -> [RemoteRepositoryInfo] {
-        let response = try await RelayedWorktreeManagementClient.send(
-            .listRepositories,
-            using: provider
-        )
-        guard case .repositories(let remoteRepositories) = response else {
-            throw RepositoryLoadError.unexpectedResponse
-        }
-        return remoteRepositories
-    }
-
     private func loadRepos(for route: Route, id: LoadID) async {
         guard !Task.isCancelled, id == loadID else { return }
         let state: ReposState
         do {
-            let repos = try await repositoryLoader(route)
-            if let repository = repos.first(where: { $0.id == route.repositoryID }) {
-                state = .loaded(repository)
-            } else if repos.isEmpty {
-                state = .empty
-            } else {
-                state = .error("\(route.choice.host) no longer tracks this repository.")
+            switch try await send(route, .listRepositories) {
+            case .repositories(let repos):
+                if let repository = repos.first(where: { $0.id == route.repositoryID }) {
+                    state = .loaded(repository)
+                } else if repos.isEmpty {
+                    state = .empty
+                } else {
+                    state = .error("\(route.choice.host) no longer tracks this repository.")
+                }
+            default: state = .error("The paired host returned an unexpected response.")
             }
-        } catch RepositoryLoadError.unexpectedResponse {
-            state = .error("The paired Mac returned an unexpected response.")
         } catch {
             state = .error("Couldn't reach \(route.choice.host).")
         }

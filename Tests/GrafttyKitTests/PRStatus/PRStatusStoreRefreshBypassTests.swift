@@ -1,18 +1,10 @@
 import Testing
+import GrafttyKitTestSupport
 import GrafttyProtocol
 import Foundation
 @testable import GrafttyKit
 
-/// `PR-7.12` ("sidebar selection refreshes PR status") depends on
-/// `PRStatusStore.refresh` short-circuiting the cadence-backoff
-/// gate the background ticker applies. If someone later adds a
-/// cadence check inside `refresh` to "save gh calls", selection
-/// no longer self-heals a stale badge — pin the invariant here.
-@Suite("""
-PRStatusStore — refresh bypasses cadence
-
-@spec PR-7.12: When the user selects a worktree in the sidebar, the application shall call `PRStatusStore.refresh`, bypassing the per-repo polling cadence. A 60-second base cadence — stretching to 300 seconds after repeated failures — is a worse wait for a freshly-merged PR to appear in the breadcrumb than the click-to-feedback loop a user expects on selection. Sidebar selection is a strong "user cares about this worktree now" signal, and the existing `refresh` path already short-circuits cadence and resets `failureStreak` on success — wiring it to selection closes the stale-UI escape hatch without any new mechanism.
-""")
+@Suite("@spec PR-7.12: When the user selects a worktree, the application shall refresh its pull request immediately unless a successful repository query covering that worktree completed within five seconds.")
 struct PRStatusStoreRefreshBypassTests {
 
     actor CountingFetcher: PRFetcher {
@@ -54,6 +46,10 @@ struct PRStatusStoreRefreshBypassTests {
             detectHost: { _ in Self.origin }
         )
 
+        let repo = RepoEntry(path: "/repo", displayName: "repo", worktrees: [
+            WorktreeEntry(path: "/wt", branch: "feat")
+        ])
+        store.start(ticker: ManualTicker(), getRepos: { [repo] })
         store.refresh(worktreePath: "/wt", repoPath: "/repo", branch: "feat")
         for _ in 0..<200 {
             if await fetcher.invocations >= 1 && !store.isInFlightForTesting("/repo") { break }
@@ -62,9 +58,9 @@ struct PRStatusStoreRefreshBypassTests {
         #expect(await fetcher.invocations == 1, "first refresh should fetch")
         #expect(!store.isInFlightForTesting("/repo"))
 
-        // Second refresh immediately after, well within the 60s
-        // cadence window. The background poll would gate this out;
-        // refresh must not.
+        // Navigation can reuse this success. Manual refresh always queries.
+        store.refresh(worktreePath: "/wt", repoPath: "/repo", branch: "feat", onSelection: true)
+        #expect(!store.isInFlightForTesting("/repo"))
         store.refresh(worktreePath: "/wt", repoPath: "/repo", branch: "feat")
         for _ in 0..<200 {
             if await fetcher.invocations >= 2 { break }
@@ -72,7 +68,7 @@ struct PRStatusStoreRefreshBypassTests {
         }
         #expect(
             await fetcher.invocations == 2,
-            "refresh must bypass the per-repo cadence gate — sidebar selection (PR-7.12) depends on this"
+            "manual refresh bypasses recent success"
         )
     }
 }

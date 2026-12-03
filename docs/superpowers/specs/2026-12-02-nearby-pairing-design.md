@@ -334,3 +334,7 @@ the `REMOTE-35.x` specs are current.
 - The listener retries if it cannot start, and the status row reads
   "Starting…" until it is listening. The device gives up on a silent host
   after 15 seconds before the code and 150 seconds after.
+- The device asks the person there to confirm the code (**Codes Match**)
+  before it redeems the invite, because a host can accept by itself: any
+  machine on the network could advertise a familiar name and be saved
+  otherwise (REMOTE-35.24). Leaving the screen counts as a no.

@@ -89,17 +89,7 @@ public struct RemoteWorktreeCreation: Codable, Sendable, Equatable {
             }
         } else if let origin {
             selector = "Git origin"
-            var matchingRepos: [RepoEntry] = []
-            for repo in repos where repo.isGitTracked {
-                let detectedOrigin: GitRepositoryOrigin?
-                if let readOrigin {
-                    detectedOrigin = try await readOrigin(repo.path)
-                } else {
-                    detectedOrigin = try await GitRepositoryOrigin.detect(repoPath: repo.path)
-                }
-                if detectedOrigin == origin { matchingRepos.append(repo) }
-            }
-            matches = matchingRepos
+            matches = try await origin.matchingCheckouts(in: repos, using: readOrigin ?? { try await GitRepositoryOrigin.detect(repoPath: $0) })
         } else {
             throw RemoteWorktreeError("Remote worktree creation requires the caller's Git origin or an explicit --project")
         }

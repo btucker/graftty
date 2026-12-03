@@ -1,15 +1,51 @@
+import Foundation
 import Testing
 @testable import GrafttyProtocol
 
-@Suite("@spec REMOTE-13.45: When a project is on several hosts, Add Worktree shall offer the hosts that have it, defaulting to the last one used unless that host is asleep and another is awake, so opening the sheet wakes nothing while any host is awake.")
+@Suite("@spec REMOTE-13.45: When the user adds a worktree, the application shall offer existing checkouts and paired hosts that need project setup, preferring a reachable existing checkout by default.")
 struct AddWorktreeHostChoiceTests {
     private func choice(_ id: String, _ availability: HostAvailability = .reachable, host: String? = nil, path: String? = nil) -> AddWorktreeHostChoice {
         AddWorktreeHostChoice(id: id, host: host ?? id, path: path, availability: availability)
+    }
+    @Test func suggestsOnlyUnambiguousCloneURLs() {
+        #expect(RemoteProjectSetup.suggestedOrigin("github.com/example/app") == "https://github.com/example/app")
+        #expect(RemoteProjectSetup.suggestedOrigin("https://forge.example/app.git") == "https://forge.example/app.git")
+        #expect(RemoteProjectSetup.suggestedOrigin("ssh://git@forge.example/app.git").isEmpty)
+        #expect(RemoteProjectSetup.suggestedOrigin(nil).isEmpty)
     }
     @Test func defaultsToLastUsed() {
         let result = AddWorktreeHostChoice.defaultChoice([choice("a"), choice("b")], lastUsedID: "b")
         #expect(result?.choice.id == "b")
         #expect(result?.wakesOnOpen == false)
+    }
+    @Test func offersMissingHostsOnceAndKeepsExistingCheckouts() {
+        let checkedOut = RemoteDeviceID(value: "existing")
+        let empty = RemoteDeviceID(value: "empty")
+        let hosts = [checkedOut, empty, empty].map { AddWorktreeHostChoice(setupHost: $0, host: "Box", availability: .reachable) }
+        let missing = AddWorktreeHostChoice.missing(hosts, choice: \.self, existing: [checkedOut])
+        #expect(missing.map(\.id) == [AddWorktreeHostChoice.setupID(empty)])
+        #expect(missing.first?.label.contains("Set Up Project") == true)
+        #expect(AddWorktreeHostChoice.showsRow(missing))
+        #expect(AddWorktreeHostChoice.defaultChoice([choice("existing")] + missing, lastUsedID: missing.first?.id)?.choice.id == "existing")
+    }
+    @Test("@spec GIT-5.48: When first-time host setup finishes, Add Worktree shall keep an explicit launch choice or select an installed agent, opening a shell when none was selected.")
+    func launchChoiceAfterSetup() throws {
+        var agent = WorktreeAgentConfiguration()
+        agent.selectInstalledAgent([.claude])
+        #expect(agent.launchAgent && agent.provider == "claude")
+        agent.selectInstalledAgent([.codex])
+        #expect(agent.provider == "claude")
+        var shell = WorktreeAgentConfiguration()
+        shell.selectInstalledAgent([])
+        #expect(!shell.launchAgent)
+        #expect(try JSONDecoder().decode(WorktreeAgentConfiguration.self, from: JSONEncoder().encode(shell)) == shell)
+    }
+    @Test func remembersPreparedCheckoutAfterItsFirstSnapshot() {
+        let device = RemoteDeviceID(value: "box")
+        let preparedID = AddWorktreeHostChoice.checkoutID(device, "/projects/app")
+        let snapshot = AddWorktreeHostChoice(id: "member", host: "Box", path: "/projects/app",
+                                            availability: .reachable, owner: device)
+        #expect(AddWorktreeHostChoice.defaultChoice([choice("local"), snapshot], lastUsedID: preparedID)?.choice == snapshot)
     }
     @Test func unknownLastUsedFallsBackToFirst() {
         #expect(AddWorktreeHostChoice.defaultChoice([choice("a"), choice("b")], lastUsedID: "gone")?.choice.id == "a")

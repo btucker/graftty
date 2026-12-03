@@ -122,7 +122,7 @@ extension TerminalInputContainerView {
         }
         return [
             action("Open Link", "safari") { openLocally(url) },
-            action("Open on \(host.isEmpty ? "Host" : host)", "macbook.and.iphone") { openOnHost(url) },
+            action("Open on \(host.isEmpty ? "Host" : host)", "network") { openOnHost(url) },
             action("Copy Link", "doc.on.doc") { [weak self] in self?.copyLink(url) },
         ]
     }

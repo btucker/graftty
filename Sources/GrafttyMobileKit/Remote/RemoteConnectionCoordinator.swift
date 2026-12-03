@@ -61,13 +61,13 @@ public final class RemoteConnectionCoordinator {
         public var errorDescription: String? {
             switch self {
             case .pairingRequired:
-                return "This Mac must be paired before connecting."
+                return "Pair this host before connecting."
             case .unavailable:
-                return "The paired Mac is unavailable."
+                return "The paired host is unavailable."
             case .paneSnapshotTimedOut:
-                return "Timed out waiting for the Mac's worktree list."
+                return "Timed out waiting for the host's worktree list."
             case .paneChannelClosed:
-                return "The Mac closed the worktree channel."
+                return "The host closed the worktree channel."
             }
         }
     }
@@ -458,10 +458,12 @@ public final class RemoteConnectionCoordinator {
     /// to negotiate (a non-nil `remoteDeviceID` AND a matching
     /// `PinnedHostStore` entry). UI routing and authenticated channel
     /// factories read this same gate so their definition of a usable paired
-    /// Mac cannot drift.
+    /// host cannot drift.
     public func isPaired(_ host: Host) -> Bool {
-        pinnedHost(for: host) != nil
+        pairedKind(for: host) != nil
     }
+
+    func pairedKind(for host: Host) -> RemoteDeviceKind? { pinnedHost(for: host)?.kind }
 
     func pairedPeerIdentity(for host: Host) -> RemoteMacConnectionSummary.ID? {
         guard let pin = pinnedHost(for: host) else { return nil }

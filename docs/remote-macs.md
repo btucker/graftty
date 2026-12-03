@@ -1,79 +1,52 @@
 # Remote Macs
 
 Graftty can connect two Macs so you can use one Mac's existing worktrees
-and persistent terminal sessions from the other. Pairing uses a one-time
-invite and works from any network: both Macs need only outbound internet
-access. Connections use Tailcat, an encrypted transport that needs no open
-inbound port. This is terminal access, not screen sharing. Both Macs run
-the normal Graftty app; no separate server or system SSH setup is required.
+and persistent terminal sessions from the other. Both Macs run the Graftty app.
+A Linux runner, including one running in Docker, pairs through the same invite flow.
 
-## Pair two Macs
+## Pair a host
 
-1. On the Mac you want to reach, open **Settings → Devices** and click
-   **Copy Invite**.
-2. Send the invite to the Mac you work from.
-3. On the Mac you work from, open **Settings → Devices** and click
-   **Paste Invite…**. You can also click the **Manage Remote Hosts** button
-   (the computer icon at the bottom of the sidebar), then
-   **Add Remote Mac…**. It shows a six-digit code and waits.
-4. Back on the Mac you want to reach, with **Settings → Devices** still open,
-   a request appears with the other Mac's name and a code. Check that both
-   Macs show the same code, then click **Accept**.
+1. Copy a one-time Tailcat invite in **Settings → Devices** on the host Mac.
+   For a Linux host, run `graftty-runner invite` on the runner.
+2. On your Mac, open **Manage Remote Hosts** at the bottom of the sidebar.
+   Choose **Add Remote Host…**, paste the invite, and choose **Add**.
+   On iPhone or iPad, use **Pair a Host**. A Mac host shows a six-digit code.
+3. On the host Mac, with **Settings → Devices** still open, a request appears
+   with your Mac's name and a code. Check that both show the same code, then
+   click **Accept**. A Linux runner has no screen and skips this step.
+4. In **Add Worktree**, choose the project and its destination host. If the
+   host needs a checkout, review the Git origin and the agents to install,
+   then choose **Set Up Project**. Once the checkout is ready, select the
+   branch and create the worktree.
 
-A Mac only accepts a new device while its **Settings → Devices** pane is open
-and in view; the first row of that pane says so. If nobody has used the pane
-for ten minutes it pauses, and **Make Visible** starts it again. A request waits up
-to two minutes. Someone has to be at the Mac you want to reach to accept, so
-an unattended Mac cannot be paired. **Accept** turns on a moment after a
-request appears and is never triggered by the Return key. If you cancel on
-the device you are pairing, or it disconnects, its request disappears and a
-later **Accept** pairs nothing.
+A Mac accepts new devices only while its **Settings → Devices** pane is open
+and in view; the first row of that pane says so. After ten idle minutes it
+pauses, and **Make Visible** resumes it. A request waits up to two minutes.
+**Accept** turns on a moment after a request appears and is never triggered by
+the Return key. If the device you are pairing cancels or disconnects, its
+request disappears and a later **Accept** pairs nothing.
 
 ## Pair with a Mac nearby
 
 When both devices are on the same network you can skip the invite.
 
-1. On the Mac you want to reach, open **Settings → Devices** and keep it
-   open. Its first row reads **Visible to nearby devices while this pane is
-   open**.
-2. On the Mac you work from, open **Settings → Devices**. On an iPhone or
-   iPad, open **Pair a Host**. The other Mac appears under **Nearby**.
+1. On the host Mac, open **Settings → Devices** and keep it open. Its first
+   row reads **Visible to nearby devices while this pane is open**.
+2. On your Mac, open **Settings → Devices**; on iPhone or iPad, open
+   **Pair a Host**. The host appears under **Nearby**.
 3. Click **Connect**. A six-digit code appears.
-4. On the Mac you want to reach, check that the request shows the same code,
-   then click **Accept**. The device connects.
+4. Check that the host shows the same code. Click **Accept** on the host and
+   **Codes Match** on your device. Nothing is saved until both are clicked.
 
 A Mac can be found only while its **Settings → Devices** pane is open and in
 view, the screen is unlocked, and the pane was used in the last ten minutes.
-At any other time it advertises nothing and listens for nothing. A Mac that
-is looking for others is visible itself, for the same reason. Hosts you have
-already saved are listed as **Already added**.
-
-If three nearby requests end without **Accept**, the Mac turns
-nearby pairing off and says so in the first row; **Make Visible** turns it
-back on. A device you decline is ignored until the pane is next opened. If
-macOS or iOS has refused Graftty the local network, the pane says so and
-links to the setting. Pairing by invite is not affected by any of this and
-still works from any network.
-
-The client saves the paired Mac by its stable device ID and full public key,
-not by one changeable hostname or IP address. Paired Macs appear under
-**This Mac connects to** in **Settings → Devices** and in the sidebar's
-**Remote Hosts** list.
-
-**Settings → Devices** has two lists. **Can connect to this Mac** shows the
-devices paired to this Mac, with their port-forwarding permission and a
-**Remove** button, plus the **Keep Mac awake while Graftty is running**
-toggle. **This Mac connects to** shows the saved hosts with a read-only
-connection status, **Update Runner…** for Linux runners with saved setup
-details, **Remove**, and **Add Remote Runner…**. To connect, retry, or pair
-again, use the sidebar's **Manage Remote Hosts** list.
-
-Click **Connect** beside a saved Mac in **Manage Remote Hosts** to connect
-on demand. Once connected, its worktrees and panes appear in the sidebar.
-Selecting a remote pane opens an interactive terminal attached to that
-pane's persistent `zmx` session. Graftty keeps one client connection per
-saved Mac and carries terminal, pane-list, and pane-control traffic through
-Tailcat, with mutually authenticated SSH inside it.
+At any other time it advertises nothing and listens for nothing. Hosts you
+have already saved are listed as **Already added**. After three nearby
+requests end without **Accept**, the Mac turns nearby pairing off until
+**Make Visible** is clicked. A declined device is ignored until the pane is
+next opened. If macOS or iOS has refused Graftty the local network, the pane
+says so and links to the setting. Pairing by invite still works from any
+network.
 
 To request a reconnect from any directory, run:
 
@@ -113,51 +86,25 @@ Mac.
 
 ## Trust, revocation, and recovery
 
-Pairing exchanges public identity keys through a one-time invite. The invite
-carries the host's public identity and a one-time secret that expires after
-an hour. The host keeps only a hash of the secret, accepts it once, and holds
-it in memory, so quitting Graftty on the host cancels any outstanding invite.
-A Mac host does not trust a device just because it holds an invite: it shows
-a request on its **Settings → Devices** pane and trusts the device only when
-someone clicks **Accept**. The six-digit code on both screens is derived from
-both devices' keys, the invite and a random value the device sends encrypted,
-so a request raised by someone else with a copied invite shows a different
-code. Declining a request spends the invite, so copy a new one afterwards. A
-request that times out, or arrives while the pane is closed, leaves the
-invite usable until it expires. A Linux runner has no screen, so it still
-trusts the device that redeems its invite. The client pins the host's key
-from the invite.
+Invites identify the host by its public key and contain a single-use secret
+that expires after an hour. Share the invite privately. A Mac host trusts a
+device only after someone clicks **Accept**. The code on both screens comes
+from both devices' keys, the invite and a random value the device sends
+encrypted, so a request made with a copied invite shows a different code.
+Declining spends the invite.
 
-Nearby pairing uses the same **Accept**. While visible, a Mac advertises a
-Bonjour service, `_graftty-pair._tcp`, carrying its name, device ID, device
-kind, and the fingerprint of its public key, and nothing else. A device that
-asks to pair sends its name and public keys; nothing it can reach before
-**Accept** touches terminals, files or the list of trusted devices. Both
-sides commit to a random value before either reveals it, and the code covers
-every byte both sent, so someone relaying between the two devices cannot
-steer both screens to the same code, and each attempt is one that reaches
-the Mac's screen. That is why three unaccepted requests turn nearby pairing
-off. On **Accept**, the Mac issues an invite that only the accepted device's
-key and ID can redeem, valid for two minutes, and sends it encrypted to that
-device. That is the only time the Mac's Tailcat address crosses the local
-network.
+Nearby pairing uses the same **Accept**. A visible Mac advertises a Bonjour
+service, `_graftty-pair._tcp`, with its name, device ID, kind and key
+fingerprint, and nothing else. Nothing a nearby device can reach before
+**Accept** touches terminals, files or the trusted-device list. Both sides
+commit to a random value before either reveals it, so someone relaying
+between the devices cannot steer both screens to the same code. The device
+also asks you to confirm the code, because any machine on the network could
+advertise a familiar name and accept by itself. On **Accept**, the Mac sends
+that device, encrypted, an invite only its key and ID can redeem, valid for two
+minutes.
 
-Every later connection verifies the host's SSH key against the fingerprint
-pinned during pairing. If the key does not match, Graftty fails closed and
-marks the saved Mac **Pairing required** in the **Remote Hosts** list. Use
-**Pair…** there to pair again, with a new invite, only after confirming why
-the host identity changed, for example after the other Mac's Graftty
-identity data was intentionally reset.
-
-The host can revoke a paired client under **Settings → Devices → Can connect
-to this Mac**. Removing it also closes that client's active SSH connection.
-Several paired devices can be connected to the host at the same time. A new
-connection from a device that is already connected replaces that device's
-earlier connection.
-
-If a connection fails, confirm that both Macs have outbound internet access
-and that Graftty is running on the host. If pairing reports that the host did
-not accept, open **Settings → Devices** on the host and try again. Both
-devices need a version of Graftty that asks for acceptance; the host turns an
-older client away at once, and that client reports that the host refused the
-invite.
+Each connection verifies the host's pinned key. If a saved host reports
+**Pairing required**, verify its identity on the host before using a fresh
+invite. Removing a paired client in **Settings → Devices** on the host also
+closes that client's active SSH connection.

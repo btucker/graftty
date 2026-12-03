@@ -124,7 +124,7 @@ struct WorktreeContextAskTests {
     @Test func hostResponsesBecomeMessages() {
         #expect(AttentionAnswer.failureMessage(for: .ok) == nil)
         #expect(AttentionAnswer.failureMessage(for: .error(code: "malformed-request", message: "x", forceAllowed: false, shortStatus: nil))
-            == "Update Graftty on this Mac to answer from here.")
+            == "Update Graftty on the host to answer from here.")
         #expect(AttentionAnswer.failureMessage(for: .error(code: "occurrence-changed", message: "This request has changed or already cleared.",
             forceAllowed: false, shortStatus: nil)) == "This request has changed or already cleared.")
         #expect(AttentionAnswer.failureMessage(for: .icon(nil)) == "The host couldn't deliver this answer.")

@@ -37,7 +37,7 @@ administrator to run `sudo loginctl enable-linger USER`, then retry.
 
 ## Install and connect
 
-1. In Graftty's **Remote Hosts** menu, choose **Add Remote Runner…**.
+1. In Graftty's **Remote Hosts** menu, choose **Add Remote Host…** and then **Install on Linux via SSH…**.
 2. Enter the SSH destination and Linux project root.
 3. Select a release version that includes Linux archives. For a local build,
    choose **Choose Development Archive…** and select the archive for the host's CPU.
@@ -94,15 +94,27 @@ graftty-runner invite
 On the Mac, with Graftty running, pass that line to:
 
 ```sh
-graftty remote add-runner 'graftty-invite-1:…'
+graftty remote add 'graftty-invite-1:…'
 ```
 
 The invite carries the runner's identity, its Tailcat address and a secret that
 works once and expires after an hour. Treat it like a password: anyone who sees
 it before you use it can add their own Mac. Restarting the runner cancels
-unused invites. A runner added this way has no SSH destination saved, so the
-Mac does not offer **Update Runner…** or project import for it; clone projects
-on the runner and register them with `graftty-runner project add`.
+unused invites. In the Mac app, **Remote Hosts → Add Remote Host…** accepts the same
+invite. On mobile, paste it in **Pair a Host**.
+
+## Create a worktree on a paired host
+
+1. Open **Add Worktree** for the project and choose the runner in **Host**.
+2. If the host needs the project, review the Git origin and select the agents
+   to install. Choose **Set Up Project** to clone into `~/projects` on the host.
+   A private repository needs working Git credentials on that host. The clone
+   contains commits available from the origin. The SSH installation wizard can
+   also import committed branches and tags directly from your Mac.
+3. Choose the branch and agent, or **Shell only**, and create the worktree.
+
+A container keeps the checkout and installed agents in its persistent home.
+Later worktrees reuse the checkout. Update a container by replacing its image.
 
 ## Prepare development tools and agents
 
@@ -213,7 +225,7 @@ state directory. The host rejects concurrent owners of its state.
 
 ## Retry an interrupted setup
 
-Run **Add Remote Runner…** again with the same projects and branches. Completed
+Run **Install on Linux via SSH…** again with the same projects and branches. Completed
 imports are accepted only while their recorded commit, branch, and clean working
 tree still match. If you have changed the Linux checkout, choose another project
 root or manage that checkout directly.
@@ -229,7 +241,7 @@ connection and enrolling the replacement.
 Use `graftty-runner` to run the Linux headless host on Linux or Docker Desktop
 with the WSL2 backend on Windows. The image includes `graftty-runner`, the
 `graftty` CLI, the pinned Graftty-patched zmx, Bash, Git, curl, and an SSH client.
-Install project toolchains and agent CLIs separately in a derived image.
+Project setup can install agent CLIs. Use a derived image for project toolchains.
 
 Container replacement ends running terminals and agents. A persistent home
 volume retains repositories, host identity, pairing, and configuration.
@@ -270,7 +282,7 @@ Print an invite and redeem it on the Mac, as in
 
 ```sh
 docker exec graftty-runner graftty-runner invite
-graftty remote add-runner 'graftty-invite-1:…'
+graftty remote add 'graftty-invite-1:…'
 ```
 
 On a platform that shows container logs but offers no `exec`, start the
@@ -284,7 +296,11 @@ time they connect.
 
 ### Add repositories and agent tools
 
-Clone and register a repository inside the persistent home volume:
+In **Add Worktree**, select the paired container as the host. The first time
+you use a project there, confirm its Git origin and choose the agents to
+install. Graftty clones the project inside the persistent home volume.
+
+You can also clone and register a checkout from the command line:
 
 ```sh
 docker exec -it graftty-runner bash

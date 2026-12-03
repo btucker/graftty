@@ -220,7 +220,7 @@ private struct ManualWait {
 /// A task executor whose jobs run only when the test drains them, mirroring
 /// NIOTestUtils' package-scoped `ManualTaskExecutor`.
 @available(macOS 15.0, iOS 18.0, *)
-private final class ManualTaskExecutor: TaskExecutor, @unchecked Sendable {
+final class ManualTaskExecutor: TaskExecutor, @unchecked Sendable {
     private let lock = NSLock()
     private var jobs: [UnownedJob] = []
 

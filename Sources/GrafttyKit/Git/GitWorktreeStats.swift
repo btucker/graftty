@@ -75,6 +75,50 @@ public struct WorktreeStats: Equatable, Sendable {
     }
 }
 
+/// Stores only the commit-derived part of the last comparison for each worktree.
+/// NSCache serializes access by concurrent polls and releases entries under pressure.
+final class GitCommitStatsCache: @unchecked Sendable {
+    struct Comparison: Equatable, Sendable {
+        let head: String
+        let refs: UpstreamRefs
+    }
+
+    struct Counts: Sendable {
+        let ahead: Int
+        let behind: Int
+        let diff: (insertions: Int, deletions: Int)
+        let branchDiff: (insertions: Int, deletions: Int)?
+    }
+    final class Entry {
+        let created = ContinuousClock.now
+        let comparison: Comparison
+        let counts: Counts
+        init(comparison: Comparison, counts: Counts) {
+            self.comparison = comparison
+            self.counts = counts
+        }
+    }
+    private let entries = NSCache<NSString, Entry>()
+    private let maxAge: Duration
+
+    init(maxAge: Duration = .seconds(60)) {
+        self.maxAge = maxAge
+        entries.countLimit = 256
+    }
+
+    func counts(at path: String, for comparison: Comparison) -> Counts? {
+        // Local diff attributes and replacement refs can change independently of
+        // the compared tips. Periodically revalidate those exceptional inputs.
+        guard let entry = entries.object(forKey: path as NSString), entry.comparison == comparison,
+              entry.created.duration(to: .now) < maxAge else { return nil }
+        return entry.counts
+    }
+
+    func store(_ counts: Counts, at path: String, for comparison: Comparison) {
+        entries.setObject(Entry(comparison: comparison, counts: counts), forKey: path as NSString)
+    }
+}
+
 public enum GitWorktreeStats {
 
     /// Picks the upstream refs a worktree's divergence is measured
@@ -203,7 +247,9 @@ public enum GitWorktreeStats {
         worktreePath: String,
         upstreamRefs: UpstreamRefs,
         deadline: GitCommandDeadline?,
-        using executor: CLIExecutor? = nil
+        using executor: CLIExecutor? = nil,
+        comparison: GitCommitStatsCache.Comparison? = nil,
+        cache: GitCommitStatsCache? = nil
     ) async throws -> WorktreeStats {
         func git(_ args: [String]) async throws -> String {
             do {
@@ -218,41 +264,58 @@ public enum GitWorktreeStats {
             }
         }
 
-        let ahead: Int
-        let behind: Int
-        if upstreamRefs.branchRef == nil {
-            // One ref: the symmetric difference splits into exactly the two
-            // one-sided counts, so a single child answers both.
-            let output = try await git(
-                ["rev-list", "--left-right", "--count", "HEAD...\(upstreamRefs.defaultRef)"]
-            )
-            guard let counts = parseLeftRightCount(output) else {
-                throw GitWorktreeStatsError.unparseableRevList(output)
+        func committed(head: String, refs: UpstreamRefs) async throws -> GitCommitStatsCache.Counts {
+            let ahead: Int
+            let behind: Int
+            if refs.branchRef == nil {
+                // One ref: the symmetric difference splits into exactly the two
+                // one-sided counts, so a single child answers both.
+                let output = try await git(
+                    ["rev-list", "--left-right", "--count", "\(head)...\(refs.defaultRef)"]
+                )
+                guard let counts = parseLeftRightCount(output) else {
+                    throw GitWorktreeStatsError.unparseableRevList(output)
+                }
+                (ahead, behind) = (counts.left, counts.right)
+            } else {
+                let allRefs = refs.all
+                let behindOutput = try await git(["rev-list", "--count"] + allRefs + ["^\(head)"])
+                guard let behindCount = parseSingleCount(behindOutput) else {
+                    throw GitWorktreeStatsError.unparseableRevList(behindOutput)
+                }
+                let aheadOutput = try await git(["rev-list", "--count", head] + allRefs.map { "^\($0)" })
+                guard let aheadCount = parseSingleCount(aheadOutput) else {
+                    throw GitWorktreeStatsError.unparseableRevList(aheadOutput)
+                }
+                (ahead, behind) = (aheadCount, behindCount)
             }
-            (ahead, behind) = (counts.left, counts.right)
-        } else {
-            let allRefs = upstreamRefs.all
-            let behindOutput = try await git(["rev-list", "--count"] + allRefs + ["^HEAD"])
-            guard let behindCount = parseSingleCount(behindOutput) else {
-                throw GitWorktreeStatsError.unparseableRevList(behindOutput)
+
+            // Lines: use the worktree's own branch upstream when present,
+            // else the default. `branch...HEAD` (three-dot) counts work from
+            // the merge-base forward — i.e. "your commits on this branch".
+            let diffBase = refs.branchRef ?? refs.defaultRef
+            let diff = parseShortStat(try await git(["diff", "--shortstat", "\(diffBase)...\(head)"]))
+            let branchDiff: (insertions: Int, deletions: Int)?
+            if refs.branchRef != nil {
+                branchDiff = try? parseShortStat(await git(["diff", "--shortstat", "\(refs.defaultRef)...\(head)"]))
+            } else {
+                branchDiff = diff
             }
-            let aheadOutput = try await git(["rev-list", "--count", "HEAD"] + allRefs.map { "^\($0)" })
-            guard let aheadCount = parseSingleCount(aheadOutput) else {
-                throw GitWorktreeStatsError.unparseableRevList(aheadOutput)
-            }
-            (ahead, behind) = (aheadCount, behindCount)
+            return .init(ahead: ahead, behind: behind, diff: diff, branchDiff: branchDiff)
         }
 
-        // Lines: use the worktree's own branch upstream when present,
-        // else the default. `branch...HEAD` (three-dot) counts work from
-        // the merge-base forward — i.e. "your commits on this branch".
-        let diffBase = upstreamRefs.branchRef ?? upstreamRefs.defaultRef
-        let diff = parseShortStat(try await git(["diff", "--shortstat", "\(diffBase)...HEAD"]))
-        let branchDiff: (insertions: Int, deletions: Int)
-        if upstreamRefs.branchRef != nil {
-            branchDiff = (try? parseShortStat(await git(["diff", "--shortstat", "\(upstreamRefs.defaultRef)...HEAD"]))) ?? diff
+        let counts: GitCommitStatsCache.Counts
+        if let comparison {
+            if let cached = cache?.counts(at: worktreePath, for: comparison) {
+                counts = cached
+            } else {
+                counts = try await committed(head: comparison.head, refs: comparison.refs)
+                if counts.branchDiff != nil {
+                    cache?.store(counts, at: worktreePath, for: comparison)
+                }
+            }
         } else {
-            branchDiff = diff
+            counts = try await committed(head: "HEAD", refs: upstreamRefs)
         }
 
         let statusOutput = try await git(["status", "--porcelain"])
@@ -265,15 +328,15 @@ public enum GitWorktreeStats {
         }
 
         return WorktreeStats(
-            ahead: ahead,
-            behind: behind,
-            insertions: diff.insertions,
-            deletions: diff.deletions,
+            ahead: counts.ahead,
+            behind: counts.behind,
+            insertions: counts.diff.insertions,
+            deletions: counts.diff.deletions,
             hasUncommittedChanges: dirty,
             uncommittedInsertions: uncommitted.insertions,
             uncommittedDeletions: uncommitted.deletions,
-            branchInsertions: branchDiff.insertions,
-            branchDeletions: branchDiff.deletions,
+            branchInsertions: counts.branchDiff?.insertions ?? counts.diff.insertions,
+            branchDeletions: counts.branchDiff?.deletions ?? counts.diff.deletions,
             upstreamRefs: upstreamRefs
         )
     }

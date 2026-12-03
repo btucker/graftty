@@ -43,6 +43,24 @@ struct MobileAttentionPaneTests {
         #expect(IPadWorktreeSubtitle.text(for: row, context: SidebarWorktreeContext(worktree: row)) == "↑2")
     }
 
+    @Test("@spec IOS-4.76: While the feed has not yet reported a terminal's host live, the application shall keep the rows the terminal opened with, and once it has, show no rows while the host is unreachable.")
+    func terminalKeepsItsOpeningRowsUntilTheFeedReportsTheHost() {
+        let seeded = [WorktreePanes(path: "/repo/app", displayName: "app", repoDisplayName: "repo", displayBranch: "app",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil)]
+        var shown = seeded, reported = false
+        func apply(_ reading: SingleSessionView.HostRowsReading) {
+            (shown, reported) = SingleSessionView.hostRows(after: reading, current: shown, hostReported: reported)
+        }
+        apply(.init(isLive: false, rows: []))
+        #expect(shown == seeded)
+        apply(.init(isLive: true, rows: []))
+        #expect(shown.isEmpty)
+        apply(.init(isLive: true, rows: seeded))
+        #expect(shown == seeded)
+        apply(.init(isLive: false, rows: []))
+        #expect(shown.isEmpty)
+    }
+
     @Test("@spec IPAD-1.40: While an iPad stage pane has no header and its controls are in the toolbar, the application shall reserve no row above the pane, so the stage starts level with the sidebar column.")
     func aLonePaneReservesNoHeaderRow() {
         #expect(SingleSessionView.embeddedHeaderRowHeight(hasHeader: false, exportsControls: true) == 0)

@@ -6,6 +6,22 @@
         <description>Updates for Graftty.</description>
         <language>en</language>
         <item>
+            <title>Version 0.8.3</title>
+            <sparkle:version>100.88.00</sparkle:version>
+            <sparkle:shortVersionString>0.8.3</sparkle:shortVersionString>
+            <pubDate>Thu, 03 Dec 2026 00:55:20 +0000</pubDate>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[<h2 dir="auto">What's new</h2>
+<ul dir="auto">
+<li>Graftty does less background work on Mac. Hidden terminals pause scrollback prefetch, and Graftty frees idle renderer memory when the cache fills or macOS reports memory pressure. <a href="https://github.com/btucker/graftty/pull/926" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/926/hovercard">#926</a></li>
+<li>Graftty remembers project icons when you switch hosts. The Add Worktree sheet also lets you switch hosts in place. <a href="https://github.com/btucker/graftty/pull/924" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/924/hovercard">#924</a>, <a href="https://github.com/btucker/graftty/pull/927" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/927/hovercard">#927</a></li>
+<li>The worktree's icon color carries across its header, tabs, and detail sidebar. <a href="https://github.com/btucker/graftty/pull/925" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/925/hovercard">#925</a></li>
+<li>Antigravity stays registered after an in-place update, and mid-turn hooks keep its busy status current. <a href="https://github.com/btucker/graftty/pull/925" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/925/hovercard">#925</a></li>
+</ul>
+<p dir="auto"><a href="https://github.com/btucker/graftty/compare/v0.8.2...v0.8.3">Full changelog</a></p>]]></description>
+            <enclosure url="https://github.com/btucker/graftty/releases/download/v0.8.3/Graftty-0.8.3.zip" length="53395485" type="application/octet-stream" sparkle:edSignature="D+Z9u8OXMjkKBugTi2N8GMPoNq4CCwwMUG/LF7Kvoe05VYCbe+UqXnO2dGnCyoJhLJnK9wBq6sPMNNNsSj3sDA=="/>
+        </item>
+        <item>
             <title>Version 0.8.2</title>
             <sparkle:version>100.87.00</sparkle:version>
             <sparkle:shortVersionString>0.8.2</sparkle:shortVersionString>

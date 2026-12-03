@@ -64,7 +64,7 @@ struct WorktreePickerSwipeActionTests {
             code: "git_failed", message: "main checkout", forceAllowed: false, shortStatus: nil
         )) == .toast("main checkout"))
         #expect(WorktreeListContent.deleteFailure(for: .ok)
-            == .toast("The remote Mac returned an unexpected response."))
+            == .toast("The remote host returned an unexpected response."))
     }
 }
 #endif

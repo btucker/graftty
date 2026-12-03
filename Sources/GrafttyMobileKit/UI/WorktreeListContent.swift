@@ -1,28 +1,7 @@
 #if canImport(UIKit)
 import GrafttyProtocol
 import GrafttyCommandUI
-import OSLog
 import SwiftUI
-
-private let projectIconLogger = Logger(subsystem: "com.quotably.graftty", category: "project-icon")
-
-struct SidebarWorktreeViewportRow: Equatable {
-    var id: String
-    var minY: CGFloat
-    var maxY: CGFloat
-    var projectID: String? = nil
-
-    static func topVisible(in rows: [Self]) -> String? {
-        rows.filter { $0.maxY > 0 }.min { $0.minY < $1.minY }?.id
-    }
-}
-
-private struct SidebarWorktreeViewportPreference: PreferenceKey {
-    static let defaultValue: [SidebarWorktreeViewportRow] = []
-    static func reduce(value: inout [SidebarWorktreeViewportRow], nextValue: () -> [SidebarWorktreeViewportRow]) {
-        value.append(contentsOf: nextValue())
-    }
-}
 
 public struct WorktreeListContent: View {
     public static let iPadRowTrailingInset: CGFloat = 2
@@ -248,7 +227,7 @@ public struct WorktreeListContent: View {
                     try await RelayedWorktreeManagementClient.send($0, using: provider)
                 }) { showErrorToast(message) }
             } catch {
-                showErrorToast("Couldn't dismiss this request on the owning Mac.")
+                showErrorToast("Couldn't dismiss this request on the owning host.")
             }
         }
     }
@@ -285,7 +264,7 @@ public struct WorktreeListContent: View {
                 do {
                     if case .error(let code, let message, _, _) = try await RelayedWorktreeManagementClient.send(request, using: provider) {
                         // A host from before explain_request can't decode it.
-                        showErrorToast(code == "malformed-request" ? "Update Graftty on this Mac to use Explain more." : message)
+                        showErrorToast(code == "malformed-request" ? "Update Graftty on the host to use Explain more." : message)
                     }
                 } catch {
                     showErrorToast("Couldn't ask the agent to explain.")
@@ -340,7 +319,7 @@ public struct WorktreeListContent: View {
         .onChange(of: navigation.query) { _, _ in closeReport() }
         .onChange(of: navigation.selectedProjectID) { _, _ in closeReport() }
         .onDisappear {
-            selectionIntentGeneration &+= 1
+            session.supersedeOpens(keepingCreations: true)
             errorToastTask?.cancel()
             closeReport()
         }
@@ -432,17 +411,25 @@ public struct WorktreeListContent: View {
     }
 
     private var addWorktreeTargets: [AddWorktreeSheetView.Target] {
-        merged.projects.compactMap { project in
+        let merged = merged
+        let paired = feed.hosts.compactMap { host -> AddWorktreeSheetView.Route? in
+            guard let id = host.remoteDeviceID else { return nil }
+            return .init(choice: .init(setupHost: id, host: host.label, availability: feed.state.availability(of: host.id)),
+                         host: host, provider: feed.provider(for: host), repositoryID: nil)
+        }
+        return merged.projects.compactMap { project in
             let routes = project.members.compactMap { member -> AddWorktreeSheetView.Route? in
                 guard let host = feed.host(for: member) else { return nil }
                 return AddWorktreeSheetView.Route(
                     choice: AddWorktreeHostChoice(id: member.id, host: member.owner?.deviceLabel ?? host.label,
                         path: (member.owner?.relayDepth ?? 0) == 0 ? member.repositoryID : nil,
-                        availability: merged.availability(ofMember: member.id)),
+                        availability: merged.availability(ofMember: member.id), owner: member.owner?.deviceID),
                     host: host, provider: feed.provider(for: host), repositoryID: member.repositoryID)
             }
             guard !routes.isEmpty else { return nil }
-            return AddWorktreeSheetView.Target(id: project.id, name: project.name, routes: routes)
+            let existing = Set(project.members.compactMap { $0.owner?.deviceID })
+            let missing = AddWorktreeHostChoice.missing(paired, choice: \.choice, existing: existing)
+            return AddWorktreeSheetView.Target(id: project.id, name: project.name, routes: routes + missing, originKey: project.representative.originKey)
         }
     }
 
@@ -450,8 +437,9 @@ public struct WorktreeListContent: View {
     private func syncNavigation() {
         let rows = feed.state.rows
         let merged = merged
-        let authoritativeProjectIDs = Set(feed.state.hostIDs.filter { feed.state.isLive($0) }
-            .flatMap { feed.state.snapshot(of: $0)?.projects ?? [] }.filter(\.isAvailable).map(\.id))
+        let liveHosts = Set(feed.state.hostIDs.filter(feed.state.isLive))
+        let liveProjects = liveHosts.flatMap { feed.state.snapshot(of: $0)?.projects ?? [] }
+        let authoritativeProjectIDs = Set(liveProjects.filter(\.isAvailable).map(\.id))
         navigation.reconcile(worktrees: rows, projects: feed.state.projects, authoritativeProjectIDs: authoritativeProjectIDs)
         let selected = selectedMergedID(in: merged)
         if selected == nil {
@@ -462,6 +450,10 @@ public struct WorktreeListContent: View {
         }
         let members = merged.projects.compactMap(\.iconMember)
         projectIconCache.reconcile(members)
+        // Answering hosts speak for themselves and for the hosts they relay.
+        projectIconCache.retain(members, reportedBy: Set(feed.hosts.filter { liveHosts.contains($0.id) }.compactMap(\.remoteDeviceID)
+            + liveProjects.compactMap { $0.owner?.deviceID }))
+        worktreeDrawingCache.retain(rows)
         // Each image comes from the host that reported it, and only a host
         // that's answering now: a fetch must not wake a sleeping one.
         let feed = feed
@@ -477,44 +469,6 @@ public struct WorktreeListContent: View {
             return await Self.fetchIcon(.worktreeIcon(worktreeID: worktree.path, revision: revision),
                                         using: feed.provider(for: host, wake: .never))
         }
-    }
-
-    /// Image fetches run outside the list's tasks: the screens pushed above it
-    /// draw from the same caches, and a push cancels this view's tasks (IOS-4.64).
-    static func loadProjectIcons(_ projects: [SidebarProject], into cache: ProjectIconCache,
-                                 fetch: @escaping @MainActor (SidebarProject, String) async -> Data?) {
-        Task {
-            for project in projects where project.isAvailable {
-                guard let revision = project.iconRevision else { continue }
-                await cache.load(for: project) { await fetch(project, revision) }
-            }
-        }
-    }
-
-    /// Like project icons, drawings load outside the list's tasks (IOS-4.65).
-    static func loadDrawings(_ worktrees: [WorktreePanes], into cache: WorktreeDrawingCache,
-                             fetch: @escaping @MainActor (WorktreePanes, String) async -> Data?) {
-        let pending = worktrees.compactMap { worktree -> (WorktreePanes, String)? in
-            guard case .drawing(let revision, _) = worktree.iconIdentity, cache.images[revision] == nil else { return nil }
-            return (worktree, revision)
-        }
-        guard !pending.isEmpty else { return }
-        Task {
-            for (worktree, revision) in pending {
-                await cache.load(revision: revision) { await fetch(worktree, revision) }
-            }
-        }
-    }
-
-    private static func fetchIcon(_ request: WorktreeManagementRequest, using provider: RemoteConnectionProvider?) async -> Data? {
-        do {
-            let response = try await RelayedWorktreeManagementClient.send(request, using: provider)
-            if case .icon(let data) = response { return data }
-            projectIconLogger.error("icon refused: \(String(describing: response), privacy: .public)")
-        } catch {
-            projectIconLogger.error("icon fetch failed: \(String(describing: error), privacy: .public)")
-        }
-        return nil
     }
 
     private func rowsChanged() {
@@ -878,7 +832,9 @@ public struct WorktreeListContent: View {
     }
 
     private func selectProject(_ project: SidebarProject) {
-        Self.applyProjectSelection(project, navigation: navigation, selectionGeneration: &selectionIntentGeneration)
+        // A sidebar pick opens one of the project's worktrees; an iPhone pick
+        // only shows the project's list.
+        Self.applyProjectSelection(project, navigation: navigation, session: session, keepsCreations: !isSidebar)
         if selectedWorktreePath != nil, let previous = feed.state.rows.first(where: isSelected) {
             navigation.rememberedWorktrees[merged.mergedID(forMember: SidebarProjection.projectID(previous))] = MergedWorktreeList.identity(previous)
         }
@@ -891,13 +847,6 @@ public struct WorktreeListContent: View {
         }
     }
 
-    static func applyProjectSelection(_ project: SidebarProject, navigation: SidebarNavigationState, selectionGeneration: inout UInt64) {
-        // Invalidate before changing modes: offline and compact project picks
-        // do not call beginSelectingWorktree, but must still cancel old opens.
-        selectionGeneration &+= 1
-        navigation.showProject(project.id)
-    }
-
     private func openAttention(_ item: SidebarActivityItem, worktrees: [WorktreePanes], takesControl: Bool = false) async -> Bool {
         // The project tells apart worktrees at the same path on different hosts.
         guard let listed = worktrees.first(where: { $0.path == item.worktreeID && SidebarProjection.projectID($0) == item.projectID }),
@@ -905,7 +854,7 @@ public struct WorktreeListContent: View {
             showErrorToast("This worktree is no longer available."); return false
         }
         guard let route = route(for: listed) else {
-            showErrorToast("The owning Mac is offline."); return false
+            showErrorToast("The owning host is offline."); return false
         }
         selectionIntentGeneration &+= 1
         let generation = selectionIntentGeneration
@@ -973,7 +922,7 @@ public struct WorktreeListContent: View {
             // A newer selection supersedes silently; a connection-layer
             // cancellation still reports the failure.
             guard generation == selectionIntentGeneration else { return false }
-            showErrorToast("Couldn't open this request on the owning Mac.")
+            showErrorToast("Couldn't open this request on the owning host.")
             return false
         }
     }
@@ -1059,23 +1008,6 @@ public struct WorktreeListContent: View {
                         await Task.yield()
                     }
         }
-    }
-
-    static func requiresManagementOpen(
-        _ worktree: WorktreePanes,
-        includesRemoteWorktrees: Bool,
-        providerAvailable: Bool
-    ) -> Bool {
-        worktree.state == .closed
-            && includesRemoteWorktrees
-            && providerAvailable
-    }
-
-    static func shouldApplySelectionIntent(
-        capturedGeneration: UInt64,
-        currentGeneration: UInt64
-    ) -> Bool {
-        capturedGeneration == currentGeneration
     }
 
     private func recordViewedStop(_ worktree: WorktreePanes) {
@@ -1340,7 +1272,7 @@ public struct WorktreeListContent: View {
                     showErrorToast(message)
                 } else {
                     showErrorToast(
-                        "The remote Mac returned an unexpected response."
+                        "The remote host returned an unexpected response."
                     )
                 }
                 return
@@ -1365,7 +1297,7 @@ public struct WorktreeListContent: View {
             return
         } catch {
             if selectionIsCurrent() {
-                showErrorToast("Couldn't reach the remote Mac.")
+                showErrorToast("Couldn't reach the remote host.")
             }
         }
     }
@@ -1412,7 +1344,7 @@ public struct WorktreeListContent: View {
                             worktreeName: request.worktreeName,
                             branchName: request.branchName,
                             existingSource: submission.existingSource,
-                            launchDefaultAgent: true,
+                            launchDefaultAgent: request.agent.launchAgent,
                             agent: request.agent),
                     using: provider
                 )
@@ -1422,7 +1354,7 @@ public struct WorktreeListContent: View {
                 case let .error(_, message, _, _):
                     throw CreateWorktreeClient.CreateError.serverInternal(message)
                 default:
-                    throw CreateWorktreeClient.CreateError.serverInternal("The remote Mac returned an unexpected response.")
+                    throw CreateWorktreeClient.CreateError.serverInternal("The remote host returned an unexpected response.")
                 }
                 worktreeCreation.complete(id, worktreePath: worktreePath)
                 // A pushed frame may already have delivered the ready layout
@@ -1488,25 +1420,6 @@ public struct WorktreeListContent: View {
         }
     }
 
-    /// What a non-`.deleted` delete response asks the UI to do.
-    enum DeleteFailure: Equatable {
-        /// Present the Force Delete confirmation (IOS-9.8).
-        case confirmForce(stderr: String, shortStatus: String)
-        /// Present a non-retryable error toast.
-        case toast(String)
-    }
-
-    /// IOS-9.8: a force-allowed error asks for confirmation; any other
-    /// response is a flat, non-retryable toast.
-    static func deleteFailure(for response: WorktreeManagementResponse) -> DeleteFailure {
-        if case let .error(_, message, forceAllowed, shortStatus) = response {
-            return forceAllowed
-                ? .confirmForce(stderr: message, shortStatus: shortStatus ?? "")
-                : .toast(message)
-        }
-        return .toast("The remote Mac returned an unexpected response.")
-    }
-
     private func handleRemoteDeleteResponse(
         _ response: WorktreeManagementResponse,
         worktreePath: String,
@@ -1540,15 +1453,4 @@ public struct WorktreeListContent: View {
 
 }
 
-/// A row's or tile's report, a popover that becomes a sheet on iPhone.
-private struct ReportPopover: ViewModifier {
-    @Binding var isPresented: Bool
-    @ViewBuilder let content: () -> MobileWorktreeReportContent
-
-    func body(content view: Content) -> some View {
-        view.popover(isPresented: $isPresented, arrowEdge: .leading) {
-            content().presentationCompactAdaptation(.sheet)
-        }
-    }
-}
 #endif

@@ -88,7 +88,9 @@ final class TerminalManager: ObservableObject {
 
     /// Caps the number of worktrees with live surfaces (MEM-1.1).
     /// Lazy so it can capture `self` in the eviction callback after `init`.
-    lazy var surfaceBudget: WorktreeSurfaceBudget = WorktreeSurfaceBudget { [weak self] leafID in
+    lazy var surfaceBudget = WorktreeSurfaceBudget(retainedBytes: { [weak self] slot in
+        self?.surfaces[slot]?.estimatedRendererBytes
+    }) { [weak self] leafID in
         self?.evictSurface(terminalID: leafID)
     }
 
@@ -1174,7 +1176,7 @@ final class TerminalManager: ObservableObject {
         if visible && !wakePane(terminalID) { return }
         guard let handle = surfaces[terminalID] else { return }
         handle.setVisible(visible)
-        if visible {
+        if handle.isVisible == true {
             handle.resyncVisibleGrid()
             handle.refresh()
         }
@@ -1745,7 +1747,12 @@ final class TerminalManager: ObservableObject {
         switch action {
         case .scrollbar(let scrollbar):
             guard let terminalID else { return }
-            surfaces[terminalID]?.updateFollowerScrollbar(scrollbar)
+            guard let handle = surfaces[terminalID] else { return }
+            let oldRows = handle.followerScrollbar.total
+            handle.updateFollowerScrollbar(scrollbar)
+            if handle.isVisible == false, scrollbar.total / 1024 > oldRows / 1024 {
+                surfaceBudget.hiddenHistoryDidGrow()
+            }
         case .setTitle(let title):
             guard let terminalID else { return }
             recordTitle(title, for: terminalID)

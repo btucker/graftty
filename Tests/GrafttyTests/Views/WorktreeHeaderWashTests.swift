@@ -10,40 +10,56 @@ struct WorktreeHeaderWashTests {
     private static let background = Color(red: 0.11, green: 0.12, blue: 0.14)
 
     /// The real header composition: breadcrumb above, then a workspace whose
-    /// top row starts with a tab header and continues with terminal content.
+    /// top row starts with a tab header and continues with terminal content
+    /// and an optional right-hand sidebar.
     private struct Fixture: View {
         let wash: WorktreeHeaderWash?
         let showsTabs: Bool
+        var showsRightColumn: Bool = false
+        var width: CGFloat = 900
+        var height: CGFloat = 300
         var textLeadings: [CGFloat] = []
         var body: some View {
             MainWindowDetailLayout(headerWash: wash) {
                 Color.clear.frame(height: 40)
                     .background { WorktreeHeaderWashTests.background.worktreeHeaderWash() }
             } content: {
-                VStack(spacing: 0) {
-                    if showsTabs {
-                        Color.clear.frame(height: WorktreeHeaderWash.tabRowHeight)
-                            .background { WorktreeHeaderWashTests.background.worktreeHeaderWash() }
-                            .overlay(alignment: .topLeading) {
-                                ForEach(textLeadings, id: \.self) { leading in
-                                    Color.clear.frame(width: 60, height: 16).worktreeHeaderWashText()
-                                        .padding(.leading, leading).padding(.top, 10)
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        if showsTabs {
+                            Color.clear.frame(height: WorktreeHeaderWash.tabRowHeight)
+                                .background { WorktreeHeaderWashTests.background.worktreeHeaderWash() }
+                                .overlay(alignment: .topLeading) {
+                                    ForEach(textLeadings, id: \.self) { leading in
+                                        Color.clear.frame(width: 60, height: 16).worktreeHeaderWashText()
+                                            .padding(.leading, leading).padding(.top, 10)
+                                    }
                                 }
-                            }
-                            .preference(key: WorkspaceTabRowHeightKey.self, value: WorktreeHeaderWash.tabRowHeight)
+                                .preference(key: WorkspaceTabRowHeightKey.self, value: WorktreeHeaderWash.tabRowHeight)
+                        }
+                        WorktreeHeaderWashTests.background
                     }
-                    WorktreeHeaderWashTests.background
+                    .worktreeHeaderWatermarkOverflow()
+                    if showsRightColumn {
+                        Color.clear
+                            .frame(width: 240)
+                            .background(alignment: .top) { WorktreeColumnWash() }
+                            .background(Color.white.opacity(0.03))
+                            .background(WorktreeHeaderWashTests.background)
+                    }
                 }
             }
-            .frame(width: 900, height: 300)
+            .frame(width: width, height: height)
         }
     }
 
     private struct Pixel { let r, g, b: Double }
 
-    private func render(_ wash: WorktreeHeaderWash?, showsTabs: Bool = true,
+    private func render(_ wash: WorktreeHeaderWash?, showsTabs: Bool = true, showsRightColumn: Bool = false,
+                        width: CGFloat = 900, height: CGFloat = 300,
                         textLeadings: [CGFloat] = []) throws -> (CGImage, (Int, Int) -> Pixel) {
-        let renderer = ImageRenderer(content: Fixture(wash: wash, showsTabs: showsTabs, textLeadings: textLeadings))
+        let renderer = ImageRenderer(content: Fixture(wash: wash, showsTabs: showsTabs, showsRightColumn: showsRightColumn,
+                                                      width: width, height: height, textLeadings: textLeadings))
         renderer.scale = 1
         let image = try #require(renderer.cgImage)
         let rep = NSBitmapImageRep(cgImage: image)
@@ -53,7 +69,16 @@ struct WorktreeHeaderWashTests {
         })
     }
 
-    @Test("@spec LAYOUT-2.192: While the selected worktree has an emoji, the application shall draw a blurred smear of it from the left and a tilted watermark of it toward the right, clear of the header's trailing controls, behind the window header and the top row of agent tabs, leaving emoji-less worktrees unchanged.")
+    private func png(width: Int = 32, height: Int = 32, draw: @escaping (NSRect) -> Void) throws -> Data {
+        let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { rect in
+            draw(rect)
+            return true
+        }
+        return try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?
+            .representation(using: .png, properties: [:]))
+    }
+
+    @Test("@spec LAYOUT-2.192: While the selected worktree has an emoji or drawing, the application shall draw a wash tinted with the icon's predominant color across the header and top row of agent tabs, together with a tilted watermark toward the right, clear of the header's trailing controls, leaving identity-less worktrees unchanged.")
     func washCoversHeaderAndTopTabsOnly() throws {
         let (_, plain) = try render(nil)
         let (_, washed) = try render(WorktreeHeaderWash(emoji: "🔥", background: Self.background, isDark: true))
@@ -64,17 +89,17 @@ struct WorktreeHeaderWashTests {
             let p = plain(x, y)
             #expect(abs(p.r - base.r) < 0.02 && abs(p.g - base.g) < 0.02 && abs(p.b - base.b) < 0.02)
         }
-        // The smear warms the left of both the breadcrumb and the tab row.
-        for (x, y) in [(60, 20), (60, 58)] {
+        // The predominant-color wash warms both the leading and trailing ends of the header and tab row.
+        for (x, y) in [(60, 20), (60, 58), (850, 20), (850, 58)] {
             let p = washed(x, y)
-            #expect(p.r - base.r > 0.06, "smear missing at (\(x), \(y)): \(p)")
-            #expect(p.r > p.b + 0.04, "smear is not tinted by the emoji at (\(x), \(y)): \(p)")
+            #expect(p.r - base.r > 0.08, "predominant wash missing at (\(x), \(y)): \(p)")
+            #expect(p.r > p.b + 0.05, "wash is not tinted by the emoji's predominant color at (\(x), \(y)): \(p)")
         }
         // The watermark sits toward the right of the band, clear of the header's trailing controls.
-        let mark = washed(720, 40)
+        let mark = washed(700, 44)
         #expect(abs(mark.r - base.r) + abs(mark.g - base.g) + abs(mark.b - base.b) > 0.1, "watermark missing: \(mark)")
-        // Terminal content below the watermark stays untouched.
-        for (x, y) in [(60, 140), (700, 160), (870, 140), (450, 260)] {
+        // Terminal content below the watermark overhang stays untouched.
+        for (x, y) in [(60, 160), (700, 200), (870, 160), (450, 260)] {
             let p = washed(x, y)
             #expect(abs(p.r - base.r) < 0.02 && abs(p.g - base.g) < 0.02 && abs(p.b - base.b) < 0.02,
                     "wash leaked into terminal at (\(x), \(y)): \(p)")
@@ -83,87 +108,139 @@ struct WorktreeHeaderWashTests {
 
     @Test("@spec LAYOUT-2.194: While the selected worktree is its project's main checkout, the application shall draw the header wash from the project icon, or from the project's initials in its accent color when the project has no icon.")
     func mainCheckoutWashUsesProjectIcon() throws {
-        let image = NSImage(size: NSSize(width: 64, height: 64), flipped: false) { rect in
-            NSColor(srgbRed: 0.1, green: 0.35, blue: 1, alpha: 1).setFill(); rect.fill(); return true
+        let iconPNG = try png(width: 64, height: 64) { rect in
+            NSColor(srgbRed: 0.1, green: 0.35, blue: 1, alpha: 1).setFill()
+            rect.fill()
         }
-        let png = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?
-            .representation(using: .png, properties: [:]))
         let project = SidebarProject(id: "repo", repositoryID: "/repo", name: "Graftty", accentHex: "22cc44")
         let (_, plain) = try render(nil)
         let base = plain(450, 200)
 
         // The main checkout ignores any emoji and draws from the blue icon.
         let iconWash = try #require(WorktreeHeaderWash(identity: .resolve(isMainCheckout: true, emoji: "🔥"),
-            project: project, iconData: png, background: Self.background, isDark: true))
+            project: project, iconData: iconPNG, background: Self.background, isDark: true))
         let (_, iconed) = try render(iconWash)
-        for (x, y) in [(60, 20), (60, 58)] {
+        for (x, y) in [(60, 20), (60, 58), (850, 20)] {
             let p = iconed(x, y)
-            #expect(p.b - base.b > 0.06 && p.b > p.r + 0.04, "icon smear missing or not blue at (\(x), \(y)): \(p)")
+            #expect(p.b - base.b > 0.08 && p.b > p.r + 0.05, "icon wash missing or not blue at (\(x), \(y)): \(p)")
         }
-        let mark = iconed(720, 40)
-        #expect(mark.b - base.b > 0.06, "icon watermark missing: \(mark)")
+        let mark = iconed(700, 44)
+        #expect(mark.b - base.b > 0.08, "icon watermark missing: \(mark)")
 
         // Without an icon, the wash falls back to the project's green accent.
         let initialsWash = try #require(WorktreeHeaderWash(identity: .project, project: project, iconData: nil,
             background: Self.background, isDark: true))
         let (_, initialed) = try render(initialsWash)
         let accent = initialed(60, 20)
-        #expect(accent.g - base.g > 0.04 && accent.g > accent.r && accent.g > accent.b, "accent smear missing: \(accent)")
+        #expect(accent.g - base.g > 0.06 && accent.g > accent.r && accent.g > accent.b, "accent wash missing: \(accent)")
 
         // A linked worktree without an emoji still gets no wash.
         #expect(WorktreeHeaderWash(identity: .resolve(isMainCheckout: false, emoji: nil), project: project,
-            iconData: png, background: Self.background, isDark: true) == nil)
+            iconData: iconPNG, background: Self.background, isDark: true) == nil)
     }
 
-    @Test("@spec LAYOUT-2.229: While the application draws a header watermark, it shall size the tilted icon to nearly twice the height of the header band, cropping it at the band's top and bottom edges, and show it at uniform opacity.")
-    func watermarkFitsInsideTheBandAtUniformOpacity() throws {
+    @Test("@spec LAYOUT-2.229: While the application draws a header watermark, it shall show the tilted icon at uniform opacity without cropping it at the header's bottom edge, extending below the header band into the terminal and right sidebar.")
+    func watermarkExtendsPastTheHeaderBottomAtUniformOpacity() throws {
         let project = SidebarProject(id: "repo", repositoryID: "/repo", name: "Graftty", accentHex: "22cc44")
-        let image = NSImage(size: NSSize(width: 32, height: 32), flipped: false) { rect in
+        let whitePNG = try png(width: 32, height: 32) { rect in
             NSColor.white.setFill()
             rect.fill()
-            return true
         }
-        let png = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?
-            .representation(using: .png, properties: [:]))
-        let wash = try #require(WorktreeHeaderWash(identity: .project, project: project, iconData: png,
+        let wash = try #require(WorktreeHeaderWash(identity: .project, project: project, iconData: whitePNG,
             background: Self.background, isDark: true))
-        // The 76-point band (breadcrumb plus tab row) holds a 144-point
-        // tilted icon, cropped at the band's top and bottom edges.
-        let (_, pixel) = try render(wash)
-        for point in [(664, 38), (664, 2), (664, 74), (606, 38), (722, 38)] {
-            #expect(pixel(point.0, point.1).r > 0.95, "Faded or undersized watermark at \(point)")
-        }
-        // The overflow is clipped at the band; terminal content stays clear.
-        #expect(pixel(664, 80).r < 0.15)
 
+        // Without a tab row (40pt header), the tilted icon continues cleanly below y=40 into the terminal.
         let (_, withoutTabs) = try render(wash, showsTabs: false)
-        #expect(withoutTabs(705, 20).r > 0.95)
-        #expect(withoutTabs(705, 2).r > 0.95)
-        #expect(withoutTabs(705, 46).r < 0.15)
+        #expect(withoutTabs(700, 20).r > 0.95, "Watermark missing inside header")
+        #expect(withoutTabs(700, 52).r > 0.95, "Watermark was clipped at the 40pt header bottom")
+        #expect(withoutTabs(700, 140).r < 0.20, "Watermark leaked deep into terminal")
+
+        // With a tab row (76pt band), the tilted icon continues cleanly below y=76 too.
+        let (_, withTabs) = try render(wash, showsTabs: true)
+        #expect(withTabs(690, 44).r > 0.95, "Watermark missing inside header+tabs band")
+        #expect(withTabs(690, 86).r > 0.95, "Watermark was clipped at the 76pt band bottom")
+        #expect(withTabs(690, 180).r < 0.20, "Watermark leaked deep into terminal")
+    }
+
+    @Test("@spec LAYOUT-2.265: While the selected worktree has a header wash and its right-hand column is open, the application shall continue the header's predominant-color wash down the top of that column from the colours at the header's bottom edge, fading into the column's background, and carry any overhanging lower portion of the header watermark behind the column's content.")
+    func predominantWashContinuesIntoRightSidebarOnWideWindows() throws {
+        // A white-outlined coral drawing on a wide 96x64 canvas, matching real worktree drawings.
+        let drawingPNG = try png(width: 96, height: 64) { rect in
+            NSColor.clear.setFill()
+            rect.fill()
+            NSColor.white.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 20, y: 6, width: 56, height: 52)).fill()
+            NSColor(srgbRed: 0.79, green: 0.34, blue: 0.29, alpha: 1).setFill()
+            NSBezierPath(ovalIn: NSRect(x: 26, y: 12, width: 44, height: 40)).fill()
+        }
+        let wash = try #require(WorktreeHeaderWash(identity: .drawing(revision: "r:28", emoji: nil),
+            project: nil, iconData: drawingPNG, background: Self.background, isDark: true))
+        let (_, plain) = try render(nil, showsTabs: false, showsRightColumn: true, width: 1200, height: 480)
+        let (_, washed) = try render(wash, showsTabs: false, showsRightColumn: true, width: 1200, height: 480)
+        let base = plain(1150, 450)
+
+        // Predominant coral hue reaches the far right of the wide 1200pt header...
+        let headerRight = washed(1150, 20)
+        #expect(headerRight.r - base.r > 0.10 && headerRight.r > headerRight.b + 0.08,
+                "Header right lacks predominant coral tint: \(headerRight)")
+
+        // ...continues seamlessly from the header's bottom edge into the right sidebar (x=960...1200, y>=40)...
+        let headerSeam = washed(1150, 39)
+        let sidebarSeam = washed(1150, 40)
+        #expect(abs(headerSeam.r - sidebarSeam.r) < 0.015
+                && abs(headerSeam.g - sidebarSeam.g) < 0.015
+                && abs(headerSeam.b - sidebarSeam.b) < 0.015,
+                "Color step across header/sidebar seam: header=\(headerSeam), sidebar=\(sidebarSeam)")
+        let sidebarTop = washed(1150, 60)
+        #expect(sidebarTop.r - base.r > 0.08 && sidebarTop.r > sidebarTop.b + 0.06,
+                "Right sidebar top lacks predominant wash: \(sidebarTop)")
+
+        // ...and fades smoothly toward the column's background further down.
+        let sidebarLow = washed(1150, 460)
+        #expect(sidebarTop.r - sidebarLow.r > 0.06,
+                "Right sidebar wash did not fade down the column: top=\(sidebarTop), low=\(sidebarLow)")
+
+        // The unclipped drawing extends below y=40 into the right sidebar / seam area.
+        let seamOverhang = washed(1000, 50)
+        #expect(abs(seamOverhang.r - base.r) + abs(seamOverhang.g - base.g) + abs(seamOverhang.b - base.b) > 0.25,
+                "Watermark did not extend below the header into the sidebar/seam: \(seamOverhang)")
     }
 
     @Test("@spec LAYOUT-2.244: While header text overlaps the header watermark, the application shall shade the watermark beneath that text, leaving the rest of the watermark and the header outside it unshaded.")
     func headerTextShadesTheWatermarkBeneathIt() throws {
         let project = SidebarProject(id: "repo", repositoryID: "/repo", name: "Graftty", accentHex: "22cc44")
-        let image = NSImage(size: NSSize(width: 32, height: 32), flipped: false) { rect in
+        let whitePNG = try png(width: 32, height: 32) { rect in
             NSColor.white.setFill()
             rect.fill()
-            return true
         }
-        let png = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?
-            .representation(using: .png, properties: [:]))
-        let wash = try #require(WorktreeHeaderWash(identity: .project, project: project, iconData: png,
+        let wash = try #require(WorktreeHeaderWash(identity: .project, project: project, iconData: whitePNG,
             background: Self.background, isDark: true))
         let (_, plain) = try render(wash)
-        // One label crosses the watermark (x 620...680, y 50...66); one sits over plain header.
-        let (_, shaded) = try render(wash, textLeadings: [620, 300])
+        // One label crosses the watermark (x 660...720, y 50...66); one sits over plain header.
+        let (_, shaded) = try render(wash, textLeadings: [660, 300])
 
-        #expect(plain(650, 58).r > 0.95)
-        #expect(shaded(650, 58).r < 0.6, "Watermark under overlapping text is not shaded: \(shaded(650, 58))")
+        #expect(plain(690, 58).r > 0.95)
+        #expect(shaded(690, 58).r < 0.6, "Watermark under overlapping text is not shaded: \(shaded(690, 58))")
         // The rest of the watermark keeps full strength.
-        #expect(shaded(664, 20).r > 0.95)
+        #expect(shaded(690, 20).r > 0.95)
         // Text clear of the watermark adds no shading to the header.
         let p = plain(330, 58), s = shaded(330, 58)
         #expect(abs(p.r - s.r) < 0.02 && abs(p.g - s.g) < 0.02 && abs(p.b - s.b) < 0.02)
+    }
+
+    @Test func oklchDominantHueRejectsBalancedOpposingHues() {
+        let hueA = OKLCHColor.sRGB(lightness: 0.65, chroma: 0.14, hue: 40)
+        let hueB = OKLCHColor.sRGB(lightness: 0.65, chroma: 0.14, hue: 220)
+        func rgba(_ rgb: OKLCHColor.RGB) -> [UInt8] {
+            [UInt8((rgb.red * 255).rounded()), UInt8((rgb.green * 255).rounded()), UInt8((rgb.blue * 255).rounded()), 255]
+        }
+        let single = rgba(hueA)
+        let extracted = OKLCHColor.dominantHue(premultipliedRGBA: single, weightByChroma: true, minResultantChroma: 0.02)
+        #expect(extracted != nil)
+        if let extracted {
+            #expect(abs(extracted - 40) < 3)
+        }
+        let opposing = rgba(hueA) + rgba(hueB)
+        #expect(OKLCHColor.dominantHue(premultipliedRGBA: opposing, weightByChroma: true, minResultantChroma: 0.02) == nil)
     }
 }

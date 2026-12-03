@@ -22,7 +22,7 @@ public struct AttentionAnswer: Sendable {
         case .ok: return nil
         case .error(let code, let message, _, _):
             // A host from before answer_request can't decode it.
-            return code == "malformed-request" ? "Update Graftty on this Mac to answer from here." : message
+            return code == "malformed-request" ? "Update Graftty on the host to answer from here." : message
         default: return "The host couldn't deliver this answer."
         }
     }

@@ -94,13 +94,13 @@ struct WatchInboxView: View {
     private var emptyTitle: String {
         if inbox.snapshot.updatedAt == .distantPast { return "Connect to iPhone" }
         if inbox.snapshot.omittedCount > 0 { return "Requests on iPhone" }
-        return inbox.snapshot.unavailableHosts.isEmpty ? "All caught up" : "Macs unavailable"
+        return inbox.snapshot.unavailableHosts.isEmpty ? "All caught up" : "Hosts unavailable"
     }
 
     private var emptyDetail: String {
         if inbox.snapshot.updatedAt == .distantPast { return "Your worktree questions will appear here." }
         if inbox.snapshot.omittedCount > 0 { return "Open Graftty on iPhone to view the remaining requests." }
-        return inbox.snapshot.unavailableHosts.isEmpty ? "No worktrees need an answer." : "Refresh when your Macs are back online."
+        return inbox.snapshot.unavailableHosts.isEmpty ? "No worktrees need an answer." : "Refresh when your hosts are back online."
     }
 }
 

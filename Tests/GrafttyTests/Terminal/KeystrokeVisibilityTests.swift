@@ -34,6 +34,26 @@ struct KeystrokeVisibilityTests {
         #expect(harness.setOcclusionCalls.last == true)
     }
 
+    @Test("@spec PERF-1.45: While a Mac terminal window is occluded, the application shall keep its renderer hidden through focus and layout changes and repaint a selected pane when the window is exposed.")
+    func occlusionSurvivesFocusRepair() throws {
+        let harness = SurfaceHandleTestHarness(surface: fakeSurface())
+        let slot = PaneSlotID()
+        let handle = try #require(SurfaceHandle(terminalID: slot, app: fakeApp(),
+            worktreePath: "/repo", socketPath: "/tmp/graftty-test.sock", surfaceFactory: harness.factory))
+        handle.setVisible(true)
+        handle.windowVisibilityChanged(false)
+        handle.setVisible(true)
+        #expect(handle.isVisible == false)
+        let refreshes = harness.refreshCalls
+        handle.windowVisibilityChanged(true)
+        #expect(handle.isVisible == true)
+        #expect(harness.refreshCalls == refreshes + 1)
+        handle.setVisible(false)
+        handle.windowVisibilityChanged(false)
+        handle.windowVisibilityChanged(true)
+        #expect(handle.isVisible == false)
+    }
+
     @Test("@spec PERF-1.37: When key presses reach an already-awake local worktree while no new worktree has been suspended, the application shall record input wake admission without scanning AppState worktrees or publishing unchanged sleep paths.")
     func keyPressesOnAwakeWorktreeAvoidScanningAppState() throws {
         let slot = PaneSlotID(id: UUID())

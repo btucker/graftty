@@ -7,7 +7,7 @@ import GrafttyProtocol
 import SwiftUI
 
 /// @spec LAYOUT-2.192
-/// While the selected worktree has an emoji, the application shall draw a blurred smear of it from the left and a tilted watermark of it toward the right, clear of the header's trailing controls, behind the window header and the top row of agent tabs, leaving emoji-less worktrees unchanged.
+/// While the selected worktree has an emoji or drawing, the application shall draw a wash tinted with the icon's predominant color across the header and top row of agent tabs, together with a tilted watermark toward the right, clear of the header's trailing controls, leaving identity-less worktrees unchanged.
 /// @spec LAYOUT-2.194
 /// The main checkout draws its wash from the project icon, or from the
 /// project's initials in its accent color when the project has no icon.
@@ -18,6 +18,11 @@ public struct WorktreeHeaderWash: Equatable {
         /// An agent drawing: transparent, with its own outline, so never clipped.
         case drawing(Data)
         case initials(String, Color)
+    }
+
+    struct DominantPalette: Equatable {
+        let primary: Color
+        let accent: Color
     }
 
     public let glyph: Glyph
@@ -57,6 +62,13 @@ public struct WorktreeHeaderWash: Equatable {
         self.background = background
         self.isDark = isDark
     }
+
+    /// The icon's chroma-weighted predominant color and analogous warm accent,
+    /// ignoring white sticker outlines, dark ink strokes, and neutral margins.
+    @MainActor
+    var dominantPalette: DominantPalette? {
+        WorktreeWashColorExtractor.palette(for: glyph)
+    }
 }
 
 public struct WorktreeHeaderWashView: View {
@@ -81,6 +93,7 @@ public struct WorktreeHeaderWashView: View {
     }
 
     public var body: some View {
+        let palette = wash.dominantPalette
         GeometryReader { proxy in
             ZStack(alignment: .topLeading) {
                 if drawsSmear {
@@ -88,19 +101,51 @@ public struct WorktreeHeaderWashView: View {
                         .scaleEffect(x: 2.4, y: 1, anchor: .leading)
                         .saturation(1.7)
                         .blur(radius: 44, opaque: false)
-                        .opacity(wash.isDark ? 0.55 : 0.42)
+                        .opacity(palette == nil ? (wash.isDark ? 0.55 : 0.42) : (wash.isDark ? 0.20 : 0.14))
                         .frame(height: proxy.size.height)
                         // Emoji glyphs carry side bearing; pull the smear left so
                         // its color reaches the header's leading edge.
                         .offset(x: wash.glyph.hasSideBearing ? -110 : -40)
                 }
-                LinearGradient(colors: [wash.background.opacity(0.18), wash.background.opacity(fadesToBackground ? 1 : 0.34)],
-                               startPoint: .top, endPoint: .bottom)
+                if let palette {
+                    let lead = wash.isDark ? 0.34 : 0.21
+                    let mid = wash.isDark ? 0.22 : 0.12
+                    let trail = wash.isDark ? 0.40 : 0.25
+                    let glow = wash.isDark ? 0.42 : 0.26
+                    let accent = wash.isDark ? 0.22 : 0.15
+
+                    LinearGradient(
+                        stops: [
+                            .init(color: palette.primary.opacity(lead), location: 0),
+                            .init(color: palette.primary.opacity(mid), location: 0.48),
+                            .init(color: palette.primary.opacity(trail), location: 1),
+                        ],
+                        startPoint: .leading, endPoint: .trailing
+                    )
+                    RadialGradient(
+                        colors: [palette.primary.opacity(glow * 0.55), .clear],
+                        center: UnitPoint(x: 0.14, y: 0.25),
+                        startRadius: 0, endRadius: max(proxy.size.width * 0.42, 180)
+                    )
+                    RadialGradient(
+                        colors: [palette.primary.opacity(glow * 0.68), palette.accent.opacity(accent), .clear],
+                        center: UnitPoint(x: 0.86, y: 0.45),
+                        startRadius: 0, endRadius: max(proxy.size.width * 0.40, 180)
+                    )
+                }
+                LinearGradient(
+                    colors: [
+                        wash.background.opacity(palette == nil ? 0.18 : 0.06),
+                        wash.background.opacity(fadesToBackground ? 1 : (palette == nil ? 0.34 : 0.10)),
+                    ],
+                    startPoint: .top, endPoint: .bottom
+                )
                 if drawsWatermark {
-                    WorktreeHeaderWatermark(wash: wash)
+                    WorktreeHeaderWatermarkCanvas(wash: wash, bandSize: proxy.size, fadesToBackground: fadesToBackground)
                     if !textFrames.isEmpty {
                         WorktreeHeaderTextShade(frames: textFrames, color: wash.background)
-                            .mask(WorktreeHeaderWatermark(wash: wash))
+                            .mask(WorktreeHeaderWatermarkCanvas(wash: wash, bandSize: proxy.size,
+                                                                fadesToBackground: fadesToBackground, drawsShadow: false))
                     }
                 }
             }
@@ -109,11 +154,10 @@ public struct WorktreeHeaderWashView: View {
             .drawingGroup()
         }
     }
-
 }
 
 /// @spec LAYOUT-2.265
-/// While the selected worktree has a header wash and its right-hand column is open on Mac, the application shall continue the header's wash down the top of that column from the colours at the header's bottom edge, fading into the column's background, with no watermark.
+/// While the selected worktree has a header wash and its right-hand column is open, the application shall continue the header's predominant-color wash down the top of that column from the colours at the header's bottom edge, fading into the column's background, and carry any overhanging lower portion of the header watermark behind the column's content.
 public struct WorktreeColumnWash: View {
     /// The wash has faded out by this depth, whatever the column's height.
     public static let depth: CGFloat = 420
@@ -128,13 +172,39 @@ public struct WorktreeColumnWash: View {
     public var body: some View {
         if let band, band.size.height > 0 {
             GeometryReader { proxy in
-                let x = proxy.frame(in: .named(WorktreeHeaderWash.coordinateSpace)).minX
-                WorktreeHeaderWashView(wash: band.wash, drawsWatermark: false)
-                    .frame(width: band.size.width, height: band.size.height)
-                    .scaleEffect(x: 1, y: Self.stretch(bandHeight: band.size.height), anchor: .bottom)
-                    .offset(x: -x, y: -band.size.height)
-                    .frame(width: proxy.size.width, height: Self.depth, alignment: .topLeading)
-                    .mask(LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom))
+                let origin = proxy.frame(in: .named(WorktreeHeaderWash.coordinateSpace)).origin
+                // Mirror from the header edge directly above this column (which may sit above a sibling tab row).
+                let seamY = origin.y + band.topExtension
+                let mirrorHeight = seamY > 0 ? min(band.size.height, seamY) : band.size.height
+                ZStack(alignment: .topLeading) {
+                    // Composite over the header's own background inside the mask so
+                    // y = 0 matches the header's bottom edge pixel-for-pixel even
+                    // when the column behind it carries a subtle surface tint.
+                    band.wash.background
+                        .overlay(alignment: .topLeading) {
+                            WorktreeHeaderWashView(wash: band.wash, drawsWatermark: false)
+                                .frame(width: band.size.width, height: band.size.height)
+                                .frame(width: band.size.width, height: mirrorHeight, alignment: .topLeading)
+                                .clipped()
+                                .scaleEffect(x: 1, y: Self.stretch(bandHeight: mirrorHeight), anchor: .bottom)
+                                .offset(x: -origin.x, y: -mirrorHeight)
+                        }
+                        .frame(width: proxy.size.width, height: Self.depth, alignment: .topLeading)
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .black, location: 0),
+                                    .init(color: .black.opacity(0.52), location: 0.36),
+                                    .init(color: .black.opacity(0.14), location: 0.72),
+                                    .init(color: .clear, location: 1),
+                                ],
+                                startPoint: .top, endPoint: .bottom
+                            )
+                        )
+                    WorktreeHeaderWatermarkCanvas(wash: band.wash, bandSize: band.size)
+                        .offset(x: -origin.x, y: -seamY)
+                }
+                .frame(width: proxy.size.width, height: Self.depth, alignment: .topLeading)
             }
             .frame(height: Self.depth)
             .clipped()
@@ -145,31 +215,102 @@ public struct WorktreeColumnWash: View {
 }
 
 /// @spec LAYOUT-2.229
-/// While the application draws a header watermark, it shall size the tilted icon to nearly twice the height of the header band, cropping it at the band's top and bottom edges, and show it at uniform opacity.
+/// While the application draws a header watermark, it shall show the tilted icon at uniform opacity without cropping it at the header's bottom edge, extending below the header band into the terminal and right sidebar.
 public struct WorktreeHeaderWatermark: View {
     private let wash: WorktreeHeaderWash
-    private static let tilt = Angle.degrees(-12)
+    private let fadesToBackground: Bool
+    fileprivate static let tilt = Angle.degrees(-10)
 
-    public init(wash: WorktreeHeaderWash) { self.wash = wash }
+    public init(wash: WorktreeHeaderWash, fadesToBackground: Bool = false) {
+        self.wash = wash
+        self.fadesToBackground = fadesToBackground
+    }
 
     public var body: some View {
         GeometryReader { proxy in
-            let inset = min(WorktreeHeaderWash.watermarkTrailingInset, proxy.size.width / 3)
-            let rotationScale = abs(cos(Self.tilt.radians)) + abs(sin(Self.tilt.radians))
-            // Nearly twice the band height, so the band crops the icon's top and bottom.
-            let size = max(0, min(150, proxy.size.height * 1.9, (proxy.size.width - inset - 4) / rotationScale))
-            if size > 0 {
-                WorktreeHeaderWashGlyph(glyph: wash.glyph, size: wash.glyph.hasSideBearing ? size * 0.85 : size)
-                    .frame(width: size, height: size)
-                    .rotationEffect(Self.tilt)
-                    .frame(width: size * rotationScale, height: proxy.size.height)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.trailing, inset)
-            }
+            WorktreeHeaderWatermarkCanvas(wash: wash, bandSize: proxy.size, fadesToBackground: fadesToBackground)
         }
         .clipped()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    fileprivate struct Geometry {
+        let size: CGFloat
+        let rotatedWidth: CGFloat
+        let centerY: CGFloat
+        let inset: CGFloat
+        let totalHeight: CGFloat
+    }
+
+    fileprivate static func layout(bandSize: CGSize, fadesToBackground: Bool) -> Geometry? {
+        guard bandSize.width > 0, bandSize.height > 0 else { return nil }
+        let inset = min(WorktreeHeaderWash.watermarkTrailingInset, bandSize.width / 3)
+        let rotationScale = abs(cos(Self.tilt.radians)) + abs(sin(Self.tilt.radians))
+        let maxWidth = max(0, bandSize.width - inset - 4)
+        let targetSize: CGFloat = if fadesToBackground {
+            min(128, bandSize.height * 0.55)
+        } else if bandSize.height <= 56 {
+            104
+        } else {
+            min(136, max(104, bandSize.height * 1.45))
+        }
+        let size = max(0, min(targetSize, maxWidth / rotationScale))
+        guard size > 0 else { return nil }
+        let rotatedWidth = size * rotationScale
+        let centerY: CGFloat = fadesToBackground ? bandSize.height * 0.42 : bandSize.height * 0.72
+        let totalHeight = max(bandSize.height, ceil(centerY + rotatedWidth / 2 + 12))
+        return Geometry(size: size, rotatedWidth: rotatedWidth, centerY: centerY, inset: inset, totalHeight: totalHeight)
+    }
+}
+
+/// Renders the unclipped tilted watermark positioned in the header band's
+/// coordinate space so the header slice and lower overhang meet with zero seam.
+private struct WorktreeHeaderWatermarkCanvas: View {
+    let wash: WorktreeHeaderWash
+    let bandSize: CGSize
+    var fadesToBackground: Bool = false
+    var drawsShadow: Bool = true
+
+    var body: some View {
+        if let layout = WorktreeHeaderWatermark.layout(bandSize: bandSize, fadesToBackground: fadesToBackground) {
+            WorktreeHeaderWashGlyph(glyph: wash.glyph, size: wash.glyph.hasSideBearing ? layout.size * 0.85 : layout.size)
+                .frame(width: layout.size, height: layout.size)
+                .rotationEffect(WorktreeHeaderWatermark.tilt)
+                .shadow(color: drawsShadow ? .black.opacity(wash.isDark ? 0.24 : 0.12) : .clear, radius: drawsShadow ? 6 : 0, x: 0, y: drawsShadow ? 3 : 0)
+                .frame(width: layout.rotatedWidth, height: layout.rotatedWidth)
+                .position(x: bandSize.width - layout.inset - layout.rotatedWidth / 2, y: layout.centerY)
+                .frame(width: bandSize.width, height: layout.totalHeight, alignment: .topLeading)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Draws the lower portion of the header watermark that extends below the
+/// header band into the terminal stage below it.
+private struct WorktreeHeaderWatermarkOverflow: View {
+    @Environment(\.worktreeHeaderWashBand) private var band
+
+    var body: some View {
+        if let band,
+           let layout = WorktreeHeaderWatermark.layout(bandSize: band.size, fadesToBackground: false) {
+            let overflowHeight = max(0, layout.totalHeight - band.size.height)
+            if overflowHeight > 0 {
+                GeometryReader { proxy in
+                    let origin = proxy.frame(in: .named(WorktreeHeaderWash.coordinateSpace)).origin
+                    // Skip any top tab row inside this surface that already drew its own slice.
+                    let cutY = max(0, band.size.height - band.topExtension - origin.y)
+                    WorktreeHeaderWatermarkCanvas(wash: band.wash, bandSize: band.size)
+                        .offset(x: -origin.x, y: -band.size.height)
+                        .frame(width: proxy.size.width, height: overflowHeight, alignment: .topLeading)
+                        .clipped()
+                        .offset(y: cutY)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
     }
 }
 
@@ -295,6 +436,122 @@ extension View {
     /// band, such as tab headers of lower split panes, draw nothing.
     public func worktreeHeaderWash() -> some View {
         overlay { WorktreeHeaderWashSlice() }
+    }
+
+    /// Overlays the unclipped lower portion of the header watermark that extends
+    /// past the bottom of the header band into the content below.
+    public func worktreeHeaderWatermarkOverflow() -> some View {
+        overlay(alignment: .top) { WorktreeHeaderWatermarkOverflow() }
+    }
+}
+
+/// Extracts and caches a worktree glyph's chroma-weighted predominant color
+/// and analogous accent in OKLCH space so the header and sidebar wash carry
+/// the icon's signature hue rather than a white-outline/ink gray blur.
+@MainActor
+private enum WorktreeWashColorExtractor {
+    private final class CachedPalette: NSObject {
+        let palette: WorktreeHeaderWash.DominantPalette?
+        init(_ palette: WorktreeHeaderWash.DominantPalette?) { self.palette = palette }
+    }
+
+    /// Keyed weakly by `ProjectIconImage`'s already-deduplicated platform image,
+    /// avoiding duplicate PNG buffer retention and O(N) byte comparisons.
+    private static let imageCache = NSMapTable<ProjectIconImage.Platform, CachedPalette>.weakToStrongObjects()
+
+    private static let emojiCache: NSCache<NSString, CachedPalette> = {
+        let cache = NSCache<NSString, CachedPalette>()
+        cache.countLimit = 128
+        return cache
+    }()
+
+    static func palette(for glyph: WorktreeHeaderWash.Glyph) -> WorktreeHeaderWash.DominantPalette? {
+        switch glyph {
+        case .drawing(let data), .image(let data):
+            guard let platform = ProjectIconImage.platformImage(data) else { return nil }
+            if let hit = imageCache.object(forKey: platform) { return hit.palette }
+            let computed = cgImage(from: platform).flatMap { image in
+                dominantHue { context, side in
+                    context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+                }
+            }.map(palette(hue:))
+            imageCache.setObject(CachedPalette(computed), forKey: platform)
+            return computed
+        case .emoji(let emoji):
+            let key = emoji as NSString
+            if let hit = emojiCache.object(forKey: key) { return hit.palette }
+            let computed = dominantHue { context, side in
+                drawEmoji(emoji, in: context, side: side)
+            }.map(palette(hue:))
+            emojiCache.setObject(CachedPalette(computed), forKey: key)
+            return computed
+        case .initials(_, let accent):
+            return sRGB(of: accent)
+                .flatMap { OKLCHColor.hue(red: $0.0, green: $0.1, blue: $0.2) }
+                .map(palette(hue:))
+        }
+    }
+
+    private static func cgImage(from platform: ProjectIconImage.Platform) -> CGImage? {
+        #if canImport(AppKit)
+        platform.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        #elseif canImport(UIKit)
+        platform.cgImage
+        #endif
+    }
+
+    private static func drawEmoji(_ emoji: String, in context: CGContext, side: Int) {
+        #if canImport(AppKit)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        let attr = NSAttributedString(string: emoji, attributes: [.font: NSFont.systemFont(ofSize: 24)])
+        let size = attr.size()
+        attr.draw(at: NSPoint(x: (CGFloat(side) - size.width) / 2, y: (CGFloat(side) - size.height) / 2))
+        NSGraphicsContext.restoreGraphicsState()
+        #elseif canImport(UIKit)
+        UIGraphicsPushContext(context)
+        context.translateBy(x: 0, y: CGFloat(side))
+        context.scaleBy(x: 1, y: -1)
+        let attr = NSAttributedString(string: emoji, attributes: [.font: UIFont.systemFont(ofSize: 24)])
+        let size = attr.size()
+        attr.draw(at: CGPoint(x: (CGFloat(side) - size.width) / 2, y: (CGFloat(side) - size.height) / 2))
+        UIGraphicsPopContext()
+        #endif
+    }
+
+    private static func sRGB(of color: Color) -> (Double, Double, Double)? {
+        #if canImport(AppKit)
+        guard let c = NSColor(color).usingColorSpace(.sRGB) else { return nil }
+        return (Double(c.redComponent), Double(c.greenComponent), Double(c.blueComponent))
+        #elseif canImport(UIKit)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
+        return (Double(r), Double(g), Double(b))
+        #endif
+    }
+
+    private static func dominantHue(_ draw: (CGContext, Int) -> Void) -> Double? {
+        let side = 32
+        var bytes = [UInt8](repeating: 0, count: side * side * 4)
+        let drew = bytes.withUnsafeMutableBytes { buffer -> Bool in
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            draw(context, side)
+            return true
+        }
+        guard drew else { return nil }
+        return OKLCHColor.dominantHue(premultipliedRGBA: bytes, minAlpha: 65, weightByChroma: true, minResultantChroma: 0.02)
+    }
+
+    private static func palette(hue: Double) -> WorktreeHeaderWash.DominantPalette {
+        let accentHue = (hue + 40).truncatingRemainder(dividingBy: 360)
+        let primary = OKLCHColor.sRGB(lightness: 0.62, chroma: 0.16, hue: hue)
+        let accent = OKLCHColor.sRGB(lightness: 0.72, chroma: 0.15, hue: accentHue)
+        return .init(
+            primary: Color(.sRGB, red: primary.red, green: primary.green, blue: primary.blue, opacity: 1),
+            accent: Color(.sRGB, red: accent.red, green: accent.green, blue: accent.blue, opacity: 1)
+        )
     }
 }
 

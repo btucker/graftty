@@ -3,20 +3,6 @@ import GrafttyKit
 import GrafttyHostAgent
 import GrafttyProtocol
 
-// MARK: - RemoteDeviceKind + display
-
-extension RemoteDeviceKind {
-    /// Human-readable label shown in pairing / paired-device UI.
-    var displayLabel: String {
-        switch self {
-        case .mac: return "Mac"
-        case .linux: return "Linux"
-        case .iphone: return "iPhone"
-        case .ipad: return "iPad"
-        }
-    }
-}
-
 /// Weak holder so section state never keeps the Settings window alive.
 final class WeakWindow {
     weak var window: NSWindow?

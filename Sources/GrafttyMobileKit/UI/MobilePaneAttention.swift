@@ -42,9 +42,11 @@ enum MobilePaneAttention {
 
     @discardableResult
     static func open(worktrees: [WorktreePanes], projects: [SidebarProject], navigation: SidebarNavigationState,
-                     session: MobileWorktreeListSession, currentWorktree: String? = nil) -> SidebarActivityItem? {
+                     session: MobileWorktreeListSession, currentWorktree: String? = nil,
+                     isCurrent: (WorktreePanes) -> Bool = { _ in true }) -> SidebarActivityItem? {
         let otherWorktrees = displayedWorktrees(worktrees)
-        guard let item = navigation.nextPendingWorktree(in: otherWorktrees, projectID: nil, after: currentWorktree),
+        guard let item = navigation.nextPendingWorktree(in: otherWorktrees, projectID: nil, after: currentWorktree,
+                                                        isCurrent: isCurrent),
               projects.contains(where: { $0.id == item.projectID }) else { return nil }
         navigation.showProject(item.projectID)
         navigation.rememberedWorktrees[item.projectID] = item.worktreeID

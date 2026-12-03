@@ -295,7 +295,6 @@ struct RemoteMacsSection: View {
         _, _ in
     }
     let onAddRemoteMac: () -> Void
-    var onSetupLinuxHost: (() -> Void)? = nil
 
     var projectFilter: String? = nil
     var query: String = ""
@@ -371,25 +370,19 @@ struct RemoteMacsSection: View {
 
         if showsMacHierarchy && section != .pinned {
             Button(action: onAddRemoteMac) {
-                Label("Add Remote Mac...", systemImage: "plus")
+                Label("Add Remote Host…", systemImage: "plus")
                     .foregroundColor(theme.sidebarPrimaryText(isActive: false))
             }
             .buttonStyle(.plain)
-            .help("Add Remote Mac")
-            if let onSetupLinuxHost {
-                Button(action: onSetupLinuxHost) {
-                    Label("Add Remote Runner…", systemImage: "server.rack")
-                        .foregroundColor(theme.sidebarPrimaryText(isActive: false))
-                }
-                .buttonStyle(.plain)
-                .help("Install Graftty on an Ubuntu host using OpenSSH")
-            }
+            .help("Add Remote Host")
         }
     }
 
     @ViewBuilder
     private func remoteMacGroup(_ remoteMac: RemoteMac) -> some View {
         let identity = RemoteMacIdentity(remoteMac)
+        let kind = model.pairedKind(for: remoteMac)
+        let state = model.connectionState(for: identity)
         DisclosureGroup(
             isExpanded: Binding(
                 get: { !expansion.collapsedMacs.contains(identity) },
@@ -408,8 +401,8 @@ struct RemoteMacsSection: View {
                 onSelectRemoteMac(remoteMac)
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: iconName(for: model.connectionState(for: identity)))
-                        .foregroundStyle(iconColor(for: model.connectionState(for: identity)))
+                    Image(systemName: state.systemImage(for: kind))
+                        .foregroundStyle(iconColor(for: state))
                         .frame(width: 16)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(remoteMac.label)
@@ -420,8 +413,8 @@ struct RemoteMacsSection: View {
                             ))
                         if let failure = model.paneFeedFailure(for: identity) {
                             Text("Worktree feed unavailable").font(.caption).foregroundStyle(.orange).help(failure)
-                        } else if let host = remoteMac.lastKnownBaseURL?.host {
-                            Text(host)
+                        } else if kind != nil || remoteMac.lastKnownBaseURL?.host != nil {
+                            Text([kind?.displayLabel, remoteMac.lastKnownBaseURL?.host].compactMap { $0 }.joined(separator: " · "))
                                 .font(.caption)
                                 .lineLimit(1)
                                 .foregroundStyle(.secondary)
@@ -733,7 +726,7 @@ struct RemoteMacsSection: View {
             guard await model.sidebarSnapshot(for: remoteMac)?.supportsNavigationEditing == true else {
                 let alert = NSAlert()
                 alert.messageText = "Couldn't reorder worktrees"
-                alert.informativeText = "The owning Mac no longer advertises worktree editing. Reconnect to a supported version of Graftty."
+                alert.informativeText = "The owning host no longer advertises worktree editing. Reconnect to a supported version of Graftty."
                 alert.runModal()
                 return
             }
@@ -744,7 +737,7 @@ struct RemoteMacsSection: View {
                     let alert = NSAlert(); alert.messageText = "Couldn't reorder worktrees"; alert.informativeText = message; alert.runModal()
                 }
             } catch {
-                let alert = NSAlert(); alert.messageText = "Couldn't reach the owning Mac"; alert.informativeText = error.localizedDescription; alert.runModal()
+                let alert = NSAlert(); alert.messageText = "Couldn't reach the owning host"; alert.informativeText = error.localizedDescription; alert.runModal()
             }
         }
     }
@@ -786,27 +779,10 @@ struct RemoteMacsSection: View {
                 alert.messageText = "Couldn't dismiss this request on \(remoteMac.label)"
                 alert.informativeText = message
             } catch {
-                alert.messageText = "Couldn't reach the owning Mac"
+                alert.messageText = "Couldn't reach the owning host"
                 alert.informativeText = error.localizedDescription
             }
             alert.runModal()
-        }
-    }
-
-    private func iconName(for state: RemoteMacConnectionState) -> String {
-        switch state {
-        case .offline:
-            "laptopcomputer"
-        case .discovered:
-            "wifi"
-        case .connecting:
-            "arrow.triangle.2.circlepath"
-        case .connected:
-            "checkmark.circle.fill"
-        case .failed:
-            "exclamationmark.triangle"
-        case .needsPairing:
-            "key"
         }
     }
 

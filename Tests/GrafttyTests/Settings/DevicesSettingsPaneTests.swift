@@ -48,16 +48,10 @@ struct DevicesSettingsPaneTests {
         #expect(c.message.contains("does not bring Update Runner… back"))
     }
 
-    @Test func kindFollowsTheLinuxPin() throws {
-        let key = try RemoteIdentityPublicKey(rawRepresentation: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
-        let id = RemoteDeviceID(value: "build")
-        let remote = RemoteMac(id: id, label: "build", fingerprint: RemoteIdentityFingerprint(of: key))
-        let linuxPin = PinnedHost(
-            id: id, kind: .linux, publicKey: key, displayName: "build",
-            pinnedAt: Date(timeIntervalSince1970: 1_700_000_000),
-            pairingURL: URL(string: "http://build.local:9000")!)
-        #expect(SavedHostsSection.kind(of: remote, trustedLinuxHosts: [id: linuxPin]) == .linuxRunner)
-        #expect(SavedHostsSection.kind(of: remote, trustedLinuxHosts: [:]) == .mac)
+    @Test func kindFollowsThePairedKind() {
+        #expect(SavedHostsSection.kind(pairedKind: .linux) == .linuxRunner)
+        #expect(SavedHostsSection.kind(pairedKind: .mac) == .mac)
+        #expect(SavedHostsSection.kind(pairedKind: nil) == .mac)
     }
 
     @Test("@spec REMOTE-33.56: If removing a saved host fails, then the Devices pane shall keep that host's row and show the error for that host until its removal is retried or succeeds.")

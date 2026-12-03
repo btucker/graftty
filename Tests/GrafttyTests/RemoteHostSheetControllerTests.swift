@@ -26,6 +26,7 @@ struct RemoteHostSheetControllerTests {
         let c = RemoteHostSheetController(model: makeModel(), makeSetupClient: { client })
         c.presentLinuxHostSetup()
         #expect(c.linuxSetup?.client == client)
+        #expect(c.isShowingAddRemoteMac)
         #expect(c.setupError == nil)
     }
 

@@ -4,19 +4,6 @@ import GrafttyCommandUI
 import GrafttyProtocol
 import SwiftUI
 
-/// Holds a weak reference to the live `TerminalInputContainerView` so
-/// SwiftUI-side code (e.g., terminal control-bar buttons) can reach into
-/// the UIKit container to cancel an active selection per IOS-11.7. The
-/// container is owned by the `TerminalPaneView` representable; this box
-/// is updated from `makeUIView` / `updateUIView` via `captureContainer`.
-@MainActor
-final class TerminalContainerBox {
-    weak var view: TerminalInputContainerView?
-    var controlAttachmentID: UUID?
-    func cancelActiveSelectionIfAny() { view?.cancelActiveSelectionIfAny() }
-    func fitTerminalToCurrentSize() { view?.terminalView.fitToSize() }
-}
-
 /// Fullscreen terminal view for one session. Owns the authenticated terminal
 /// channel and `InMemoryTerminalSession`; transient `.inactive` phases preserve
 /// both, while `.background` closes transport but keeps the mounted terminal
@@ -146,6 +133,7 @@ struct SingleSessionView: View {
     private let remoteConnectionProvider: RemoteConnectionProvider?
     private let previewManagementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)?
     @State private var attentionWorktrees: [WorktreePanes] = []
+    @State private var hostReportedLive = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.biometricGate) private var gate
     @Environment(\.mobileNotificationPaneActivation) private var notificationPaneActivation
@@ -224,49 +212,6 @@ struct SingleSessionView: View {
 
     private var isKeyboardVisible: Bool { keyboardBottomInset > 0 }
 
-    /// IPAD-1.18: fullscreen controls navigation chrome, not display
-    /// ownership, so Take Control depends only on the client.
-    static func shouldShowTakeControl(clientCanTakeControl: Bool) -> Bool {
-        clientCanTakeControl
-    }
-
-    /// IOS-6.13: keyboard chrome appears only for the display owner.
-    static func shouldExposeKeyboard(clientIsOwner: Bool) -> Bool {
-        clientIsOwner
-    }
-
-    static func isTerminalKeyboardEligible(
-        clientIsOwner: Bool,
-        isPaneFocused: Bool = true,
-        keyboardAllowed: Bool = true
-    ) -> Bool {
-        clientIsOwner && isPaneFocused && keyboardAllowed
-    }
-
-    static func handleAgentCompletionSceneChange(
-        _ phase: ScenePhase,
-        model: AgentCompletionModel,
-        transportIsAvailable: Bool
-    ) {
-        guard phase != .active, model.isActive else { return }
-        if phase == .inactive, transportIsAvailable {
-            model.invalidateBoundary()
-        } else {
-            model.cancel(preserveLiteral: false)
-        }
-    }
-
-    /// `keyboardAllowed` is the terminal's choice. While Chat shows, the
-    /// keyboard belongs to its message field.
-    static func shouldDismissKeyboard(
-        isKeyboardVisible: Bool,
-        keyboardAllowed: Bool,
-        isPaneFocused: Bool,
-        showsChat: Bool = false
-    ) -> Bool {
-        isPaneFocused && isKeyboardVisible && !keyboardAllowed && !showsChat
-    }
-
     /// Runs once per keyboard frame notification. Also dismisses an
     /// in-flight keyboard presentation if Hide keyboard was chosen before
     /// its frame notification arrived.
@@ -283,69 +228,10 @@ struct SingleSessionView: View {
         )
     }
 
-    static func shouldFocusKeyboardOnOwnerTransition(
-        wasOwner: Bool,
-        isOwner: Bool,
-        keyboardAllowed: Bool
-    ) -> Bool {
-        !wasOwner && isOwner && keyboardAllowed
-    }
-
-    static func shouldSynchronizeViewportOnOwnerTransition(
-        wasOwner: Bool,
-        isOwner: Bool
-    ) -> Bool {
-        !wasOwner && isOwner
-    }
-
-    static func configByApplyingFontPreference(
-        _ preferredFontSize: Float?,
-        to baseConfig: String
-    ) -> String {
-        guard let preferredFontSize else { return baseConfig }
-        let clamped = TerminalFontSizeAdjustment.apply(
-            steps: 0,
-            to: preferredFontSize
-        )
-        if let configured = GhosttyConfigFetcher.lastFontSize(in: baseConfig),
-           abs(configured - Double(clamped)) < 0.0001 {
-            return baseConfig
-        }
-        return MobileTerminalControllerFactory.appendingFontSizeOverride(
-            to: baseConfig,
-            fontSize: clamped,
-            comment: "GrafttyMobile live worktree font size"
-        )
-    }
-
     private var effectiveBaseConfigText: String? {
         baseConfigText.map {
             Self.configByApplyingFontPreference(preferredFontSize, to: $0)
         }
-    }
-
-    enum ConnectionState: Equatable {
-        case connecting
-        case live
-        case suspended
-        case ended
-
-        var presentation: ConnectionPresentation {
-            switch self {
-            case .connecting:
-                return .loading
-            case .live, .suspended:
-                return .terminal
-            case .ended:
-                return .ended
-            }
-        }
-    }
-
-    enum ConnectionPresentation: Equatable {
-        case loading
-        case terminal
-        case ended
     }
 
     init(
@@ -603,12 +489,6 @@ struct SingleSessionView: View {
         } else {
             terminalTheme.background
         }
-    }
-
-    /// @spec IPAD-1.40
-    /// While an iPad stage pane has no header and its controls are in the toolbar, the application shall reserve no row above the pane, so the stage starts level with the sidebar column.
-    static func embeddedHeaderRowHeight(hasHeader: Bool, exportsControls: Bool) -> CGFloat {
-        hasHeader || !exportsControls ? 44 : 0
     }
 
     private var sessionView: some View {
@@ -879,11 +759,13 @@ struct SingleSessionView: View {
                 }
             }
             // The worktree list beneath reconciles navigation with every host's rows.
-            // Empty while the host is unreachable, so no stale count shows.
+            // Empty once the host goes unreachable, so no stale count shows.
             .modifier(FollowsFeed(
                 isFollowing: isFullScreen && parentPaneFocused
                     && LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked),
-                read: { [hostID = step.host.id] in $0.state.rawRows(of: hostID) },
+                read: { [hostID = step.host.id] in
+                    HostRowsReading(isLive: $0.state.isLive(hostID), rows: $0.state.rawRows(of: hostID))
+                },
                 apply: applyHostRows))
             .task(id: notificationRecoveryKey) {
                 guard !Task.isCancelled, notificationRecoveryKey.isReady, let client,
@@ -1204,8 +1086,10 @@ struct SingleSessionView: View {
         .init(hostID: step.host.id, sessionName: step.sessionName)
     }
 
-    private func applyHostRows(_ rows: [WorktreePanes]?) {
-        guard let rows else { return }
+    private func applyHostRows(_ reading: HostRowsReading?) {
+        guard let reading else { return }
+        let rows: [WorktreePanes]
+        (rows, hostReportedLive) = Self.hostRows(after: reading, current: attentionWorktrees, hostReported: hostReportedLive)
         attentionWorktrees = rows
         guard !rows.isEmpty else { return }
         let projects = multiHostFeed?.state.snapshot(of: step.host.id)?.projects ?? SidebarProjection.projects(rows)
@@ -1565,7 +1449,7 @@ struct SingleSessionView: View {
             retainedContainer: retainedPanes?.cached(retainedPaneKey)?.container,
             onOpenURL: { url in
                 guard let coordinator, let worktree = step.worktreePath else {
-                    terminalBrowserError = "Browser links require a tracked worktree on the originating Mac."
+                    terminalBrowserError = "Browser links require a tracked worktree on the originating host."
                     return
                 }
                 terminalBrowserRequest = TerminalBrowserRequest(url: url, scope: .init(
@@ -1739,74 +1623,4 @@ struct SingleSessionView: View {
     }
 }
 
-/// Fullscreen routes fill the screen. Contained routes, including embedded
-/// iPad panes, respect the header and safe-area bounds supplied by their parent.
-private struct FullScreenChrome: ViewModifier {
-    let enabled: Bool
-    var contained = false
-
-    func body(content: Content) -> some View {
-        if contained { content.ignoresSafeArea(.keyboard).toolbar(enabled ? .hidden : .automatic, for: .navigationBar) }
-        else if enabled {
-            content
-                .ignoresSafeArea(.all, edges: [.top, .bottom])
-                .toolbar(.hidden, for: .navigationBar)
-        } else {
-            content
-                // Standalone regular-width routes keep their edge-to-edge
-                // presentation; embedded workspaces use the contained branch.
-                .ignoresSafeArea(.container, edges: [.top, .bottom])
-                .toolbarBackground(.hidden, for: .navigationBar)
-        }
-    }
-}
-/// The terminal's Back button and its pending count, which reads every
-/// live host's rows from the shared feed in this small view.
-struct TerminalBackControl: View {
-    @Environment(\.multiHostFeed) private var feed
-    let step: SessionStep
-    let hostRows: [WorktreePanes]
-    let navigation: SidebarNavigationState?
-    let showsProjectRail: Bool
-    let entries: [MobileRecentPanes.Entry]
-    let back: () -> Void
-    let open: (MobileRecentPanes.Entry) -> Void
-
-    var body: some View {
-        MobileTerminalBackButton(accessibilityLabel: accessibilityLabel, pendingCount: pendingCount,
-                                 entries: entries, back: back, open: open)
-    }
-
-    var accessibilityLabel: String {
-        let count = pendingCount
-        guard count > 0 else { return "Back to worktrees" }
-        return "Back to worktrees, \(count) pending \(count == 1 ? "worktree" : "worktrees")"
-    }
-
-    private var pendingCount: Int {
-        guard let navigation else { return 0 }
-        let current = step.worktreePath ?? hostRows.first {
-            $0.layout?.leaves.contains { $0.sessionName == step.sessionName } == true
-        }?.path
-        let projectID = showsProjectRail ? step.worktreeProject?.id : nil
-        // With the rail, Back opens the merged project, whose rows can come
-        // from every host that has a checkout of it.
-        let merged = projectID == nil ? nil : feed?.state.merged(localDeviceID: nil)
-        let destination = projectID.map { merged?.selectedProjectID(for: $0) ?? $0 }
-        func listed(_ row: WorktreePanes) -> Bool {
-            if !navigation.query.isEmpty {
-                return navigation.worktreeContext(row).matches(query: navigation.query)
-            }
-            guard let destination else { return true }
-            let member = SidebarProjection.projectID(row)
-            return (merged?.mergedID(forMember: member) ?? member) == destination
-        }
-        // Back's list shows every live host's worktrees, not only this terminal's host.
-        let otherHostRows = feed.map { feed in
-            feed.state.liveRows.filter { feed.state.hostID(for: $0) != step.host.id }
-        } ?? []
-        return MobilePaneAttention.pendingCount(hostRows: hostRows.filter(listed),
-            otherHostRows: otherHostRows.filter(listed), currentWorktree: current, navigation: navigation)
-    }
-}
 #endif

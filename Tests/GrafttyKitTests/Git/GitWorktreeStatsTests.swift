@@ -86,6 +86,41 @@ struct GitWorktreeStatsParserTests {
 @Suite("GitWorktreeStats — compute (integration)", .serialized)
 struct GitWorktreeStatsComputeTests {
 
+    @Test func cachedPollRefreshesDirtyLinesAndEachComparedTip() async throws {
+        let (root, clone, _) = try makeClonedRepo()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = clone.appendingPathComponent("file.txt")
+        try #require(try shellInRepo("git checkout -b feature", at: clone) == 0)
+        try #require(try shellInRepo("git update-ref refs/remotes/origin/feature HEAD", at: clone) == 0)
+        let compute = WorktreeStatsStore.makeDefaultCompute()
+        func poll() async throws -> WorktreeStats {
+            let result = await compute(clone.path, clone.path, "feature", "main")
+            return try #require(result.stats)
+        }
+
+        let clean = try await poll()
+        #expect(clean.isEmpty)
+        try "alpha\nbeta\ngamma\ndelta\n".write(to: file, atomically: true, encoding: .utf8)
+        try #require(try shellInRepo("git add file.txt", at: clone) == 0)
+        try "alpha\nbeta\ngamma\ndelta\nepsilon\n".write(to: file, atomically: true, encoding: .utf8)
+        let dirty = try await poll()
+        #expect(dirty.ahead == 0 && dirty.insertions == 0)
+        #expect(dirty.hasUncommittedChanges && dirty.uncommittedInsertions == 2)
+
+        try #require(try shellInRepo("git commit -am 'two more lines'", at: clone) == 0)
+        let committed = try await poll()
+        #expect(committed.ahead == 1 && committed.insertions == 2 && committed.branchInsertions == 2)
+        #expect(!committed.hasUncommittedChanges && committed.uncommittedInsertions == 0)
+
+        try #require(try shellInRepo("git update-ref refs/remotes/origin/feature HEAD", at: clone) == 0)
+        let pushed = try await poll()
+        #expect(pushed.ahead == 0 && pushed.insertions == 0 && pushed.branchInsertions == 2)
+
+        try #require(try shellInRepo("git update-ref refs/remotes/origin/main HEAD", at: clone) == 0)
+        let merged = try await poll()
+        #expect(merged.isEmpty && merged.branchInsertions == 0)
+    }
+
     @Test func returnsZerosAtParity() async throws {
         let (root, clone, _) = try makeClonedRepo()
         defer { try? FileManager.default.removeItem(at: root) }

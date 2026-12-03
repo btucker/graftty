@@ -31,7 +31,15 @@ public final class ProjectIconCache {
 
     public func icon(for project: SidebarProject) -> Data? { icons[Key(project)] }
 
-    public func reconcile(_ projects: [SidebarProject]) {
+    public func reconcile(_ projects: [SidebarProject], retainingOnly keys: Set<Key>? = nil) {
+        if let keys {
+            for key in expectedRevisions.keys where !keys.contains(key) {
+                expectedRevisions[key] = nil
+                requests[key] = nil
+                resolvedRevisions[key] = nil
+                if icons[key] != nil { icons[key] = nil }
+            }
+        }
         for project in projects where project.isAvailable {
             let key = Key(project)
             if expectedRevisions[key] != project.iconRevision {
@@ -41,6 +49,18 @@ public final class ProjectIconCache {
                 resolvedRevisions[key] = nil
             }
         }
+    }
+
+    /// Drops what the cache holds for projects that `owners`, hosts
+    /// answering now, no longer report among `projects`, so images don't
+    /// accumulate (IOS-4.75). A host not answering keeps its images.
+    public func retain(_ projects: [SidebarProject], reportedBy owners: Set<RemoteDeviceID>) {
+        let keys = Set(projects.map(Key.init)), owners = Set(owners.map(\.value))
+        func keeps(_ key: Key) -> Bool { keys.contains(key) || !owners.contains(key.owner ?? "") }
+        if icons.keys.contains(where: { !keeps($0) }) { icons = icons.filter { keeps($0.key) } }
+        expectedRevisions = expectedRevisions.filter { keeps($0.key) }
+        resolvedRevisions = resolvedRevisions.filter { keeps($0.key) }
+        requests = requests.filter { keeps($0.key) }
     }
 
     public func load(for project: SidebarProject, fetch: () async -> Data?) async {

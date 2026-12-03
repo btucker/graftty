@@ -171,7 +171,6 @@ struct MainWindow: View {
                 onWakeRemoteWorktree: selectRemoteWorktree,
                 onDeleteRemoteWorktree: deleteRemoteWorktree,
                 onAddRemoteMac: hostSheets.presentAddRemoteMac,
-                onSetupLinuxHost: hostSheets.presentLinuxHostSetup,
                 onUpdateHost: hostSheets.presentMaintenance(for:),
                 onAddRepo: addRepository,
                 onAddPath: addPath,
@@ -218,10 +217,12 @@ struct MainWindow: View {
                         ProgressView("Starting remote worktree…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
+                        let kind = remoteMacsModel.pairedKind(for: selectedRemoteMac)
                         ContentUnavailableView(
                             selectedRemoteMac.label,
-                            systemImage: "laptopcomputer.and.arrow.down",
-                            description: Text(selectedRemoteMac.lastKnownBaseURL?.absoluteString ?? "Remote Mac selected.")
+                            systemImage: RemoteDeviceKind.hostSymbol(kind),
+                            description: Text([kind?.displayLabel ?? "Remote host", selectedRemoteMac.lastKnownBaseURL?.host]
+                                .compactMap { $0 }.joined(separator: " · "))
                         )
                     }
                 } else if let row = selectedWorktree, row.showsCreationProgress,
@@ -558,7 +559,7 @@ struct MainWindow: View {
                     return AttentionAnswer.failureMessage(for: try await remoteMacsModel.sendWorktreeManagement(identity: identity,
                         request: answer.request))
                 } catch {
-                    return "Couldn't reach that Mac to answer."
+                    return "Couldn't reach that host to answer."
                 }
             }
         }
@@ -572,7 +573,7 @@ struct MainWindow: View {
                 do {
                     return try await remoteMacsModel.sendWorktreeManagement(identity: identity,
                         request: .acknowledgeOccurrence(worktreeID: worktree.path, paneID: nil, occurrence: occurrence)).errorMessage
-                } catch { return "Couldn't reach that Mac to dismiss the notice." }
+                } catch { return "Couldn't reach that host to dismiss the notice." }
             }
         }
         return { worktree, occurrence in
@@ -824,7 +825,7 @@ struct MainWindow: View {
             // the polling cadence is in a long-backoff.
             remoteBranchStore.pulse()
             prStatusStore.pulse()
-            pendingAddWorktree = AddWorktreeRequest(target: .local(repo), prefill: prefill)
+            pendingAddWorktree.open(AddWorktreeRequest(target: .local(repo), prefill: prefill))
         }
     }
 
@@ -888,10 +889,10 @@ struct MainWindow: View {
         return prStatusStore.infos[path]
     }
 
-    private func refreshPR(worktreePath path: String) {
+    private func refreshPR(worktreePath path: String, onSelection: Bool = false) {
         guard let worktree = appState.worktree(forPath: path),
               let repo = appState.repo(forWorktreePath: path) else { return }
-        prStatusStore.refresh(worktreePath: path, repoPath: repo.path, branch: worktree.branch)
+        prStatusStore.refresh(worktreePath: path, repoPath: repo.path, branch: worktree.branch, onSelection: onSelection)
     }
 
     /// Selects a worktree *and* focuses a specific pane within it. Used by
@@ -1136,15 +1137,7 @@ struct MainWindow: View {
             )
         }
 
-        // PR-7.5: sidebar selection is an on-demand refresh trigger.
-        // `prStatusStore.refresh` bypasses the cadence gate so a
-        // user-visible click always gets fresh data even when the poll
-        // is backed off (`PR-7.2` can push the next scheduled fetch out
-        // to 30 minutes after a run of transient `gh` failures). Without
-        // this, a merged PR can stay red in the breadcrumb until the
-        // backoff expires, and the user's only escape hatch is
-        // right-click "Refresh now" on the PR button.
-        refreshPR(worktreePath: path)
+        refreshPR(worktreePath: path, onSelection: true)
         return true
     }
 
@@ -1430,6 +1423,13 @@ struct MainWindow: View {
         branch: BranchSelection,
         agent: WorktreeAgentConfiguration
     ) async -> String? {
+        if !agent.launchAgent {
+            switch await worktreeManagement.create(repoPath: repo.path, worktreeName: worktreeName, branch: branch,
+                                                  entryPoint: .nativeSidebar, launchAgent: false) {
+            case .success(let result): selectWorktree(result.worktreePath); return nil
+            case .failure(let error): return error.userMessage
+            }
+        }
         let beginResult = await worktreeManagement.beginCreation(
             repoPath: repo.path,
             worktreeName: worktreeName,

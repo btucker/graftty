@@ -8,7 +8,8 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
     // the 8 MiB WebRTC send queue with room for the prompt and SSH framing.
     public static let maximumPromptImageBytes = 5 * 1024 * 1024 / 2
 
-    /// nil selects the owning host's configured default.
+    public var launchAgent = true
+    /// nil selects the owning host's configured default when launching an agent.
     public var provider: String?
     public var taskDescription: String
     public var promptImages: [Data]
@@ -17,6 +18,13 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
         self.provider = provider
         self.taskDescription = taskDescription
         self.promptImages = promptImages
+    }
+
+    /// A new container may have no default provider configured.
+    public mutating func selectInstalledAgent(_ installed: Set<TeamHookRuntime>) {
+        guard launchAgent, provider == nil else { return }
+        provider = TeamHookRuntime.allCases.first(where: installed.contains)?.rawValue
+        launchAgent = provider != nil
     }
 
     public var initialPrompt: String? {
@@ -38,6 +46,7 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        launchAgent = try c.decodeIfPresent(Bool.self, forKey: .launchAgent) ?? true
         provider = try c.decodeIfPresent(String.self, forKey: .provider)
         taskDescription = try c.decodeIfPresent(String.self, forKey: .taskDescription) ?? ""
         promptImages = try c.decodeIfPresent([Data].self, forKey: .promptImages) ?? []
@@ -45,10 +54,11 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        if !launchAgent { try c.encode(false, forKey: .launchAgent) }
         try c.encodeIfPresent(provider, forKey: .provider)
         try c.encode(taskDescription, forKey: .taskDescription)
         if !promptImages.isEmpty { try c.encode(promptImages, forKey: .promptImages) }
     }
 
-    private enum CodingKeys: String, CodingKey { case provider, taskDescription, promptImages }
+    private enum CodingKeys: String, CodingKey { case launchAgent, provider, taskDescription, promptImages }
 }

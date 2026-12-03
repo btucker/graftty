@@ -66,17 +66,20 @@ struct HeadlessPresenceOffMainTests {
         return response
     }
 
-    @Test(arguments: [false, true])
-    func completionsDecodePresenceOffMain(contextual: Bool) async throws {
+    @Test(arguments: [false, true], [nil, "Build runner"])
+    func completionsDecodePresenceOffMain(contextual: Bool, hostLabel: String?) async throws {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
+        if let hostLabel {
+            fixture.runtime.origin = WorktreeOrigin(deviceID: .init(value: "runner"), deviceLabel: hostLabel, relayDepth: 0)
+        }
         let response = try await observingRead(fixture) {
             await fixture.runtime.manage(contextual
                 ? .worktreeAgentCompletions(worktreeID: fixture.root.path) : .agentCompletions)
         }
         #expect(response == .agentCompletions([AgentCompletionCandidate(
             address: fixture.root.path + "#codex", projectPath: fixture.root.path, projectName: "project",
-            worktreePath: fixture.root.path, worktreeName: "main", hostName: "This Mac", runtime: "codex",
+            worktreePath: fixture.root.path, worktreeName: "main", hostName: hostLabel ?? "Host", runtime: "codex",
             isCurrentProject: contextual ? true : nil)]))
     }
 

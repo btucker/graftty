@@ -390,7 +390,7 @@ final class RemoteWorktreeViewerController: ObservableObject {
                 } else if response != .ok {
                     openingRemoteWorktrees.remove(target)
                     presentError(
-                        "The remote Mac returned an unexpected response."
+                        "The remote host returned an unexpected response."
                     )
                 }
             }

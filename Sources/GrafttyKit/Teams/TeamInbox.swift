@@ -216,15 +216,8 @@ public final class TeamInbox {
         messageLogCacheLock.withLock { messageLogParseCount }
     }
 
-    private struct MessageLogSignature: Equatable {
-        let fileNumber: UInt64
-        let size: Int64
-        let modificationSeconds: Int64
-        let modificationNanoseconds: Int64
-    }
-
     private struct CachedMessageLog {
-        let signature: MessageLogSignature
+        let signature: TeamFileSignature
         let messages: [TeamInboxMessage]
     }
 
@@ -331,7 +324,7 @@ public final class TeamInbox {
         let path = url.path
         // Stat before reading: an append that lands between the two then
         // only costs a redundant decode on the next call, never a stale hit.
-        let signature = Self.messageLogSignature(atPath: path)
+        let signature = TeamFileSignature(path: path)
         if let signature,
            let cached = messageLogCacheLock.withLock({ messageLogCache[path] }),
            cached.signature == signature {
@@ -356,25 +349,6 @@ public final class TeamInbox {
             }
         }
         return messages
-    }
-
-    /// A plain `stat(2)`: this runs on every log read, and
-    /// `FileManager.attributesOfItem` costs an order of magnitude more
-    /// (it also resolves owner and group names).
-    private static func messageLogSignature(atPath path: String) -> MessageLogSignature? {
-        var info = stat()
-        guard stat(path, &info) == 0 else { return nil }
-        #if canImport(Darwin)
-        let modified = info.st_mtimespec
-        #else
-        let modified = info.st_mtim
-        #endif
-        return MessageLogSignature(
-            fileNumber: UInt64(info.st_ino),
-            size: Int64(info.st_size),
-            modificationSeconds: Int64(modified.tv_sec),
-            modificationNanoseconds: Int64(modified.tv_nsec)
-        )
     }
 
     public func unreadMessages(

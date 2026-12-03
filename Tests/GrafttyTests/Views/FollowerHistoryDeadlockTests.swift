@@ -52,7 +52,7 @@ final class FollowerHistoryDeadlockChild: XCTestCase {
         let app = GhosttyApp(config: GhosttyConfig()) { _, _ in true }
         let observer = GhosttyWakeupBridge.observe { app.tick() }
         defer { NotificationCenter.default.removeObserver(observer) }
-        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 1000, height: 700),
+        let window = FollowerVisibilityWindow(contentRect: CGRect(x: -10000, y: -10000, width: 1000, height: 700),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let terminal = SurfaceNSView(frame: window.contentRect(forFrameRect: window.frame))

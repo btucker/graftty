@@ -1,6 +1,7 @@
 import AppKit
 import QuickLookUI
 import SwiftUI
+import GrafttyCommandUI
 import GrafttyProtocol
 
 struct FilePreviewTray: NSViewRepresentable {
@@ -27,10 +28,11 @@ struct FilePreviewTray: NSViewRepresentable {
     }
 }
 
-/// Quick Look owns file rendering; the tray owns collection navigation and placement.
+/// The tray owns collection navigation and placement for both document views.
 @MainActor
 final class NativeFilePreviewTray: NSView {
     let quickLook: QLPreviewView
+    private var textPreview: SelectableFilePreview?
     let picker = NSPopUpButton()
     let worktreePicker = NSPopUpButton()
     let filenameLabel = PreviewDragLabel(labelWithString: "")
@@ -95,6 +97,7 @@ final class NativeFilePreviewTray: NSView {
             Task { @MainActor [weak self] in
                 guard let self, !self.isTornDown else { return }
                 self.quickLook.appearance = NSApp.effectiveAppearance
+                self.textPreview?.appearance = NSApp.effectiveAppearance
             }
         }
         picker.target = self
@@ -173,6 +176,8 @@ final class NativeFilePreviewTray: NSView {
         guard !isTornDown else { return }
         isTornDown = true
         appearanceObservation = nil
+        textPreview?.removeFromSuperview()
+        textPreview = nil
         // Keep the snapshot owners alive until Quick Look releases its item.
         withExtendedLifetime(preview) { quickLook.close() }
     }
@@ -223,8 +228,21 @@ final class NativeFilePreviewTray: NSView {
     private func loadSelection() {
         previous.isEnabled = selectedIndex > 0
         next.isEnabled = selectedIndex + 1 < preview.files.count
-        quickLook.previewItem = preview.files[selectedIndex].url as NSURL
         let file = preview.files[selectedIndex]
+        if let view = SelectableFilePreview.displaying(file.url, reusing: textPreview) {
+            if textPreview == nil {
+                textPreview = view
+                quickLook.previewItem = nil
+                quickLook.isHidden = true
+                view.appearance = NSApp.effectiveAppearance
+                addSubview(view, positioned: .above, relativeTo: quickLook)
+            }
+        } else {
+            textPreview?.removeFromSuperview()
+            textPreview = nil
+            quickLook.isHidden = false
+            quickLook.previewItem = file.url as NSURL
+        }
         if let app = NSWorkspace.shared.urlForApplication(toOpen: file.sourceURL ?? file.url) {
             let name = FileManager.default.displayName(atPath: app.path)
             open.title = "Open in " + (name as NSString).deletingPathExtension
@@ -404,6 +422,7 @@ final class NativeFilePreviewTray: NSView {
         }
         let bottomInset = isWindowed ? 0.0 : 10.0
         quickLook.frame = NSRect(x: 0, y: bottomInset, width: width, height: max(0, bounds.height - headerHeight - bottomInset))
+        textPreview?.frame = quickLook.frame
         errorLabel.frame = NSRect(x: 8, y: 12, width: max(0, width - 40), height: 36)
         bottom.frame = NSRect(x: 0, y: 0, width: max(0, width - 24), height: 10)
         grip.frame = NSRect(x: max(0, width - 24), y: 0, width: 24, height: 24)

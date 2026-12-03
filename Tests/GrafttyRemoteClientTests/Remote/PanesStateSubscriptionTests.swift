@@ -77,6 +77,40 @@ struct PanesStateSubscriptionTests {
         }
         #expect(await host.requested == [true])
     }
+
+    @Test("An observed child close fails subscription setup before the driver delivers its close callback")
+    func observedCloseFailsBeforeCallback() async throws {
+        let v2 = ScriptedPanesDriver(open: .observeCloseAndDrainSnapshot)
+        let host = ScriptedPanesHost(v2: v2, v1: ScriptedPanesDriver(open: .succeed))
+        let owner = OwnerRecorder()
+        await #expect(throws: WorktreePanesStore.SubscriptionError.closedDuringOpen(reason: "channel-closed")) {
+            _ = try await PanesStateSubscription.openOnce(
+                on: host, onSnapshot: owner.snapshot, onClosed: owner.closed)
+        }
+        await v2.closeFromPeer("channel-closed")
+        #expect(await host.requested == [true])
+        #expect(v2.closeCount == 1)
+        #expect(owner.snapshots.isEmpty)
+        #expect(owner.closes.isEmpty)
+    }
+
+    @Test("A child closed after negotiation also fails the enclosing renewing store's open")
+    func closeAfterNegotiationFailsRenewingOpen() async throws {
+        let child = ScriptedPanesDriver(open: .succeed)
+        let host = ScriptedPanesHost(v2: child, v1: ScriptedPanesDriver(open: .succeed))
+        let renewing = RenewingPanesStateDriver(health: .init()) { _ in
+            let feed = try await PanesStateSubscription.openOnce(on: host)
+            child.observeClose("channel-closed")
+            return feed
+        }
+        let store = WorktreePanesStore(driver: renewing)
+        await #expect(throws: WorktreePanesStore.SubscriptionError.closedDuringOpen(reason: "channel-closed")) {
+            try await store.subscribe()
+        }
+        #expect(child.closeCount == 1)
+        await store.unsubscribe()
+        #expect(child.closeCount == 1)
+    }
 }
 
 private actor ScriptedPanesHost: PanesStateDriverMaking {
@@ -100,6 +134,7 @@ private final class ScriptedPanesDriver: PanesStateSubscriptionDriver, @unchecke
         case succeed
         case fail(any Error)
         case closeDuringOpen(String)
+        case observeCloseAndDrainSnapshot
         /// Cancels the opening task, as a superseded attempt would be, then fails.
         case cancelThenFail(any Error)
     }
@@ -109,6 +144,8 @@ private final class ScriptedPanesDriver: PanesStateSubscriptionDriver, @unchecke
     private var onSnapshot: PanesStateChannelClient.OnSnapshot = { _ in }
     private var onClosed: PanesStateChannelClient.OnClosed = { _ in }
     private var closes = 0
+    private var observedClose: String?
+    var observedCloseReason: String? { lock.withLock { observedClose } }
 
     init(open script: OpenScript) {
         self.script = script
@@ -134,6 +171,9 @@ private final class ScriptedPanesDriver: PanesStateSubscriptionDriver, @unchecke
             throw error
         case .closeDuringOpen(let reason):
             await closeFromPeer(reason)
+        case .observeCloseAndDrainSnapshot:
+            observeClose("channel-closed")
+            await deliver([])
         case .cancelThenFail(let error):
             withUnsafeCurrentTask { $0?.cancel() }
             throw error
@@ -146,6 +186,10 @@ private final class ScriptedPanesDriver: PanesStateSubscriptionDriver, @unchecke
 
     func deliver(_ rows: [WorktreePanes]) async {
         await lock.withLock { onSnapshot }(rows)
+    }
+
+    func observeClose(_ reason: String) {
+        lock.withLock { observedClose = reason }
     }
 
     func closeFromPeer(_ reason: String) async {

@@ -427,6 +427,72 @@ struct HeadlessHostRuntimeTests {
         return (root, configuration, state)
     }
 
+    @Test("@spec REMOTE-13.73: When a user finishes setting up an empty runner and creates a worktree, the runner shall start its pane in a linked worktree of the newly registered checkout.")
+    func firstProjectOnPairedRunner() async throws {
+        let (root, configuration, _) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: source.path)
+        _ = try await GitRunner.run(args: ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                                          "commit", "--allow-empty", "-m", "initial"], at: source.path)
+        let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: HostTerminalFake(), initialState: AppState())
+        runtime.projectSetup = PairedProjectSetup(root: root.appendingPathComponent("projects"), executor: FixtureClone(source: source))
+        let url = "https://example.invalid/team/app.git"
+        let request = WorktreeManagementRequest.setupProject(.init(origin: url, agents: []))
+        let wire = try JSONDecoder().decode(WorktreeManagementRequest.self, from: JSONEncoder().encode(request))
+        guard case .repositories(let repos) = await runtime.manage(wire), let repository = repos.first else {
+            Issue.record("Runner did not return its first checkout"); return
+        }
+        #expect(runtime.state.repos.map(\.path) == [repository.id])
+        let response = await runtime.manage(.create(repositoryID: repository.id, worktreeName: "task", branchName: "task",
+                                                   existingSource: nil, launchDefaultAgent: false))
+        guard case .created(let path, let session) = response else { Issue.record("Creation failed: \(response)"); return }
+        #expect(!session.isEmpty)
+        #expect(try await GitRunner.run(args: ["branch", "--show-current"], at: path).trimmingCharacters(in: .newlines) == "task")
+        #expect(try AppState.load(from: configuration.stateDirectory).worktree(forPath: path) != nil)
+
+        _ = try await GitRunner.run(args: ["config", "url.https://mirror.example/.insteadOf", "https://example.invalid/"], at: repository.id)
+        await runtime.refreshProjectIcons()
+        let advertised = await runtime.repositoryInfo(path: repository.id)
+        #expect(advertised.first?.originKey == GitRepositoryOrigin.parse(url)?.identityKey)
+
+        // A second project's basename can already be occupied. A retry must return its own checkout.
+        let other = WorktreeManagementRequest.setupProject(.init(origin: "https://example.invalid/another/app.git", agents: []))
+        guard case .repositories(let second) = await runtime.manage(other),
+              let otherRepo = second.first else { Issue.record("Second project was not registered"); return }
+        #expect(otherRepo.id != repository.id)
+        guard case .repositories(let retry) = await runtime.manage(other) else { Issue.record("Retry failed"); return }
+        #expect(retry.first?.id == otherRepo.id)
+        #expect(runtime.state.repos.count == 2)
+    }
+
+    @Test("@spec REMOTE-13.75: If the selected project has a known Git origin, then paired host setup shall accept an equivalent clone URL and reject a different repository before changing the host.")
+    func setupChecksSelectedProjectOrigin() async throws {
+        let (root, configuration, _) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
+        _ = try await GitRunner.run(args: ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                                          "commit", "--allow-empty", "-m", "initial"], at: root.path)
+        let projects = root.appendingPathComponent("projects")
+        let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: HostTerminalFake(), initialState: AppState())
+        runtime.projectSetup = PairedProjectSetup(root: projects, executor: FixtureClone(source: root))
+        func request(owner: String) throws -> WorktreeManagementRequest {
+            let setup = RemoteProjectSetup(origin: "git@github.com:\(owner)/app.git", agents: [], expectedOriginKey: "github.com/acme/app")
+            let wire = try JSONEncoder().encode(WorktreeManagementRequest.setupProject(setup))
+            return try JSONDecoder().decode(WorktreeManagementRequest.self, from: wire)
+        }
+        guard case .error = await runtime.manage(try request(owner: "other")) else {
+            Issue.record("A different origin was accepted"); return
+        }
+        #expect(runtime.state.repos.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: projects.path))
+        guard case .repositories(let repositories) = await runtime.manage(try request(owner: "acme")) else {
+            Issue.record("An equivalent SSH URL was rejected"); return
+        }
+        #expect(repositories.count == 1)
+    }
+
     private func completedPlacement(_ runtime: HeadlessHostRuntime, id: UUID, owner: RemoteMacConnectionSummary.ID) async throws -> WorktreeManagementResponse {
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while ContinuousClock.now < deadline {

@@ -4,6 +4,7 @@ import Foundation
 /// Fields following its final closing parenthesis have fixed procfs positions.
 struct LinuxProcessStat {
     let pid: Int32
+    let commandName: String
     let parentPID: Int32
     let terminalDevice: UInt32
     let startTicks: UInt64
@@ -19,6 +20,7 @@ struct LinuxProcessStat {
               let tty = Int32(fields[4]),
               let start = UInt64(fields[19]) else { return nil }
         self.pid = pid
+        commandName = String(text[text.index(after: open)..<end])
         parentPID = parent
         terminalDevice = UInt32(bitPattern: tty)
         startTicks = start

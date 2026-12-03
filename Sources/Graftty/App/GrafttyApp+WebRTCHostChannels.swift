@@ -24,7 +24,7 @@ import GrafttyRemoteClient
     fileprivate
     var targetsRelayedResource: Bool {
         switch self {
-        case .agentSkills, .placement, .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRepositories, .moveProject,
+        case .setupProject, .agentSkills, .placement, .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRepositories, .moveProject,
              .listRemoteMacConnections, .connectRemoteMac:
             return false
         case .create(let repositoryID, _, _, _, _, _),
@@ -252,17 +252,18 @@ extension GrafttyApp {
     /// Builds the paired-device `WorktreeManagementChannelHandler` mutator.
     /// Relayed resources forward to their owning Mac; local requests run
     /// against `appState` and the shared worktree flows.
-    private static func makeWorktreeManagementMutator(
+    static func makeWorktreeManagementMutator(
         appState appStateBinding: Binding<AppState>,
         workspaceWindows: WorkspaceWindows,
         terminalManager: TerminalManager,
-        services: AppServices,
+        services appServices: @escaping @Sendable () -> AppServices,
         worktreeManagement: WorktreeManagement,
         portScanner panesPortScanner: PortScanner,
         localWorktreeOrigin: WorktreeOrigin
     ) -> WorktreeManagementChannelHandler.Mutator {
         let worktreeManagementMutator:
             WorktreeManagementChannelHandler.Mutator = { request in
+            var services: AppServices { appServices() }
             if request.targetsRelayedResource {
                 return await services.remoteMacsModel
                     .sendRelayedWorktreeManagement(request)
@@ -278,6 +279,10 @@ extension GrafttyApp {
             case let .addAgent(path, provider, operationID):
                 let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
                 return await ViewerAgentLaunch.add(path: path, provider: provider, operationID: operationID, platform: router)
+            case .setupProject(let setup):
+                let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
+                return await PairedProjectSetup.shared.run(setup, repositories: appStateBinding.wrappedValue.repos,
+                                                          register: router.registerPairedProject)
             case .agentSkills:
                 return .error(code: "skills-unavailable", message: "Skill staging is unavailable on this host.", forceAllowed: false, shortStatus: nil)
             case .placement:
@@ -561,7 +566,8 @@ extension GrafttyApp {
                 }
 
             case let .delete(worktreeID, force):
-                return await WorktreeManagementResponse(removal: worktreeManagement.delete(worktreePath: worktreeID, force: force))
+                return await WorktreeManagementResponse(removal: worktreeManagement.delete(
+                    worktreePath: worktreeID, force: force, allowPinned: false))
 
             case let .acknowledge(worktreeID, paneID):
                 return await MainActor.run {
@@ -671,7 +677,7 @@ extension GrafttyApp {
                 appState: appStateBinding,
                 workspaceWindows: workspaceWindows,
                 terminalManager: terminalManager,
-                services: services,
+                services: { services },
                 worktreeManagement: worktreeManagement,
                 portScanner: panesPortScanner,
                 localWorktreeOrigin: localWorktreeOrigin

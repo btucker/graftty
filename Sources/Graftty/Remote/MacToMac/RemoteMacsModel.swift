@@ -32,7 +32,7 @@ final class RemoteMacsModel: ObservableObject {
 
     @Published private(set) var savedRemoteMacs: [RemoteMac] = []
     let downstreamConnections = DownstreamHostConnections<RemoteMacIdentity>()
-    @Published private(set) var trustedLinuxHosts: [RemoteDeviceID: PinnedHost] = [:]
+    @Published private var pairedHosts: [RemoteDeviceID: PinnedHost] = [:]
     private let maintenancePins: PinnedHostStore
     private let hostSnapshotCache: HostSnapshotCache
     private let clearTailcatEndpoint: @Sendable (RemoteIdentityFingerprint) throws -> Void
@@ -40,7 +40,7 @@ final class RemoteMacsModel: ObservableObject {
     @Published private var wakeableHostIDs: Set<RemoteDeviceID> = []
     @Published private var hostSnapshots: [RemoteDeviceID: HostSnapshotCache.Snapshot] = [:]
     private var hostSnapshotSavedAt: [RemoteDeviceID: Date] = [:]
-    private var linuxPinGeneration: UInt64 = 0
+    private var pinGeneration: UInt64 = 0
     @Published private(set) var worktreePanesByRemote: [RemoteMacIdentity: [WorktreePanes]] = [:]
     @Published private(set) var repositoriesByRemote:
         [RemoteMacIdentity: [RemoteRepositoryInfo]] = [:]
@@ -195,11 +195,11 @@ final class RemoteMacsModel: ObservableObject {
     func loadSavedRemotes() async {
         await store.loadIfNeeded()
         let pins = maintenancePins
-        let pinGeneration = linuxPinGeneration
+        let generation = pinGeneration
         let hosts = await Task.detached { (try? pins.list()) ?? [] }.value
-        if linuxPinGeneration == pinGeneration {
-            trustedLinuxHosts = Dictionary(hosts.filter { $0.kind == .linux }.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-            linuxPinGeneration &+= 1
+        if pinGeneration == generation {
+            pairedHosts = Dictionary(hosts.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            pinGeneration &+= 1
         }
         savedRemoteMacs = store.remoteMacs
         await refreshWakeableHostIDs()
@@ -304,7 +304,7 @@ final class RemoteMacsModel: ObservableObject {
             summaries.append(RemoteMacConnectionSummary(
                 deviceID: remoteMac.id, fingerprint: remoteMac.fingerprint, label: remoteMac.label,
                 lastKnownHost: remoteMac.lastKnownBaseURL?.host,
-                state: RemoteMacConnectionSummary.State(state), resourceObservation: observation))
+                state: state, kind: pairedKind(for: remoteMac), resourceObservation: observation))
         }
         return summaries
     }
@@ -322,7 +322,7 @@ final class RemoteMacsModel: ObservableObject {
         }
         guard matches.count == 1 else {
             let choices = matches.map { "\($0.label): \($0.id.value)" }.joined(separator: ", ")
-            return .error("Ambiguous Remote Mac '\(target)'; use a unique device ID or name: \(choices)")
+            return .error("Ambiguous remote host '\(target)'; use a unique device ID or name: \(choices)")
         }
         let remoteMac = matches[0]
         switch await reconnectRemoteMac(deviceID: remoteMac.id, fingerprint: remoteMac.fingerprint) {
@@ -331,7 +331,7 @@ final class RemoteMacsModel: ObservableObject {
         case .error(_, let message, _, _):
             return .error(message)
         default:
-            return .error("Unexpected response to Remote Mac reconnect")
+            return .error("Unexpected response to remote host reconnect")
         }
     }
 
@@ -345,7 +345,7 @@ final class RemoteMacsModel: ObservableObject {
         }) else {
             return .error(
                 code: "not-found",
-                message: "This Remote Mac is no longer saved on the connected Mac.",
+                message: "This host is no longer saved on the connected host.",
                 forceAllowed: false,
                 shortStatus: nil
             )
@@ -360,7 +360,7 @@ final class RemoteMacsModel: ObservableObject {
         case .needsPairing:
             return .error(
                 code: "pairing-required",
-                message: "Pair \(remoteMac.label) again on the connected Mac.",
+                message: "Pair \(remoteMac.label) again on the connected host.",
                 forceAllowed: false,
                 shortStatus: nil
             )
@@ -926,6 +926,7 @@ final class RemoteMacsModel: ObservableObject {
                 worktreeName: worktreeName,
                 branchName: branch.branchName,
                 existingSource: existingSource,
+                launchDefaultAgent: agent.launchAgent,
                 agent: agent
             )
         )
@@ -1077,7 +1078,7 @@ final class RemoteMacsModel: ObservableObject {
         return order.compactMap { best[$0] }
     }
 
-    struct SleepingSnapshot {
+    struct SleepingSnapshot: Equatable {
         var hostIDs: Set<RemoteDeviceID> = []
         var projects: [SidebarProject] = []
         var rows: [WorktreePanes] = []
@@ -1185,7 +1186,7 @@ final class RemoteMacsModel: ObservableObject {
         _ request: WorktreeManagementRequest
     ) async -> WorktreeManagementResponse? {
         switch request {
-        case .agentSkills, .placement: return nil // Admission belongs to the directly authenticated parent.
+        case .setupProject, .agentSkills, .placement: return nil // Admission belongs to the directly authenticated parent.
         case let .addAgent(worktreeID, provider, operationID):
             guard let route = relayRouter.resolveWorktree(worktreeID) else { return nil }
             let response = await forwardManagement(identity: route.identity,
@@ -1213,10 +1214,10 @@ final class RemoteMacsModel: ObservableObject {
             })
         case let .openResource(worktreeID, request):
             if case .port = request {
-                return .error(code: "port-route-unavailable", message: "Connect directly to this worktree's Mac to open its ports.", forceAllowed: false, shortStatus: nil)
+                return .error(code: "port-route-unavailable", message: "Connect directly to this worktree's host to open its ports.", forceAllowed: false, shortStatus: nil)
             }
             if case .authenticate = request {
-                return .error(code: "authentication-route-unavailable", message: "Connect directly to this worktree's Mac to complete sign-in.", forceAllowed: false, shortStatus: nil)
+                return .error(code: "authentication-route-unavailable", message: "Connect directly to this worktree's host to complete sign-in.", forceAllowed: false, shortStatus: nil)
             }
             guard let route = relayRouter.resolveWorktree(worktreeID) else { return nil }
             let response = await forwardManagement(
@@ -1719,8 +1720,13 @@ final class RemoteMacsModel: ObservableObject {
         refreshRelayRoutes()
     }
 
+    func pairedKind(for remote: RemoteMac) -> RemoteDeviceKind? {
+        guard let host = pairedHosts[remote.id], host.fingerprint == remote.fingerprint else { return nil }
+        return host.kind
+    }
+
     func maintenanceHost(for remote: RemoteMac) -> PinnedHost? {
-        let host = trustedLinuxHosts[remote.id]
+        let host = pairedHosts[remote.id]
         return Self.canMaintain(remote, state: connectionState(for: RemoteMacIdentity(remote)), pinned: host) ? host : nil
     }
 
@@ -1758,8 +1764,8 @@ final class RemoteMacsModel: ObservableObject {
         )
         try store.add(remoteMac)
         savedRemoteMacs = store.remoteMacs
-        trustedLinuxHosts[pinnedHost.id] = pinnedHost.kind == .linux ? pinnedHost : nil
-        linuxPinGeneration &+= 1
+        pairedHosts[pinnedHost.id] = pinnedHost
+        pinGeneration &+= 1
         connectionStates[RemoteMacIdentity(remoteMac)] = .offline
     }
 
@@ -1792,18 +1798,5 @@ final class RemoteMacsModel: ObservableObject {
             return false
         }
         return true
-    }
-}
-
-private extension RemoteMacConnectionSummary.State {
-    init(_ state: RemoteMacConnectionState) {
-        switch state {
-        case .offline: self = .offline
-        case .discovered: self = .discovered
-        case .connecting: self = .connecting
-        case .connected: self = .connected
-        case .failed: self = .failed
-        case .needsPairing: self = .needsPairing
-        }
     }
 }

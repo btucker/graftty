@@ -19,6 +19,33 @@ struct WorktreeSurfaceBudgetTests {
         return (trees, leaves)
     }
 
+    @Test("@spec PERF-1.42: When warm terminal panes exceed the pane budget, the Mac shall evict the least recently used worktree outside open windows.")
+    func paneBudgetEvictsBeforeWorktreeBudget() {
+        var evicted: [PaneSlotID] = []
+        let budget = WorktreeSurfaceBudget(capacity: 4, paneCapacity: 1) { evicted.append($0) }
+        let (trees, leaves) = singleLeafTrees(["/a", "/b"])
+        budget.noteSelected(worktreePath: "/a", splitTreesByPath: trees)
+        budget.noteSelected(worktreePath: "/b", splitTreesByPath: trees)
+        #expect(evicted == [leaves["/a"]])
+    }
+
+    @Test("@spec PERF-1.46: When estimated background renderer bytes exceed the warm cache budget or macOS signals memory pressure, the Mac shall evict background surfaces while protecting presented worktrees.")
+    func largeHiddenRendererAndMemoryPressure() {
+        let (trees, leaves) = singleLeafTrees(["shown", "large", "small"])
+        var evicted: [PaneSlotID] = []
+        let budget = WorktreeSurfaceBudget(byteCapacity: 100, retainedBytes: { $0 == leaves["large"] ? 101 : 10 }) {
+            evicted.append($0)
+        }
+        budget.isPresented = { $0 == "shown" }
+        budget.noteSelected(worktreePath: "shown", splitTreesByPath: trees)
+        budget.noteCreated(worktreePath: "large", splitTreesByPath: trees)
+        budget.noteCreated(worktreePath: "small", splitTreesByPath: trees)
+        #expect(evicted == [leaves["large"]])
+        budget.trimForMemoryPressure(using: trees)
+        #expect(evicted == [leaves["large"], leaves["small"]])
+        #expect(budget.lru == ["shown"])
+    }
+
     @Test func freshBudgetEmitsNothingOnFirstSelection() {
         var evicted: [PaneSlotID] = []
         let budget = WorktreeSurfaceBudget(capacity: 4) { evicted.append($0) }

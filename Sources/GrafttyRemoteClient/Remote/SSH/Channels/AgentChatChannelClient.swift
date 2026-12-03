@@ -9,8 +9,8 @@ import NIOSSH
 /// Replies to submissions and answers carry the ID they answer, so they can
 /// interleave with that stream.
 public final class AgentChatChannelClient: @unchecked Sendable {
-    static let unsupported = "Chat is not available from the Mac that runs this agent. The terminal is still available."
-    static let unreachable = "Chat could not reach the Mac that runs this agent. The terminal is still available."
+    static let unsupported = "Chat is not available from the host that runs this agent. The terminal is still available."
+    static let unreachable = "Chat could not reach the host that runs this agent. The terminal is still available."
 
     private enum ClientError: Error { case closed, rejected, timedOut }
 

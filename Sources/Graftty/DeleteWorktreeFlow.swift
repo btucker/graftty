@@ -2,19 +2,14 @@ import Foundation
 import SwiftUI
 import GrafttyKit
 
-/// Shared "remove a worktree" flow used by:
-///   - The native sidebar's `MainWindow.performDeleteWorktree`
-///   - The web/iOS `POST /worktrees/delete` endpoint
-///
-/// Both entry points need the same sequence: `git worktree remove` (with
+/// The Mac sidebar, CLI, web endpoint, and paired clients share this flow.
+/// They need the same sequence: `git worktree remove` (with
 /// GIT-4.13 prune-on-vanished recovery), `git status --short` capture on
 /// failure to drive the Force Delete UX (GIT-4.4), surface teardown,
 /// per-path cache clears, model removal, and the TEAM-5.3 `left` event.
 ///
-/// Confirmation UX is NOT part of this flow — every entry point owns
-/// its own confirmation affordance (NSAlert on macOS, SwiftUI
-/// `.confirmationDialog` on iOS), and the flow runs unconditionally
-/// once invoked.
+/// Each entry point owns its confirmation UI. The flow checks the
+/// current worktree and the caller's pin policy before removal.
 ///
 /// Mirrors `AddWorktreeFlow`'s placement (in the `Graftty` target, not
 /// `GrafttyKit`) because `TerminalManager` and the SwiftUI bindings
@@ -27,11 +22,11 @@ enum DeleteWorktreeFlow {
     typealias Outcome = WorktreeRemovalOutcome
     typealias FlowError = WorktreeRemovalError
 
-    /// Run the flow. Confirmation must have already happened; this
-    /// function performs the irreversible side effects unconditionally.
+    /// The caller must obtain any required confirmation before invoking this flow.
     static func delete(
         worktreePath: String,
         force: Bool,
+        allowPinned: Bool = true,
         appState: Binding<AppState>,
         terminalManager: TerminalManager,
         statsStore: WorktreeStatsStore,
@@ -59,6 +54,9 @@ enum DeleteWorktreeFlow {
         }
         guard appState.wrappedValue.repos[repoIdx].isGitTracked else {
             return .failure(.gitFailedFinal("not a git repository"))
+        }
+        guard allowPinned || !wt.isPinned else {
+            return .failure(.gitFailedFinal(WorktreeRemovalError.unpinBeforeDeletionMessage))
         }
 
         let priorState = wt.state

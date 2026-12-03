@@ -20,6 +20,7 @@ final class MacFollowerTerminalView: NSView {
     private let document = FollowerDocumentView()
     private let metrics: () -> ghostty_surface_size_s
     private var scrollbar = ghostty_action_scrollbar_s()
+    private var parkedScrollbar: ghostty_action_scrollbar_s?
     private var rowHeight: CGFloat = 0
     private var nativeRow: UInt64 = 0
     private var presentation: FollowerTerminalLayout.Presentation?
@@ -192,6 +193,11 @@ final class MacFollowerTerminalView: NSView {
 
     @discardableResult
     func updateScrollbar(_ reported: ghostty_action_scrollbar_s) -> Bool {
+        if followerGrid != nil, let window, !window.occlusionState.contains(.visible) {
+            parkedScrollbar = reported
+            return false
+        }
+        parkedScrollbar = nil
         // Native state includes imported pages and output that may precede its
         // callback. A delayed callback must not hide that history again.
         let value = followerGrid != nil
@@ -239,9 +245,11 @@ final class MacFollowerTerminalView: NSView {
             document.frame = CGRect(origin: .zero, size: viewport)
             scaledView.frame = document.bounds
             scaledView.bounds = CGRect(origin: .zero, size: viewport)
-            terminalView.followerPixelSize = nil
-            terminalView.setFrameOrigin(.zero)
-            terminalView.setFrameSize(viewport)
+            if terminalView.followerPixelSize != nil || terminalView.frame.size != viewport {
+                terminalView.followerPixelSize = nil
+                terminalView.setFrameOrigin(.zero)
+                terminalView.setFrameSize(viewport)
+            }
             scrollView.contentView.scroll(to: .zero)
             return
         }
@@ -371,16 +379,30 @@ final class MacFollowerTerminalView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowExposureChanged(_:)),
+                                                   name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        }
         updateHistoryTimer()
+    }
+
+    @objc private func windowExposureChanged(_ notification: Notification) {
+        updateHistoryTimer()
+        if historyTimer != nil, !updateScrollbar(parkedScrollbar ?? scrollbar) { refreshHistory() }
     }
 
     private func updateHistoryTimer() {
         historyTimer?.invalidate()
         historyTimer = nil
-        guard window != nil, followerGrid != nil else { return }
+        guard window?.occlusionState.contains(.visible) == true, followerGrid != nil else {
+            removeHistory()
+            return
+        }
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
-            guard let self, self.window?.isVisible == true else { return }
-            if !self.updateScrollbar(self.scrollbar) { self.refreshHistory() }
+            guard let self else { return }
+            guard self.window?.occlusionState.contains(.visible) == true else { self.updateHistoryTimer(); return }
+            if !self.updateScrollbar(self.parkedScrollbar ?? self.scrollbar) { self.refreshHistory() }
         }
         RunLoop.main.add(timer, forMode: .common)
         historyTimer = timer
@@ -408,7 +430,7 @@ final class MacFollowerTerminalView: NSView {
         // call them on main while that parser may be waiting for main to tick.
         guard !retiringHistory, historyWriter?.isWriting != true else { return }
         guard let grid = followerGrid, rowHeight > 0,
-              window?.isVisible == true, let source = terminalView.surface,
+              window?.occlusionState.contains(.visible) == true, let source = terminalView.surface,
               let makeHistorySurface else { return }
         let size = metrics()
         guard size.columns == grid.cols, size.rows == grid.rows else { needsLayout = true; return }

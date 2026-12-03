@@ -242,7 +242,7 @@ struct AgentChatModelTests {
         let task = Task { await model.run(connection) }
         while !pending.isWaiting { await Task.yield() }
         task.cancel()
-        pending.answer(.unavailable("Chat could not reach the Mac that runs this agent. The terminal is still available."))
+        pending.answer(.unavailable("Chat could not reach the host that runs this agent. The terminal is still available."))
         await task.value
 
         #expect(model.unavailable == nil)

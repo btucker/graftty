@@ -20,7 +20,7 @@ struct WatchTerminalListView: View {
             if connection.inbox.snapshot.terminals?.isEmpty != false {
                 Text((connection.inbox.snapshot.omittedTerminalCount ?? 0) > 0
                     ? "Open Graftty on iPhone to view the remaining terminals."
-                    : "No running terminals. Refresh to check your Macs.").font(.footnote)
+                    : "No running terminals. Refresh to check your hosts.").font(.footnote)
             }
             if let omitted = connection.inbox.snapshot.omittedTerminalCount, omitted > 0 {
                 Text("\(omitted) more panes on iPhone.").font(.footnote)

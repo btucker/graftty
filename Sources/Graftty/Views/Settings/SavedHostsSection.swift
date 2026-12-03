@@ -45,8 +45,8 @@ struct SavedHostsSection: View {
         }
     }
 
-    static func kind(of remote: RemoteMac, trustedLinuxHosts: [RemoteDeviceID: PinnedHost]) -> HostKind {
-        trustedLinuxHosts[remote.id]?.kind == .linux ? .linuxRunner : .mac
+    static func kind(pairedKind: RemoteDeviceKind?) -> HostKind {
+        pairedKind == .linux ? .linuxRunner : .mac
     }
 
     static func removalConfirmation(label: String, kind: HostKind) -> (title: String, message: String) {
@@ -96,7 +96,7 @@ struct SavedHostsSection: View {
     }
 
     private func kind(of remote: RemoteMac) -> HostKind {
-        Self.kind(of: remote, trustedLinuxHosts: model.trustedLinuxHosts)
+        Self.kind(pairedKind: model.pairedKind(for: remote))
     }
 
     private func hostRow(_ remote: RemoteMac) -> some View {

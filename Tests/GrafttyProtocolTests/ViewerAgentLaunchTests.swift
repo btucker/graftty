@@ -86,4 +86,15 @@ struct ViewerAgentLaunchTests {
         let result = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
         #expect(result["launchDefaultAgent"] as? Bool == true)
     }
+
+    @Test func shellOnlyCreationOmitsTheUnusedAgentDraft() throws {
+        let draft = WorktreeAgentConfiguration(provider: "codex", taskDescription: "private draft", promptImages: [Data([1])])
+        let request = WorktreeManagementRequest.create(repositoryID: "repo", worktreeName: "task", branchName: "task",
+                                                      existingSource: nil, launchDefaultAgent: false, agent: draft)
+        let data = try JSONEncoder().encode(request)
+        let result = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(result["type"] as? String == "create")
+        #expect(result["launchDefaultAgent"] as? Bool == false)
+        #expect(result["agent"] == nil)
+    }
 }

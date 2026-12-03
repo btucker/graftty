@@ -12,10 +12,14 @@ public enum ProcessAncestryReader {
         public let parentPID: pid_t
         /// `/dev/ttysNNN` when the process has a controlling terminal.
         public let ttyPath: String?
+        /// Kernel-retained process name (`pbi_name` / `comm`), which survives
+        /// executable replacement or unlinking during in-place auto-updates.
+        public let processName: String?
 
-        public init(parentPID: pid_t, ttyPath: String?) {
+        public init(parentPID: pid_t, ttyPath: String?, processName: String? = nil) {
             self.parentPID = parentPID
             self.ttyPath = ttyPath
+            self.processName = processName
         }
     }
 
@@ -34,7 +38,7 @@ public enum ProcessAncestryReader {
         } else {
             tty = nil
         }
-        return Entry(parentPID: info.parentPID, ttyPath: tty)
+        return Entry(parentPID: info.parentPID, ttyPath: tty, processName: info.commandName.isEmpty ? nil : info.commandName)
         #else
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
@@ -48,7 +52,18 @@ public enum ProcessAncestryReader {
            let name = devname(dev_t(bitPattern: info.e_tdev), mode_t(S_IFCHR)) {
             ttyPath = "/dev/" + String(cString: name)
         }
-        return Entry(parentPID: pid_t(info.pbi_ppid), ttyPath: ttyPath)
+        let processName = decodeCString(info.pbi_name) ?? decodeCString(info.pbi_comm)
+        return Entry(parentPID: pid_t(info.pbi_ppid), ttyPath: ttyPath, processName: processName)
         #endif
     }
+
+    #if !os(Linux)
+    private static func decodeCString<T>(_ buffer: T) -> String? {
+        withUnsafeBytes(of: buffer) { raw in
+            let bytes = raw.prefix { $0 != 0 }
+            guard !bytes.isEmpty else { return nil }
+            return String(decoding: bytes, as: UTF8.self)
+        }
+    }
+    #endif
 }

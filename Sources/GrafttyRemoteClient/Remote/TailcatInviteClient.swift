@@ -57,7 +57,7 @@ public struct TailcatInviteClient: Sendable {
     ) throws -> Void
 
     private let pinnedHostStore: PinnedHostStore
-    private let enroll: Enroll
+    private let enrollKey: Enroll
     private let saveTailcatEndpoint: SaveTailcatEndpoint
 
     public init(
@@ -66,7 +66,7 @@ public struct TailcatInviteClient: Sendable {
         saveTailcatEndpoint: SaveTailcatEndpoint? = nil
     ) {
         self.pinnedHostStore = pinnedHostStore
-        self.enroll = enroll ?? { hostPublicKey, username, clientKey, endpoint, awaitsApproval in
+        self.enrollKey = enroll ?? { hostPublicKey, username, clientKey, endpoint, awaitsApproval in
             #if canImport(GrafttyTailcat)
             try await RunnerInviteEnrollment.enroll(
                 hostPublicKey: hostPublicKey,
@@ -124,20 +124,18 @@ public struct TailcatInviteClient: Sendable {
         onAwaitingApproval: AwaitingApproval? = nil,
         checksExpiry: Bool = true
     ) async throws -> PinnedHost {
+        try await enroll(invite: invite, clientKey: clientKey, clientDeviceID: clientDeviceID,
+                         clientDisplayName: clientDisplayName, clientDeviceKind: clientDeviceKind,
+                         onAwaitingApproval: onAwaitingApproval, checksExpiry: checksExpiry)
+        return try save(identity: invite.identity, hostKind: invite.effectiveHostKind, endpoint: invite.endpoint)
+    }
+
+    /// CLI callers enroll in their own process so only the public identity and endpoint cross the app socket.
+    public func enroll(invite: HostInvite, clientKey: Curve25519.Signing.PrivateKey,
+                       clientDeviceID: RemoteDeviceID, clientDisplayName: String, clientDeviceKind: RemoteDeviceKind,
+                       onAwaitingApproval: AwaitingApproval? = nil, checksExpiry: Bool = true) async throws {
         guard !checksExpiry || invite.expiresAt > Date() else { throw TailcatInviteClientError.expired }
-        try invite.identity.validate()
-        guard let bytes = Data(base64Encoded: invite.identity.publicKey) else {
-            throw TailcatInviteClientError.invalidPublicKey
-        }
-        let hostKey = try RemoteIdentityPublicKey(rawRepresentation: bytes)
-        let hostID = RemoteDeviceID(value: invite.identity.deviceID)
-        let fingerprint = RemoteIdentityFingerprint(of: hostKey)
-
-        let existingPins = try pinnedHostStore.list()
-        guard existingPins.allSatisfy({ $0.id == hostID ? $0.publicKey == hostKey : $0.publicKey != hostKey }) else {
-            throw TailcatInviteClientError.identityConflict
-        }
-
+        let host = try checkedHost(identity: invite.identity, kind: invite.effectiveHostKind)
         // A Mac asks a person to accept; a runner has no screen and enrolls on the secret.
         let awaitsApproval = invite.effectiveHostKind == .mac
         let nonce = awaitsApproval ? HostEnrollmentToken.makeNonce() : nil
@@ -151,11 +149,11 @@ public struct TailcatInviteClient: Sendable {
         if let nonce {
             let deviceKey = try RemoteIdentityPublicKey(rawRepresentation: clientKey.publicKey.rawRepresentation)
             onAwaitingApproval?(PairingVerificationCode.invite(
-                hostKey: hostKey, deviceKey: deviceKey, secret: invite.secret, nonce: nonce))
+                hostKey: host.publicKey, deviceKey: deviceKey, secret: invite.secret, nonce: nonce))
         }
         // Callers show this error to the user, so map transport failures to readable ones.
         do {
-            try await enroll(hostKey, token.username, clientKey, invite.endpoint, awaitsApproval)
+            try await enrollKey(host.publicKey, token.username, clientKey, invite.endpoint, awaitsApproval)
         } catch is CancellationError {
             throw CancellationError()
         } catch PinnedHostKeyError.hostKeyMismatch {
@@ -169,14 +167,36 @@ public struct TailcatInviteClient: Sendable {
             if Task.isCancelled { throw CancellationError() }
             throw TailcatInviteClientError.unreachable
         }
+    }
+
+    /// Recheck current pins after enrollment, which may have suspended while another invite was redeemed.
+    public func save(identity: LinuxHostIdentity, hostKind: RemoteDeviceKind, endpoint: TailcatEndpoint) throws -> PinnedHost {
+        let pinned = try checkedHost(identity: identity, kind: hostKind)
+        try pinnedHostStore.upsertAfterPairing(pinned)
+        try saveTailcatEndpoint(endpoint, pinned.fingerprint)
+        return pinned
+    }
+
+    private func checkedHost(identity: LinuxHostIdentity, kind: RemoteDeviceKind) throws -> PinnedHost {
+        try identity.validate()
+        guard let bytes = Data(base64Encoded: identity.publicKey) else {
+            throw TailcatInviteClientError.invalidPublicKey
+        }
+        let hostKey = try RemoteIdentityPublicKey(rawRepresentation: bytes)
+        let hostID = RemoteDeviceID(value: identity.deviceID)
+
+        let existingPins = try pinnedHostStore.list()
+        guard existingPins.allSatisfy({ $0.id == hostID ? $0.publicKey == hostKey : $0.publicKey != hostKey }) else {
+            throw TailcatInviteClientError.identityConflict
+        }
 
         // A host already paired another way keeps the routes and wake details it learned.
         let existing = existingPins.first { $0.id == hostID }
-        let pinned = PinnedHost(
+        return PinnedHost(
             id: hostID,
-            kind: invite.effectiveHostKind,
+            kind: kind,
             publicKey: hostKey,
-            displayName: invite.identity.displayName,
+            displayName: identity.displayName,
             pinnedAt: existing?.pinnedAt ?? Date(),
             lastConnectedAt: existing?.lastConnectedAt,
             pairingURL: existing?.pairingURL ?? URL(string: "tailcat:")!,
@@ -184,8 +204,5 @@ public struct TailcatInviteClient: Sendable {
             lastSuccessfulRoute: existing?.lastSuccessfulRoute,
             wakeOnLAN: existing?.wakeOnLAN
         )
-        try pinnedHostStore.upsertAfterPairing(pinned)
-        try saveTailcatEndpoint(invite.endpoint, fingerprint)
-        return pinned
     }
 }

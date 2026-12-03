@@ -161,10 +161,11 @@ final class AppServices {
             remoteBranchStore: remoteBranchStore,
             backgroundProcessLimiter: backgroundProcessLimiter
         )
+        let codexSessions = CodexAppServerSessionStorage(rootDirectory: TeamPresenceStorage.defaultRoot())
+        let codexLiveness = CodexSessionLiveness()
         self.claudeSessionRegistry = ClaudeSessionRegistry(additionalLiveness: {
-            let storage = CodexAppServerSessionStorage(rootDirectory: TeamPresenceStorage.defaultRoot())
-            let records = (try? await OffMainIO.run { try storage.listAll() }) ?? []
-            return await CodexSessionLiveness.poll(records: records, client: CodexAppServerClient(timeout: 2))
+            let records = (try? await OffMainIO.run { try codexSessions.listAll() }) ?? []
+            return await codexLiveness.sample(records: records, client: CodexAppServerClient(timeout: 2))
         })
         self.remoteAttachmentRegistry = RemoteAttachmentRegistry()
         self.displayOwnershipStore = SessionDisplayOwnershipStore()

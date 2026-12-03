@@ -1,8 +1,11 @@
 import Foundation
+import ImageIO
 import SwiftUI
 import Testing
+import UniformTypeIdentifiers
 import GrafttyKit
 import GrafttyProtocol
+import GrafttyRemoteClient
 @testable import Graftty
 
 @Suite("@spec PROJECT-4.3: While the Mac sidebar shows projects from several hosts, the application shall list same-origin checkouts as one project with one rail badge total, keep the project selected when one of its hosts leaves, and show the rows of every host.")
@@ -218,6 +221,11 @@ struct SidebarMergedMoveTests {
         #expect(controller.projects.map(\.name) == ["r"])
         #expect(controller.remoteSidebar == .init())
         #expect(state.sidebarNavigation?.cachedProjects.map(\.name) == ["r"])
+        await controller.refreshHostData(state: binding, remoteMacsModel: remotes)
+        #expect(controller.hostDataRevision == 1, "unchanged safety-net refresh")
+        state.repos[0].worktrees[0].state = .closed
+        await controller.refreshHostData(state: binding, remoteMacsModel: remotes)
+        #expect(controller.hostDataRevision == 2)
     }
     @Test func repairCopiesNewestOnce() {
         var tracker = ProjectRankRepairTracker()
@@ -276,5 +284,42 @@ struct SidebarSleepingRowsTests {
         #expect(asleep.projects[0].representative.ownerSubtitle(localDeviceID: nil) == "Not connected")
         let offline = SidebarMergedRows.make(projects: [project(vps, available: false)], localRows: [], remoteRows: [], localDeviceID: local.deviceID, availability: { _ in .offline })
         #expect(offline.projects[0].representative.ownerSubtitle(localDeviceID: nil) == "Offline")
+    }
+    /// A sleeping host's rows stay on screen, and their drawings can't be
+    /// fetched again without waking it.
+    @Test @MainActor func sleepingRowsKeepTheirDrawings() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("sleeping-drawings-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = RemoteMacStore(storeURL: directory.appendingPathComponent("remote-macs.json"))
+        let remote = RemoteMac(id: mini.deviceID, label: mini.deviceLabel,
+            fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 0x22, count: 32)), lastKnownBaseURL: nil, addedAt: Date())
+        try store.add(remote)
+        let plain = row("drawn", mini)
+        var metadata = try #require(plain.sidebar)
+        metadata.drawingRevision = "drawn:1"
+        let drawn = plain.with(sidebar: metadata)
+        let cache = HostSnapshotCache(directory: directory.appendingPathComponent("snapshots"))
+        try cache.save(hostID: remote.id, projects: [project(mini)], rows: [drawn])
+        let remotes = RemoteMacsModel(store: store,
+            connectionRegistry: RemoteMacConnectionRegistry(factory: { _, _ in throw URLError(.cannotConnectToHost) }),
+            hostSnapshotCache: cache, wakeableHostIDs: { [remote.id] })
+        await remotes.loadSavedRemotes()
+        #expect(remotes.sleepingSnapshot().rows.map(\.path) == [drawn.path])
+
+        let controller = SidebarHostController()
+        await controller.remoteDrawingCache.load(revision: "drawn:1") { try? Self.png() }
+        #expect(controller.remoteDrawingCache.images["drawn:1"] != nil)
+        var state = AppState()
+        await controller.refreshHostData(state: Binding(get: { state }, set: { state = $0 }), remoteMacsModel: remotes)
+        #expect(controller.remoteDrawingCache.images["drawn:1"] != nil)
+    }
+    private static func png() throws -> Data {
+        let context = try #require(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+        #expect(CGImageDestinationFinalize(destination))
+        return data as Data
     }
 }

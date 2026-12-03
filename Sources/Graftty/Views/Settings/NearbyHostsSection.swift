@@ -120,7 +120,7 @@ struct NearbyHostsSection: View {
                     },
                     confirm: { await confirmation.value() })
                 try Task.checkCancellation()
-                let saved = try RunnerInviteRedemption(pinnedHostStore: pins).save(
+                let saved = try RunnerInviteRedemption(client: TailcatInviteClient(pinnedHostStore: pins)).save(
                     identity: paired.invite.identity, endpoint: paired.invite.endpoint, hostKind: .mac, model: model)
                 Task { _ = try? await model.connect(to: saved) }
             } catch is CancellationError {
