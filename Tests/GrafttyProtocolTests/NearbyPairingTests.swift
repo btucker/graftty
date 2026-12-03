@@ -77,6 +77,33 @@ struct NearbyPairingTests {
         }
     }
 
+    @Test("@spec REMOTE-35.19: When a nearby pairing message arrives in any encoding of the same fields, the application shall derive the same code, so that no one can steer a code by re-encoding a message.")
+    func theCodeDependsOnFieldsNotOnTheirEncoding() throws {
+        let inputs = Inputs()
+        let honest = try inputs.codes().host
+        // The same fields with a new key, another key order and other whitespace.
+        func reencoded(_ body: Data, _ junk: String) throws -> Data {
+            var fields = try Self.fields(body)
+            fields["zz"] = junk
+            return try JSONSerialization.data(withJSONObject: fields, options: [.prettyPrinted])
+        }
+        // Whoever sends message 4 knows both nonces by then, so could try a
+        // million encodings offline until the device showed a chosen code.
+        for junk in ["a", "b", "c"] {
+            var device = try inputs.device()
+            var host = try inputs.host()
+            let second = try host.receiveHello(try reencoded(device.hello(), junk))
+            let third = try device.receiveHostHello(try reencoded(second, junk))
+            let revealed = try host.receiveReveal(try reencoded(third, junk))
+            let shown = try device.receiveHostReveal(try reencoded(revealed.reply, junk))
+            #expect(revealed.code == honest)
+            #expect(shown.code == honest)
+            // The seal is bound to the same fields, so it still opens.
+            let sealed = try NearbyPairing.seal("graftty-invite-1:x", to: revealed.request.agreementKey, transcript: host.transcript)
+            #expect(try device.openOutcome(try NearbyPairing.encode(NearbyPairing.Outcome.accepted(sealedInvite: sealed))) == "graftty-invite-1:x")
+        }
+    }
+
     @Test("@spec REMOTE-35.2: If a revealed nonce does not match the commitment sent before it, then the application shall end the nearby exchange without raising a request.")
     func revealMustMatchCommitment() throws {
         let inputs = Inputs()
@@ -132,6 +159,8 @@ struct NearbyPairingTests {
             ("version", 2, .unsupportedVersion),
             ("identityKey", Data(repeating: 1, count: 31).base64EncodedString(), .badKey),
             ("agreementKey", Data(repeating: 1, count: 33).base64EncodedString(), .badKey),
+            // A point no invite could be sealed to.
+            ("agreementKey", Data(count: 32).base64EncodedString(), .badKey),
             ("nonceCommitment", Data(repeating: 1, count: 16).base64EncodedString(), .malformed),
             ("deviceID", "", .malformed),
             ("displayName", "", .malformed),

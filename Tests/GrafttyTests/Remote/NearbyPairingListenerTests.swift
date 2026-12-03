@@ -26,16 +26,22 @@ struct NearbyPairingListenerTests {
         let gate: NearbyPairingGate
         let listener: NearbyPairingListener
         let identity: NearbyPairingListener.Identity
+        /// Invites handed out, and whether one can be made at all.
+        private(set) var issued = 0
+        var canInvite = true
 
-        init(messageDeadline: Duration = .seconds(10)) {
+        init(messageDeadline: Duration = .seconds(10), port: NWEndpoint.Port = .any) {
             queue = PairingRequestQueue(visibility: visibility, acceptDelay: .zero)
             gate = NearbyPairingGate(visibility: visibility, hostReady: { true })
             let identity = NearbyPairingListener.Identity(
                 deviceID: RemoteDeviceID(value: "mac-1"), displayName: "Studio Mac", kind: .mac, key: hostKey)
             self.identity = identity
+            let box = Box()
             listener = NearbyPairingListener(
                 gate: gate, queue: queue, identity: { identity },
                 makeApprovedInvite: { [book, hostKey] key, deviceID in
+                    guard box.fixture?.canInvite == true else { return nil }
+                    box.fixture?.issued += 1
                     let issued = book.issueApproved(for: key, deviceID: deviceID)
                     return HostInvite(
                         identity: LinuxHostIdentity(deviceID: "mac-1", displayName: "Studio Mac",
@@ -44,8 +50,11 @@ struct NearbyPairingListenerTests {
                         endpoint: TailcatEndpoint(address: "fixture-address", port: 8801), secret: issued.secret,
                         expiresAt: issued.expiresAt, hostKind: .mac)
                 },
-                messageDeadline: messageDeadline, advertise: false)
+                messageDeadline: messageDeadline, port: port, advertise: false, retryDelay: .milliseconds(50))
+            box.fixture = self
         }
+
+        @MainActor private final class Box { weak var fixture: Fixture? }
 
         func show() async throws -> NWEndpoint {
             visibility.update(paneShown: true, windowOnScreen: true, screenLocked: false)
@@ -172,6 +181,53 @@ struct NearbyPairingListenerTests {
         f.queue.accept(request.id)
         _ = try? await asking.value
         #expect(f.gate.state == .visible)
+        #expect(f.issued == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func acceptStandsEvenIfThePaneIsHiddenAtOnce() async throws {
+        let f = Fixture()
+        let endpoint = try await f.show()
+        let codes = Codes()
+        let asking = f.ask(endpoint, codes: codes)
+        let request = try await f.shownRequest()
+        while codes.seen.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        // Accept, then switch tabs before anything else runs.
+        f.queue.accept(request.id)
+        f.visibility.update(paneShown: false)
+        let invite = try await asking.value
+        #expect(f.book.approval(of: invite.secret, key: f.deviceKey, deviceID: "phone-1") == .approved)
+        #expect(f.issued == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anAcceptThatCannotBeAnsweredCountsAgainstTheLimit() async throws {
+        let f = Fixture()
+        f.canInvite = false
+        let endpoint = try await f.show()
+        for index in 0..<3 {
+            let codes = Codes()
+            let asking = f.ask(endpoint, codes: codes, deviceID: "phone-\(index)")
+            let request = try await f.shownRequest()
+            while codes.seen.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            f.queue.accept(request.id)
+            await #expect(throws: NearbyPairingError.notAccepted) { try await asking.value }
+        }
+        while f.gate.state != .turnedOff { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aListenerThatCannotStartKeepsTrying() async throws {
+        let first = Fixture()
+        guard case .hostPort(_, let port) = try await first.show() else { return }
+        // The port is taken, so the second listener cannot come up yet.
+        let second = Fixture(port: port)
+        second.visibility.update(paneShown: true, windowOnScreen: true, screenLocked: false)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(second.gate.state == .visible)
+        #expect(second.listener.port == nil)
+        first.visibility.update(paneShown: false)
+        #expect(try await second.endpoint() == .hostPort(host: "127.0.0.1", port: port))
     }
 
     @Test(.timeLimit(.minutes(1)))

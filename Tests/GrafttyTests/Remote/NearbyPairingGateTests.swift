@@ -53,6 +53,16 @@ struct NearbyPairingGateTests {
         #expect(gate.state == .visible)
     }
 
+    @Test func aRequestThatWasNeverShownIsNotAGuess() {
+        let (gate, _, _) = Self.make()
+        for index in 0..<5 {
+            #expect(gate.admitRequest(key: Self.key(UInt8(index + 1)), address: "a"))
+            gate.requestNotShown()
+        }
+        #expect(gate.state == .visible)
+        #expect(gate.admitRequest(key: Self.key(9), address: "a"))
+    }
+
     @Test func requestsStillWaitingCountTowardTheLimit() {
         let (gate, _, _) = Self.make()
         // Three connections at once must not buy a fourth guess.

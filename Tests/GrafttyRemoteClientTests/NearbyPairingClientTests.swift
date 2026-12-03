@@ -10,7 +10,7 @@ import Testing
 struct NearbyPairingClientTests {
     /// A host on the other end of an in-memory link, running the real host session.
     private final class FakeHost: @unchecked Sendable {
-        enum Answer { case accept, acceptForAnotherHost, decline, hangUpBeforeCode, hangUpAfterCode, wait }
+        enum Answer { case accept, acceptForAnotherHost, decline, hangUpBeforeCode, hangUpAfterCode, wait, silent }
 
         let key = try! RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 2, count: 32))
         private let lock = NSLock()
@@ -56,6 +56,7 @@ struct NearbyPairingClientTests {
             try lock.withLock {
                 guard !_closed else { throw Closed() }
                 _received += 1
+                if case .silent = answer { return }
                 if _received == 1 {
                     replies.append(try session.receiveHello(body))
                     return
@@ -73,7 +74,7 @@ struct NearbyPairingClientTests {
                 case .decline:
                     replies.append(try NearbyPairing.encode(NearbyPairing.Outcome.declined))
                 case .hangUpAfterCode: hangUp = true
-                case .hangUpBeforeCode, .wait: break
+                case .hangUpBeforeCode, .wait, .silent: break
                 }
             }
             for reply in replies { deliver(reply) }
@@ -216,6 +217,24 @@ struct NearbyPairingClientTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func aHostThatGoesQuietIsGivenUpOn() async throws {
+        func ask(_ host: FakeHost) async throws -> HostInvite {
+            try await NearbyPairingClient(transport: { _ in host.link }, exchangeDeadline: .milliseconds(100),
+                                          decisionDeadline: .milliseconds(100)).requestInvite(
+                from: host.advertised, deviceID: RemoteDeviceID(value: "phone-1"), displayName: "Test Phone",
+                kind: .iphone, identityKey: Self.deviceKey, onCode: { _ in })
+        }
+        // Accepts the connection and never answers.
+        let silent = FakeHost(.silent)
+        await #expect(throws: NearbyPairingError.unavailable) { try await ask(silent) }
+        #expect(silent.isClosed)
+        // Shows its code and never answers.
+        let waiting = FakeHost(.wait)
+        await #expect(throws: NearbyPairingError.notAccepted) { try await ask(waiting) }
+        #expect(waiting.isClosed)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func cancellingClosesTheConnection() async throws {
         let host = FakeHost(.wait)
         let codes = Codes()
@@ -248,6 +267,26 @@ struct NearbyPairingClientTests {
         var txt = found[0].advertisement.txt
         txt["v"] = "2"
         #expect(NearbyHost(txt: txt, endpoint: .hostPort(host: "127.0.0.1", port: 9)) == nil)
+    }
+
+    @Test("@spec REMOTE-35.20: If one device ID is advertised nearby with more than one identity key fingerprint, then the application shall list none of them.")
+    func anImpersonatedHostIsNotListed() throws {
+        func record(_ id: String, _ name: String, key: UInt8, port: UInt16) throws -> (endpoint: NWEndpoint, metadata: NWBrowser.Result.Metadata) {
+            let key = try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: key, count: 32))
+            let txt = NearbyPairing.Advertisement(deviceID: id, displayName: name, kind: .mac, key: key).txt
+            return (.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!), .bonjour(NWTXTRecord(txt)))
+        }
+        // The same Mac seen on two interfaces is one row.
+        let twice = [try record("studio", "Studio Mac", key: 2, port: 1), try record("studio", "Studio Mac", key: 2, port: 2),
+                     try record("attic", "Attic Mac", key: 3, port: 3)]
+        #expect(NearbyHostBrowser.hosts(in: twice).map(\.id) == ["attic", "studio"])
+        // A copy of its record under another key: nobody can tell which is real, so neither is offered.
+        for order in [[0, 1], [1, 0]] {
+            let pair = [try record("studio", "Studio Mac", key: 2, port: 1), try record("studio", "Studio Mac", key: 9, port: 2)]
+            let found = NearbyHostBrowser.hosts(in: order.map { pair[$0] } + [try record("attic", "Attic Mac", key: 3, port: 3)])
+            #expect(found.map(\.id) == ["attic"])
+        }
+        #expect(NearbyHostBrowser.hosts(in: [(.hostPort(host: "127.0.0.1", port: 1), .none)]).isEmpty)
     }
 
     @Test func aRefusedLocalNetworkPermissionIsToldApart() {

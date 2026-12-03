@@ -42,6 +42,8 @@ struct PairingRequestQueueTests {
         let queue = PairingRequestQueue(visibility: Self.visible(), acceptDelay: .zero, sleep: ManualSleep().function)
         let first = Self.request("First"), second = Self.request("Second")
         async let a = queue.submit(first)
+        // Two child tasks start in no fixed order; this test needs First shown first.
+        while queue.current == nil { await Task.yield() }
         async let b = queue.submit(second)
         await Self.settle()
         #expect(queue.current == first)

@@ -63,7 +63,7 @@ final class PairingVisibility: ObservableObject {
         evaluate()
     }
 
-    /// The Resume button.
+    /// The Make Visible button.
     func resume() { noteInteraction() }
 
     /// A request on screen is being read, so it never idles out. A request

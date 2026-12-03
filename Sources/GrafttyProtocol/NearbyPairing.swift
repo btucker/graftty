@@ -10,7 +10,7 @@ import Foundation
 /// stranger can reach is tested on every platform.
 ///
 /// Both sides commit to a random nonce before either reveals one, and the
-/// code covers every byte both sent. Someone relaying between them cannot
+/// code covers every field both sent. Someone relaying between them cannot
 /// choose a nonce after seeing the other's, so has one chance in a million
 /// per attempt of making both screens match.
 public enum NearbyPairing {
@@ -148,15 +148,33 @@ public enum NearbyPairing {
         do { return try JSONDecoder().decode(type, from: body) } catch { throw Failure.malformed }
     }
 
-    /// Every message body in order, each behind its length, so no two
-    /// exchanges share an encoding.
-    static func transcript(of bodies: [Data]) -> Data {
-        bodies.reduce(into: Data()) { $0.append(Framer.frame($1)) }
+    /// Every field of the four messages in a fixed order, each behind its
+    /// length. It is built from the decoded values, never from the bytes
+    /// received: JSON has many encodings of one message, and whoever sends
+    /// the last message knows both nonces, so could search encodings until
+    /// the other side showed a code of its choosing.
+    static func transcript(hello: Hello, hostHello: HostHello, deviceNonce: Data, hostNonce: Data) -> Data {
+        let fields: [Data] = [
+            Data(String(hello.version).utf8), Data(hello.deviceID.utf8), Data(hello.displayName.utf8),
+            Data(hello.deviceKind.rawValue.utf8), hello.identityKey, hello.agreementKey, hello.nonceCommitment,
+            hostHello.identityKey, hostHello.nonceCommitment, deviceNonce, hostNonce,
+        ]
+        return fields.reduce(into: Data()) { $0.append(Framer.frame($1)) }
+    }
+
+    /// Whether an invite could be sealed to this key. Some 32-byte values are
+    /// points that agree to nothing.
+    static func isUsableAgreementKey(_ key: Data) -> Bool {
+        guard key.count == keyLength,
+              let recipient = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: key) else { return false }
+        return (try? Curve25519.KeyAgreement.PrivateKey().sharedSecretFromKeyAgreement(with: recipient)) != nil
     }
 
     /// Encrypts an invite to the key-agreement key a device sent in message 1.
     /// The result is a fresh public key followed by the sealed box; the
     /// transcript is bound in, so it opens only inside the same exchange.
+    /// The seal does not say who made it. The device relies on the invite
+    /// inside naming the host key from message 2, which it then pins.
     public static func seal(_ invite: String, to agreementKey: Data, transcript: Data) throws -> Data {
         guard agreementKey.count == keyLength else { throw Failure.badKey }
         let ephemeral = Curve25519.KeyAgreement.PrivateKey()
@@ -199,15 +217,13 @@ public struct NearbyPairingHostSession {
     private let hostIdentityKey: RemoteIdentityPublicKey
     private let nonce: Data
     private var stage = Stage.awaitingHello
-    private var bodies: [Data] = []
+    private var hostHello: NearbyPairing.HostHello?
+    public private(set) var transcript = Data()
 
     public init(hostIdentityKey: RemoteIdentityPublicKey, nonce: Data = RunnerEnrollmentToken.makeNonce()) {
         self.hostIdentityKey = hostIdentityKey
         self.nonce = nonce
     }
-
-    /// The four message bodies as sent, once the exchange is complete.
-    public var transcript: Data { NearbyPairing.transcript(of: bodies) }
 
     /// Takes message 1 and returns message 2.
     public mutating func receiveHello(_ body: Data) throws -> Data {
@@ -217,26 +233,26 @@ public struct NearbyPairingHostSession {
         guard probe.version == NearbyPairing.protocolVersion else { throw fail(.unsupportedVersion) }
         guard let hello = try? NearbyPairing.decode(NearbyPairing.Hello.self, from: body) else { throw fail(.malformed) }
         guard hello.identityKey.count == NearbyPairing.keyLength,
-              hello.agreementKey.count == NearbyPairing.keyLength else { throw fail(.badKey) }
+              NearbyPairing.isUsableAgreementKey(hello.agreementKey) else { throw fail(.badKey) }
         guard hello.nonceCommitment.count == NearbyPairing.commitmentLength,
               !hello.deviceID.isEmpty, hello.deviceID.utf8.count <= NearbyPairing.maxDeviceIDBytes,
               !hello.displayName.isEmpty, hello.displayName.utf8.count <= NearbyPairing.maxNameBytes
         else { throw fail(.malformed) }
-        let reply = try NearbyPairing.encode(NearbyPairing.HostHello(
-            identityKey: hostIdentityKey.rawRepresentation, nonceCommitment: NearbyPairing.commitment(to: nonce)))
-        bodies = [body, reply]
+        let hostHello = NearbyPairing.HostHello(
+            identityKey: hostIdentityKey.rawRepresentation, nonceCommitment: NearbyPairing.commitment(to: nonce))
+        self.hostHello = hostHello
         stage = .awaitingReveal(hello)
-        return reply
+        return try NearbyPairing.encode(hostHello)
     }
 
     /// Takes message 3 and returns message 4, the request to show and its code.
     public mutating func receiveReveal(_ body: Data) throws -> (reply: Data, request: NearbyPairing.Hello, code: String) {
-        guard case .awaitingReveal(let hello) = stage else { throw fail(.unexpected) }
+        guard case .awaitingReveal(let hello) = stage, let hostHello else { throw fail(.unexpected) }
         guard let reveal = try? NearbyPairing.decode(NearbyPairing.Reveal.self, from: body),
               reveal.nonce.count == RunnerEnrollmentToken.nonceLength else { throw fail(.malformed) }
         guard NearbyPairing.commitment(to: reveal.nonce) == hello.nonceCommitment else { throw fail(.badCommitment) }
         let reply = try NearbyPairing.encode(NearbyPairing.Reveal(nonce: nonce))
-        bodies += [body, reply]
+        transcript = NearbyPairing.transcript(hello: hello, hostHello: hostHello, deviceNonce: reveal.nonce, hostNonce: nonce)
         stage = .finished
         return (reply, hello, PairingVerificationCode.nearby(transcript: transcript))
     }
@@ -262,7 +278,8 @@ public struct NearbyPairingDeviceSession {
     /// The identity key the host sent in message 2, once it has.
     public private(set) var hostKey: RemoteIdentityPublicKey?
     private var stage = Stage.awaitingHostHello
-    private var bodies: [Data]
+    private let ownHello: NearbyPairing.Hello
+    private var transcript = Data()
 
     public init(deviceID: String, displayName: String, kind: RemoteDeviceKind, identityKey: RemoteIdentityPublicKey,
                 agreementKey: Curve25519.KeyAgreement.PrivateKey = .init(),
@@ -273,11 +290,11 @@ public struct NearbyPairingDeviceSession {
         var name = displayName
         while name.utf8.count > NearbyPairing.maxNameBytes { name.removeLast() }
         // Encoding these value types cannot fail.
-        helloBody = (try? NearbyPairing.encode(NearbyPairing.Hello(
+        ownHello = NearbyPairing.Hello(
             version: NearbyPairing.protocolVersion, deviceID: deviceID, displayName: name, deviceKind: kind,
             identityKey: identityKey.rawRepresentation, agreementKey: agreementKey.publicKey.rawRepresentation,
-            nonceCommitment: NearbyPairing.commitment(to: nonce)))) ?? Data()
-        bodies = [helloBody]
+            nonceCommitment: NearbyPairing.commitment(to: nonce))
+        helloBody = (try? NearbyPairing.encode(ownHello)) ?? Data()
     }
 
     /// Message 1.
@@ -290,10 +307,8 @@ public struct NearbyPairingDeviceSession {
         guard let key = try? RemoteIdentityPublicKey(rawRepresentation: hostHello.identityKey) else { throw fail(.badKey) }
         guard hostHello.nonceCommitment.count == NearbyPairing.commitmentLength else { throw fail(.malformed) }
         hostKey = key
-        let reveal = try NearbyPairing.encode(NearbyPairing.Reveal(nonce: nonce))
-        bodies += [body, reveal]
         stage = .awaitingHostReveal(hostHello)
-        return reveal
+        return try NearbyPairing.encode(NearbyPairing.Reveal(nonce: nonce))
     }
 
     /// Takes message 4 and returns the host's key and the code to show.
@@ -303,9 +318,9 @@ public struct NearbyPairingDeviceSession {
               reveal.nonce.count == RunnerEnrollmentToken.nonceLength else { throw fail(.malformed) }
         guard NearbyPairing.commitment(to: reveal.nonce) == hostHello.nonceCommitment else { throw fail(.badCommitment) }
         guard let hostKey else { throw fail(.unexpected) }
-        bodies.append(body)
+        transcript = NearbyPairing.transcript(hello: ownHello, hostHello: hostHello, deviceNonce: nonce, hostNonce: reveal.nonce)
         stage = .awaitingOutcome
-        return (hostKey, PairingVerificationCode.nearby(transcript: NearbyPairing.transcript(of: bodies)))
+        return (hostKey, PairingVerificationCode.nearby(transcript: transcript))
     }
 
     /// Takes message 6. Returns the invite, or nil when the host declined.
@@ -314,7 +329,7 @@ public struct NearbyPairingDeviceSession {
         switch try NearbyPairing.decode(NearbyPairing.Outcome.self, from: body) {
         case .declined: return nil
         case .accepted(let sealed):
-            return try NearbyPairing.open(sealed, with: agreementKey, transcript: NearbyPairing.transcript(of: bodies))
+            return try NearbyPairing.open(sealed, with: agreementKey, transcript: transcript)
         }
     }
 

@@ -69,9 +69,25 @@ public struct NearbyPairingClient: Sendable {
     public typealias Transport = @Sendable (NWEndpoint) async throws -> Link
 
     private let transport: Transport
+    private let exchangeDeadline: Duration
+    private let decisionDeadline: Duration
 
-    public init(transport: @escaping Transport = NearbyPairingClient.network) {
+    /// - Parameters:
+    ///   - exchangeDeadline: how long the host has to show its code. An honest one answers at once.
+    ///   - decisionDeadline: how long to wait for a person's answer after that. The host gives up sooner.
+    public init(transport: @escaping Transport = NearbyPairingClient.network,
+                exchangeDeadline: Duration = .seconds(15), decisionDeadline: Duration = .seconds(150)) {
         self.transport = transport
+        self.exchangeDeadline = exchangeDeadline
+        self.decisionDeadline = decisionDeadline
+    }
+
+    /// Closes the link if the host goes quiet, so no one is left watching a spinner.
+    private static func deadline(_ limit: Duration, on link: Link) -> Task<Void, Never> {
+        Task {
+            guard (try? await Task.sleep(for: limit)) != nil else { return }
+            link.close()
+        }
     }
 
     /// Runs the exchange, reports the code to show, and waits for the host's
@@ -80,13 +96,15 @@ public struct NearbyPairingClient: Sendable {
     public func requestInvite(from host: NearbyHost, deviceID: RemoteDeviceID, displayName: String,
                               kind: RemoteDeviceKind, identityKey: RemoteIdentityPublicKey,
                               onCode: @escaping @Sendable (String) -> Void) async throws -> HostInvite {
+        try Task.checkCancellation()
         let link: Link
         do { link = try await transport(host.endpoint) } catch {
             if Task.isCancelled || error is CancellationError { throw CancellationError() }
             throw NearbyPairingError.unreachable
         }
         return try await withTaskCancellationHandler {
-            defer { link.close() }
+            var watchdog = Self.deadline(exchangeDeadline, on: link)
+            defer { watchdog.cancel(); link.close() }
             var session = NearbyPairingDeviceSession(deviceID: deviceID.value, displayName: displayName, kind: kind,
                                                      identityKey: identityKey)
             // Until the code is on screen, a closed connection means the host would not take the request.
@@ -104,6 +122,8 @@ public struct NearbyPairingClient: Sendable {
                 try Task.checkCancellation()
                 onCode(revealed.code)
                 failure = .notAccepted
+                watchdog.cancel()
+                watchdog = Self.deadline(decisionDeadline, on: link)
                 guard let text = try session.openOutcome(try await link.receive()) else { throw NearbyPairingError.declined }
                 let invite = try HostInvite(parsing: text)
                 guard invite.effectiveHostKind == .mac, invite.identity.deviceID == host.id,

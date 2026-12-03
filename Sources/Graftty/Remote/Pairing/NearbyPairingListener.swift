@@ -36,6 +36,10 @@ final class NearbyPairingListener: ObservableObject {
     private let connectionLimit: Duration
     private let requestedPort: NWEndpoint.Port
     private let advertise: Bool
+    private let retryDelay: Duration
+    /// The gate wants this Mac found. The listener may still be coming up, or have failed.
+    private var wanted = false
+    private var retry: Task<Void, Never>?
     private var listener: NWListener?
     private var peers: [ObjectIdentifier: Peer] = [:]
     private var gateState: AnyCancellable?
@@ -69,7 +73,8 @@ final class NearbyPairingListener: ObservableObject {
     init(gate: NearbyPairingGate, queue: PairingRequestQueue, identity: @escaping () -> Identity?,
          makeApprovedInvite: @escaping (RemoteIdentityPublicKey, String) -> HostInvite?,
          messageDeadline: Duration = .seconds(10), connectionLimit: Duration = .seconds(300),
-         port: NWEndpoint.Port = .any, advertise: Bool = true) {
+         port: NWEndpoint.Port = .any, advertise: Bool = true, retryDelay: Duration = .seconds(2)) {
+        self.retryDelay = retryDelay
         self.gate = gate
         self.queue = queue
         self.identity = identity
@@ -90,15 +95,18 @@ final class NearbyPairingListener: ObservableObject {
     }
 
     private func gateChanged(to state: NearbyPairingGate.State) {
-        if state == .visible { start() } else { stop() }
+        wanted = state == .visible
+        if wanted { start() } else { stop() }
     }
 
     private func start() {
-        guard listener == nil, let identity = identity() else { return }
+        guard wanted, listener == nil else { return }
         let parameters = NWParameters.tcp
         parameters.includePeerToPeer = false
         if !advertise { parameters.requiredInterfaceType = .loopback }
-        guard let listener = try? NWListener(using: parameters, on: requestedPort) else { return }
+        guard let identity = identity(), let listener = try? NWListener(using: parameters, on: requestedPort) else {
+            return startAgainLater()
+        }
         if advertise {
             listener.service = NWListener.Service(
                 type: NearbyPairing.serviceType, txtRecord: NWTXTRecord(Self.txtRecord(for: identity)))
@@ -124,16 +132,28 @@ final class NearbyPairingListener: ObservableObject {
         case .ready:
             localNetworkDenied = false
             port = listener.port?.rawValue
-        case .waiting(let error):
-            if NearbyHostBrowser.isLocalNetworkDenial(error) { localNetworkDenied = true }
-        case .failed(let error):
+        case .waiting(let error), .failed(let error):
+            // Refused permission stays refused until the person changes it; anything else may pass.
             if NearbyHostBrowser.isLocalNetworkDenial(error) { localNetworkDenied = true }
             stop()
+            startAgainLater()
         default: break
         }
     }
 
+    /// The listener could not start or has failed while this Mac should be
+    /// found. `port` stays nil meanwhile, which the Devices pane reports.
+    private func startAgainLater() {
+        retry?.cancel()
+        retry = Task { [weak self, retryDelay] in
+            guard (try? await Task.sleep(for: retryDelay)) != nil else { return }
+            self?.start()
+        }
+    }
+
     private func stop() {
+        retry?.cancel()
+        retry = nil
         listener?.cancel()
         listener = nil
         if port != nil { port = nil }
@@ -206,13 +226,14 @@ final class NearbyPairingListener: ObservableObject {
             id: UUID(), deviceID: RemoteDeviceID(value: hello.deviceID), displayName: hello.displayName,
             kind: hello.deviceKind, publicKey: key, origin: .nearby, code: revealed.code)
         guard let pending = queue.enqueue(request) else {
-            gate.requestEnded(.unavailable, key: key, address: peer.address)
+            gate.requestNotShown()
             return close(peer)
         }
         peer.request = request
         send(revealed.reply, to: peer)
-        Task { [weak self] in
-            let decision = await pending.value()
+        // In the same turn as the click: an Accept must not be lost to the
+        // pane closing a moment later.
+        pending.onDecision { [weak self] decision in
             self?.finish(request, from: peer, agreementKey: hello.agreementKey, decision: decision)
         }
     }
@@ -220,7 +241,7 @@ final class NearbyPairingListener: ObservableObject {
     private func finish(_ request: PairingRequest, from peer: Peer, agreementKey: Data, decision: PairingDecision) {
         peer.request = nil
         // Accepted for a device that has gone: there is nobody to give an invite to.
-        let outcome = peer.closed && decision == .accepted ? PairingDecision.unavailable : decision
+        var outcome = peer.closed && decision == .accepted ? PairingDecision.unavailable : decision
         if !peer.closed {
             switch outcome {
             case .accepted:
@@ -233,6 +254,8 @@ final class NearbyPairingListener: ObservableObject {
                    body.count <= NearbyPairing.maxMessageBytes {
                     answer(body, to: peer)
                 } else {
+                    // Nothing was sent, so the device was not paired; count it like any other request that was not.
+                    outcome = .unavailable
                     close(peer)
                 }
             case .declined:

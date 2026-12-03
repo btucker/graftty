@@ -73,7 +73,13 @@ final class NearbyPairingGate: ObservableObject {
         return true
     }
 
-    /// Call once for each request `admitRequest` let in.
+    /// A request `admitRequest` let in was never shown, so its device was
+    /// never sent what it needs to derive a code. That is not a guess.
+    func requestNotShown() {
+        undecided = max(0, undecided - 1)
+    }
+
+    /// Call once for each request `admitRequest` let in and shown.
     func requestEnded(_ decision: PairingDecision, key: RemoteIdentityPublicKey, address: String) {
         undecided = max(0, undecided - 1)
         if decision != .accepted { strikes += 1 }

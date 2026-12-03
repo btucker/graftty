@@ -4918,6 +4918,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-35.18** When a nearby host accepts this device, the application shall redeem the invite it sent and save that host, showing no code other than the one already compared.
 
+**REMOTE-35.19** When a nearby pairing message arrives in any encoding of the same fields, the application shall derive the same code, so that no one can steer a code by re-encoding a message.
+
+**REMOTE-35.20** If one device ID is advertised nearby with more than one identity key fingerprint, then the application shall list none of them.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership

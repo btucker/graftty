@@ -48,12 +48,22 @@ final class PairingRequestQueue: ObservableObject {
     final class Pending {
         private var decision: PairingDecision?
         private var waiter: CheckedContinuation<PairingDecision, Never>?
+        private var handler: ((PairingDecision) -> Void)?
 
         fileprivate func resolve(_ decision: PairingDecision) {
             guard self.decision == nil else { return }
             self.decision = decision
             waiter?.resume(returning: decision)
             waiter = nil
+            handler?(decision)
+            handler = nil
+        }
+
+        /// Calls `handler` in the same turn as the decision, or now if there
+        /// already is one. A caller that must act on Accept before anything
+        /// else can happen, such as the pane closing, uses this.
+        func onDecision(_ handler: @escaping (PairingDecision) -> Void) {
+            if let decision { handler(decision) } else { self.handler = handler }
         }
 
         /// The decision, once there is one. Await it from one place only.

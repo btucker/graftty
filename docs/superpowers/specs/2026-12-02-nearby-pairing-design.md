@@ -322,3 +322,15 @@ the `REMOTE-35.x` specs are current.
 - How macOS and iOS report a refused Local Network permission to Bonjour is
   taken from Apple's documentation (a policy-denied DNS error in the waiting
   state) and has not been observed on a device.
+- The code and the seal cover the decoded fields of the four messages in a
+  fixed order, not the bytes received. JSON has many encodings of one
+  message, and the sender of message 4 knows both nonces, so a code over raw
+  bytes could be steered (REMOTE-35.19).
+- A device ID advertised with more than one key fingerprint is not listed
+  (REMOTE-35.20).
+- Accept takes effect in the same turn as the click, so hiding the pane a
+  moment later does not lose it. An Accept that cannot be answered counts as
+  a strike; a request refused before message 4 does not.
+- The listener retries if it cannot start, and the status row reads
+  "Starting…" until it is listening. The device gives up on a silent host
+  after 15 seconds before the code and 150 seconds after.

@@ -50,15 +50,22 @@ public final class NearbyHostBrowser: ObservableObject {
         state = .stopped
     }
 
-    /// One row per advertised device ID, in a stable order.
+    /// One row per advertised device, in a stable order. A device ID that
+    /// appears with more than one key is someone copying another Mac's
+    /// record; nothing here can tell which is the real one, so neither is listed.
     nonisolated static func hosts(in results: [(endpoint: NWEndpoint, metadata: NWBrowser.Result.Metadata)]) -> [NearbyHost] {
         var byID: [String: NearbyHost] = [:]
+        var contested: Set<String> = []
         for result in results {
             guard case .bonjour(let record) = result.metadata,
                   let host = NearbyHost(txt: record.dictionary, endpoint: result.endpoint) else { continue }
-            if byID[host.id] == nil { byID[host.id] = host }
+            if let seen = byID[host.id] {
+                if seen.fingerprint != host.fingerprint { contested.insert(host.id) }
+            } else {
+                byID[host.id] = host
+            }
         }
-        return byID.values.sorted {
+        return byID.values.filter { !contested.contains($0.id) }.sorted {
             ($0.displayName.localizedLowercase, $0.id) < ($1.displayName.localizedLowercase, $1.id)
         }
     }

@@ -185,7 +185,8 @@ struct DevicesSettingsPane: View {
     @ViewBuilder private var acceptanceStatusRow: some View {
         let status = AcceptanceStatus.make(
             isVisible: pairingVisibility.isVisible, isPausedForIdle: pairingVisibility.isPausedForIdle,
-            nearby: nearbyGate.state,
+            // The gate allows it, but nothing can find this Mac until the listener is up.
+            nearby: nearbyGate.state == .visible && nearbyListener.port == nil ? .starting : nearbyGate.state,
             localNetworkDenied: nearbyListener.localNetworkDenied || nearbyBrowser.state == .denied)
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Circle().fill(status.isOn ? Color.green : Color.secondary).frame(width: 6, height: 6)
