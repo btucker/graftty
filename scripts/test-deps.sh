@@ -100,6 +100,14 @@ test_ssh_package_contains_only_patched_source() {
   local package="$SB/link/swift-nio-ssh"
   [[ -f "$package/file.txt" && "$(cat "$package/file.txt")" == $'one\nTWO\nthree\nfour' ]] || fail "ssh: wrong source"
   [[ ! -e "$package/.git" ]] || fail "ssh: exported Git metadata"
+  # The miniature upstream contains only file.txt. A real package has a manifest.
+  touch "$package/Package.swift"
+  echo "local edit" > "$package/file.txt"
+  mkdir -p "$SB/link/.swift-nio-ssh-stage"
+  touch "$SB/link/.swift-nio-ssh-stage/partial"
+  sandbox_env "$DEPS" prepare ssh --rebuild >/dev/null 2>&1 || { fail "ssh: rebuild"; return; }
+  [[ "$(cat "$package/file.txt")" == $'one\nTWO\nthree\nfour' ]] || fail "ssh: rebuild retained local changes"
+  [[ ! -e "$package/partial" && ! -e "$SB/link/.swift-nio-ssh-stage" ]] || fail "ssh: retained an interrupted export"
 }
 
 test_checkout_export_roundtrip() {

@@ -483,15 +483,16 @@ prepare_tailcat() {
 }
 
 prepare_ssh() {
-  local key source stage
+  local rebuild="$1" key source stage="$LINK_DIR/.swift-nio-ssh-stage"
+  # The preparation lock makes an existing stage an interrupted export.
+  rm -rf "$stage"
   key="$(input_key ssh)"
-  if [[ -f "$LINK_DIR/swift-nio-ssh/Package.swift" && "$(cat "$LINK_DIR/ssh.key" 2>/dev/null)" == "$key" ]]; then
+  if [[ "$rebuild" != 1 && -f "$LINK_DIR/swift-nio-ssh/Package.swift" && "$(cat "$LINK_DIR/ssh.key" 2>/dev/null)" == "$key" ]]; then
     return
   fi
   source="$(ensure_source "$key" ssh)"
   # SwiftPM needs only the tracked source. Keep Git metadata out of CI artifacts.
-  mkdir -p "$LINK_DIR"
-  stage="$(mktemp -d "$LINK_DIR/.ssh.XXXXXX")"
+  mkdir -p "$stage"
   if ! git -C "$source" archive HEAD | tar -xf - -C "$stage"; then
     rm -rf "$stage"; die "could not export the patched SSH package"
   fi
@@ -512,7 +513,7 @@ prepare() {
     esac
   done
   platforms="$(normalize_platforms "$platforms")"
-  if [[ "$which" == all || "$which" == ssh ]]; then prepare_ssh; fi
+  if [[ "$which" == all || "$which" == ssh ]]; then prepare_ssh "$rebuild"; fi
   if [[ "$which" == all || "$which" == ghostty ]]; then prepare_ghostty "$platforms" "$rebuild"; fi
   if [[ "$which" == all || "$which" == zmx ]]; then prepare_zmx "$rebuild"; fi
   if [[ "$which" == all || "$which" == tailcat ]]; then prepare_tailcat "$platforms" "$rebuild"; fi

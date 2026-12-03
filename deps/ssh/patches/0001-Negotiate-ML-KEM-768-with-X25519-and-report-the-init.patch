@@ -53,7 +53,7 @@ index 4b8e981ac45be6b38c2d8934745bf0e5f1ade740..8a7a4de73cf7b060709fba6ae60c2036
  
  extension Curve25519.KeyAgreement.PublicKey: ECDHCompatiblePublicKey {
 diff --git a/Sources/NIOSSH/Key Exchange/EllipticCurveKeyExchange.swift b/Sources/NIOSSH/Key Exchange/EllipticCurveKeyExchange.swift
-index c30177f66bdfa1344cdb6dc31ebf6477b5fde941..b0132c316411311955c6bf34920bd54fc6576f44 100644
+index c30177f66bdfa1344cdb6dc31ebf6477b5fde941..b4304cd09f736abcbb4e7b0df74ded66c4d994a9 100644
 --- a/Sources/NIOSSH/Key Exchange/EllipticCurveKeyExchange.swift	
 +++ b/Sources/NIOSSH/Key Exchange/EllipticCurveKeyExchange.swift	
 @@ -25,7 +25,7 @@ import Foundation
@@ -85,25 +85,31 @@ index c30177f66bdfa1344cdb6dc31ebf6477b5fde941..b0132c316411311955c6bf34920bd54f
          self.previousSessionIdentifier = previousSessionIdentifier
      }
  }
-@@ -74,7 +72,7 @@ extension EllipticCurveKeyExchange {
+@@ -72,9 +70,8 @@ extension EllipticCurveKeyExchange {
+     func initiateKeyExchangeClientSide(allocator: ByteBufferAllocator) -> SSHMessage.KeyExchangeECDHInitMessage {
+         precondition(self.ourRole.isClient, "Only clients may initiate the client side key exchange!")
  
-         // The largest key we're likely to end up with here is 256 bytes.
-         var buffer = allocator.buffer(capacity: 256)
+-        // The largest key we're likely to end up with here is 256 bytes.
+-        var buffer = allocator.buffer(capacity: 256)
 -        self.ourKey.publicKey.write(to: &buffer)
++        var buffer = allocator.buffer(capacity: 0)
 +        self.ourKey.writeShare(to: &buffer)
  
          return .init(publicKey: buffer)
      }
-@@ -111,7 +109,7 @@ extension EllipticCurveKeyExchange {
+@@ -109,9 +106,8 @@ extension EllipticCurveKeyExchange {
+         let exchangeHashSignature = try serverHostKey.sign(digest: kexResult.exchangeHash)
+ 
          // Ok, time to write the final message. We need to write our public key into it.
-         // The largest key we're likely to end up with here is 256 bytes.
-         var publicKeyBytes = allocator.buffer(capacity: 256)
+-        // The largest key we're likely to end up with here is 256 bytes.
+-        var publicKeyBytes = allocator.buffer(capacity: 256)
 -        self.ourKey.publicKey.write(to: &publicKeyBytes)
++        var publicKeyBytes = allocator.buffer(capacity: 0)
 +        self.ourKey.writeShare(to: &publicKeyBytes)
  
          // Now we have all we need.
          let responseMessage = SSHMessage.KeyExchangeECDHReplyMessage(
-@@ -173,8 +171,7 @@ extension EllipticCurveKeyExchange {
+@@ -173,8 +169,7 @@ extension EllipticCurveKeyExchange {
          allocator: ByteBufferAllocator,
          expectedKeySizes: ExpectedKeySizes
      ) throws -> EllipticCurveKeyExchangeResult {
@@ -113,7 +119,7 @@ index c30177f66bdfa1344cdb6dc31ebf6477b5fde941..b0132c316411311955c6bf34920bd54f
  
          // Ok, we have a nice shared secret. Now we want to generate the exchange hash. We were given the initial
          // portion from the state machine: here we just need to append the Curve25519 parts. That is:
-@@ -182,18 +179,18 @@ extension EllipticCurveKeyExchange {
+@@ -182,18 +177,18 @@ extension EllipticCurveKeyExchange {
          // - the public host key bytes, as an SSH string
          // - the client public key octet string
          // - the server public key octet string
@@ -137,7 +143,7 @@ index c30177f66bdfa1344cdb6dc31ebf6477b5fde941..b0132c316411311955c6bf34920bd54f
          }
  
          // Handling the shared secret is more awkward. We want to avoid putting the shared secret into unsecured
-@@ -203,7 +200,7 @@ extension EllipticCurveKeyExchange {
+@@ -203,7 +198,7 @@ extension EllipticCurveKeyExchange {
          hasher.update(data: initialExchangeBytes.readableBytesView)
  
          // Finally, we update with the shared secret
@@ -146,7 +152,7 @@ index c30177f66bdfa1344cdb6dc31ebf6477b5fde941..b0132c316411311955c6bf34920bd54f
  
          // Ok, now finalize the exchange hash. If we don't have a previous session identifier at this stage, we do now!
          let exchangeHash = hasher.finalize()
-@@ -219,7 +216,7 @@ extension EllipticCurveKeyExchange {
+@@ -219,7 +214,7 @@ extension EllipticCurveKeyExchange {
  
          // Now we can generate the keys.
          let keys = self.generateKeys(
@@ -155,7 +161,7 @@ index c30177f66bdfa1344cdb6dc31ebf6477b5fde941..b0132c316411311955c6bf34920bd54f
              exchangeHash: exchangeHash,
              sessionID: sessionID,
              expectedKeySizes: expectedKeySizes
-@@ -230,7 +227,7 @@ extension EllipticCurveKeyExchange {
+@@ -230,7 +225,7 @@ extension EllipticCurveKeyExchange {
      }
  
      private func generateKeys(
@@ -164,7 +170,7 @@ index c30177f66bdfa1344cdb6dc31ebf6477b5fde941..b0132c316411311955c6bf34920bd54f
          exchangeHash: PrivateKey.Hasher.Digest,
          sessionID: ByteBuffer,
          expectedKeySizes: ExpectedKeySizes
-@@ -253,7 +250,7 @@ extension EllipticCurveKeyExchange {
+@@ -253,7 +248,7 @@ extension EllipticCurveKeyExchange {
          // As all of these hashes begin the same way we save a trivial amount of compute by
          // using the value semantics of the hasher.
          var baseHasher = PrivateKey.Hasher()
@@ -173,7 +179,7 @@ index c30177f66bdfa1344cdb6dc31ebf6477b5fde941..b0132c316411311955c6bf34920bd54f
          exchangeHash.withUnsafeBytes { hashPtr in
              baseHasher.update(bufferPointer: hashPtr)
          }
-@@ -448,7 +445,7 @@ extension EllipticCurveKeyExchange {
+@@ -448,7 +443,7 @@ extension EllipticCurveKeyExchange {
  }
  
  extension KeyExchangeResult {
@@ -182,7 +188,7 @@ index c30177f66bdfa1344cdb6dc31ebf6477b5fde941..b0132c316411311955c6bf34920bd54f
          _ innerResult: EllipticCurveKeyExchange<PrivateKey>.EllipticCurveKeyExchangeResult
      ) {
          self.keys = innerResult.keys
-@@ -467,7 +464,7 @@ extension SymmetricKey {
+@@ -467,7 +462,7 @@ extension SymmetricKey {
  }
  
  extension HashFunction {
@@ -335,14 +341,15 @@ index 3ef830dccb5d1c6409329e6066f1e29b078238ed..2ee1607b256bb098b7178e2a2efb6ac7
      static let supportedKeyExchangeAlgorithms: [Substring] = supportedKeyExchangeImplementations.flatMap {
          $0.keyExchangeAlgorithmNames
 diff --git a/Sources/NIOSSH/SSHClientConfiguration.swift b/Sources/NIOSSH/SSHClientConfiguration.swift
-index 455538013ad6a2589a4d855a58bb3f17df5620a7..dd160f73315a2d77653be1f3b59f5be59bd61bef 100644
+index 455538013ad6a2589a4d855a58bb3f17df5620a7..2dbbacfede7f2667ce0c04793648042a4d42a6fb 100644
 --- a/Sources/NIOSSH/SSHClientConfiguration.swift
 +++ b/Sources/NIOSSH/SSHClientConfiguration.swift
-@@ -14,6 +14,9 @@
+@@ -14,6 +14,10 @@
  
  /// Configuration for an SSH client.
  public struct SSHClientConfiguration {
-+    /// Called on the event loop after the initial authenticated key exchange installs inbound keys.
++    /// Reports the negotiated algorithm on receipt of the peer's initial NEWKEYS message.
++    /// The server host-key delegate may still be validating the host.
 +    public var onInitialKeyExchange: (@Sendable (String) -> Void)?
 +
      /// The user authentication delegate to be used with this client.

@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import CryptoKit
 import Foundation
+import Observation
 import GrafttyCommandUI
 import GrafttyProtocol
 import os
@@ -34,11 +35,6 @@ public typealias RemoteWorktreeLoadProgress =
 /// time by the MainActor's serial executor, so the second call is
 /// guaranteed to observe the first call's freshly-stored `Task` before
 /// it has a chance to start its own.
-///
-/// Not `ObservableObject`: nothing publishes through it (no `@Published`
-/// properties) and no SwiftUI view holds it as `@StateObject`/reads it
-/// via `@EnvironmentObject` — it's a plain reference type callers `await`
-/// methods on.
 @MainActor
 public final class RemoteConnectionCoordinator {
     public enum WakePolicy: Sendable {
@@ -117,11 +113,14 @@ public final class RemoteConnectionCoordinator {
     }
 
     func classicalKeyExchangeNotice(for hostID: UUID) -> String? {
-        liveConnections[hostID]?.classicalKeyExchangeNotice
+        liveConnections.byHost[hostID]?.classicalKeyExchangeNotice
     }
 
-    /// Successfully negotiated, still-live connections, keyed by `Host.id`.
-    private var liveConnections: [UUID: DirectSSHHostConnection] = [:]
+    @Observable
+    fileprivate final class LiveConnections {
+        var byHost: [UUID: DirectSSHHostConnection] = [:]
+    }
+    private let liveConnections = LiveConnections()
     /// Long-lived authenticated panes-state subscriptions. Keeping these
     /// alongside the connection replaces HTTP polling without repeatedly
     /// opening a new SSH child channel.
@@ -317,7 +316,7 @@ public final class RemoteConnectionCoordinator {
             failureCooldowns[host.id] = nil
             return await connection(for: host, replacingExistingConnection: replacingExistingConnection, wake: .now)
         }
-        if let live = liveConnections[host.id] {
+        if let live = liveConnections.byHost[host.id] {
             return live
         }
         let route = host.baseURL
@@ -381,7 +380,7 @@ public final class RemoteConnectionCoordinator {
             inFlight.task.cancel()
             inFlightAttempts[host.id] = nil
         }
-        let connection = liveConnections.removeValue(forKey: host.id)
+        let connection = liveConnections.byHost.removeValue(forKey: host.id)
         await panesStore?.unsubscribe()
         guard let connection else { return }
         // Detach the observer BEFORE closing: this is an intentional,
@@ -432,8 +431,8 @@ public final class RemoteConnectionCoordinator {
             attempt.task.cancel()
         }
         inFlightAttempts.removeAll()
-        let connections = Array(liveConnections.values)
-        liveConnections.removeAll()
+        let connections = Array(liveConnections.byHost.values)
+        liveConnections.byHost.removeAll()
         return DetachedConnections(stores: stores, connections: connections)
     }
 
@@ -611,7 +610,7 @@ public final class RemoteConnectionCoordinator {
             return nil
         }
         guard connectionsAllowed,
-              let current = liveConnections[host.id],
+              let current = liveConnections.byHost[host.id],
               ObjectIdentifier(current) == connectionIdentity else {
             return nil
         }
@@ -653,7 +652,7 @@ public final class RemoteConnectionCoordinator {
         connection: DirectSSHHostConnection
     ) async throws -> WorktreePanesStore {
         let connectionIdentity = ObjectIdentifier(connection)
-        guard let current = liveConnections[host.id],
+        guard let current = liveConnections.byHost[host.id],
               ObjectIdentifier(current) == connectionIdentity else {
             throw ConnectionError.unavailable
         }
@@ -664,7 +663,7 @@ public final class RemoteConnectionCoordinator {
                 }
                 await existing.unsubscribe()
             } else {
-                guard let current = liveConnections[host.id],
+                guard let current = liveConnections.byHost[host.id],
                       ObjectIdentifier(current) == connectionIdentity else {
                     throw ConnectionError.unavailable
                 }
@@ -676,7 +675,7 @@ public final class RemoteConnectionCoordinator {
             guard let store = await attempt.task.value else {
                 throw ConnectionError.paneChannelClosed
             }
-            guard let current = liveConnections[host.id],
+            guard let current = liveConnections.byHost[host.id],
                   ObjectIdentifier(current) == connectionIdentity
             else {
                 throw ConnectionError.unavailable
@@ -700,7 +699,7 @@ public final class RemoteConnectionCoordinator {
         guard let built else {
             throw ConnectionError.paneChannelClosed
         }
-        guard let current = liveConnections[host.id],
+        guard let current = liveConnections.byHost[host.id],
               ObjectIdentifier(current) == connectionIdentity else {
             await built.unsubscribe()
             throw ConnectionError.unavailable
@@ -776,7 +775,7 @@ public final class RemoteConnectionCoordinator {
             return nil
         }
 
-        liveConnections[host.id] = connection
+        liveConnections.byHost[host.id] = connection
 
         let state = await stateAfterRegistration(connection)
         if state.isTerminal {
@@ -791,7 +790,7 @@ public final class RemoteConnectionCoordinator {
         guard permitsConnections(in: generation),
               !Task.isCancelled,
               !invalidatedAttempts.contains(attemptID),
-              liveConnections[host.id] === connection else {
+              liveConnections.byHost[host.id] === connection else {
             evict(hostID: host.id, connectionIdentity: connectionIdentity)
             await connection.close()
             return nil
@@ -860,12 +859,12 @@ public final class RemoteConnectionCoordinator {
     /// directly testable via `@testable import`.
     func evict(hostID: UUID, connectionIdentity: ObjectIdentifier) {
         guard
-            let current = liveConnections[hostID],
+            let current = liveConnections.byHost[hostID],
             ObjectIdentifier(current) == connectionIdentity
         else {
             return
         }
-        liveConnections.removeValue(forKey: hostID)
+        liveConnections.byHost.removeValue(forKey: hostID)
         presentations[hostID] = nil
         if let attempt = panesStoreAttempts[hostID], attempt.connectionIdentity == connectionIdentity {
             panesStoreAttempts[hostID] = nil
@@ -882,7 +881,7 @@ public final class RemoteConnectionCoordinator {
     /// identity — `internal` so it's reachable via `@testable import`
     /// without being part of the public API.
     func registerLiveConnectionForTesting(_ connection: DirectSSHHostConnection, hostID: UUID) {
-        liveConnections[hostID] = connection
+        liveConnections.byHost[hostID] = connection
     }
 
     func registerPanesStoreForTesting(_ store: WorktreePanesStore, hostID: UUID) {
@@ -890,7 +889,7 @@ public final class RemoteConnectionCoordinator {
     }
 
     func registeredConnectionForTesting(hostID: UUID) -> DirectSSHHostConnection? {
-        liveConnections[hostID]
+        liveConnections.byHost[hostID]
     }
 
     func setClearTailcatEndpointForTesting(_ handler: @escaping (RemoteIdentityFingerprint) throws -> Void) {
