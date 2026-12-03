@@ -16,7 +16,7 @@ extension LinuxHostScripts {
             invocation = "/bin/bash \"$agent_work/installer\""
         case .codex:
             url = "https://chatgpt.com/codex/install.sh"
-            invocation = "/usr/bin/env CODEX_NON_INTERACTIVE=true CODEX_INSTALL_DIR=\"$HOME/.local/bin\" /bin/sh \"$agent_work/installer\""
+            invocation = "CODEX_NON_INTERACTIVE=true CODEX_INSTALL_DIR=\"$HOME/.local/bin\" /bin/sh \"$agent_work/installer\""
         }
         return """
         (
@@ -31,8 +31,7 @@ extension LinuxHostScripts {
           exit 75
         }
         agent_tail=$(command -v tail) || agent_fail 'The tail utility is missing.'
-        # macOS ships Perl but neither GNU timeout nor flock. Hold the same
-        # open-file-description lock and bound child processes on either host.
+        # Use the system Perl on Macs that lack timeout or flock.
         if command -v timeout >/dev/null; then
           agent_timeout=$(command -v timeout)
         elif test "$(uname -s)" = Darwin; then
@@ -57,7 +56,7 @@ extension LinuxHostScripts {
         trap 'rm -rf -- "$agent_work"' EXIT
         agent_path_file="$agent_work/login-path"
         # Child daemons must not retain the installer lock after this shell exits.
-        if ! GRAFTTY_AGENT_PATH_FILE="$agent_path_file" "$agent_timeout" --kill-after=1 15 "${SHELL:-/bin/bash}" -ilc '/usr/bin/printenv PATH > "$GRAFTTY_AGENT_PATH_FILE"' > "$agent_work/profile.log" 2>&1 < /dev/null 9>&-; then
+        if ! "$agent_timeout" --kill-after=1 15 /usr/bin/env GRAFTTY_AGENT_PATH_FILE="$agent_path_file" "${SHELL:-/bin/bash}" -ilc '/usr/bin/printenv PATH > "$GRAFTTY_AGENT_PATH_FILE"' > "$agent_work/profile.log" 2>&1 < /dev/null 9>&-; then
           agent_fail 'Could not read PATH from the interactive login shell within 15 seconds. Check shell startup files.'
         fi
         test -s "$agent_path_file" || agent_fail 'The interactive login shell did not report PATH. Check shell startup files.'
@@ -75,8 +74,8 @@ extension LinuxHostScripts {
         else
           command -v curl >/dev/null 2>&1 || agent_fail 'curl is required to download the official installer.'
           curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 --output "$agent_work/installer" \(quote(url)) > "$agent_work/download.log" 2>&1 || agent_fail 'Downloading the official installer failed or timed out.' "$agent_work/download.log"
-          # Let the official installer detect and persist a missing PATH entry.
-          PATH="$agent_path" "$agent_timeout" --kill-after=1 300 \(invocation) > "$agent_work/install.log" 2>&1 < /dev/null 9>&- || agent_fail 'The official installer failed or exceeded five minutes.' "$agent_work/install.log"
+          # Give only the installer the original login PATH so it can detect a missing entry.
+          "$agent_timeout" --kill-after=1 300 /usr/bin/env PATH="$agent_path" \(invocation) > "$agent_work/install.log" 2>&1 < /dev/null 9>&- || agent_fail 'The official installer failed or exceeded five minutes.' "$agent_work/install.log"
           hash -r
           agent_verify
         fi

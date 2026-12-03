@@ -4268,6 +4268,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-21.32** When graftty remote setup-linux prints its JSON result, the CLI shall omit the runner's Tailcat endpoint.
 
+**REMOTE-21.33** When a Mac without a timeout utility installs an agent, setup shall pass the login PATH to the installer and find the installed executable in the user's local bin directory.
+
 ### REMOTE-22.x
 
 **REMOTE-22.1** When a headless host opens a worktree, the application shall start and persist its zmx pane without waiting for a visible client.

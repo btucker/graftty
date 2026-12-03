@@ -4,7 +4,8 @@ import Testing
 
 struct LinuxHostAgentInstallTests {
     #if os(macOS)
-    @Test func installsWithStandardMacUtilities() async throws {
+    @Test("@spec REMOTE-21.33: When a Mac without a timeout utility installs an agent, setup shall pass the login PATH to the installer and find the installed executable in the user's local bin directory.")
+    func installsWithStandardMacUtilities() async throws {
         let fixture = try AgentInstallFixture()
         defer { fixture.remove() }
         for tool in ["timeout", "flock"] {
@@ -12,6 +13,7 @@ struct LinuxHostAgentInstallTests {
         }
         let result = try await fixture.run(.codex)
         #expect(result.exitCode == 0, "\(result.stderr)")
+        #expect(fixture.contents("installer-paths").trimmingCharacters(in: .newlines) == fixture.profile.path + ":" + fixture.tools.path + ":/usr/bin:/bin")
         #expect(fixture.contents("versions").contains("installed-codex"))
     }
     #endif
@@ -74,6 +76,12 @@ struct AgentInstallFixture {
         for directory in [profile, tools, local, staging] {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
+        // Control which tools exist before login, including on Macs that supply /usr/bin/timeout.
+        for path in ["/usr/bin/tail", "/usr/bin/uname", "/bin/mkdir", "/usr/bin/mktemp", "/bin/cat", "/bin/rm"] {
+            let tool = URL(fileURLWithPath: path)
+            try FileManager.default.createSymbolicLink(at: tools.appendingPathComponent(tool.lastPathComponent),
+                                                       withDestinationURL: tool)
+        }
         try executable(tools.appendingPathComponent("timeout"), "printf '%s\\n' \"$*\" >> \"$HOME/timeouts\"; shift 2; exec \"$@\"")
         try executable(tools.appendingPathComponent("flock"), "printf '%s\\n' \"$*\" >> \"$HOME/locks\"")
         try executable(tools.appendingPathComponent("login-shell"), """
@@ -120,7 +128,7 @@ struct AgentInstallFixture {
         export HOME=\(LinuxHostScripts.quote(root.path))
         export XDG_DATA_HOME="$HOME/custom data"
         export SHELL="$HOME/tools/login-shell"
-        export PATH="$HOME/tools:/usr/bin:/bin"
+        export PATH="$HOME/tools"
         export MODE=\(LinuxHostScripts.quote(mode)) PROVIDER=\(LinuxHostScripts.quote(provider.rawValue))
         """
         return try await CLIRunner().capture(command: "/bin/sh", args: ["-c", environment + "\n" + script], at: root.path)
