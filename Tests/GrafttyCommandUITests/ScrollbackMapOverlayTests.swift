@@ -270,7 +270,12 @@ struct ScrollbackMapScrubTests {
             .environment(\.layoutDirection, direction), size: CGSize(width: 400, height: 300))
         defer { window.close() }
         let host = try #require(window.contentView)
-        let pointer = try #require(host.trackingAreas.compactMap { $0.owner as? ScrollbackMapPointerView }.first)
+        func trackedRail() -> ScrollbackMapPointerView? {
+            host.layoutSubtreeIfNeeded()
+            return host.trackingAreas.compactMap { $0.owner as? ScrollbackMapPointerView }.first
+        }
+        await waitUntil { trackedRail() != nil }
+        let pointer = try #require(trackedRail())
         let y = pointer.bounds.midY
         func motion(pointsIntoTerminal distance: CGFloat) throws -> NSEvent {
             let x = direction == .leftToRight ? pointer.bounds.minX - distance : pointer.bounds.maxX + distance
