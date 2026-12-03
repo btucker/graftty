@@ -10,7 +10,7 @@ import Crypto
 @MainActor
 public final class PairedProjectSetup {
     public static let shared = PairedProjectSetup(root: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("projects"))
-    private let root: URL
+    let root: URL
     private let executor: any CLIExecutor
     private var preparing: Set<String> = []
 
@@ -81,12 +81,23 @@ public final class PairedProjectSetup {
         return (available, true)
     }
 
-    func prepare(_ setup: RemoteProjectSetup, repositories: [RepoEntry],
-                 install: (TeamHookRuntime) async throws -> Void = ensureAgent) async throws -> String {
-        let (origin, name) = try Self.source(setup.origin)
+    static func validatedSource(_ setup: RemoteProjectSetup) throws -> (GitRepositoryOrigin, String) {
+        let (origin, name) = try source(setup.origin)
         if let expected = setup.expectedOriginKey, origin.identityKey != expected {
             throw LinuxHostSetupError.invalidPlan("The Git URL identifies a different repository. Enter a clone URL for \(expected).")
         }
+        return (origin, name)
+    }
+
+    func existingCheckout(_ setup: RemoteProjectSetup, repositories: [RepoEntry]) async throws -> Bool {
+        let (origin, name) = try Self.validatedSource(setup)
+        return try await !checkout(for: origin, name: name, repositories: repositories).needsClone
+    }
+
+    func prepare(_ setup: RemoteProjectSetup, repositories: [RepoEntry],
+                 importCheckout: ((URL) async throws -> Void)? = nil,
+                 install: (TeamHookRuntime) async throws -> Void = ensureAgent) async throws -> String {
+        let (origin, name) = try Self.validatedSource(setup)
         guard preparing.insert(name).inserted else {
             throw LinuxHostSetupError.invalidPlan("Another setup is preparing this project. Retry when it finishes.")
         }
@@ -99,12 +110,16 @@ public final class PairedProjectSetup {
             try fm.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             defer { try? fm.removeItem(at: stage) }
             let clone = stage.appendingPathComponent("repository")
-            // Limit transports even if the host has a Git URL rewrite configured.
-            _ = try await executor.run(command: "/usr/bin/env", args: [
-                "GIT_ALLOW_PROTOCOL=https:ssh", "GIT_TERMINAL_PROMPT=0",
-                "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes",
-                "git", "-c", "core.hooksPath=/dev/null", "clone", "--", setup.origin, clone.path
-            ], at: stage.path, timeout: .seconds(600))
+            if let importCheckout {
+                try await importCheckout(clone)
+            } else {
+                // Limit transports even if the host has a Git URL rewrite configured.
+                _ = try await executor.run(command: "/usr/bin/env", args: [
+                    "GIT_ALLOW_PROTOCOL=https:ssh", "GIT_TERMINAL_PROMPT=0",
+                    "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes",
+                    "git", "-c", "core.hooksPath=/dev/null", "clone", "--", setup.origin, clone.path
+                ], at: stage.path, timeout: .seconds(600))
+            }
             try Task.checkCancellation()
             try fm.moveItem(at: clone, to: destination)
         }
@@ -115,16 +130,18 @@ public final class PairedProjectSetup {
         return destination.path
     }
 
-    nonisolated private static func ensureAgent(_ agent: TeamHookRuntime) async throws {
+    nonisolated static func ensureAgent(_ agent: TeamHookRuntime) async throws {
         let script = LinuxHostScripts.ensureAgentCLI(provider: agent, staging: FileManager.default.temporaryDirectory.path)
         _ = try await CLIRunner(terminatesOnCancellation: true).run(command: "/bin/bash", args: ["-c", script],
                                                                    at: NSHomeDirectory(), timeout: .seconds(450))
     }
 
     public func run(_ setup: RemoteProjectSetup, repositories: [RepoEntry],
+                    importCheckout: ((URL) async throws -> Void)? = nil,
                     register: @MainActor (String) async throws -> RemoteRepositoryInfo) async -> WorktreeManagementResponse {
         do {
-            let path = try await prepare(setup, repositories: repositories)
+            let path = try await prepare(setup, repositories: repositories, importCheckout: importCheckout)
+            try Task.checkCancellation()
             return .repositories([try await register(path)])
         } catch {
             return .error(code: "project-setup-failed", message: LinuxHostSetupError.message(for: error), forceAllowed: false, shortStatus: nil)

@@ -8,7 +8,7 @@ import Foundation
 @testable import Graftty
 #endif
 import GrafttyHostAgent
-import GrafttyKit
+@testable import GrafttyKit
 import GrafttyProtocol
 @testable import GrafttyRemoteClient
 #if os(macOS)
@@ -485,6 +485,108 @@ struct DirectSSHLoopbackTests {
                 .stage(snapshot, parentID: parentID, projectID: "/repo")
         } catch { await client.close(); await server.close(); throw error }
         await client.close(); await server.close()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor func scopedNativeHistoryTravelsOnlyOnItsAuthenticatedSSHChannel() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let allowed = try f.peer(key: f.clientKey, managementAllowed: true)
+        try f.store.add(allowed)
+        let owner = RemoteMacConnectionSummary.ID(deviceID: allowed.id, fingerprint: allowed.fingerprint)
+        let root = f.directory.appendingPathComponent("checkout")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        _ = try await GitRunner.run(args: ["init", "-b", "main"], at: root.path)
+        _ = try await GitRunner.run(args: ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-m", "Fixture"], at: root.path)
+        let profile = f.directory.appendingPathComponent("isolated-profile")
+        let logs = profile.appendingPathComponent(".codex/sessions/2026/12/03")
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        let session = UUID().uuidString.lowercased()
+        let bytes = Data(("{\"type\":\"session_meta\",\"payload\":{\"id\":\"" + session + "\",\"cwd\":\"/workspace\"}}\n").utf8)
+        try bytes.write(to: logs.appendingPathComponent("rollout-2026-12-03T12-34-56-" + session + ".jsonl"))
+        let environment = PreparedDevContainer(containerID: "fixture", workspace: root.path, configurationPath: "", configurationDigest: "fixture",
+            remoteWorkspaceFolder: "/workspace", remoteUser: nil, usesRelativeGitWorktree: false, agentSkillHome: profile.path)
+        var tree = WorktreeEntry(path: root.path, branch: "main")
+        var agent = ManagedAgent(name: "Synthetic", provider: .codex, parent: nil, status: .closed)
+        agent.providerSessionID = session
+        tree.agents = [agent]
+        let repo = RepoEntry(path: root.path, displayName: "Fixture", worktrees: [tree])
+        let setup = PairedProjectSetup(root: f.directory)
+        let server = DirectSSHHostServer(hostKey: f.hostKey, trustedPeerStore: f.store,
+            streamFactory: { _, _ in DirectEchoTerminalStream() }, panesStateSubscribe: { _ in .init {} },
+            paneControlMutator: { _ in .ok }, projectSetupMutator: { action, sessions in
+                #expect(sessions.peer == owner)
+                return await sessions.handle(action, setup: setup, repositories: [repo], containers: [root.path: environment]) { _ in throw CancellationError() }
+            }, displayOwnershipStore: .init())
+        let client = try f.client()
+        do {
+            let port = try await server.start(host: "127.0.0.1", port: 0)
+            try await client.connect(host: "127.0.0.1", port: port)
+            let send = try await client.openProjectSetupChannel()
+            let other = try await client.openProjectSetupChannel()
+            let selection = ConversationWorktree(path: root.path, branch: "main", worktreeID: tree.id)
+            let response = try await send(.projectSetup(.conversations(.selectedInventory(selection))))
+            guard case let .projectSetup(.conversations(.inventory(_, rows))) = response else { throw CocoaError(.fileReadCorruptFile) }
+            let row = try #require(rows.first { $0.sessionID == session })
+            let exported = try await send(.projectSetup(.conversations(.export(path: root.path, conversation: row.id, destinationID: nil))))
+            guard case let .projectSetup(.conversations(.exported(id, snapshot))) = exported else { throw CocoaError(.fileReadCorruptFile) }
+            #expect(snapshot.verifiedParent == RemoteIdentityFingerprint(of: try RemoteIdentityPublicKey(rawRepresentation: f.hostKey.publicKey.rawRepresentation)))
+            guard case .error = try await other(.projectSetup(.read(id, offset: 0))) else { throw CocoaError(.fileReadCorruptFile) }
+            #expect(try await send(.projectSetup(.read(id, offset: 0))) == .projectSetup(.bytes(bytes)))
+            try f.store.remove(id: allowed.id)
+            guard case .error = try await send(.projectSetup(.read(id, offset: 0))) else { throw CocoaError(.fileReadCorruptFile) }
+        } catch { await client.close(); await server.close(); throw error }
+        await client.close(); await server.close()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor func projectUploadsStayOnTheirAuthenticatedChannel() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        try f.store.add(f.peer(key: f.clientKey))
+        let secondKey = Curve25519.Signing.PrivateKey()
+        try f.store.add(f.peer(key: secondKey, id: "second"))
+        let setupHost = PairedProjectSetup(root: f.directory.appendingPathComponent("projects"))
+        let entered = AsyncStream<Void>.makeStream()
+        let stopped = AsyncStream<Void>.makeStream()
+        let server = DirectSSHHostServer(hostKey: f.hostKey, trustedPeerStore: f.store,
+            streamFactory: { _, _ in DirectEchoTerminalStream() }, panesStateSubscribe: { _ in .init {} },
+            paneControlMutator: { _ in .ok }, projectSetupMutator: { action, sessions in
+                if case .check = action {
+                    entered.continuation.yield(())
+                    defer { stopped.continuation.yield(()) }
+                    try? await Task.sleep(for: .seconds(30))
+                    return .ok
+                }
+                return await sessions.handle(action, setup: setupHost, repositories: []) { _ in throw CancellationError() }
+            }, displayOwnershipStore: .init())
+        let client = try f.client()
+        let other = try f.client(key: secondKey)
+        do {
+            let port = try await server.start(host: "127.0.0.1", port: 0)
+            try await client.connect(host: "127.0.0.1", port: port)
+            try await other.connect(host: "127.0.0.1", port: port)
+            let setup = RemoteProjectSetup(origin: "https://gitlab.example.invalid/group/project", agents: [])
+            let bytes = Data(repeating: 97, count: ProjectSetupAction.chunkSize)
+            let info = ProjectBundleInfo(branch: "main", commit: String(repeating: "a", count: 40), size: bytes.count)
+            let send = try await client.openProjectSetupChannel()
+            let begin = try await send(.projectSetup(.receive(setup, info)))
+            guard case .projectSetup(.started(let id)) = begin else { throw RemoteSkillError("Missing upload ID") }
+            let append = WorktreeManagementRequest.projectSetup(.append(id, offset: 0, bytes: bytes))
+            let denied = try await other.sendWorktreeManagement(append)
+            guard case .error = denied else { throw RemoteSkillError("Upload accepted on another connection") }
+            #expect(try await send(append) == .ok)
+            #expect(try await send(.projectSetup(.close(id))) == .ok)
+            let checking = Task { try await send(.projectSetup(.check(setup))) }
+            var starts = entered.stream.makeAsyncIterator()
+            _ = await starts.next()
+            checking.cancel()
+            await #expect(throws: (any Error).self) { try await checking.value }
+            var stops = stopped.stream.makeAsyncIterator()
+            _ = await stops.next()
+        } catch { await client.close(); await other.close(); await server.close(); throw error }
+        await client.close(); await other.close(); await server.close()
     }
 
     @Test("@spec REMOTE-28.13: When a peer transfers agent skills over SSH, the host shall derive its device and fingerprint from authentication and recheck current pairing and worktree-management permission before each request.", .timeLimit(.minutes(1)))

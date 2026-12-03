@@ -106,15 +106,68 @@ invite. On mobile, paste it in **Pair a Host**.
 ## Create a worktree on a paired host
 
 1. Open **Add Worktree** for the project and choose the runner in **Host**.
-2. If the host needs the project, review the Git origin and select the agents
-   to install. Choose **Set Up Project** to clone into `~/projects` on the host.
-   A private repository needs working Git credentials on that host. The clone
-   contains commits available from the origin. The SSH installation wizard can
-   also import committed branches and tags directly from your Mac.
+2. If the host needs the project, choose how to set it up.
+   - **Copy from This Mac** is available when Graftty knows the source checkout's
+     Git origin. It sends committed local branches and tags over the paired
+     connection, including unpushed commits. The runner checks out the
+     source's current branch and saves the reviewed origin for future fetches.
+     Working edits, stashes, and Git credentials stay on the Mac. On mobile,
+     choose a directly paired source checkout to copy through the device.
+   - **Clone from origin** downloads the repository using the runner's Git
+     credentials. Answer Git or SSH prompts in the setup terminal. GitLab
+     may ask for your username and a token. Password input is hidden by Git.
+   Select any missing agents to install and choose **Set Up Project**. Update
+   both ends of the pairing to use history transfer and interactive sign-in.
 3. Choose the branch and agent, or **Shell only**, and create the worktree.
+
+When you select **Claude** on a Linux runner, you can also use the source checkout's
+personal Claude preferences, `CLAUDE.md`, and user skills. On a previously
+configured runner, select the configuration source in **Add Worktree**. Graftty
+pins that revision to the new worktree. Its panes use the runner's own Claude
+installation, login, and session storage. The same checkout on another paired
+client can select a different revision. Graftty keeps the personal files outside
+Git in the runner's state directory. An ordinary `docker exec` shell uses the
+runner's global settings. Use a Graftty pane to run Claude with the worktree's
+configuration.
+
+The portable preferences are model, effort level, language, thinking mode,
+verbose output, turn duration, and spinner tips. The runner installs the bundled
+Graftty plugin separately. Third-party plugins, custom hooks, environment
+variables, permission rules, MCP credentials and provider logins stay with the
+source. Nested Dev Container placements use their separately provisioned profiles.
 
 A container keeps the checkout and installed agents in its persistent home.
 Later worktrees reuse the checkout. Update a container by replacing its image.
+
+### Move conversations with a worktree
+
+In **Add Worktree**, choose the destination host, then **Move a worktree with its
+conversations…**. Choose the source checkout and worktree. For a first checkout,
+choose **Copy from** in project setup to see the same action. **Set Up Project**
+is still available for a Git-only copy. On mobile, both hosts must be directly
+paired with the device.
+
+Commit the changes you need on the destination. Graftty copies the selected
+branch, checks its commit, and lists the sessions it found on the source.
+Each Codex or Claude session gets its own result. **History copied** means the
+destination validated and saved the native history. **Resumed** means the
+destination observed the provider register the original session ID in the
+new terminal. Check the individual row and destination terminal for sign-in,
+runtime, or path problems. **Retry Migration** checks the sessions again.
+To move a writer back, select its current host as the source.
+
+A connected parent Mac also saves copies from delegated worktrees. For a
+worktree moved from that Mac, the source picker offers **saved parent copy**
+when a backup has arrived. It shows the time, Git commit observed on the runner,
+and last known writer state. You can recover those bytes while the runner is
+offline. Reconnect the writer's host to hand off permission to continue.
+
+Only native session records and supported Claude subagent logs and metadata are
+transferred. The conversation limit is 128 MiB. Claude persisted tool-result
+files, unsupported auxiliary data, and sessions with unverifiable writers can
+leave a history in the copied-only state. Antigravity and assignments without
+a native session ID have individual status rows. Sign in to providers on the
+destination separately.
 
 ## Prepare development tools and agents
 

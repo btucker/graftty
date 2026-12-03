@@ -24,7 +24,7 @@ import GrafttyRemoteClient
     fileprivate
     var targetsRelayedResource: Bool {
         switch self {
-        case .setupProject, .agentSkills, .placement, .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRepositories, .moveProject,
+        case .projectSetup, .setupProject, .agentSkills, .placement, .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRepositories, .moveProject,
              .listRemoteMacConnections, .connectRemoteMac:
             return false
         case .create(let repositoryID, _, _, _, _, _),
@@ -279,6 +279,8 @@ extension GrafttyApp {
             case let .addAgent(path, provider, operationID):
                 let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
                 return await ViewerAgentLaunch.add(path: path, provider: provider, operationID: operationID, platform: router)
+            case .projectSetup:
+                return .error(code: "setup-forbidden", message: "Open a paired project setup connection.", forceAllowed: false, shortStatus: nil)
             case .setupProject(let setup):
                 let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
                 return await PairedProjectSetup.shared.run(setup, repositories: appStateBinding.wrappedValue.repos,
@@ -807,6 +809,12 @@ extension GrafttyApp {
                 panesStateV2Subscribe: panesStateV2Subscribe,
                 paneControlMutator: paneControlMutator,
                 worktreeManagementMutator: worktreeManagementMutator,
+                projectSetupMutator: { action, sessions in
+                    let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
+                    return await sessions.handle(action, setup: .shared, repositories: appStateBinding.wrappedValue.repos, platform: router,
+                                                 backupClientIdentity: AppServices.conversationBackupClientKey,
+                                                 register: router.registerPairedProject)
+                },
                 chromeTabMutator: chromeTabMutator,
                 chromeTabOnDisconnect: chromeTabOnDisconnect,
                 agentChatOpener: agentChatOpener,

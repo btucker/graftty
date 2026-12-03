@@ -36,6 +36,7 @@ public struct HostConfiguration: Codable, Sendable, Equatable {
     public var socketPath: String { runtimeDirectory.appendingPathComponent("graftty.sock").path }
     public var zmxDirectory: URL { stateDirectory.appendingPathComponent("zmx", isDirectory: true) }
     public var identityDirectory: URL { stateDirectory.appendingPathComponent("Remote", isDirectory: true) }
+    var claudeProfileDirectory: URL { stateDirectory.appendingPathComponent("claude-profiles", isDirectory: true) }
     public var hooksDirectory: URL { stateDirectory.appendingPathComponent("agent-hooks", isDirectory: true) }
 
     public static func defaultStateDirectory(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {

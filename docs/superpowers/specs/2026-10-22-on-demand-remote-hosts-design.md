@@ -339,7 +339,7 @@ The parent reports Git and session replication separately: latest received commi
 
 To resume elsewhere, prepare a compatible project environment, restore the selected Git state and native session data, and use the runtime's native resume mechanism. Regenerate live Graftty registrations and authorized MCP bridge configuration on the destination. Agent-runtime authentication must already be available there or be completed independently; proxied MCP authentication stays on the parent.
 
-Cross-host native resume is not yet validated. An absolute path embedded in history, a missing auxiliary file, or a runtime-version mismatch may prevent it. Preserve the copied data and explain incompatibility rather than presenting a new conversation as a successful resume. Normal migration must stop or hand off the old writer before continuing the same session on another host.
+The migration checks use synthetic native histories and different source and destination paths. The Codex probe checks the original thread and its turns through the app server. The Claude probe resumes the original session and checks its prior messages in a request to a local model fixture. In the application, a signed writer handoff and a live registration of the original provider session are required for a successful resume. An absolute path embedded in history, an unsupported auxiliary file, or a runtime-version mismatch can leave a verified copy awaiting recovery. See the [runner guide](../../remote-runner.md#move-conversations-with-a-worktree).
 
 Session data can itself contain sensitive tool output. Excluding credential files does not make transcripts free of secrets; copies retain the source user's access scope.
 

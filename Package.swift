@@ -204,7 +204,7 @@ let package = Package(
         ),
         .target(
             name: "GrafttyCommandUI",
-            dependencies: ["GrafttyProtocol"],
+            dependencies: ["GrafttyProtocol", "GhosttyTerminal"],
             resources: [.process("Resources")],
             swiftSettings: strictWarnings
         ),

@@ -134,6 +134,7 @@ final class HostService {
                 return engine
             }, panesStateSubscribe: subscribe, panesStateV2Subscribe: subscribe,
             paneControlMutator: { await runtime.control($0) }, worktreeManagementMutator: { await runtime.manage($0) },
+            projectSetupMutator: { await runtime.handleProjectSetup($0, sessions: $1) },
             authenticatedPlacementMutator: { await runtime.place($0, owner: $1) },
             authenticatedSkillMutator: { await runtime.receiveSkills($0, owner: $1) },
             displayOwnershipStore: ownership)

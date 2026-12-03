@@ -307,7 +307,7 @@ public struct AgentHookInstaller: Sendable {
                     unset _graftty_path
                     ;;
             esac
-            export PATH="$GRAFTTY_AGENT_HOOKS_BIN:$PATH"
+            \(prependManagedBins())
         fi
 
         \(runInitialCommandSnippet())
@@ -348,7 +348,7 @@ public struct AgentHookInstaller: Sendable {
                     unset _graftty_path
                     ;;
             esac
-            export PATH="$GRAFTTY_AGENT_HOOKS_BIN:$PATH"
+            \(prependManagedBins())
         fi
 
         \(precmdHookSnippet())
@@ -365,6 +365,22 @@ public struct AgentHookInstaller: Sendable {
     }
 
     /// Capture before user init, so nested shells cannot inherit a launch.
+    private static func prependManagedBins() -> String {
+        """
+        if [ -n "${GRAFTTY_CLAUDE_PROFILE:-}" ]; then
+            _graftty_bin="$GRAFTTY_CLAUDE_PROFILE/bin"
+            _graftty_paths=":$PATH:"
+            while [[ "$_graftty_paths" == *":$_graftty_bin:"* ]]; do
+                _graftty_paths="${_graftty_paths%%:"$_graftty_bin":*}:${_graftty_paths#*:"$_graftty_bin":}"
+            done
+            _graftty_paths="${_graftty_paths#:}"
+            PATH="$_graftty_bin:${_graftty_paths%:}"
+            unset _graftty_bin _graftty_paths
+        fi
+        export PATH="$GRAFTTY_AGENT_HOOKS_BIN:$PATH"
+        """
+    }
+
     private static func captureInitialCommandSnippet() -> String {
         """
         if [ -n "${GRAFTTY_INITIAL_COMMAND-}" ]; then
@@ -382,7 +398,7 @@ public struct AgentHookInstaller: Sendable {
             local _graftty_command="$_graftty_initial_command"
             unset _graftty_initial_command
             if [ -n "${GRAFTTY_AGENT_HOOKS_BIN-}" ]; then
-                export PATH="$GRAFTTY_AGENT_HOOKS_BIN:$PATH"
+                \(prependManagedBins())
             fi
             if [ -n "${_graftty_startup_receipt-}" ]; then
                 (umask 077; : > "$_graftty_startup_receipt")
@@ -446,7 +462,7 @@ public struct AgentHookInstaller: Sendable {
                     PATH="$_gp"
                     ;;
             esac
-            export PATH="$GRAFTTY_AGENT_HOOKS_BIN:$PATH"
+            \(prependManagedBins())
         }
         typeset -ga precmd_functions
         precmd_functions=(${precmd_functions[@]:#_graftty_prepend_wrapper_path})

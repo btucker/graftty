@@ -121,7 +121,8 @@ public struct RemoteSkillSnapshot: Codable, Sendable, Equatable {
     }
 }
 
-public struct RemoteSkillError: Error, Sendable, CustomStringConvertible {
+public struct RemoteSkillError: LocalizedError, Sendable, CustomStringConvertible {
+    public var errorDescription: String? { description }
     public let description: String
     public init(_ description: String) { self.description = description }
 }

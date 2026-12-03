@@ -22,6 +22,8 @@ struct AddWorktreeSheet: View {
     let onCancel: () -> Void
     let hostContext: AddWorktreeHostContext?
 
+    @State private var useRunnerProfile = true
+    @State private var migration: WorktreeMigrationSheet.Request?
     @State private var setupChoice: AddWorktreeHostChoice?
     @State private var controller: AddWorktreeFormController
     @State private var isSubmitting: Bool = false
@@ -73,6 +75,17 @@ struct AddWorktreeSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Add Worktree to \(hostContext?.projectName ?? repoDisplayName)")
                 .font(.headline)
+
+            if let context = hostContext, let source = context.copySource, let origin = context.originKey, !context.migrationTargets.isEmpty {
+                Menu("Move a worktree with its conversations…") {
+                    ForEach(context.migrationTargets) { target in
+                        Button(target.label) {
+                            migration = .init(host: target.label, source: source, origin: origin, destination: .checkout(target.repository),
+                                open: { try await context.openSetup(target.host) }, didMove: { context.onMigrated(target.host, $0) })
+                        }
+                    }
+                }
+            }
 
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
                 if let hostContext {
@@ -183,6 +196,9 @@ struct AddWorktreeSheet: View {
 
             WorktreeAgentPicker(agent: $controller.agent)
                 .disabled(isSubmitting || isLoadingHost)
+            if controller.agent.launchAgent, controller.agent.provider == "claude", let source = hostContext?.runnerClaudeSource {
+                Toggle("Use Claude configuration from " + source.name, isOn: $useRunnerProfile).disabled(isSubmitting)
+            }
             VStack(alignment: .leading, spacing: 6) {
                 Text("What do you want to do?").foregroundStyle(.secondary)
                 WorktreePromptImages(images: $controller.agent.promptImages, isLoading: $isPreparingImages) {
@@ -252,10 +268,12 @@ struct AddWorktreeSheet: View {
         }
         .padding(20)
         .frame(width: 460)
+        .sheet(item: $migration) { WorktreeMigrationSheet(request: $0) }
         .sheet(item: $setupChoice) { choice in
             if let hostID = choice.setupHost, let hostContext {
                 RemoteProjectSetupSheet(host: choice.host, project: hostContext.projectName,
-                    originKey: hostContext.originKey, send: { try await hostContext.setup(hostID, $0) },
+                    originKey: hostContext.originKey, source: hostContext.copySource, open: { try await hostContext.openSetup(hostID) },
+                    didMove: { hostContext.onMigrated(hostID, $0) },
                     ready: { repository, installed in
                         controller.agent.selectInstalledAgent(installed)
                         hostContext.onSetup(hostID, repository, controller)
@@ -285,6 +303,10 @@ struct AddWorktreeSheet: View {
                     repositoryName: repoDisplayName, branchEntries: branchEntries
                 ) else { return }
                 try Task.checkCancellation()
+                if useRunnerProfile, submission.agent.launchAgent, submission.agent.provider == "claude", let source = hostContext?.runnerClaudeSource {
+                    try await source.copy()
+                    try Task.checkCancellation()
+                }
                 if let err = await onSubmit(submission.worktree, submission.branch, submission.agent) {
                     errorMessage = err
                 }

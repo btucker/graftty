@@ -175,19 +175,29 @@ public struct LinuxHostSetup: Sendable {
 
     static func prepareBundle(project: LinuxHostProject, output: URL, executor: any CLIExecutor) async throws -> LinuxHostRepositorySnapshot {
         try Task.checkCancellation()
-        _ = try await executor.run(command: "git", args: ["check-ref-format", "refs/heads/" + project.branch], at: project.localPath, timeout: .seconds(15))
-        let shallow = try await executor.run(command: "git", args: ["rev-parse", "--is-shallow-repository"], at: project.localPath, timeout: .seconds(15))
-        guard shallow.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "false" else {
-            throw LinuxHostSetupError.invalidPlan("\(project.directoryName) is a shallow repository. Fetch its full history before importing.")
-        }
-        let commit = try await executor.run(command: "git", args: ["rev-parse", "--verify", "refs/heads/\(project.branch)^{commit}"], at: project.localPath, timeout: .seconds(15)).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         let originOutput = try await executor.capture(command: "git", args: ["config", "--get", "remote.origin.url"], at: project.localPath, timeout: .seconds(15))
         guard originOutput.exitCode == 0 || originOutput.exitCode == 1 else {
             throw LinuxHostSetupError.invalidPlan("Could not read \(project.directoryName)'s origin URL.")
         }
         let origin = originOutput.exitCode == 0 ? originOutput.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : nil
         if let origin { try validateOrigin(origin) }
-        _ = try await executor.run(command: "git", args: ["bundle", "create", output.path, "--branches", "--tags"], at: project.localPath, timeout: .seconds(300))
+        let commit = try await writeCommittedHistory(project: project, output: output, executor: executor)
+        let source = URL(fileURLWithPath: project.localPath).resolvingSymlinksInPath().standardizedFileURL.path
+        let key = SHA256.hash(data: Data((source + "\n" + (origin ?? "")).utf8)).map { String(format: "%02x", $0) }.joined()
+        return LinuxHostRepositorySnapshot(branch: project.branch, commit: commit, origin: origin, importKey: key)
+    }
+
+    /// The bundle contains only local branch and tag history. A paired copy
+    /// restores the reviewed origin independently of the source Git config.
+    static func writeCommittedHistory(project: LinuxHostProject, output: URL, executor: any CLIExecutor, selectedBranchOnly: Bool = false) async throws -> String {
+        try Task.checkCancellation()
+        _ = try await executor.run(command: "git", args: ["check-ref-format", "refs/heads/" + project.branch], at: project.localPath, timeout: .seconds(15))
+        let shallow = try await executor.run(command: "git", args: ["rev-parse", "--is-shallow-repository"], at: project.localPath, timeout: .seconds(15))
+        guard shallow.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "false" else {
+            throw LinuxHostSetupError.invalidPlan("\(project.directoryName) is a shallow repository. Fetch its full history before importing.")
+        }
+        let commit = try await executor.run(command: "git", args: ["rev-parse", "--verify", "refs/heads/\(project.branch)^{commit}"], at: project.localPath, timeout: .seconds(15)).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try await executor.run(command: "git", args: ["bundle", "create", output.path] + (selectedBranchOnly ? ["refs/heads/" + project.branch] : ["--branches", "--tags"]), at: project.localPath, timeout: .seconds(300))
         // A concurrent local commit must not silently change the selected branch
         // between snapshot and bundle creation. Inspect the bundle itself.
         let heads = try await executor.run(command: "git", args: ["bundle", "list-heads", output.path, "refs/heads/" + project.branch], at: project.localPath, timeout: .seconds(15))
@@ -195,8 +205,6 @@ public struct LinuxHostSetup: Sendable {
             throw LinuxHostSetupError.invalidPlan("\(project.directoryName)'s selected branch changed during setup. Retry to capture its new commit.")
         }
         try Task.checkCancellation()
-        let source = URL(fileURLWithPath: project.localPath).resolvingSymlinksInPath().standardizedFileURL.path
-        let key = SHA256.hash(data: Data((source + "\n" + (origin ?? "")).utf8)).map { String(format: "%02x", $0) }.joined()
-        return LinuxHostRepositorySnapshot(branch: project.branch, commit: commit, origin: origin, importKey: key)
+        return commit
     }
 }

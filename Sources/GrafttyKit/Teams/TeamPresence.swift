@@ -168,16 +168,16 @@ public struct TeamPresenceStorage: Sendable {
         try FileManager.default.removeItem(at: url)
     }
 
-    public func listAll() throws -> [TeamPresenceRecord] {
-        let fm = FileManager.default
+    public func listAll(strict: Bool = false) throws -> [TeamPresenceRecord] {
         let rootPath = rootDirectory.path
-        guard let teams = try? fm.contentsOfDirectory(atPath: rootPath) else {
-            return []
-        }
+        let teams = try entries(in: rootPath, strict: strict)
         let decoder = Self.recordDecoder()
         var allRecords: [TeamPresenceRecord] = []
         for team in teams {
-            allRecords.append(contentsOf: records(in: "\(rootPath)/\(team)/presence", decoder: decoder))
+            let teamPath = "\(rootPath)/\(team)"
+            var info = stat()
+            if lstat(teamPath, &info) == 0, info.st_mode & S_IFMT != S_IFDIR { continue }
+            allRecords.append(contentsOf: try records(in: "\(teamPath)/presence", strict: strict, decoder: decoder))
         }
         return allRecords
     }
@@ -189,7 +189,7 @@ public struct TeamPresenceStorage: Sendable {
         worktree: String,
         runtime: TeamHookRuntime
     ) throws -> [TeamPresenceRecord] {
-        records(in: presenceDirectory(teamID: teamID).path, decoder: Self.recordDecoder()).filter {
+        try records(in: presenceDirectory(teamID: teamID).path, strict: false, decoder: Self.recordDecoder()).filter {
             $0.teamID == teamID
                 && $0.worktree == worktree
                 && $0.runtime == runtime
@@ -242,15 +242,26 @@ public struct TeamPresenceStorage: Sendable {
         return decoder
     }
 
-    private func records(in directory: String, decoder: JSONDecoder) -> [TeamPresenceRecord] {
-        let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(atPath: directory) else { return [] }
-        return files.compactMap { file in
-            guard (file as NSString).pathExtension == "json",
-                  let data = fm.contents(atPath: "\(directory)/\(file)") else {
+    private func entries(in directory: String, strict: Bool) throws -> [String] {
+        do { return try FileManager.default.contentsOfDirectory(atPath: directory) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return [] }
+        catch {
+            if strict { throw error }
+            return []
+        }
+    }
+
+    private func records(in directory: String, strict: Bool, decoder: JSONDecoder) throws -> [TeamPresenceRecord] {
+        let files = try entries(in: directory, strict: strict)
+        return try files.compactMap { file in
+            guard (file as NSString).pathExtension == "json" else { return nil }
+            do {
+                let data = try NSData(contentsOfFile: "\(directory)/\(file)", options: []) as Data
+                return try decoder.decode(TeamPresenceRecord.self, from: data)
+            } catch {
+                if strict { throw error }
                 return nil
             }
-            return try? decoder.decode(TeamPresenceRecord.self, from: data)
         }
     }
 

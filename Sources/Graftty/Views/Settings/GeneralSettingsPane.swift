@@ -34,73 +34,81 @@ struct GeneralSettingsPane: View {
 
     var body: some View {
         Form {
-            Section("Worktrees") {
+            Section {
                 Toggle("Automatically sleep idle system zsh worktrees", isOn: $worktreeAutoSleep)
-                Stepper("Sleep after \(worktreeAutoSleepMinutes) minutes of inactivity", value: $worktreeAutoSleepMinutes, in: 1...1440)
+                LabeledContent("Sleep after") {
+                    Stepper(value: $worktreeAutoSleepMinutes, in: 1...1440) {
+                        Text("\(worktreeAutoSleepMinutes) \(worktreeAutoSleepMinutes == 1 ? "minute" : "minutes")")
+                            .monospacedDigit()
+                    }
                     .disabled(!worktreeAutoSleep)
-                Text("Works with newly opened macOS system zsh sessions using Graftty shell hooks. Agents and shells with unverified jobs, plugins, callbacks, or scheduling stay awake. Opening a sleeping worktree resumes its sessions. Right-click a worktree to choose Keep Awake. Pausing reduces CPU use and preserves process memory.")
-                    .font(.caption).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Worktrees")
+            } footer: {
+                Text("Applies to newly opened macOS system zsh sessions with Graftty shell hooks. Agents and shells with active jobs stay awake. Opening a sleeping worktree resumes its sessions; right-click a worktree to choose Keep Awake.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Sidebar") {
-                Toggle("Show project rail", isOn: $showsProjectRail)
-                Text("Turn off to group all projects and worktrees in one sidebar.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Toggle(isOn: $showsProjectRail) {
+                    Text("Show project rail")
+                    Text("Turn off to group all projects and worktrees in one sidebar.")
+                }
             }
 
-            Section("Editor") {
-                Picker(selection: $editorKind) {
-                    Text(shellEditorRowLabel).tag(EditorKind.shell.rawValue)
-                    Text("App").tag(EditorKind.app.rawValue)
-                    Text("CLI Editor").tag(EditorKind.cli.rawValue)
-                } label: {
-                    Text("Editor:")
+            Section {
+                Picker("Open files with", selection: $editorKind) {
+                    Text("Shell $EDITOR").tag(EditorKind.shell.rawValue)
+                    Text("Application").tag(EditorKind.app.rawValue)
+                    Text("CLI command").tag(EditorKind.cli.rawValue)
                 }
-                .pickerStyle(.radioGroup)
+
+                if editorKind == EditorKind.shell.rawValue, !resolvedShellEditor.isEmpty {
+                    LabeledContent("Current $EDITOR") {
+                        Text(resolvedShellEditor)
+                            .font(.system(.callout, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                }
 
                 if editorKind == EditorKind.app.rawValue {
-                    Picker(selection: $editorAppBundleID) {
+                    Picker("Application", selection: $editorAppBundleID) {
                         Text("Choose…").tag("")
                         ForEach(availableApps) { app in
                             Text(app.displayName).tag(app.bundleID)
                         }
-                    } label: {
-                        Text("Application:")
                     }
                     .onAppear { loadAvailableAppsIfNeeded() }
                 }
 
                 if editorKind == EditorKind.cli.rawValue {
-                    TextField("CLI command:", text: $editorCliCommand, prompt: Text("e.g., nvim"))
-                        .textFieldStyle(.roundedBorder)
+                    TextField("Command", text: $editorCliCommand, prompt: Text("e.g., nvim"))
+                        .font(.system(.body, design: .monospaced))
                 }
-
-                Text("Used when you cmd-click a file path in a pane.")
+            } header: {
+                Text("Editor")
+            } footer: {
+                Text("Used when you ⌘-click a file path in a pane.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Section("Updates") {
-                Toggle("Receive pre-release updates", isOn: Binding(
+                Toggle(isOn: Binding(
                     get: { updaterController.prereleaseUpdatesEnabled },
                     set: { updaterController.prereleaseUpdatesEnabled = $0 }
-                ))
-
-                Text("Includes test builds that may be unstable. Stable updates remain available.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                )) {
+                    Text("Receive pre-release updates")
+                    Text("Includes test builds that may be unstable. Stable updates remain available.")
+                }
             }
         }
         .formStyle(.grouped)
-        .frame(minWidth: 420, minHeight: 360)
+        .settingsPaneSizing()
         .onAppear { loadResolvedShellEditor() }
-    }
-
-    private var shellEditorRowLabel: String {
-        if resolvedShellEditor.isEmpty {
-            return "Use $EDITOR from shell"
-        }
-        return "Use $EDITOR from shell  (current: \(resolvedShellEditor))"
     }
 
     /// Read the (already-cached) shell `$EDITOR` from the shared preference

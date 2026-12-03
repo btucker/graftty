@@ -21,6 +21,7 @@ public struct RemoteProjectSetup: Codable, Sendable, Equatable {
     public let origin: String
     public let agents: Set<TeamHookRuntime>
     public let expectedOriginKey: String?
+    public var copyClaudeProfile: Bool?
 
     public init(origin: String, agents: Set<TeamHookRuntime>, expectedOriginKey: String? = nil) {
         self.origin = origin

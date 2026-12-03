@@ -213,10 +213,10 @@ struct MobileAgentGalleryColumn: View {
         }
         .scrollClipDisabled()
         .frame(width: Self.width)
+        .worktreeColumnWash()
         .background {
             theme.background
                 .overlay(theme.foreground.opacity(0.03))
-                .overlay(alignment: .top) { WorktreeColumnWash() }
         }
         .overlay(alignment: .leading) { theme.foreground.opacity(0.08).frame(width: 1) }
         // The cards follow the terminal theme's lightness, not the system's (LAYOUT-2.307).

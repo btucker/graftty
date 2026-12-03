@@ -152,6 +152,7 @@ public struct RemoteRepositoryInfo: Codable, Sendable, Hashable {
     public let branches: [Branch]
     /// Normalized git origin. Matches `SidebarProject.originKey`.
     public var originKey: String?
+    public var supportsRunnerClaudeProfile: Bool? = false
 
     public init(
         id: String,
@@ -183,6 +184,7 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
     case wakeOnLAN
     case hostPresentation
     case listRepositories
+    case projectSetup(ProjectSetupAction)
     case setupProject(RemoteProjectSetup)
     case listRemoteMacConnections
     case connectRemoteMac(
@@ -214,7 +216,7 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
 
 extension WorktreeManagementRequest: Codable {
     private enum CodingKeys: String, CodingKey {
-        case setupProject, openResource, placement, agentSkills, agentID, action, conversation, provider, operationID, launchDefaultAgent, agent
+        case projectSetup, setupProject, openResource, placement, agentSkills, agentID, action, conversation, provider, operationID, launchDefaultAgent, agent
         case type, repositoryID, worktreeID, worktreeName, branchName,
              existingSource, force, paneID, deviceID, fingerprint, id, relativeTo, after, revision, occurrence, mode, rank, changedAt, text, lines
     }
@@ -235,6 +237,9 @@ extension WorktreeManagementRequest: Codable {
         case .agentSkills(let request):
             try c.encode("agent_skills", forKey: .type)
             try c.encode(request, forKey: .agentSkills)
+        case .projectSetup(let action):
+            try c.encode("project_setup_action", forKey: .type)
+            try c.encode(action, forKey: .projectSetup)
         case .setupProject(let setup):
             try c.encode("setup_project", forKey: .type)
             try c.encode(setup, forKey: .setupProject)
@@ -357,6 +362,7 @@ extension WorktreeManagementRequest: Codable {
                 provider: try c.decodeIfPresent(String.self, forKey: .provider),
                 operationID: try c.decode(UUID.self, forKey: .operationID))
         case "agent_skills": self = .agentSkills(try c.decode(RemoteSkillTransferRequest.self, forKey: .agentSkills))
+        case "project_setup_action": self = .projectSetup(try c.decode(ProjectSetupAction.self, forKey: .projectSetup))
         case "setup_project": self = .setupProject(try c.decode(RemoteProjectSetup.self, forKey: .setupProject))
         case "placement": self = .placement(try c.decode(HostPlacementRequest.self, forKey: .placement))
         case "agent_conversation":
@@ -454,6 +460,7 @@ extension WorktreeManagementRequest: Codable {
 }
 
 public enum WorktreeManagementResponse: Sendable, Equatable {
+    case projectSetup(ProjectSetupReply)
     case terminalText(String)
     case agentSkills(RemoteSkillTransferStatus)
     case placement(HostPlacementRecord)
@@ -474,7 +481,7 @@ public enum WorktreeManagementResponse: Sendable, Equatable {
 
 extension WorktreeManagementResponse: Codable {
     private enum CodingKeys: String, CodingKey {
-        case agentCompletions
+        case projectSetup, agentCompletions
         case openResource, placement, agentSkills, agentID, action, conversation
         case type, endpoint, wakeOnLAN, presentation, repositories, remoteMacConnections,
              worktreeID, paneID, dismissed, code, message, forceAllowed,
@@ -484,6 +491,9 @@ extension WorktreeManagementResponse: Codable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
+        case .projectSetup(let reply):
+            try c.encode("project_setup_reply", forKey: .type)
+            try c.encode(reply, forKey: .projectSetup)
         case .terminalText(let text):
             try c.encode("terminal_text", forKey: .type)
             try c.encode(text, forKey: .text)
@@ -541,6 +551,7 @@ extension WorktreeManagementResponse: Codable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(String.self, forKey: .type) {
+        case "project_setup_reply": self = .projectSetup(try c.decode(ProjectSetupReply.self, forKey: .projectSetup))
         case "terminal_text": self = .terminalText(try c.decode(String.self, forKey: .text))
         case "agent_skills": self = .agentSkills(try c.decode(RemoteSkillTransferStatus.self, forKey: .agentSkills))
         case "placement": self = .placement(try c.decode(HostPlacementRecord.self, forKey: .placement))
