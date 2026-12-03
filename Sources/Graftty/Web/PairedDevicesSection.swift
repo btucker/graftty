@@ -18,12 +18,12 @@ extension RemoteDeviceKind {
 }
 
 /// Weak holder so section state never keeps the Settings window alive.
-private final class WeakWindow {
+final class WeakWindow {
     weak var window: NSWindow?
 }
 
 /// Reports the `NSWindow` its zero-size background view lives in.
-private struct HostWindowReader: NSViewRepresentable {
+struct HostWindowReader: NSViewRepresentable {
     let onWindow: (NSWindow?) -> Void
 
     func makeNSView(context: Context) -> NSView {

@@ -111,6 +111,9 @@ public struct TailcatInviteClient: Sendable {
         )
     }
 
+    /// `checksExpiry` is false only for an invite the host sent a moment ago:
+    /// the host enforces that lifetime itself, and this device's clock may
+    /// disagree with the host's by more than the invite lasts.
     @discardableResult
     public func redeem(
         invite: HostInvite,
@@ -118,9 +121,10 @@ public struct TailcatInviteClient: Sendable {
         clientDeviceID: RemoteDeviceID,
         clientDisplayName: String,
         clientDeviceKind: RemoteDeviceKind,
-        onAwaitingApproval: AwaitingApproval? = nil
+        onAwaitingApproval: AwaitingApproval? = nil,
+        checksExpiry: Bool = true
     ) async throws -> PinnedHost {
-        guard invite.expiresAt > Date() else { throw TailcatInviteClientError.expired }
+        guard !checksExpiry || invite.expiresAt > Date() else { throw TailcatInviteClientError.expired }
         try invite.identity.validate()
         guard let bytes = Data(base64Encoded: invite.identity.publicKey) else {
             throw TailcatInviteClientError.invalidPublicKey

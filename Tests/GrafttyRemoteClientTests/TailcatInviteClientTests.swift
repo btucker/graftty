@@ -162,7 +162,7 @@ struct TailcatInviteClientTests {
     }
 
     /// An expired invite fails with a clear message before anything is dialed.
-    @Test("@spec REMOTE-33.37: If a client redeems an expired invite, then the application shall report that the invite expired without dialing the host.")
+    @Test("@spec REMOTE-33.37: If a client redeems an invite that a person entered and that has expired, then the application shall report that the invite expired without dialing the host.")
     func expiredInviteFailsBeforeDialing() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tailcat-invite-expired-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }

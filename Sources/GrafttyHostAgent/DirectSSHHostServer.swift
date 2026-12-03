@@ -216,8 +216,9 @@ public actor DirectSSHHostServer {
                 activeRemotePeers: active, peerBox: AuthenticatedPeerBox(),
                 closeTransport: { await session.close() },
                 onEnrollmentPending: { cancel in
-                    // REMOTE-34.2: only a connection whose request is being shown gets the
-                    // longer wait, and only once, however many times it asks.
+                    // REMOTE-34.2: only a connection whose request waits for a person's answer,
+                    // shown or queued behind another, gets the longer wait, and only once,
+                    // however many times it asks.
                     cancelPendingEnrollments.value.append(cancel)
                     guard !deadlineExtended.value else { return }
                     deadlineExtended.value = true

@@ -18,20 +18,40 @@ public final class NearbyHostBrowser: ObservableObject {
     @Published public private(set) var state = State.stopped
 
     private var browser: NWBrowser?
+    private var retry: Task<Void, Never>?
+    private let retryDelay: Duration
+    private let startBrowser: @MainActor (NWBrowser) -> Void
 
-    public init() {}
+    public convenience init() {
+        self.init(retryDelay: .seconds(2), startBrowser: { $0.start(queue: .main) })
+    }
+
+    /// `startBrowser` lets a test hold browsers that never touch the network.
+    init(retryDelay: Duration, startBrowser: @escaping @MainActor (NWBrowser) -> Void) {
+        self.retryDelay = retryDelay
+        self.startBrowser = startBrowser
+    }
 
     public func start() {
         guard browser == nil else { return }
+        retry?.cancel()
+        retry = nil
+        state = .looking
+        look()
+    }
+
+    /// Starts a new browser and leaves `state` alone, so a search started
+    /// again after a failure keeps reporting that failure until it works.
+    private func look() {
         let parameters = NWParameters()
         parameters.includePeerToPeer = false
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: NearbyPairing.serviceType, domain: nil), using: parameters)
         self.browser = browser
-        state = .looking
         browser.stateUpdateHandler = { [weak self, weak browser] update in
             MainActor.assumeIsolated {
                 guard let self, let browser, self.browser === browser else { return }
                 self.state = Self.state(for: update) ?? self.state
+                if case .failed = update { self.lookAgainLater() }
             }
         }
         browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
@@ -40,10 +60,26 @@ public final class NearbyHostBrowser: ObservableObject {
                 self.hosts = Self.hosts(in: results.map { ($0.endpoint, $0.metadata) })
             }
         }
-        browser.start(queue: .main)
+        startBrowser(browser)
+    }
+
+    /// A failed browser finds nothing more, and what it found may be gone.
+    /// REMOTE-35.23: a new one looks again after `retryDelay`.
+    private func lookAgainLater() {
+        browser?.cancel()
+        browser = nil
+        hosts = []
+        retry?.cancel()
+        retry = Task { [weak self, retryDelay] in
+            guard (try? await Task.sleep(for: retryDelay)) != nil, !Task.isCancelled,
+                  let self, self.browser == nil else { return }
+            self.look()
+        }
     }
 
     public func stop() {
+        retry?.cancel()
+        retry = nil
         browser?.cancel()
         browser = nil
         hosts = []

@@ -864,8 +864,9 @@ struct DirectSSHLoopbackTests {
         let elapsed = started.duration(to: .now)
         #expect(elapsed >= .seconds(3))
         #expect(elapsed < .seconds(25))
-        // The host abandons the request when the connection ends.
-        #expect(gate.cancelled)
+        // The host abandons the request when the connection ends. Its loop
+        // reports the close a turn after the socket shuts, so the client can hear first.
+        while !gate.cancelled { try await Task.sleep(for: .milliseconds(10)) }
         await client.close(); await server.close()
     }
 

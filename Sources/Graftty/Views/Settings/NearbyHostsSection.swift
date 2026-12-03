@@ -6,6 +6,9 @@ import SwiftUI
 
 /// The "Nearby" section of the Devices pane: Macs on this network whose own
 /// Devices pane is open, each with Connect.
+///
+/// @spec REMOTE-35.22
+/// When this Mac leaves the Devices pane or closes the Settings window while it is asking a nearby host to pair, the application shall stop asking.
 struct NearbyHostsSection: View {
     @ObservedObject var browser: NearbyHostBrowser
     @ObservedObject var model: RemoteMacsModel
@@ -41,9 +44,11 @@ struct NearbyHostsSection: View {
                 Text(errorMessage).font(.caption).foregroundStyle(.red)
             }
         } header: {
-            Text("Nearby")
+            // On the one header view, so it is heard once and not once per row.
+            Text("Nearby").onHostWindowClose { attempt?.cancel() }
         }
         // Leaving the pane stops asking; a later Accept there must not pair this Mac.
+        // Closing the window leaves it too, though the pane stays mounted behind it.
         .onDisappear { attempt?.cancel() }
     }
 
@@ -110,5 +115,26 @@ struct NearbyHostsSection: View {
                 errorMessage = LinuxHostSetupError.message(for: error)
             }
         }
+    }
+}
+
+extension View {
+    /// Runs `action` when the window this view is in closes. Settings keeps a
+    /// pane mounted behind its closed window, so `onDisappear` never reports that.
+    func onHostWindowClose(perform action: @escaping () -> Void) -> some View {
+        modifier(HostWindowCloseModifier(action: action))
+    }
+}
+
+private struct HostWindowCloseModifier: ViewModifier {
+    let action: () -> Void
+    @State private var hostWindow = WeakWindow()
+
+    func body(content: Content) -> some View {
+        content
+            .background(HostWindowReader { hostWindow.window = $0 })
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+                if let window = hostWindow.window, (note.object as? NSWindow) === window { action() }
+            }
     }
 }

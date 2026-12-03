@@ -4800,7 +4800,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-33.36** When a client redeems an invite for a host it already paired, the application shall keep the saved routes and wake-on-LAN details.
 
-**REMOTE-33.37** If a client redeems an expired invite, then the application shall report that the invite expired without dialing the host.
+**REMOTE-33.37** If a client redeems an invite that a person entered and that has expired, then the application shall report that the invite expired without dialing the host.
 
 **REMOTE-33.38** If a host refuses an invite, then the application shall report a readable error and pin nothing.
 
@@ -4921,6 +4921,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-35.19** When a nearby pairing message arrives in any encoding of the same fields, the application shall derive the same code, so that no one can steer a code by re-encoding a message.
 
 **REMOTE-35.20** If one device ID is advertised nearby with more than one identity key fingerprint, then the application shall list none of them.
+
+**REMOTE-35.21** If the invite a nearby host has just sent reads as expired by this device's clock, then the application shall redeem it all the same and leave its lifetime to the host.
+
+**REMOTE-35.22** When this Mac leaves the Devices pane or closes the Settings window while it is asking a nearby host to pair, the application shall stop asking.
+
+**REMOTE-35.23** If the search for nearby hosts fails, then the application shall report the failure and search again shortly afterwards, until it is told to stop.
 
 ## CHROME — Dedicated Chrome tabs
 

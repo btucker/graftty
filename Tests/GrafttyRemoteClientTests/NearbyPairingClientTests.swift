@@ -24,8 +24,14 @@ struct NearbyPairingClientTests {
 
         struct Closed: Error {}
 
-        init(_ answer: Answer) {
+        /// How long the invite lasts as this process's clock reads it. The
+        /// host stamps the expiry by its own clock, so a host whose clock is
+        /// behind this device's sends one that already reads as past.
+        private let inviteLifetime: TimeInterval
+
+        init(_ answer: Answer, inviteLifetime: TimeInterval = 120) {
             self.answer = answer
+            self.inviteLifetime = inviteLifetime
             session = NearbyPairingHostSession(hostIdentityKey: key)
         }
 
@@ -43,7 +49,7 @@ struct NearbyPairingClientTests {
                 identity: LinuxHostIdentity(deviceID: "mac-1", displayName: "Studio Mac",
                                             publicKey: key.rawRepresentation.base64EncodedString(), port: 8801, supportsTailcat: true),
                 endpoint: TailcatEndpoint(address: "fixture-address", port: 8801), secret: Data(repeating: 9, count: 32),
-                expiresAt: Date().addingTimeInterval(120), hostKind: .mac)
+                expiresAt: Date().addingTimeInterval(inviteLifetime), hostKind: .mac)
         }
 
         var link: NearbyPairingClient.Link {
@@ -216,6 +222,27 @@ struct NearbyPairingClientTests {
         #expect(try other.list().isEmpty)
     }
 
+    @Test("@spec REMOTE-35.21: If the invite a nearby host has just sent reads as expired by this device's clock, then the application shall redeem it all the same and leave its lifetime to the host.", .timeLimit(.minutes(1)))
+    func anInviteJustSentIsRedeemedWhateverThisDevicesClockSays() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("nearby-skew-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PinnedHostStore(directory: directory)
+        // The host's clock is ten minutes behind this device's, so its 120-second invite reads as long past.
+        let host = FakeHost(.accept, inviteLifetime: 120 - 600)
+        let enrolled = Codes()
+        let flow = NearbyPairingFlow(
+            inviteClient: TailcatInviteClient(pinnedHostStore: store,
+                                              enroll: { _, username, _, _, _ in enrolled.note(username) },
+                                              saveTailcatEndpoint: { _, _ in }),
+            client: NearbyPairingClient(transport: { _ in host.link }))
+        let paired = try await flow.pair(with: host.advertised, clientKey: Curve25519.Signing.PrivateKey(),
+                                         deviceID: RemoteDeviceID(value: "phone-1"), displayName: "Test Phone", kind: .iphone,
+                                         onCode: { _ in })
+        #expect(paired.pinned.id == RemoteDeviceID(value: "mac-1"))
+        #expect(enrolled.seen.count == 1)
+        #expect(try store.list().map(\.id) == [RemoteDeviceID(value: "mac-1")])
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func aHostThatGoesQuietIsGivenUpOn() async throws {
         func ask(_ host: FakeHost) async throws -> HostInvite {
@@ -295,6 +322,38 @@ struct NearbyPairingClientTests {
         #expect(NearbyHostBrowser.state(for: .ready) == .looking)
         if case .failed = NearbyHostBrowser.state(for: .failed(.posix(.ENETDOWN))) {} else { Issue.record("Another failure is reported as a failure") }
         #expect(NearbyHostBrowser.state(for: .setup) == nil)
+    }
+
+    /// Browsers the test holds and never starts, so nothing touches the network.
+    @MainActor private final class Browsers {
+        var made: [NWBrowser] = []
+    }
+
+    @Test("@spec REMOTE-35.23: If the search for nearby hosts fails, then the application shall report the failure and search again shortly afterwards, until it is told to stop.", .timeLimit(.minutes(1)))
+    @MainActor
+    func aFailedSearchIsStartedAgain() async throws {
+        let browsers = Browsers()
+        let nearby = NearbyHostBrowser(retryDelay: .milliseconds(20), startBrowser: { browsers.made.append($0) })
+        nearby.start()
+        let first = try #require(browsers.made.first)
+        first.stateUpdateHandler?(.ready)
+        #expect(nearby.state == .looking)
+
+        first.stateUpdateHandler?(.failed(.posix(.ENETDOWN)))
+        for _ in 0..<200 where browsers.made.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(browsers.made.count == 2)
+        // The failure stays on show until the new search is under way.
+        if case .failed = nearby.state {} else { Issue.record("The failure is reported until a search works") }
+        browsers.made.last?.stateUpdateHandler?(.ready)
+        #expect(nearby.state == .looking)
+
+        // Stopping ends the retries too.
+        browsers.made.last?.stateUpdateHandler?(.failed(.posix(.ENETDOWN)))
+        nearby.stop()
+        let made = browsers.made.count
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(browsers.made.count == made)
+        #expect(nearby.state == .stopped)
     }
 }
 #endif

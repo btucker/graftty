@@ -171,9 +171,11 @@ public struct NearbyPairingFlow: Sendable {
                                                     identityKey: identityKey, onCode: onCode)
         // The host enrolls an approved invite at once. Its own code is not
         // shown: the person has already compared one, and a second would differ.
+        // The invite lasts two minutes by the host's clock, and this device's
+        // clock can differ from it by more, so only the host judges its expiry.
         let pinned = try await inviteClient.redeem(invite: invite, clientKey: clientKey, clientDeviceID: deviceID,
                                                    clientDisplayName: displayName, clientDeviceKind: kind,
-                                                   onAwaitingApproval: nil)
+                                                   onAwaitingApproval: nil, checksExpiry: false)
         return (invite, pinned)
     }
 }
