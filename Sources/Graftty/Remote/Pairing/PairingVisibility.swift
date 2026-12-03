@@ -48,10 +48,10 @@ final class PairingVisibility: ObservableObject {
     /// The Resume button.
     func resume() { noteInteraction() }
 
-    /// A request on screen is being read, so it never idles out; the idle
-    /// limit starts again when the last one is answered.
+    /// A request on screen is being read, so it never idles out. A request
+    /// ending does not count as use of the pane: only a person's own action
+    /// restarts the idle limit, so a device cannot keep this Mac accepting.
     func setRequestShown(_ shown: Bool) {
-        if requestShown, !shown { lastInteraction = now() }
         requestShown = shown
         evaluate()
     }

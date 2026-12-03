@@ -200,10 +200,14 @@ public actor DirectSSHHostServer {
             let deadline = NIOLoopBoundBox(
                 channel.eventLoop.scheduleTask(in: signInDeadline) { channel.close(promise: nil) },
                 eventLoop: channel.eventLoop)
-            let cancelPendingEnrollment = NIOLockedValueBox<(@Sendable () -> Void)?>(nil)
+            // Every sign-in on this connection that is waiting for approval.
+            let cancelPendingEnrollments = NIOLoopBoundBox<[@Sendable () -> Void]>([], eventLoop: channel.eventLoop)
+            let deadlineExtended = NIOLoopBoundBox(false, eventLoop: channel.eventLoop)
             channel.closeFuture.whenComplete { _ in
                 deadline.value.cancel()
-                cancelPendingEnrollment.withLockedValue { $0 }?()
+                let cancels = cancelPendingEnrollments.value
+                cancelPendingEnrollments.value = []
+                cancels.forEach { $0() }
                 connections.remove(channel)
                 Task { await session.close() }
             }
@@ -212,13 +216,16 @@ public actor DirectSSHHostServer {
                 activeRemotePeers: active, peerBox: AuthenticatedPeerBox(),
                 closeTransport: { await session.close() },
                 onEnrollmentPending: { cancel in
-                    // REMOTE-34.2: only a connection holding a valid invite gets the longer wait.
-                    cancelPendingEnrollment.withLockedValue { $0 = cancel }
+                    // REMOTE-34.2: only a connection whose request is being shown gets the
+                    // longer wait, and only once, however many times it asks.
+                    cancelPendingEnrollments.value.append(cancel)
+                    guard !deadlineExtended.value else { return }
+                    deadlineExtended.value = true
                     deadline.value.cancel()
                     deadline.value = channel.eventLoop.scheduleTask(in: pendingEnrollmentDeadline) { channel.close(promise: nil) }
                 },
                 onAuthenticatedPeer: { peer in
-                    cancelPendingEnrollment.withLockedValue { $0 = nil }
+                    cancelPendingEnrollments.value = []
                     deadline.value.cancel()
                     Task { await session.register(peer: peer) }
                 }

@@ -174,6 +174,7 @@ struct GrafttyApp: App {
     // because the WindowGroup content closure reruns; `startup()` is
     // one-time-per-launch (ghostty_init, pollers, observers). LAYOUT-5.3.
     @State private var didStartup = false
+    @State private var selectedSettingsTab = SettingsTab.general
 
     init() {
         // Graftty is single-instance: the state.json, the graftty.sock
@@ -420,11 +421,12 @@ struct GrafttyApp: App {
         // toggling `WebAccessSettings.isEnabled` triggers the controller's
         // `reconcile()` via its Combine subscription.
         Settings {
-            TabView {
+            TabView(selection: $selectedSettingsTab) {
                 // `SettingsTab` owns the tab order (REMOTE-33.48).
                 ForEach(SettingsTab.allCases, id: \.self) { tab in
                     settingsPane(tab)
                         .tabItem { Label(tab.title, systemImage: tab.systemImage) }
+                        .tag(tab)
                 }
             }
         }
@@ -475,7 +477,8 @@ struct GrafttyApp: App {
                 remoteMacsModel: services.remoteMacsModel,
                 localRepos: { appState.repos },
                 pairingRequests: services.pairingRequests,
-                pairingVisibility: services.pairingVisibility
+                pairingVisibility: services.pairingVisibility,
+                isSelected: selectedSettingsTab == .devices
             )
         case .agents:
             AgentsSettingsPane()

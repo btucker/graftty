@@ -71,11 +71,10 @@ struct PairingVisibilityTests {
         clock.now += .seconds(5000)
         visibility.tick()
         #expect(visibility.isVisible)
-        // The limit starts again once the request is answered.
+        // A request going away is not use of the pane, so a device cannot keep it open.
         visibility.setRequestShown(false)
-        clock.now += .seconds(599)
-        visibility.tick()
-        #expect(visibility.isVisible)
+        #expect(!visibility.isVisible)
+        #expect(visibility.isPausedForIdle)
     }
 
     @Test func tellsItsObserverAfterEachChange() {

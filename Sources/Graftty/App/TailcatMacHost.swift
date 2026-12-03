@@ -176,6 +176,7 @@ final class TailcatMacHost {
         book: RunnerInviteBook,
         trustedPeerStore: TrustedPeerStore,
         hostKey: RemoteIdentityPublicKey,
+        isAccepting: @escaping @Sendable () -> Bool,
         approve: @escaping @Sendable (PairingRequest) async -> PairingDecision,
         withdraw: @escaping @Sendable (UUID) -> Void,
         onEnrolled: @escaping @Sendable () -> Void = {}
@@ -193,7 +194,9 @@ final class TailcatMacHost {
             // A trusted key never reaches this hook, so a known ID here has another key.
             let idIsTrusted: Bool
             do { idIsTrusted = try trustedPeerStore.get(id: id) != nil } catch { return .refused }
-            guard (try? request.validate()) != nil,
+            // Refused here, before the connection is given longer to wait.
+            guard isAccepting(),
+                  (try? request.validate()) != nil,
                   let nonce = token.nonce,
                   !idIsTrusted,
                   book.isOutstanding(token.secret),
@@ -202,12 +205,15 @@ final class TailcatMacHost {
                 id: UUID(), deviceID: id, displayName: token.displayName, kind: token.effectiveDeviceKind,
                 publicKey: key, origin: .invite,
                 code: PairingVerificationCode.invite(hostKey: hostKey, deviceKey: key, secret: token.secret, nonce: nonce))
+            // Set when the requesting connection ends; nothing is enrolled after that.
+            let left = OSAllocatedUnfairLock(initialState: false)
             return .pending(decision: {
                 defer { pendingSecrets.withLock { _ = $0.remove(token.secret) } }
+                guard !left.withLock({ $0 }) else { return nil }
                 switch await approve(pairing) {
                 case .accepted:
-                    // The invite may have expired or been spent while the request waited.
-                    guard book.redeem(token.secret) else { return nil }
+                    // The device may have left, or the invite expired or been spent, while the request waited.
+                    guard !left.withLock({ $0 }), book.redeem(token.secret) else { return nil }
                     let peer = TrustedPeer(
                         id: id, kind: token.effectiveDeviceKind, publicKey: key, displayName: token.displayName,
                         capabilities: .defaultsAfterPairing, pairedAt: Date(), lastSeenAt: nil)
@@ -222,7 +228,10 @@ final class TailcatMacHost {
                 case .expired, .unavailable:
                     return nil
                 }
-            }, cancel: { withdraw(pairing.id) })
+            }, cancel: {
+                left.withLock { $0 = true }
+                withdraw(pairing.id)
+            })
         }
     }
 

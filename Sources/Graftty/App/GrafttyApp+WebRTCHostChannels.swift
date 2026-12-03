@@ -784,6 +784,7 @@ extension GrafttyApp {
             trustedPeerStore: trustedPeerStore,
             // The public half of a valid private key is always 32 bytes.
             hostKey: try! RemoteIdentityPublicKey(rawRepresentation: hostKey.publicKey.rawRepresentation),
+            isAccepting: { pairingRequests.isAccepting },
             approve: { request in await pairingRequests.submit(request) },
             withdraw: { id in Task { @MainActor in pairingRequests.withdraw(id) } },
             onEnrolled: { Task { @MainActor in pairingRequests.noteEnrolled() } }

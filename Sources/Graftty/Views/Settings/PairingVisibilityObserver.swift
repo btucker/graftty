@@ -6,14 +6,31 @@ import SwiftUI
 /// person is using it. Removing the view reports the pane as closed.
 struct PairingVisibilityObserver: NSViewRepresentable {
     let visibility: PairingVisibility
+    /// Whether Devices is the selected Settings tab; a tab view may keep an unselected pane mounted.
+    let isSelected: Bool
 
-    func makeNSView(context: Context) -> NSView { ObserverView(visibility: visibility) }
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func makeNSView(context: Context) -> NSView {
+        let view = ObserverView(visibility: visibility)
+        view.isSelected = isSelected
+        return view
+    }
+    func updateNSView(_ nsView: NSView, context: Context) { (nsView as? ObserverView)?.isSelected = isSelected }
     static func dismantleNSView(_ nsView: NSView, coordinator: ()) { (nsView as? ObserverView)?.stop() }
 
     /// A window counts as on screen when it is visible, not minimized and not fully covered.
     static func isOnScreen(isVisible: Bool, isMiniaturized: Bool, occluded: Bool) -> Bool {
         isVisible && !isMiniaturized && !occluded
+    }
+
+    /// The pane counts as shown when its tab is selected and its view is in a window and not hidden.
+    static func isPaneShown(isSelected: Bool, inWindow: Bool, isHidden: Bool) -> Bool {
+        isSelected && inWindow && !isHidden
+    }
+
+    /// Whether the login session reports a locked screen; a session that cannot be read counts as locked.
+    static func screenIsLocked(session: [String: Any]? = CGSessionCopyCurrentDictionary() as? [String: Any]) -> Bool {
+        guard let session else { return true }
+        return (session["CGSSessionScreenIsLocked"] as? Bool) ?? false
     }
 
     private final class ObserverView: NSView {
@@ -22,6 +39,7 @@ struct PairingVisibilityObserver: NSViewRepresentable {
         private var distributedObservers: [NSObjectProtocol] = []
         private var eventMonitor: Any?
         private var timer: Timer?
+        var isSelected = false { didSet { if isSelected != oldValue { reportPane() } } }
 
         init(visibility: PairingVisibility) {
             self.visibility = visibility
@@ -69,8 +87,17 @@ struct PairingVisibilityObserver: NSViewRepresentable {
             }
             RunLoop.main.add(timer, forMode: .common)
             self.timer = timer
-            visibility.update(paneShown: true)
+            visibility.update(screenLocked: PairingVisibilityObserver.screenIsLocked())
+            reportPane()
             report(closing: false)
+        }
+
+        override func viewDidHide() { super.viewDidHide(); reportPane() }
+        override func viewDidUnhide() { super.viewDidUnhide(); reportPane() }
+
+        private func reportPane() {
+            visibility.update(paneShown: PairingVisibilityObserver.isPaneShown(
+                isSelected: isSelected, inWindow: window != nil, isHidden: isHiddenOrHasHiddenAncestor))
         }
 
         private func report(closing: Bool) {

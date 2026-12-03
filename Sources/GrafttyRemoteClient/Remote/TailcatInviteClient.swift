@@ -161,6 +161,8 @@ public struct TailcatInviteClient: Sendable {
         } catch DirectSSHHostConnection.ConnectionError.timedOut where awaitsApproval {
             throw TailcatInviteClientError.notAccepted
         } catch {
+            // A cancelled attempt closes its own connection; that is not a network failure.
+            if Task.isCancelled { throw CancellationError() }
             throw TailcatInviteClientError.unreachable
         }
 

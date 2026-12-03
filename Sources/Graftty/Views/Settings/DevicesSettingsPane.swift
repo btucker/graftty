@@ -17,6 +17,8 @@ struct DevicesSettingsPane: View {
     let localRepos: () -> [RepoEntry]
     @ObservedObject var pairingRequests: PairingRequestQueue
     @ObservedObject var pairingVisibility: PairingVisibility
+    /// Whether Devices is the selected Settings tab.
+    let isSelected: Bool
 
     @StateObject private var hostSheets: RemoteHostSheetController
     @State private var copiedLabel = CopiedLabel()
@@ -26,7 +28,8 @@ struct DevicesSettingsPane: View {
          makeInvite: @escaping () throws -> String?,
          idleSleepController: IdleSleepController, remoteMacsModel: RemoteMacsModel,
          localRepos: @escaping () -> [RepoEntry],
-         pairingRequests: PairingRequestQueue, pairingVisibility: PairingVisibility) {
+         pairingRequests: PairingRequestQueue, pairingVisibility: PairingVisibility, isSelected: Bool) {
+        self.isSelected = isSelected
         self.pairingRequests = pairingRequests
         self.pairingVisibility = pairingVisibility
         self.trustedPeerStore = trustedPeerStore
@@ -128,10 +131,11 @@ struct DevicesSettingsPane: View {
         .formStyle(.grouped)
         .frame(minWidth: 420, minHeight: 440)
         .remoteHostSheets(hostSheets, model: remoteMacsModel, localRepos: localRepos)
-        .background(PairingVisibilityObserver(visibility: pairingVisibility))
+        .background(PairingVisibilityObserver(visibility: pairingVisibility, isSelected: isSelected))
         // Answered only with the sheet's buttons; Escape is Decline.
         .sheet(item: Binding(get: { pairingRequests.current }, set: { _ in })) { request in
             PairingRequestSheet(request: request,
+                                canAccept: { pairingRequests.canAccept(request.id) },
                                 onAccept: { pairingRequests.accept(request.id) },
                                 onDecline: { pairingRequests.decline(request.id) })
         }

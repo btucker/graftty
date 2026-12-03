@@ -63,7 +63,7 @@ struct TailcatMacHostTests {
         await server.setInviteEnrollment(TailcatMacHost.inviteEnrollment(
             book: inviteBook, trustedPeerStore: trustedPeerStore,
             hostKey: try! RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 1, count: 32)),
-            approve: { _ in .unavailable }, withdraw: { _ in }))
+            isAccepting: { true }, approve: { _ in .unavailable }, withdraw: { _ in }))
         return server
     }
 
@@ -252,7 +252,7 @@ struct TailcatMacHostTests {
         let approvals = Approvals()
         let enroll = TailcatMacHost.inviteEnrollment(
             book: host.inviteBook, trustedPeerStore: store, hostKey: hostPub,
-            approve: { await approvals.decide($0) }, withdraw: { approvals.withdrawn($0) })
+            isAccepting: { true }, approve: { await approvals.decide($0) }, withdraw: { approvals.withdrawn($0) })
         let issued = host.inviteBook.issue()
         let invite = HostInvite(
             identity: identity,
@@ -352,7 +352,7 @@ struct TailcatMacHostTests {
         var enroll: InviteEnrollment {
             let approvals = approvals
             return TailcatMacHost.inviteEnrollment(book: book, trustedPeerStore: store, hostKey: hostKey,
-                approve: { await approvals.decide($0) }, withdraw: { approvals.withdrawn($0) })
+                isAccepting: { true }, approve: { await approvals.decide($0) }, withdraw: { approvals.withdrawn($0) })
         }
         func token(_ secret: Data, deviceID: String = "phone", nonce: Data? = HostEnrollmentToken.makeNonce()) -> HostEnrollmentToken {
             HostEnrollmentToken(secret: secret, deviceID: deviceID, displayName: "Phone", deviceKind: .iphone, nonce: nonce)
@@ -433,6 +433,79 @@ struct TailcatMacHostTests {
         #expect(Self.isRefused(enroll(f.token(secret), f.deviceKey)))
         #expect(f.approvals.requests.isEmpty)
         #expect(f.book.isOutstanding(secret))
+    }
+
+    @Test("@spec REMOTE-34.12: If the requesting connection ends before a person answers, then the application shall enroll nobody and leave the invite usable, even if Accept is clicked afterwards.")
+    func acceptAfterTheDeviceLeftEnrollsNobody() async throws {
+        let f = ApprovalFixture(); defer { f.cleanup() }
+        let secret = f.book.issue().secret
+        f.approvals.holdNext()
+        guard case .pending(let decision, let cancel) = f.enroll(f.token(secret), f.deviceKey) else {
+            Issue.record("A valid invite must wait for approval"); return
+        }
+        async let enrolled = decision()
+        while !f.approvals.isHolding { await Task.yield() }
+        cancel()
+        // The prompt was still on screen and someone clicked Accept.
+        f.approvals.release(.accepted)
+        #expect(await enrolled == nil)
+        #expect(try f.store.list().isEmpty)
+        #expect(f.book.isOutstanding(secret))
+        // Leaving before the request was even raised asks nobody.
+        guard case .pending(let later, let cancelLater) = f.enroll(f.token(secret), f.deviceKey) else {
+            Issue.record("A valid invite must wait for approval"); return
+        }
+        let asked = f.approvals.requests.count
+        cancelLater()
+        #expect(await later() == nil)
+        #expect(f.approvals.requests.count == asked)
+    }
+
+    @Test("@spec REMOTE-34.13: While the Devices pane is not accepting requests, the application shall refuse an invite sign-in at once, without asking anyone, without spending the invite and without giving the connection longer to wait.")
+    func refusesAtOnceWhileNotAccepting() async throws {
+        let f = ApprovalFixture(); defer { f.cleanup() }
+        let secret = f.book.issue().secret
+        let approvals = f.approvals
+        let enroll = TailcatMacHost.inviteEnrollment(
+            book: f.book, trustedPeerStore: f.store, hostKey: f.hostKey, isAccepting: { false },
+            approve: { await approvals.decide($0) }, withdraw: { approvals.withdrawn($0) })
+        #expect(Self.isRefused(enroll(f.token(secret), f.deviceKey)))
+        #expect(approvals.requests.isEmpty)
+        #expect(f.book.isOutstanding(secret))
+    }
+
+    @Test("The real queue and visibility decide: accepted only by Accept on a pane in view", .timeLimit(.minutes(1)))
+    @MainActor func realQueueAndVisibilityGateEnrollment() async throws {
+        let f = ApprovalFixture(); defer { f.cleanup() }
+        let visibility = PairingVisibility()
+        let queue = PairingRequestQueue(visibility: visibility, acceptDelay: .zero)
+        let enroll = TailcatMacHost.inviteEnrollment(
+            book: f.book, trustedPeerStore: f.store, hostKey: f.hostKey, isAccepting: { queue.isAccepting },
+            approve: { await queue.submit($0) },
+            withdraw: { id in Task { @MainActor in queue.withdraw(id) } },
+            onEnrolled: { Task { @MainActor in queue.noteEnrolled() } })
+        let secret = f.book.issue().secret
+        // Pane closed: refused outright.
+        #expect(Self.isRefused(enroll(f.token(secret), f.deviceKey)))
+        visibility.update(paneShown: true, windowOnScreen: true, screenLocked: false)
+        // Pane closes while the request is shown: nobody is enrolled, invite kept.
+        guard case .pending(let hidden, _) = enroll(f.token(secret), f.deviceKey) else { Issue.record("expected a request"); return }
+        async let hiddenResult = hidden()
+        while queue.current == nil { await Task.yield() }
+        visibility.update(paneShown: false)
+        #expect(await hiddenResult == nil)
+        #expect(f.book.isOutstanding(secret))
+        // Pane in view and Accept clicked: enrolled.
+        visibility.update(paneShown: true)
+        guard case .pending(let shown, _) = enroll(f.token(secret), f.deviceKey) else { Issue.record("expected a request"); return }
+        async let shownResult = shown()
+        while queue.current == nil { await Task.yield() }
+        let request = try #require(queue.current)
+        #expect(request.code.count == 6)
+        queue.accept(request.id)
+        #expect(await shownResult?.id == RemoteDeviceID(value: "phone"))
+        #expect(try f.store.list().count == 1)
+        while queue.enrolledCount == 0 { await Task.yield() }
     }
 
     @Test("An invite that expires while its request waits enrolls nobody")

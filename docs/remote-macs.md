@@ -24,7 +24,10 @@ A Mac only accepts a new device while its **Settings → Devices** pane is open
 and in view; the first row of that pane says so. If nobody has used the pane
 for ten minutes it pauses, and **Resume** starts it again. A request waits up
 to two minutes. Someone has to be at the Mac you want to reach to accept, so
-an unattended Mac cannot be paired.
+an unattended Mac cannot be paired. **Accept** turns on a moment after a
+request appears and is never triggered by the Return key. If you cancel on
+the device you are pairing, or it disconnects, its request disappears and a
+later **Accept** pairs nothing.
 
 The client saves the paired Mac by its stable device ID and full public key,
 not by one changeable hostname or IP address. Paired Macs appear under

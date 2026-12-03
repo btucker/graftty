@@ -7,6 +7,8 @@ import SwiftUI
 /// While a pairing request is waiting, the Devices pane shall show the requesting device's name and its verification code with Accept and Decline.
 struct PairingRequestSheet: View {
     let request: PairingRequest
+    /// Accept stays off until the request has been on screen for a moment.
+    let canAccept: () -> Bool
     let onAccept: () -> Void
     let onDecline: () -> Void
 
@@ -28,6 +30,8 @@ struct PairingRequestSheet: View {
         )
     }
 
+    @State private var acceptEnabled = false
+
     var body: some View {
         let copy = Self.copy(for: request)
         VStack(alignment: .leading, spacing: 14) {
@@ -47,11 +51,19 @@ struct PairingRequestSheet: View {
                 Spacer()
                 Button("Decline", role: .cancel, action: onDecline)
                     .keyboardShortcut(.cancelAction)
+                // No default-button shortcut: Return must never accept a device.
                 Button("Accept", action: onAccept)
-                    .keyboardShortcut(.defaultAction)
+                    .disabled(!acceptEnabled)
             }
         }
         .padding(20)
         .frame(width: 420)
+        .task(id: request.id) {
+            acceptEnabled = false
+            while !canAccept() {
+                guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return }
+            }
+            acceptEnabled = true
+        }
     }
 }

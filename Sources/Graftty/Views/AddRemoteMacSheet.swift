@@ -13,6 +13,7 @@ struct AddRemoteMacSheet: View {
     @State private var isRedeemingInvite = false
     @State private var inviteError: String?
     @State private var waiting: InviteApprovalWaiting?
+    @State private var redemption: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -84,6 +85,8 @@ struct AddRemoteMacSheet: View {
         .onAppear {
             inviteFieldFocused = true
         }
+        // Closing the sheet stops asking the host; a later Accept there must not pair this Mac.
+        .onDisappear { redemption?.cancel() }
     }
 
     private func redeemInvite() {
@@ -93,7 +96,7 @@ struct AddRemoteMacSheet: View {
         let text = inviteText
         inviteError = nil
         isRedeemingInvite = true
-        Task { @MainActor in
+        redemption = Task { @MainActor in
             defer { isRedeemingInvite = false; waiting = nil }
             do {
                 await model.loadSavedRemotes()
@@ -115,6 +118,7 @@ struct AddRemoteMacSheet: View {
                 )
                 Task { _ = try? await model.connect(to: saved) }
                 onPaired()
+            } catch is CancellationError {
             } catch {
                 inviteError = LinuxHostSetupError.message(for: error)
             }

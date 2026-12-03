@@ -107,5 +107,13 @@ struct DevicesSettingsPaneTests {
         #expect(!PairingVisibilityObserver.isOnScreen(isVisible: false, isMiniaturized: false, occluded: false))
         #expect(!PairingVisibilityObserver.isOnScreen(isVisible: true, isMiniaturized: true, occluded: false))
         #expect(!PairingVisibilityObserver.isOnScreen(isVisible: true, isMiniaturized: false, occluded: true))
+        // Another Settings tab, a detached view or a hidden one is not the Devices pane in view.
+        #expect(PairingVisibilityObserver.isPaneShown(isSelected: true, inWindow: true, isHidden: false))
+        #expect(!PairingVisibilityObserver.isPaneShown(isSelected: false, inWindow: true, isHidden: false))
+        #expect(!PairingVisibilityObserver.isPaneShown(isSelected: true, inWindow: false, isHidden: false))
+        #expect(!PairingVisibilityObserver.isPaneShown(isSelected: true, inWindow: true, isHidden: true))
+        #expect(PairingVisibilityObserver.screenIsLocked(session: nil))
+        #expect(PairingVisibilityObserver.screenIsLocked(session: ["CGSSessionScreenIsLocked": true]))
+        #expect(!PairingVisibilityObserver.screenIsLocked(session: [:]))
     }
 }

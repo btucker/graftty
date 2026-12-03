@@ -37,7 +37,7 @@ struct PairingRequestQueueTests {
     private static func settle() async { for _ in 0..<20 { await Task.yield() } }
 
     @Test func acceptAndDeclineAnswerTheShownRequest() async {
-        let queue = PairingRequestQueue(visibility: Self.visible(), sleep: ManualSleep().sleep)
+        let queue = PairingRequestQueue(visibility: Self.visible(), acceptDelay: .zero, sleep: ManualSleep().sleep)
         let first = Self.request("First"), second = Self.request("Second")
         async let a = queue.submit(first)
         async let b = queue.submit(second)
@@ -53,7 +53,7 @@ struct PairingRequestQueueTests {
 
     @Test("@spec REMOTE-34.6: While a pairing request is shown, the application shall hold at most four more waiting requests and shall refuse any beyond that.")
     func holdsOneShownAndFourWaiting() async {
-        let queue = PairingRequestQueue(visibility: Self.visible(), sleep: ManualSleep().sleep)
+        let queue = PairingRequestQueue(visibility: Self.visible(), acceptDelay: .zero, sleep: ManualSleep().sleep)
         let requests = (0..<5).map { Self.request("Device \($0)") }
         let waiting = requests.map { request in Task { await queue.submit(request) } }
         await Self.settle()
@@ -65,7 +65,7 @@ struct PairingRequestQueueTests {
 
     @Test func aHiddenPaneRefusesAndClearsEveryRequest() async {
         let visibility = Self.visible()
-        let queue = PairingRequestQueue(visibility: visibility, sleep: ManualSleep().sleep)
+        let queue = PairingRequestQueue(visibility: visibility, acceptDelay: .zero, sleep: ManualSleep().sleep)
         let first = Self.request("First"), second = Self.request("Second")
         async let a = queue.submit(first)
         async let b = queue.submit(second)
@@ -79,7 +79,7 @@ struct PairingRequestQueueTests {
 
     @Test func anUnansweredRequestExpiresAndTheNextIsShown() async {
         let sleep = ManualSleep()
-        let queue = PairingRequestQueue(visibility: Self.visible(), sleep: sleep.sleep)
+        let queue = PairingRequestQueue(visibility: Self.visible(), acceptDelay: .zero, sleep: sleep.sleep)
         let first = Self.request("First")
         async let a = queue.submit(first)
         await Self.settle()
@@ -90,7 +90,7 @@ struct PairingRequestQueueTests {
     }
 
     @Test func withdrawingARequestRemovesIt() async {
-        let queue = PairingRequestQueue(visibility: Self.visible(), sleep: ManualSleep().sleep)
+        let queue = PairingRequestQueue(visibility: Self.visible(), acceptDelay: .zero, sleep: ManualSleep().sleep)
         let first = Self.request("First")
         async let a = queue.submit(first)
         await Self.settle()
@@ -100,5 +100,51 @@ struct PairingRequestQueueTests {
         // Answering a request that is gone does nothing.
         queue.accept(first.id)
         #expect(queue.current == nil)
+    }
+
+    @Test("@spec REMOTE-34.14: When a pairing request appears, the application shall ignore Accept for a moment, and shall accept only the request that is shown.")
+    func acceptWorksOnlyForTheShownRequestAfterADelay() async {
+        final class Clock { var now = ContinuousClock.now }
+        let clock = Clock()
+        let queue = PairingRequestQueue(visibility: Self.visible(), acceptDelay: .seconds(1), now: { clock.now },
+                                        sleep: ManualSleep().sleep)
+        let first = Self.request("First"), second = Self.request("Second")
+        let a = Task { await queue.submit(first) }
+        await Self.settle()
+        let b = Task { await queue.submit(second) }
+        await Self.settle()
+        // Too soon, and never for a request that is only waiting.
+        queue.accept(first.id)
+        queue.accept(second.id)
+        #expect(queue.current == first)
+        #expect(!queue.canAccept(first.id))
+        clock.now += .seconds(1)
+        #expect(queue.canAccept(first.id))
+        queue.accept(first.id)
+        #expect(await a.value == .accepted)
+        // A second click in the same place does not accept the request that replaced it.
+        queue.accept(second.id)
+        #expect(queue.current == second)
+        clock.now += .seconds(1)
+        queue.accept(second.id)
+        #expect(await b.value == .accepted)
+    }
+
+    @Test func aRequestWithdrawnBeforeItArrivesIsNeverShown() async {
+        let queue = PairingRequestQueue(visibility: Self.visible(), acceptDelay: .zero, sleep: ManualSleep().sleep)
+        let request = Self.request()
+        queue.withdraw(request.id)
+        #expect(await queue.submit(request) == .unavailable)
+        #expect(queue.current == nil)
+    }
+
+    @Test func mirrorsVisibilityForOtherThreads() {
+        let visibility = PairingVisibility()
+        let queue = PairingRequestQueue(visibility: visibility, sleep: ManualSleep().sleep)
+        #expect(!queue.isAccepting)
+        visibility.update(paneShown: true, windowOnScreen: true, screenLocked: false)
+        #expect(queue.isAccepting)
+        visibility.update(screenLocked: true)
+        #expect(!queue.isAccepting)
     }
 }

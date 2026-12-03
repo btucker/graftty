@@ -125,11 +125,22 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate {
                     complete(peer, fingerprint: fingerprint, responsePromise)
                 case .pending(let decision, let cancel):
                     // REMOTE-34.2: the promise stays open while a person decides.
-                    onEnrollmentPending?(cancel)
                     let loop = responsePromise.futureResult.eventLoop
+                    // Answered once: by the decision, or by the connection ending first.
+                    let answered = NIOLoopBoundBox(false, eventLoop: loop)
+                    let finish: @Sendable (TrustedPeer?) -> Void = { peer in
+                        guard !answered.value else { return }
+                        answered.value = true
+                        complete(peer, fingerprint: fingerprint, responsePromise)
+                    }
+                    // The owner calls this on the channel's loop when the connection ends.
+                    onEnrollmentPending?({
+                        cancel()
+                        finish(nil)
+                    })
                     Task {
                         let peer = await decision()
-                        loop.execute { complete(peer, fingerprint: fingerprint, responsePromise) }
+                        loop.execute { finish(peer) }
                     }
                 }
             } catch {

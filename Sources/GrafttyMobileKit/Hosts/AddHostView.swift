@@ -11,6 +11,8 @@ public struct AddHostView: View {
     @State private var isRedeemingInvite = false
     @State private var errorMessage: String?
     @State private var waiting: InviteApprovalWaiting?
+    @State private var redemption: Task<Void, Never>?
+    @Environment(\.scenePhase) private var scenePhase
 
     public let onSave: (Host) throws -> Void
 
@@ -44,6 +46,10 @@ public struct AddHostView: View {
                 }
             }
             .navigationTitle("Pair a Host")
+            // Leaving this screen or the app stops asking the host; a later
+            // Accept there must not pair a device nobody is watching.
+            .onDisappear { stopRedeeming() }
+            .onChange(of: scenePhase) { _, phase in if phase == .background { stopRedeeming() } }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -72,6 +78,11 @@ public struct AddHostView: View {
         }
     }
 
+    private func stopRedeeming() {
+        redemption?.cancel()
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+
     private func redeemInvite() {
         let trimmed = inviteText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard HostInvite.looksLikeInvite(trimmed), let invite = try? HostInvite(parsing: trimmed) else {
@@ -84,7 +95,7 @@ public struct AddHostView: View {
         UIApplication.shared.isIdleTimerDisabled = true
         let deviceName = UIDevice.current.name
         let deviceKind: RemoteDeviceKind = UIDevice.current.userInterfaceIdiom == .pad ? .ipad : .iphone
-        Task {
+        redemption = Task {
             defer {
                 isRedeemingInvite = false
                 waiting = nil
@@ -114,8 +125,10 @@ public struct AddHostView: View {
                     routes: pinned.routes,
                     remoteDeviceID: pinned.id
                 )
+                try Task.checkCancellation()
                 try onSave(host)
                 dismiss()
+            } catch is CancellationError {
             } catch {
                 errorMessage = error.localizedDescription
             }

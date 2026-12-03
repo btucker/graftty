@@ -20,8 +20,14 @@ public enum RunnerInviteEnrollment {
         let connection = DirectSSHHostConnection(clientKey: clientKey,
             expectedHostFingerprint: RemoteIdentityFingerprint(of: hostPublicKey), username: enrollmentUsername,
             authenticationTimeout: authenticationTimeout)
-        do { try await connect(connection) } catch { await connection.close(); throw error }
-        await connection.close()
+        // Cancelling ends the wait for a host's approval instead of leaving it to time out.
+        try await withTaskCancellationHandler {
+            do { try await connect(connection) } catch { await connection.close(); throw error }
+            await connection.close()
+            try Task.checkCancellation()
+        } onCancel: {
+            Task { await connection.close() }
+        }
     }
 
     #if canImport(GrafttyTailcat)

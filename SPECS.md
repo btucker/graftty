@@ -4864,6 +4864,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-34.11** If a Mac host does not accept an invite, then the application shall say the host did not accept and how to retry.
 
+**REMOTE-34.12** If the requesting connection ends before a person answers, then the application shall enroll nobody and leave the invite usable, even if Accept is clicked afterwards.
+
+**REMOTE-34.13** While the Devices pane is not accepting requests, the application shall refuse an invite sign-in at once, without asking anyone, without spending the invite and without giving the connection longer to wait.
+
+**REMOTE-34.14** When a pairing request appears, the application shall ignore Accept for a moment, and shall accept only the request that is shown.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership
