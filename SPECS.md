@@ -1244,6 +1244,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.46** When the user pastes images into the initial worktree prompt on Mac or mobile, the application shall preserve the images in order with the optional text and send them to the owning host for the first agent turn.
 
+**GIT-5.47** When the user removes an image attached to the initial worktree prompt, the application shall show each remaining image's own preview, including on the render that follows the removal.
+
 ### GIT-6.x — Auto-tracking Pinned Agents
 
 **GIT-6.1** When the user enables auto-tracking on a pinned agent or main checkout, the application shall persist the opt-in across relaunches and default older worktrees to disabled.
@@ -2676,6 +2678,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.74** When Context reveals an event in a mobile agent terminal, the application shall find that terminal by its host and session name, since two paired hosts can use the same session name.
 
+**IOS-4.75** When answering hosts stop reporting a project or a worktree drawing, the application shall drop its cached image, so images do not accumulate over a long session.
+
+**IOS-4.76** While the feed has not yet reported a terminal's host live, the application shall keep the rows the terminal opened with, and once it has, show no rows while the host is unreachable.
+
 ### IOS-5.x — Multi-pane layout
 
 **IOS-5.4** When multiple panes exist, only one pane shall be focused at a time. The keyboard accessory bar and hardware keyboard routing shall deliver input only to the focused pane.
@@ -2871,6 +2877,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-9.21** When the user switches hosts in mobile Add Worktree, the application shall preserve the draft, use the selected host's repository and branch source, and ignore superseded repository load results.
 
 **IOS-9.22** While a mobile worktree creation is running, the application shall show its creating row and auto-select the created worktree from whichever worktree list is displayed, since the iPhone Projects list and a pushed project list are separate screens.
+
+**IOS-9.23** When the user goes back from or browses past a mobile worktree list while a creation started there is running, the application shall still open the created worktree when it finishes, unless the user opened another worktree or pane meanwhile.
 
 ### IOS-10.x
 
@@ -3113,6 +3121,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IPAD-1.41** When the user taps the sidebar button in the iPad toolbar, the application shall show the agent sidebar when it is hidden and hide it when it is shown, and the toolbar shall hold no new-agent button, because the sidebar holds the new-agent tile.
 
 **IPAD-1.42** When the user taps the collapsed-sidebar attention dot, the application shall route to the next pending worktree across every live paired host, the same hosts the dot reflects, rather than only the selected host's worktrees.
+
+**IPAD-1.43** When the user taps the collapsed-sidebar attention dot while a worktree is selected, the application shall continue after the selected host's row, even when another host has a worktree at the same path.
 
 ### IPAD-2.x — Multi-Pane Detail View
 
@@ -4102,9 +4112,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.67** When a Mac relays a worktree to a paired viewer, the application shall map live and retained agent session names to the same aliases as pane inventory so agents remain identifiable.
 
-**REMOTE-13.68** When the user picks another host in Add Worktree, the application shall close the sheet and present that host's sheet once its branches load, without waiting out a dismissal, and a sheet that finishes or cancels after being replaced shall not close its replacement.
+**REMOTE-13.68** When the user picks another host in Add Worktree, the application shall replace the sheet with that host's sheet once its branches load, without waiting out a dismissal, and a sheet that finishes or cancels after being replaced shall not close its replacement.
 
-**REMOTE-13.69** If the user cancels, finishes, or replaces an Add Worktree sheet while another host loads its branches for it, then the application shall not present that host's sheet when the branches arrive.
+**REMOTE-13.69** While another host loads its branches for an Add Worktree sheet, the application shall show that host as loading and disable the sheet's fields and Create, then present that host's sheet only if the loading sheet is still open, and if loading fails, keep the sheet with its input and show the failure in the sheet.
+
+**REMOTE-13.70** While an Add Worktree sheet is open, the application shall leave it open when the user chooses Add Worktree from the menu or presses Command-T, rather than replace it and discard its input.
 
 **REMOTE-13.70** When a paired client requests deletion of a pinned linked worktree, the host shall require the worktree to be unpinned before running Git, even for a forced deletion.
 
@@ -6297,6 +6309,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERF-1.61** When launch publishes retained contexts in the background, the application shall preserve a newer snapshot published by the current host.
 
 **PERF-1.62** When a discovered project icon file changes, the Mac shall refresh that project's thumbnail without waiting for the discovery fallback.
+
+**PERF-1.63** When a repository leaves the Mac's state, the application shall drop its cached project icon, so icons do not accumulate over a long session.
 
 ## PORTS — PORTS
 

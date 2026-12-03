@@ -65,7 +65,7 @@ public struct WorktreePromptImages<Editor: View>: View {
                     .accessibilityHidden(true)
             }
             Button {
-                images.remove(at: index)
+                Self.remove(at: index, images: &images, thumbnails: &thumbnails)
                 error = nil
             } label: {
                 Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
@@ -75,6 +75,13 @@ public struct WorktreePromptImages<Editor: View>: View {
             .accessibilityLabel("Remove image \(index + 1)")
             .disabled(isLoading)
         }
+    }
+
+    /// Removes the preview with its image, so the render before the previews
+    /// are decoded again doesn't show the removed image's preview (GIT-5.47).
+    static func remove(at index: Int, images: inout [Data], thumbnails: inout [CGImage?]) {
+        images.remove(at: index)
+        if index < thumbnails.count { thumbnails.remove(at: index) }
     }
 
     private func paste(_ providers: [NSItemProvider]) {

@@ -18,6 +18,14 @@ public final class WorktreeDrawingCache {
 
     public init() {}
 
+    /// Drops drawings none of `worktrees`, every row the hosts report, shows.
+    public func retain(_ worktrees: [WorktreePanes]) {
+        retain(revisions: Set(worktrees.compactMap {
+            guard case .drawing(let revision, _) = $0.iconIdentity else { return nil }
+            return revision
+        }))
+    }
+
     public func load(revision: String, fetch: () async -> Data?) async {
         guard retainedRevisions?.contains(revision) != false, images[revision] == nil, loading.insert(revision).inserted else { return }
         defer { loading.remove(revision) }

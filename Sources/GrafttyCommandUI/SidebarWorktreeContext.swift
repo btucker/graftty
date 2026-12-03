@@ -163,7 +163,11 @@ public struct SidebarWorktreeContext: Equatable {
 }
 
 extension SidebarNavigationState {
-    public func nextPendingWorktree(in worktrees: [WorktreePanes], projectID: String?, after path: String?) -> SidebarActivityItem? {
+    /// `isCurrent` tells the current row apart from another host's row at
+    /// the same path. When no row there is current, the first row at the
+    /// path stands in, so the search still continues past it.
+    public func nextPendingWorktree(in worktrees: [WorktreePanes], projectID: String?, after path: String?,
+                                    isCurrent: (WorktreePanes) -> Bool = { _ in true }) -> SidebarActivityItem? {
         var seen: Set<String> = []
         let rows = worktrees.filter {
             let project = SidebarProjection.projectID($0)
@@ -171,7 +175,9 @@ extension SidebarNavigationState {
             return (projectID == nil || project == projectID) && $0.state.hasOnDiskWorktree && seen.insert(identity).inserted
         }
         guard !rows.isEmpty else { return nil }
-        let start = path.flatMap { path in rows.firstIndex { $0.path == path } }.map { $0 + 1 } ?? 0
+        let start = path.flatMap { path in
+            rows.firstIndex { $0.path == path && isCurrent($0) } ?? rows.firstIndex { $0.path == path }
+        }.map { $0 + 1 } ?? 0
         for offset in 0..<rows.count {
             let context = worktreeContext(rows[(start + offset) % rows.count])
             if let item = context.pending.first { return item }
