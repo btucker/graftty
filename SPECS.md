@@ -5024,7 +5024,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IMAGE-2.3** If an image download or presentation loses its original host, worktree, pane, device, focus, ownership or latest offer, then the application shall reject its completion and cancel the stale preview.
 
-**IMAGE-2.4** When a mobile preview request arrives for the focused owning pane, the application shall automatically present native Quick Look once and retain a Preview action for manual reopening after dismissal.
+**IMAGE-2.4** When a mobile preview request arrives for the focused owning pane, the application shall automatically present the file preview once and retain a Preview action for manual reopening after dismissal.
 
 **IMAGE-2.5** If the latest mobile image changes during download or viewing, then the application shall discard stale bytes, close the old preview and automatically open the replacement when the pane remains focused and owned.
 
@@ -5054,7 +5054,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.2** When files are requested for native preview, the application shall snapshot readable regular files of any type in order and reject empty collections, more than 20 files, files over 20 MB, or collections over 50 MB.
 
-**PREVIEW-1.3** When a native file preview collection opens on macOS, the application shall embed Quick Look, navigate files in request order, reset selection on replacement, and retain its private snapshot files until the tray releases them.
+**PREVIEW-1.3** When a native file preview collection opens on macOS, the application shall use Quick Look for files without a selectable text renderer, navigate files in request order, reset selection on replacement, and retain its private snapshot files until the tray releases them.
 
 **PREVIEW-1.4** When a preview file snapshot is released, the application shall remove its private temporary directory without deleting the original file.
 
@@ -5088,13 +5088,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.19** If a followed source file is removed, unreadable, or too large, then the application shall keep showing the last good content and resume updating when the file becomes readable again.
 
-**PREVIEW-1.20** When a preview revision reaches an open native preview, the application shall show the new content in the same preview, keeping the selected file of its collection and the retained old snapshot until Quick Look has switched.
+**PREVIEW-1.20** When a preview revision reaches an open native preview, the application shall show the new content in the same preview, keeping the selected file of its collection and the retained old snapshot until the renderer has switched.
 
 **PREVIEW-1.21** When a remote host's catalog reports a newer revision of a displayed preview, the application shall download it and update that preview in place.
 
 **PREVIEW-1.22** When a macOS preview window is resized, hidden, or updated, the application shall preserve its requested size without repeated titlebar-height growth or constraint exceptions.
 
 **PREVIEW-1.23** While a macOS preview file menu is visible, the application shall fit its width to its menu items up to 360 points and the available header space, leaving unused header space available for dragging.
+
+**PREVIEW-1.24** When a Mac preview displays HTML or plain text, the application shall allow the user to select and copy the displayed text in the window or inline tray.
 
 ### PREVIEW-2.x
 
@@ -5104,7 +5106,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-2.3** When a new preview is available on the focused mobile pane the user controls, the application shall open it once when presentation is available, defer while another resource is open, retry after cancellation before presentation, and retain consumption after presentation or failure across navigation and reconnect.
 
-**PREVIEW-2.4** When a mobile preview collection opens, the application shall provide all files to one native Quick Look controller in request order with a Done action.
+**PREVIEW-2.4** When a mobile preview collection uses Quick Look for every file, the application shall provide all files to one native Quick Look controller in request order with a Done action.
 
 **PREVIEW-2.5** When multiple files share a native preview collection identity, mobile shall retain request order and exclude files from other collections, panes or devices.
 
@@ -5123,6 +5125,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PREVIEW-2.12** When a followed preview's source files change, the host shall revise its stored collection in place, keeping its collection and offer identities and raising its content revision so that clients can refresh without treating it as a new request.
 
 **PREVIEW-2.13** When the host revises a mobile preview being viewed, the application shall download the new content and show it in the open preview without closing it, and shall not reopen a preview the user dismissed.
+
+**PREVIEW-2.14** When a mobile preview displays HTML, the application shall allow the user to select a word in the rendered document and copy it.
 
 ### PREVIEW-3.x
 

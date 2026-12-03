@@ -426,6 +426,24 @@ final class ScrollbackInteractionTests: XCTestCase {
 }
 
 final class BrowserControlInteractionTests: XCTestCase {
+    /// @spec PREVIEW-2.14: When a mobile preview displays HTML, the application shall allow the user to select a word in the rendered document and copy it.
+    func testCopyWordInHTMLPreview() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--image-controls-fixture", "--preview-html"]
+        app.launch()
+        let text = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' in this passage'")).firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 15), app.debugDescription)
+        let word = text.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5))
+        word.press(forDuration: 1)
+        let copy = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Copy'")).firstMatch
+        if !copy.waitForExistence(timeout: 2) { word.tap() }
+        XCTAssertTrue(copy.waitForExistence(timeout: 5), app.debugDescription)
+        copy.tap()
+        app.buttons["Done"].tap()
+        app.buttons["Paste"].tap()
+        XCTAssertTrue(app.staticTexts["Pasted the selected word"].waitForExistence(timeout: 5))
+    }
+
     /// @spec CHROME-2.29: While multiple terminal overlay actions appear on the right, the application shall join their backgrounds into one capsule, using Liquid Glass on iOS 26 and newer, while preserving separate accessible touch targets.
     func testRightOverlayActionsShareGlassCapsule() throws {
         let app = XCUIApplication()
