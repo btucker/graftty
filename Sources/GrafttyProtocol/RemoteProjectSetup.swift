@@ -20,10 +20,12 @@ public enum TeamHookRuntime: String, Codable, Sendable, Equatable, CaseIterable 
 public struct RemoteProjectSetup: Codable, Sendable, Equatable {
     public let origin: String
     public let agents: Set<TeamHookRuntime>
+    public let expectedOriginKey: String?
 
-    public init(origin: String, agents: Set<TeamHookRuntime>) {
+    public init(origin: String, agents: Set<TeamHookRuntime>, expectedOriginKey: String? = nil) {
         self.origin = origin
         self.agents = agents
+        self.expectedOriginKey = expectedOriginKey
     }
 
     public static func suggestedOrigin(_ identity: String?) -> String {

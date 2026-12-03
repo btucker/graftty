@@ -17,12 +17,14 @@ struct AddWorktreeFixture: View {
     static let lastHostKey = "addWorktree.lastHost.\(project)"
     private static let desk = Host(label: "Desk Mac", baseURL: URL(string: "https://fixture.invalid")!)
     private static let studio = Host(label: "Studio Mac", baseURL: URL(string: "https://fixture.invalid")!)
+    private static let runner = Host(label: "Build runner", baseURL: URL(string: "https://fixture.invalid")!)
     private let arguments = ProcessInfo.processInfo.arguments
     private var routes: [AddWorktreeSheetView.Route] {
-        let hosts = arguments.contains("--studio-only") ? [Self.studio] : [Self.desk, Self.studio]
+        let second = arguments.contains("--empty-runner") ? Self.runner : Self.studio
+        let hosts = arguments.contains("--studio-only") ? [second] : [Self.desk, second]
         return hosts.map { host in
-            if host == Self.studio, arguments.contains("--empty-runner") {
-                return .init(choice: .init(setupHost: .init(value: "studio"), host: host.label, availability: .reachable),
+            if host == Self.runner {
+                return .init(choice: .init(setupHost: .init(value: "runner"), host: host.label, availability: .reachable),
                              host: host, provider: { nil }, repositoryID: nil)
             }
             let repositoryID = host.id == Self.desk.id ? "/desk/fieldnotes" : "/studio/fieldnotes"
@@ -54,9 +56,13 @@ struct AddWorktreeFixture: View {
                 send: { route, request in
                     switch request {
                     case .listRepositories: return .repositories(try await repositories(route))
-                    case .setupProject(let setup) where route.host == Self.studio && setup.origin == "https://github.com/example/fieldnotes" && setup.agents == [.claude]:
+                    case .setupProject where arguments.contains("--old-runner"):
+                        return .error(code: "malformed-request", message: "Unknown request type", forceAllowed: false, shortStatus: nil)
+                    case .setupProject(let setup) where route.host == Self.runner &&
+                        setup == RemoteProjectSetup(origin: "https://github.com/example/fieldnotes", agents: [.claude],
+                                                    expectedOriginKey: "github.com/example/fieldnotes"):
                         setupCount += 1
-                        return .repositories([.init(id: "/studio/fieldnotes", displayName: Self.project, origin: nil,
+                        return .repositories([.init(id: "/runner/fieldnotes", displayName: Self.project, origin: nil,
                                                     defaultBranchStatus: nil, branches: [])])
                     default: throw URLError(.badServerResponse)
                     }

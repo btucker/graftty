@@ -2876,6 +2876,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-9.23** When a user chooses a paired host that lacks the project in Add Worktree, the application shall preserve the draft on cancellation and use the confirmed checkout and selected agent for creation.
 
+**IOS-9.24** When a paired host cannot recognize project setup, the application shall tell the user to update Graftty on that host.
+
 ### IOS-10.x
 
 **IOS-10.1** While `scenePhase` is transiently `.inactive`, the application shall preserve active terminal channels so Control Center, app-switcher transitions, and system interruptions do not cause visible reconnect churn. When the scene enters `.background`, the application shall close terminal channels and suspend every paired host connection while keeping live `TerminalPaneView` instances mounted; when the scene becomes active and unlocked, it shall resume transport through the same `SessionClient` and `InMemoryTerminalSession` so foregrounding does not free and remount Ghostty renderers during a QuartzCore transaction.
@@ -4113,6 +4115,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-13.70** When a user confirms project setup on a paired host, the host shall prepare the checkout, install only the selected missing agents, and return its registered repository for ordinary worktree creation.
 
 **REMOTE-13.71** When a user finishes setting up an empty runner and creates a worktree, the runner shall start its pane in a linked worktree of the newly registered checkout.
+
+**REMOTE-13.72** When a paired host prepares a checkout, it shall reuse the same origin across Git mirror rewrites and retries, and choose a separate checkout if another project or directory occupies the destination.
+
+**REMOTE-13.73** If the selected project has a known Git origin, then paired host setup shall accept an equivalent clone URL and reject a different repository before changing the host.
+
+**REMOTE-13.74** When a runner refreshes branches to list a repository, the application shall report worktree mounts discovered by that refresh.
+
+**REMOTE-13.75** When a paired Mac sets up a project from an existing linked worktree, the application shall return the registered main checkout and its refreshed branches.
 
 ### REMOTE-14.x — Shared project navigation
 

@@ -856,6 +856,25 @@ struct WindowlessBackgroundSaveTests {
 
 @MainActor
 struct ProjectAddPersistenceTests {
+    @Test("@spec REMOTE-13.75: When a paired Mac sets up a project from an existing linked worktree, the application shall return the registered main checkout and its refreshed branches.")
+    func pairedSetupReturnsMainCheckoutForLinkedWorktree() async throws {
+        let fixture = try HeadlessRouter()
+        defer { fixture.worktreeMonitor.stopAll() }
+        let main = fixture.directory.appendingPathComponent("main")
+        let linked = fixture.directory.appendingPathComponent("linked")
+        _ = try await GitRunner.run(args: ["init", "-b", "trunk", main.path], at: fixture.directory.path)
+        _ = try await GitRunner.run(args: ["-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                           "commit", "--allow-empty", "-m", "initial"], at: main.path)
+        _ = try await GitRunner.run(args: ["worktree", "add", "-b", "feature", linked.path], at: main.path)
+        let box = StateBox(AppState())
+        let probe = PersistenceProbe()
+        let repo = try await GrafttyApp.$appStatePersisterOverride.withValue(probe.persister) {
+            try await fixture.router(for: box).registerPairedProject(path: linked.path)
+        }
+        #expect(repo.id == CanonicalPath.canonicalize(main.path))
+        #expect(repo.branches.contains { $0.name == "feature" })
+    }
+
     @Test("@spec PROJECT-1.12: When the Mac app registers a Git project, the application shall install repository watchers so external worktree additions update the shared project list without restarting the app.")
     func watchesExternalWorktreeAdditions() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("project-add-watch-\(UUID())")
@@ -940,16 +959,16 @@ struct ProjectAddPersistenceTests {
         let box = StateBox(AppState())
         let router = fixture.router(for: box)
         var instant = ContinuousClock.now
-        let response = await router.addProject(path: root.path, prepare: { path in
-            let prepared = try await ProjectRegistration.prepare(path: path)
-            instant += .seconds(SocketServer.defaultRequestTimeoutSeconds + 1)
-            return prepared
-        }, now: { instant })
-        guard case .error(let message) = response else {
+        do {
+            _ = try await router.registerProject(path: root.path, prepare: { path in
+                let prepared = try await ProjectRegistration.prepare(path: path)
+                instant += .seconds(SocketServer.defaultRequestTimeoutSeconds + 1)
+                return prepared
+            }, now: { instant })
             Issue.record("expired preparation must fail")
-            return
+        } catch {
+            #expect(error.localizedDescription.contains("timed out"))
         }
-        #expect(message.contains("timed out"))
         #expect(box.state.repos.isEmpty)
         #expect(fixture.worktreeMonitor.liveFdCountForTesting == 0)
     }

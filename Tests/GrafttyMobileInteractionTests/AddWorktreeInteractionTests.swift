@@ -33,7 +33,7 @@ final class AddWorktreeInteractionTests: XCTestCase {
         let app = launch("--empty-runner")
         enterName("first-worktree", in: app)
         finishEditing(in: app)
-        let host = "Studio Mac · Set Up Project…"
+        let host = "Build runner · Set Up Project…"
         chooseHost(host, in: app)
         let confirm = app.buttons["Set Up Project"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
@@ -46,8 +46,16 @@ final class AddWorktreeInteractionTests: XCTestCase {
         confirm.tap()
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5), app.debugDescription)
         create(in: app)
-        expectReceipt("Studio Mac | /studio/fieldnotes | first-worktree | first-worktree | new | none | claude | none", in: app)
+        expectReceipt("Build runner | /runner/fieldnotes | first-worktree | first-worktree | new | none | claude | none", in: app)
         XCTAssertTrue(app.staticTexts["Setups: 1"].exists)
+    }
+
+    /// @spec IOS-9.24: When a paired host cannot recognize project setup, the application shall tell the user to update Graftty on that host.
+    func testOldRunnerExplainsSetupUpdate() {
+        let app = launch("--empty-runner", "--old-runner")
+        chooseHost("Build runner · Set Up Project…", in: app)
+        app.buttons["Set Up Project"].tap()
+        XCTAssertTrue(app.staticTexts["Update Graftty on the host to set up this project."].waitForExistence(timeout: 5))
     }
 
     func testSingleHostCanRetryAfterItRecovers() {

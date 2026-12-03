@@ -35,39 +35,65 @@ public final class PairedProjectSetup {
         return (origin, name)
     }
 
+    private func checkout(for origin: GitRepositoryOrigin, name: String, repositories: [RepoEntry]) async throws
+        -> (url: URL, needsClone: Bool) {
+        @Sendable func readOrigin(_ path: String) async -> GitRepositoryOrigin? {
+            // A host can rewrite the advertised URL to its own Git mirror. Both
+            // the recorded and effective URLs identify this checkout for setup.
+            if (try? await GitRepositoryOrigin.advertised(repoPath: path)) == origin { return origin }
+            return try? await GitRepositoryOrigin.detect(repoPath: path)
+        }
+
+        let matches = try await origin.matchingCheckouts(in: repositories, using: readOrigin)
+        guard matches.count <= 1 else {
+            throw LinuxHostSetupError.invalidPlan("This host already has several checkouts. Choose the checkout in Add Worktree.")
+        }
+        let candidates: [URL]
+        if let match = matches.first {
+            candidates = [URL(fileURLWithPath: match.path)]
+        } else {
+            let suffix = SHA256.hash(data: Data(origin.identityKey.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
+            candidates = [root.appendingPathComponent(name), root.appendingPathComponent(name + "-" + suffix)]
+        }
+
+        let fm = FileManager.default
+        let reserved = Set(repositories.map { CanonicalPath.canonicalize($0.path) })
+        var available: URL?
+        for url in candidates {
+            try Task.checkCancellation()
+            guard (try? fm.destinationOfSymbolicLink(atPath: url.path)) == nil else { continue }
+            let path = CanonicalPath.canonicalize(url.path)
+            if fm.fileExists(atPath: url.path) {
+                let top = try? await GitRunner.run(args: ["rev-parse", "--show-toplevel"], at: url.path, timeout: .seconds(2))
+                if let top, CanonicalPath.canonicalize(top.trimmingCharacters(in: .whitespacesAndNewlines)) == path,
+                   await readOrigin(url.path) == origin {
+                    return (url, false)
+                }
+            } else if available == nil, !reserved.contains(path) {
+                available = url
+            }
+        }
+        // An interrupted, unregistered checkout may still occupy the alternate
+        // path after the preferred path becomes free. Reuse it before cloning.
+        guard let available else {
+            throw LinuxHostSetupError.invalidPlan("Another checkout or directory already uses " + candidates.map(\.path).joined(separator: ", "))
+        }
+        return (available, true)
+    }
+
     func prepare(_ setup: RemoteProjectSetup, repositories: [RepoEntry],
                  install: (TeamHookRuntime) async throws -> Void = ensureAgent) async throws -> String {
         let (origin, name) = try Self.source(setup.origin)
+        if let expected = setup.expectedOriginKey, origin.identityKey != expected {
+            throw LinuxHostSetupError.invalidPlan("The Git URL identifies a different repository. Enter a clone URL for \(expected).")
+        }
         guard preparing.insert(name).inserted else {
             throw LinuxHostSetupError.invalidPlan("Another setup is preparing this project. Retry when it finishes.")
         }
         defer { preparing.remove(name) }
-        let matches = try await origin.matchingCheckouts(in: repositories) { try? await GitRepositoryOrigin.detect(repoPath: $0) }
-        guard matches.count <= 1 else {
-            throw LinuxHostSetupError.invalidPlan("This host already has several checkouts. Choose the checkout in Add Worktree.")
-        }
-        let preferred = root.appendingPathComponent(name)
-        let destination: URL
-        if let match = matches.first {
-            destination = URL(fileURLWithPath: match.path)
-        } else if repositories.contains(where: { CanonicalPath.canonicalize($0.path) == CanonicalPath.canonicalize(preferred.path) }) {
-            // Two different projects may share a basename. Keep the alternate path stable across retries.
-            let suffix = SHA256.hash(data: Data(origin.identityKey.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
-            destination = root.appendingPathComponent(name + "-" + suffix)
-        } else {
-            destination = preferred
-        }
-        let fm = FileManager.default
-        if (try? fm.destinationOfSymbolicLink(atPath: destination.path)) != nil {
-            throw LinuxHostSetupError.invalidPlan("A symbolic link already uses " + destination.path)
-        }
-        if fm.fileExists(atPath: destination.path) {
-            let gitRoot = try? await GitRunner.run(args: ["rev-parse", "--show-toplevel"], at: destination.path)
-            guard gitRoot.map({ CanonicalPath.canonicalize($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) == CanonicalPath.canonicalize(destination.path),
-                  try await GitRepositoryOrigin.detect(repoPath: destination.path) == origin else {
-                throw LinuxHostSetupError.invalidPlan("Another checkout or directory already uses " + destination.path)
-            }
-        } else {
+        let (destination, needsClone) = try await checkout(for: origin, name: name, repositories: repositories)
+        if needsClone {
+            let fm = FileManager.default
             try fm.createDirectory(at: root, withIntermediateDirectories: true)
             let stage = root.appendingPathComponent(".graftty-setup-" + UUID().uuidString)
             try fm.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])

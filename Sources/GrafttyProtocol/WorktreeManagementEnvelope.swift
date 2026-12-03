@@ -320,15 +320,18 @@ extension WorktreeManagementRequest: Codable {
         case let .create(repositoryID, worktreeName, branchName, existingSource, launchDefaultAgent, agent):
             // Older peers ignore unknown fields on `create`. Require them to
             // reject configured launches before they can discard the task.
-            let configured = launchDefaultAgent && agent != .init()
-            let type = agent.promptImages.isEmpty ? (configured ? "create_with_agent" : "create") : "create_with_prompt_images"
+            var type = "create"
+            if launchDefaultAgent {
+                if !agent.promptImages.isEmpty { type = "create_with_prompt_images" }
+                else if agent != .init() { type = "create_with_agent" }
+                try c.encode(agent, forKey: .agent)
+            }
             try c.encode(type, forKey: .type)
             try c.encode(repositoryID, forKey: .repositoryID)
             try c.encode(worktreeName, forKey: .worktreeName)
             try c.encode(branchName, forKey: .branchName)
             try c.encodeIfPresent(existingSource, forKey: .existingSource)
             try c.encode(launchDefaultAgent, forKey: .launchDefaultAgent)
-            try c.encode(agent, forKey: .agent)
         case .pullDefaultBranch(let repositoryID):
             try c.encode("pull_default_branch", forKey: .type)
             try c.encode(repositoryID, forKey: .repositoryID)

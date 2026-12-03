@@ -7,6 +7,7 @@ public struct RemoteProjectSetupSheet: View {
     @Environment(\.dismiss) private var dismiss
     let host: String
     let project: String
+    let originKey: String?
     let send: (RemoteProjectSetup) async throws -> WorktreeManagementResponse
     let ready: (RemoteRepositoryInfo, Set<TeamHookRuntime>) -> Void
     @State private var origin: String
@@ -19,6 +20,7 @@ public struct RemoteProjectSetupSheet: View {
                 ready: @escaping (RemoteRepositoryInfo, Set<TeamHookRuntime>) -> Void) {
         self.host = host
         self.project = project
+        self.originKey = originKey
         self.send = send
         self.ready = ready
         _origin = State(initialValue: RemoteProjectSetup.suggestedOrigin(originKey))
@@ -63,12 +65,14 @@ public struct RemoteProjectSetupSheet: View {
         error = nil
         defer { busy = false }
         do {
-            let setup = RemoteProjectSetup(origin: origin.trimmingCharacters(in: .whitespacesAndNewlines), agents: agents)
+            let setup = RemoteProjectSetup(origin: origin.trimmingCharacters(in: .whitespacesAndNewlines),
+                                           agents: agents, expectedOriginKey: originKey)
             switch try await send(setup) {
             case .repositories(let repositories) where repositories.count == 1:
                 dismiss()
                 ready(repositories[0], agents)
-            case .error(_, let message, _, _): error = message
+            case .error(let code, let message, _, _):
+                error = code == "malformed-request" ? "Update Graftty on the host to set up this project." : message
             default: error = "The host did not return the prepared checkout."
             }
         } catch {
