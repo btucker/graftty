@@ -200,6 +200,20 @@ struct PairingRequestQueueTests {
         #expect(queue.current == nil)
     }
 
+    @Test func enqueueShowsTheRequestBeforeAnyoneWaitsForIt() async {
+        let visibility = Self.visible()
+        let queue = PairingRequestQueue(visibility: visibility, acceptDelay: .zero, sleep: ManualSleep().function)
+        let request = Self.request()
+        let pending = queue.enqueue(request)
+        #expect(queue.current == request)
+        queue.decline(request.id)
+        // Answered before anyone waited: the answer is kept.
+        #expect(await pending?.value() == .declined)
+        visibility.update(paneShown: false)
+        #expect(queue.enqueue(Self.request("Later")) == nil)
+        #expect(queue.current == nil)
+    }
+
     @Test func mirrorsVisibilityForOtherThreads() {
         let visibility = PairingVisibility()
         let queue = PairingRequestQueue(visibility: visibility, sleep: ManualSleep().function)

@@ -43,9 +43,29 @@ final class PairingRequestQueue: ObservableObject {
 
     func noteEnrolled() { enrolledCount += 1 }
 
+    /// The answer to a queued request, for a caller that has more to do before it waits.
+    @MainActor
+    final class Pending {
+        private var decision: PairingDecision?
+        private var waiter: CheckedContinuation<PairingDecision, Never>?
+
+        fileprivate func resolve(_ decision: PairingDecision) {
+            guard self.decision == nil else { return }
+            self.decision = decision
+            waiter?.resume(returning: decision)
+            waiter = nil
+        }
+
+        /// The decision, once there is one. Await it from one place only.
+        func value() async -> PairingDecision {
+            if let decision { return decision }
+            return await withCheckedContinuation { waiter = $0 }
+        }
+    }
+
     private struct Entry {
         let request: PairingRequest
-        let continuation: CheckedContinuation<PairingDecision, Never>
+        let pending: Pending
         let timeout: Task<Void, Never>
     }
 
@@ -75,7 +95,7 @@ final class PairingRequestQueue: ObservableObject {
         self.sleep = sleep
         let visibleNow = visibility.isVisible
         accepting.withLock { $0 = visibleNow }
-        visibility.onVisibilityChanged = { [weak self] visible in
+        visibility.observe { [weak self] visible in
             self?.accepting.withLock { $0 = visible }
             if !visible { self?.resolveAll(.unavailable) }
         }
@@ -85,21 +105,30 @@ final class PairingRequestQueue: ObservableObject {
     /// Devices pane is not accepting requests, the queue is full, or the
     /// requester already left.
     func submit(_ request: PairingRequest) async -> PairingDecision {
+        guard let pending = enqueue(request) else { return .unavailable }
+        return await pending.value()
+    }
+
+    /// Queues a request without waiting for its answer, or returns nil when
+    /// `submit` would return `.unavailable` at once. A caller that must act
+    /// between queueing and waiting uses this; the request is in the queue,
+    /// and counted against it, by the time this returns.
+    func enqueue(_ request: PairingRequest) -> Pending? {
         visibility.tick()
         if let index = withdrawnEarly.firstIndex(of: request.id) {
             withdrawnEarly.remove(at: index)
-            return .unavailable
+            return nil
         }
         guard visibility.isVisible, entries.count <= Self.waitingLimit,
-              !entries.contains(where: { $0.request.id == request.id }) else { return .unavailable }
-        return await withCheckedContinuation { continuation in
-            let timeout = Task { [weak self, sleep, approvalWindow] in
-                guard (try? await sleep(approvalWindow)) != nil else { return }
-                self?.resolve(request.id, .expired)
-            }
-            entries.append(Entry(request: request, continuation: continuation, timeout: timeout))
-            publishCurrent()
+              !entries.contains(where: { $0.request.id == request.id }) else { return nil }
+        let pending = Pending()
+        let timeout = Task { [weak self, sleep, approvalWindow] in
+            guard (try? await sleep(approvalWindow)) != nil else { return }
+            self?.resolve(request.id, .expired)
         }
+        entries.append(Entry(request: request, pending: pending, timeout: timeout))
+        publishCurrent()
+        return pending
     }
 
     /// Whether Accept would work for the shown request now.
@@ -144,7 +173,7 @@ final class PairingRequestQueue: ObservableObject {
         let entry = entries.remove(at: index)
         entry.timeout.cancel()
         publishCurrent()
-        entry.continuation.resume(returning: decision)
+        entry.pending.resolve(decision)
         return true
     }
 
@@ -154,7 +183,7 @@ final class PairingRequestQueue: ObservableObject {
         publishCurrent()
         for entry in resolved {
             entry.timeout.cancel()
-            entry.continuation.resume(returning: decision)
+            entry.pending.resolve(decision)
         }
     }
 

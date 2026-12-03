@@ -12,8 +12,10 @@ final class PairingVisibility: ObservableObject {
     /// The pane is open and in view, but nobody has touched it for the idle limit.
     @Published private(set) var isPausedForIdle = false
 
-    /// Called after `isVisible` has changed, never during the change.
-    var onVisibilityChanged: ((Bool) -> Void)?
+    private var observers: [(Bool) -> Void] = []
+
+    /// Calls `observer` after each change to `isVisible`, never during the change.
+    func observe(_ observer: @escaping (Bool) -> Void) { observers.append(observer) }
 
     private let idleLimit: Duration
     private let now: () -> ContinuousClock.Instant
@@ -83,7 +85,7 @@ final class PairingVisibility: ObservableObject {
         if isPausedForIdle != paused { isPausedForIdle = paused }
         if isVisible != visible {
             isVisible = visible
-            onVisibilityChanged?(visible)
+            for observer in observers { observer(visible) }
         }
     }
 }

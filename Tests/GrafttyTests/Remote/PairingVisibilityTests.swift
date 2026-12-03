@@ -115,7 +115,11 @@ struct PairingVisibilityTests {
     @Test func tellsItsObserverAfterEachChange() {
         let (visibility, _) = Self.make()
         var seen: [Bool] = []
-        visibility.onVisibilityChanged = { seen.append($0); #expect(visibility.isVisible == $0) }
+        visibility.observe { seen.append($0); #expect(visibility.isVisible == $0) }
+        // A second observer is told too, after the first.
+        var also: [Bool] = []
+        visibility.observe { also.append($0) }
+        defer { #expect(also == seen) }
         visibility.update(paneShown: true, windowOnScreen: true)
         visibility.update(screenLocked: true)
         #expect(seen == [true, false])
