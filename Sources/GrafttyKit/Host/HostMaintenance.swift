@@ -109,9 +109,10 @@ public extension HeadlessHostRuntime {
         }
     }
 
-    func repositoryInfo() async -> [RemoteRepositoryInfo] {
-        for repo in state.repos where repositoryBranches[repo.path] == nil { try? await refreshRepository(repo.path) }
-        return state.repos.map { repo in
+    func repositoryInfo(path: String? = nil) async -> [RemoteRepositoryInfo] {
+        let repos = state.repos.filter { path == nil || $0.path == path }
+        for repo in repos where repositoryBranches[repo.path] == nil { try? await refreshRepository(repo.path) }
+        return repos.map { repo in
             let snapshot = repositoryBranches[repo.path] ?? RemoteBranchSnapshot()
             let localNames = Set(snapshot.localBranches.map(\.name))
             let branches = snapshot.localBranches.map { branch in

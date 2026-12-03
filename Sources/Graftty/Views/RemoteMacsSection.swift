@@ -295,7 +295,6 @@ struct RemoteMacsSection: View {
         _, _ in
     }
     let onAddRemoteMac: () -> Void
-    var onSetupLinuxHost: (() -> Void)? = nil
 
     var projectFilter: String? = nil
     var query: String = ""
@@ -371,19 +370,11 @@ struct RemoteMacsSection: View {
 
         if showsMacHierarchy && section != .pinned {
             Button(action: onAddRemoteMac) {
-                Label("Add Remote Mac...", systemImage: "plus")
+                Label("Add Remote Host…", systemImage: "plus")
                     .foregroundColor(theme.sidebarPrimaryText(isActive: false))
             }
             .buttonStyle(.plain)
-            .help("Add Remote Mac")
-            if let onSetupLinuxHost {
-                Button(action: onSetupLinuxHost) {
-                    Label("Add Remote Runner…", systemImage: "server.rack")
-                        .foregroundColor(theme.sidebarPrimaryText(isActive: false))
-                }
-                .buttonStyle(.plain)
-                .help("Install Graftty on an Ubuntu host using OpenSSH")
-            }
+            .help("Add Remote Host")
         }
     }
 

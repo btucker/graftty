@@ -212,9 +212,8 @@ extension SocketRequestRouter {
             do {
                 await remoteMacsModel.loadSavedRemotes()
                 try Task.checkCancellation()
-                let saved = try RunnerInviteRedemption(
-                    pinnedHostStore: PinnedHostStore(directory: PinnedHostStore.defaultDirectory)
-                ).save(identity: identity, endpoint: endpoint, hostKind: hostKind ?? .linux, model: remoteMacsModel)
+                let client = TailcatInviteClient(pinnedHostStore: PinnedHostStore(directory: PinnedHostStore.defaultDirectory))
+                let saved = try RunnerInviteRedemption(client: client).save(identity: identity, endpoint: endpoint, hostKind: hostKind ?? .linux, model: remoteMacsModel)
                 // Connection progress is reflected by the model after acknowledging the save.
                 Task { _ = try? await remoteMacsModel.connect(to: saved) }
                 return .ok

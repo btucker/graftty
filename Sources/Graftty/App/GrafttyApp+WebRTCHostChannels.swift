@@ -24,7 +24,7 @@ import GrafttyRemoteClient
     fileprivate
     var targetsRelayedResource: Bool {
         switch self {
-        case .agentSkills, .placement, .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRepositories, .moveProject,
+        case .setupProject, .agentSkills, .placement, .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRepositories, .moveProject,
              .listRemoteMacConnections, .connectRemoteMac:
             return false
         case .create(let repositoryID, _, _, _, _, _),
@@ -278,6 +278,21 @@ extension GrafttyApp {
             case let .addAgent(path, provider, operationID):
                 let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
                 return await ViewerAgentLaunch.add(path: path, provider: provider, operationID: operationID, platform: router)
+            case .setupProject(let setup):
+                return await PairedProjectSetup.shared.run(setup, repositories: appStateBinding.wrappedValue.repos) { path in
+                    let router = SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services)
+                    if case .error(let message) = await router.addProject(path: path) {
+                        throw LinuxHostSetupError.invalidPlan(message)
+                    }
+                    let canonical = CanonicalPath.canonicalize(path)
+                    await withCheckedContinuation { continuation in
+                        worktreeManagement.remoteBranchStore.refresh(repoPath: canonical) { continuation.resume() }
+                    }
+                    guard let info = worktreeManagement.repositories(includingBranches: true, path: canonical).first else {
+                        throw LinuxHostSetupError.invalidPlan("The project was registered but its branches could not be loaded.")
+                    }
+                    return info
+                }
             case .agentSkills:
                 return .error(code: "skills-unavailable", message: "Skill staging is unavailable on this host.", forceAllowed: false, shortStatus: nil)
             case .placement:

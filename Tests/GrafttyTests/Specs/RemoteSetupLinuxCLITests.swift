@@ -12,7 +12,7 @@ struct RemoteSetupLinuxCLITests {
         #expect(command.version == "1.2.3")
     }
 
-    @Test("@spec REMOTE-21.31: When graftty remote add-runner receives an invite, the CLI shall redeem it through the running app instead of installing over SSH.")
+    @Test("@spec REMOTE-21.31: When graftty remote add or its add-runner alias receives an invite, the CLI shall redeem it through the running app instead of installing over SSH.")
     func addRunnerAcceptsAnInvite() throws {
         let invite = RunnerInvite(identity: LinuxHostIdentity(deviceID: "runner", displayName: "Runner",
             publicKey: Data(repeating: 2, count: 32).base64EncodedString(), port: 8801),
@@ -20,6 +20,7 @@ struct RemoteSetupLinuxCLITests {
             expiresAt: Date(timeIntervalSince1970: 1_900_000_000))
         let command = try #require(GrafttyCLI.parseAsRoot(["remote", "add-runner", invite.encoded()]) as? RemoteSetupLinux)
         #expect(command.invite == invite)
+        #expect((try GrafttyCLI.parseAsRoot(["remote", "add", invite.encoded()]) as? RemoteSetupLinux)?.invite == invite)
         #expect(throws: (any Error).self) {
             _ = try GrafttyCLI.parseAsRoot(["remote", "add-runner", invite.encoded(), "--version", "1.2.3"])
         }

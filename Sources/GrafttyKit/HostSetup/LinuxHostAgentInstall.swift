@@ -27,17 +27,32 @@ extension LinuxHostScripts {
           if test "$#" -gt 1 && test -n "${agent_tail:-}" && test -f "$2"; then
             "$agent_tail" -c 8192 "$2" | "$agent_tail" -n 20 >&2 || true
           fi
-          echo \(quote("Fix the \(name) setup problem on the Linux host, then retry setup.")) >&2
+          echo \(quote("Fix the \(name) setup problem on the host, then retry setup.")) >&2
           exit 75
         }
         agent_tail=$(command -v tail) || agent_fail 'The tail utility is missing.'
-        agent_timeout=$(command -v timeout) || agent_fail 'The timeout utility is missing.'
-        agent_flock=$(command -v flock) || agent_fail 'The flock utility is missing.'
+        # macOS ships Perl but neither GNU timeout nor flock. Hold the same
+        # open-file-description lock and bound child processes on either host.
+        if command -v timeout >/dev/null; then
+          agent_timeout=$(command -v timeout)
+        elif test "$(uname -s)" = Darwin; then
+          agent_timeout=bounded_command
+          bounded_command() { shift; /usr/bin/perl -e 'alarm shift; exec @ARGV or die $!' "$@"; }
+        else
+          agent_fail 'The timeout utility is missing.'
+        fi
         agent_data=${XDG_DATA_HOME:-$HOME/.local/share}
         case "$agent_data" in /*) ;; *) agent_fail 'XDG_DATA_HOME must be an absolute path.';; esac
         mkdir -p "$agent_data/graftty" || agent_fail 'Could not create the per-user installer lock directory.'
         exec 9> "$agent_data/graftty/agent-install.lock"
-        "$agent_flock" -w 30 9 || agent_fail 'Another agent installation is still running; wait for it to finish.'
+        lock_installer() {
+          if command -v flock >/dev/null; then flock -w 30 9
+          elif test "$(uname -s)" = Darwin; then
+            /usr/bin/perl -e 'use Fcntl qw(:flock); alarm 30; open(my $lock, ">&=9") or die $!; flock($lock, LOCK_EX) or die $!;'
+          else return 1
+          fi
+        }
+        lock_installer || agent_fail 'Another agent installation is still running; wait for it to finish.'
         agent_work=$(mktemp -d \(quote(staging + "/agent-" + name + ".XXXXXX"))) || agent_fail 'Could not create private installer files.'
         trap 'rm -rf -- "$agent_work"' EXIT
         agent_path_file="$agent_work/login-path"

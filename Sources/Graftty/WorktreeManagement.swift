@@ -191,8 +191,8 @@ final class WorktreeManagement: CLIWorktreeCreationPlatform, CLIWorktreeRemovalP
     /// This Mac's repositories, as the sidebar lists them. Branch choices
     /// (with mounted worktrees and pull requests) are built only when asked
     /// for, since the web client's picker does not show them.
-    func repositories(includingBranches: Bool) -> [RemoteRepositoryInfo] {
-        appState.wrappedValue.repos.map { repo in
+    func repositories(includingBranches: Bool, path: String? = nil) -> [RemoteRepositoryInfo] {
+        appState.wrappedValue.repos.filter { path == nil || $0.path == path }.map { repo in
             RemoteRepositoryInfo(
                 id: repo.path,
                 displayName: repo.displayName,

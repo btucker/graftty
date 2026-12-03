@@ -427,6 +427,56 @@ struct HeadlessHostRuntimeTests {
         return (root, configuration, state)
     }
 
+    @Test("@spec REMOTE-13.71: When a user finishes setting up an empty runner and creates a worktree, the runner shall start its pane in a linked worktree of the newly registered checkout.")
+    func firstProjectOnPairedRunner() async throws {
+        let (root, configuration, _) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: source.path)
+        _ = try await GitRunner.run(args: ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                                          "commit", "--allow-empty", "-m", "initial"], at: source.path)
+        let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: HostTerminalFake(), initialState: AppState())
+        runtime.projectSetup = PairedProjectSetup(root: root.appendingPathComponent("projects"), executor: FixtureClone(source: source))
+        let url = "https://example.invalid/team/app.git"
+        let request = WorktreeManagementRequest.setupProject(.init(origin: url, agents: []))
+        let wire = try JSONDecoder().decode(WorktreeManagementRequest.self, from: JSONEncoder().encode(request))
+        guard case .repositories(let repos) = await runtime.manage(wire), let repository = repos.first else {
+            Issue.record("Runner did not return its first checkout"); return
+        }
+        #expect(runtime.state.repos.map(\.path) == [repository.id])
+        let response = await runtime.manage(.create(repositoryID: repository.id, worktreeName: "task", branchName: "task",
+                                                   existingSource: nil, launchDefaultAgent: false))
+        guard case .created(let path, let session) = response else { Issue.record("Creation failed: \(response)"); return }
+        #expect(!session.isEmpty)
+        #expect(try await GitRunner.run(args: ["branch", "--show-current"], at: path).trimmingCharacters(in: .newlines) == "task")
+        #expect(try AppState.load(from: configuration.stateDirectory).worktree(forPath: path) != nil)
+
+        // A second project's basename can already be occupied. A retry must return its own checkout.
+        let other = WorktreeManagementRequest.setupProject(.init(origin: "https://example.invalid/another/app.git", agents: []))
+        guard case .repositories(let second) = await runtime.manage(other),
+              let otherRepo = second.first else { Issue.record("Second project was not registered"); return }
+        #expect(otherRepo.id != repository.id)
+        guard case .repositories(let retry) = await runtime.manage(other) else { Issue.record("Retry failed"); return }
+        #expect(retry.first?.id == otherRepo.id)
+        #expect(runtime.state.repos.count == 2)
+    }
+
+    /// Serve the exact committed fixture locally while preserving the advertised HTTPS origin.
+    private struct FixtureClone: CLIExecutor {
+        let source: URL
+        func capture(command: String, args: [String], at directory: String) async throws -> CLIOutput {
+            try await run(command: command, args: args, at: directory)
+        }
+        func run(command: String, args: [String], at directory: String) async throws -> CLIOutput {
+            let git = try #require(args.firstIndex(of: "git"))
+            let origin = try #require(args.dropLast().last)
+            #expect(args.contains("GIT_ALLOW_PROTOCOL=https:ssh"))
+            return try await CLIRunner().run(command: "git", args: ["-c", "url.\(source.absoluteString).insteadOf=\(origin)"]
+                                              + Array(args.suffix(from: git + 1)), at: directory)
+        }
+    }
+
     private func completedPlacement(_ runtime: HeadlessHostRuntime, id: UUID, owner: RemoteMacConnectionSummary.ID) async throws -> WorktreeManagementResponse {
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while ContinuousClock.now < deadline {

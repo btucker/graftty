@@ -3,6 +3,19 @@ import Foundation
 import Testing
 
 struct LinuxHostAgentInstallTests {
+    #if os(macOS)
+    @Test func installsWithStandardMacUtilities() async throws {
+        let fixture = try AgentInstallFixture()
+        defer { fixture.remove() }
+        for tool in ["timeout", "flock"] {
+            try FileManager.default.removeItem(at: fixture.tools.appendingPathComponent(tool))
+        }
+        let result = try await fixture.run(.codex)
+        #expect(result.exitCode == 0, "\(result.stderr)")
+        #expect(fixture.contents("versions").contains("installed-codex"))
+    }
+    #endif
+
     @Test("@spec REMOTE-21.17: When a selected agent CLI is absent, Linux setup shall download its official installer with bounded commands and verify the installed executable before continuing.", arguments: [TeamHookRuntime.claude, .codex])
     func installsMissingCLI(provider: TeamHookRuntime) async throws {
         let f = try AgentInstallFixture(); defer { f.remove() }

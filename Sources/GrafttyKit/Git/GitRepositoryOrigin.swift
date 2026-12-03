@@ -82,6 +82,14 @@ public struct GitRepositoryOrigin: Codable, Sendable, Equatable {
                     transport: isForge && port == nil ? nil : scheme, sshUser: sshUser)
     }
 
+    func matchingCheckouts(in repositories: [RepoEntry], using readOrigin: Loader) async throws -> [RepoEntry] {
+        var matches: [RepoEntry] = []
+        for repo in repositories where repo.isGitTracked {
+            if try await readOrigin(repo.path) == self { matches.append(repo) }
+        }
+        return matches
+    }
+
     public static func detect(repoPath: String) async throws -> Self? {
         do {
             return parse(try await GitRunner.run(

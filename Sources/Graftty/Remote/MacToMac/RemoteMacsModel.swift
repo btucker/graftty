@@ -873,6 +873,7 @@ final class RemoteMacsModel: ObservableObject {
                 worktreeName: worktreeName,
                 branchName: branch.branchName,
                 existingSource: existingSource,
+                launchDefaultAgent: agent.launchAgent,
                 agent: agent
             )
         )
@@ -1132,7 +1133,7 @@ final class RemoteMacsModel: ObservableObject {
         _ request: WorktreeManagementRequest
     ) async -> WorktreeManagementResponse? {
         switch request {
-        case .agentSkills, .placement: return nil // Admission belongs to the directly authenticated parent.
+        case .setupProject, .agentSkills, .placement: return nil // Admission belongs to the directly authenticated parent.
         case let .addAgent(worktreeID, provider, operationID):
             guard let route = relayRouter.resolveWorktree(worktreeID) else { return nil }
             let response = await forwardManagement(identity: route.identity,

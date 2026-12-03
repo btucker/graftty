@@ -19,9 +19,10 @@ struct RunnerInviteRedemptionTests {
             await model.loadSavedRemotes()
             return model
         }
-        func redemption() -> RunnerInviteRedemption {
+        func redemption(enroll: TailcatInviteClient.Enroll? = nil) -> RunnerInviteRedemption {
             let saved = saved
-            return RunnerInviteRedemption(pinnedHostStore: pins, saveTailcatEndpoint: { endpoint, _ in saved.endpoints.append(endpoint) })
+            return RunnerInviteRedemption(client: TailcatInviteClient(pinnedHostStore: pins, enroll: enroll,
+                saveTailcatEndpoint: { endpoint, _ in saved.endpoints.append(endpoint) }))
         }
     }
 
@@ -55,7 +56,7 @@ struct RunnerInviteRedemptionTests {
         _ = try fixture.redemption().save(identity: Self.identity(name: "Renamed"), endpoint: endpoint, model: model)
         #expect(model.savedRemoteMacs.count == 1)
         #expect(model.savedRemoteMacs.first?.label == "Renamed")
-        #expect(throws: LinuxHostSetupError.self) {
+        #expect(throws: TailcatInviteClientError.identityConflict) {
             try fixture.redemption().save(identity: Self.identity(keyByte: 5), endpoint: endpoint, model: model)
         }
         #expect(model.savedRemoteMacs.count == 1)
@@ -73,7 +74,7 @@ struct RunnerInviteRedemptionTests {
         #expect(remote.transport == .tailcat)
     }
 
-    @Test("@spec REMOTE-33.41: When the user pastes a Mac's invite into Add Remote Mac, the application shall enroll this Mac with the host over Tailcat, then save the host as a Mac reached over Tailcat.")
+    @Test("@spec REMOTE-33.41: When the user pastes a Mac's invite into Add Remote Host, the application shall enroll this Mac with the host over Tailcat, then save the host as a Mac reached over Tailcat.")
     func pastedMacInviteEnrollsThenSaves() async throws {
         let fixture = Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -83,11 +84,9 @@ struct RunnerInviteRedemptionTests {
                                 secret: Data(repeating: 9, count: RunnerInviteBook.secretLength),
                                 expiresAt: Date().addingTimeInterval(600), hostKind: .mac)
         let enrolled = Saved()
-        let client = TailcatInviteClient(pinnedHostStore: fixture.pins,
-                                         enroll: { _, _, _, endpoint in enrolled.endpoints.append(endpoint) },
-                                         saveTailcatEndpoint: { _, _ in })
-        let remote = try await fixture.redemption().redeem(
-            inviteText: invite.encoded(), client: client, clientKey: .init(),
+        let redemption = fixture.redemption { _, _, _, endpoint in enrolled.endpoints.append(endpoint) }
+        let remote = try await redemption.redeem(
+            inviteText: invite.encoded(), clientKey: .init(),
             clientDeviceID: RemoteDeviceID(value: "this-mac"), clientDisplayName: "This Mac", model: model)
         #expect(enrolled.endpoints == [endpoint])
         #expect(try fixture.pins.get(id: remote.id)?.kind == .mac)

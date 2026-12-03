@@ -22,6 +22,7 @@ struct AddWorktreeSheet: View {
     let onCancel: () -> Void
     let hostContext: AddWorktreeHostContext?
 
+    @State private var setupChoice: AddWorktreeHostChoice?
     @State private var controller: AddWorktreeFormController
     @State private var isSubmitting: Bool = false
     @State private var isPreparingImages = false
@@ -41,8 +42,7 @@ struct AddWorktreeSheet: View {
         onPullDefaultBranch: @escaping () async -> String? = { nil },
         onSubmit: @escaping (String, BranchSelection, WorktreeAgentConfiguration) async -> String?,
         onCancel: @escaping () -> Void,
-        existingBranch: String? = nil,
-        initialAgent: WorktreeAgentConfiguration = .init(),
+        draft: AddWorktreeFormController? = nil,
         hostContext: AddWorktreeHostContext? = nil
     ) {
         self.repoDisplayName = repoDisplayName
@@ -54,8 +54,14 @@ struct AddWorktreeSheet: View {
         self.onCancel = onCancel
         self.hostContext = hostContext
         let controller = AddWorktreeFormController(initialWorktreeName: initialWorktreeName)
-        controller.carry(existingBranch: existingBranch, entries: branchEntries)
-        controller.agent = initialAgent
+        if let draft {
+            controller.worktreeName = draft.worktreeName
+            controller.newBranchName = draft.newBranchName
+            controller.worktreeMirrorsBranch = draft.worktreeMirrorsBranch
+            controller.branchMirrorsWorktree = draft.branchMirrorsWorktree
+            controller.agent = draft.agent
+            if draft.branchMode == .existing { controller.carry(existingBranch: draft.existingSelection?.name, entries: branchEntries) }
+        }
         _controller = State(initialValue: controller)
     }
 
@@ -65,7 +71,7 @@ struct AddWorktreeSheet: View {
                 .font(.headline)
 
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
-                if let hostContext, AddWorktreeHostChoice.showsRow(hostContext.choices) {
+                if let hostContext {
                     GridRow {
                         Text("Host:")
                             .foregroundStyle(.secondary)
@@ -73,9 +79,14 @@ struct AddWorktreeSheet: View {
                             get: { hostContext.selectedID },
                             set: { id in
                                 guard id != hostContext.selectedID else { return }
-                                hostContext.onSelect(id, controller.worktreeName, controller.existingSelection?.name, controller.agent)
+                                if let choice = hostContext.choices.first(where: { $0.id == id }), choice.setupHost != nil {
+                                    setupChoice = choice
+                                    return
+                                }
+                                hostContext.onSelect(id, controller)
                             }
                         )) {
+                            if hostContext.selectedID.isEmpty { Text("Choose a host").tag("") }
                             ForEach(hostContext.choices) { choice in
                                 Text(choice.label).tag(choice.id).selectionDisabled(!choice.isSelectable)
                             }
@@ -151,13 +162,8 @@ struct AddWorktreeSheet: View {
             }
             .disabled(isSubmitting)
 
-            Picker("Agent", selection: $controller.agent.provider) {
-                Text("Default agent").tag(String?.none)
-                Text("Codex").tag(Optional("codex"))
-                Text("Claude").tag(Optional("claude"))
-                Text("Antigravity").tag(Optional("antigravity"))
-            }
-            .disabled(isSubmitting)
+            WorktreeAgentPicker(agent: $controller.agent)
+                .disabled(isSubmitting)
             VStack(alignment: .leading, spacing: 6) {
                 Text("What do you want to do?").foregroundStyle(.secondary)
                 WorktreePromptImages(images: $controller.agent.promptImages, isLoading: $isPreparingImages) {
@@ -172,7 +178,7 @@ struct AddWorktreeSheet: View {
                 Text("Optional. Text and images go to the agent's first turn.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            .disabled(isSubmitting)
+            .disabled(isSubmitting || !controller.agent.launchAgent)
 
             if shouldOfferDefaultBranchPull, let status = defaultBranchStatus {
                 VStack(alignment: .leading, spacing: 8) {
@@ -220,11 +226,21 @@ struct AddWorktreeSheet: View {
                     }
                 }
                 .keyboardShortcut(.return, modifiers: taskFieldFocused ? .command : [])
-                .disabled(!controller.canSubmit || isSubmitting || isPreparingImages || isPullingDefaultBranch || shouldOfferDefaultBranchPull)
+                .disabled(hostContext?.selectedID == "" || !controller.canSubmit || isSubmitting || isPreparingImages || isPullingDefaultBranch || shouldOfferDefaultBranchPull)
             }
         }
         .padding(20)
         .frame(width: 460)
+        .sheet(item: $setupChoice) { choice in
+            if let hostID = choice.setupHost, let hostContext {
+                RemoteProjectSetupSheet(host: choice.host, project: hostContext.projectName,
+                    originKey: hostContext.originKey, send: { try await hostContext.setup(hostID, $0) },
+                    ready: { repository, installed in
+                        controller.agent.selectInstalledAgent(installed)
+                        hostContext.onSetup(hostID, repository, controller)
+                    })
+            }
+        }
         .onDisappear { submissionTask?.cancel() }
         .onAppear {
             worktreeFieldFocused = true
@@ -237,7 +253,7 @@ struct AddWorktreeSheet: View {
     }
 
     private func startSubmission() {
-        guard controller.canSubmit, !isSubmitting, !isPreparingImages,
+        guard hostContext?.selectedID != "", controller.canSubmit, !isSubmitting, !isPreparingImages,
               !isPullingDefaultBranch, !shouldOfferDefaultBranchPull else { return }
         errorMessage = nil
         isSubmitting = true

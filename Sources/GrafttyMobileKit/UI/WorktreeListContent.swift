@@ -432,17 +432,25 @@ public struct WorktreeListContent: View {
     }
 
     private var addWorktreeTargets: [AddWorktreeSheetView.Target] {
-        merged.projects.compactMap { project in
+        let merged = merged
+        let paired = feed.hosts.compactMap { host -> AddWorktreeSheetView.Route? in
+            guard let id = host.remoteDeviceID else { return nil }
+            return .init(choice: .init(setupHost: id, host: host.label, availability: feed.state.availability(of: host.id)),
+                         host: host, provider: feed.provider(for: host), repositoryID: nil)
+        }
+        return merged.projects.compactMap { project in
             let routes = project.members.compactMap { member -> AddWorktreeSheetView.Route? in
                 guard let host = feed.host(for: member) else { return nil }
                 return AddWorktreeSheetView.Route(
                     choice: AddWorktreeHostChoice(id: member.id, host: member.owner?.deviceLabel ?? host.label,
                         path: (member.owner?.relayDepth ?? 0) == 0 ? member.repositoryID : nil,
-                        availability: merged.availability(ofMember: member.id)),
+                        availability: merged.availability(ofMember: member.id), owner: member.owner?.deviceID),
                     host: host, provider: feed.provider(for: host), repositoryID: member.repositoryID)
             }
             guard !routes.isEmpty else { return nil }
-            return AddWorktreeSheetView.Target(id: project.id, name: project.name, routes: routes)
+            let existing = Set(project.members.compactMap { $0.owner?.deviceID })
+            let missing = AddWorktreeHostChoice.missing(paired, choice: \.choice, existing: existing)
+            return AddWorktreeSheetView.Target(id: project.id, name: project.name, routes: routes + missing, originKey: project.representative.originKey)
         }
     }
 
@@ -1412,7 +1420,7 @@ public struct WorktreeListContent: View {
                             worktreeName: request.worktreeName,
                             branchName: request.branchName,
                             existingSource: submission.existingSource,
-                            launchDefaultAgent: true,
+                            launchDefaultAgent: request.agent.launchAgent,
                             agent: request.agent),
                     using: provider
                 )

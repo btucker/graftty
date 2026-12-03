@@ -8,7 +8,6 @@ struct RemoteMacConnectionsPopover: View {
     @ObservedObject var model: RemoteMacsModel
     private var downstream: Connections { model.downstreamConnections }
     let onAddRemoteMac: () -> Void
-    var onSetupLinuxHost: (() -> Void)? = nil
     var onUpdateHost: ((RemoteMac) -> Void)? = nil
 
     private var hosts: [Connections.Host] {
@@ -45,15 +44,9 @@ struct RemoteMacConnectionsPopover: View {
             }
             Divider()
             Button(action: onAddRemoteMac) {
-                Label("Add Remote Mac…", systemImage: "plus")
+                Label("Add Remote Host…", systemImage: "plus")
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).padding(12)
-            if let onSetupLinuxHost {
-                Button(action: onSetupLinuxHost) {
-                    Label("Add Remote Runner…", systemImage: "server.rack")
-                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).padding(12)
-            }
         }.frame(width: 340)
         .alert("Couldn't connect host", isPresented: Binding(
             get: { downstream.error != nil },

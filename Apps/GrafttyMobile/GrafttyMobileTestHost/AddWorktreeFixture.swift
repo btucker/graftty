@@ -7,6 +7,7 @@ import SwiftUI
 @MainActor
 struct AddWorktreeFixture: View {
     @State private var showingSheet = true
+    @State private var setupCount = 0
     @State private var studioLoads = 0
     @State private var lateStudioFailures = 0
     @State private var pendingStudioLoad: CheckedContinuation<Void, Never>?
@@ -20,6 +21,10 @@ struct AddWorktreeFixture: View {
     private var routes: [AddWorktreeSheetView.Route] {
         let hosts = arguments.contains("--studio-only") ? [Self.studio] : [Self.desk, Self.studio]
         return hosts.map { host in
+            if host == Self.studio, arguments.contains("--empty-runner") {
+                return .init(choice: .init(setupHost: .init(value: "studio"), host: host.label, availability: .reachable),
+                             host: host, provider: { nil }, repositoryID: nil)
+            }
             let repositoryID = host.id == Self.desk.id ? "/desk/fieldnotes" : "/studio/fieldnotes"
             return .init(
                 choice: .init(id: host.label, host: host.label, path: repositoryID, availability: .reachable),
@@ -34,6 +39,7 @@ struct AddWorktreeFixture: View {
         NavigationStack {
             List {
                 Button("Add Worktree") { showingSheet = true }
+                Text("Setups: \(setupCount)")
                 Text("Requests: \(receipts.count)")
                 ForEach(receipts.indices, id: \.self) { index in
                     Text(receipts[index].summary)
@@ -43,9 +49,18 @@ struct AddWorktreeFixture: View {
         }
         .sheet(isPresented: $showingSheet, onDismiss: finishPendingStudioLoad) {
             AddWorktreeSheetView(
-                targets: [.init(id: Self.project, name: Self.project, routes: routes)],
+                targets: [.init(id: Self.project, name: Self.project, routes: routes, originKey: "github.com/example/fieldnotes")],
                 initialProjectID: Self.project,
-                repositoryLoader: repositories
+                send: { route, request in
+                    switch request {
+                    case .listRepositories: return .repositories(try await repositories(route))
+                    case .setupProject(let setup) where route.host == Self.studio && setup.origin == "https://github.com/example/fieldnotes" && setup.agents == [.claude]:
+                        setupCount += 1
+                        return .repositories([.init(id: "/studio/fieldnotes", displayName: Self.project, origin: nil,
+                                                    defaultBranchStatus: nil, branches: [])])
+                    default: throw URLError(.badServerResponse)
+                    }
+                }
             ) { submission in
                 let lateFailures = arguments.contains("--studio-late-error") ? lateStudioFailures : nil
                 receipts.append(Receipt(submission, lateStudioFailures: lateFailures))
@@ -77,7 +92,8 @@ struct AddWorktreeFixture: View {
                 mountedWorktreeID: nil, pullRequest: nil
             )
         }
-        return [.init(id: route.repositoryID, displayName: Self.project, origin: nil, defaultBranchStatus: nil, branches: branches)]
+        guard let repositoryID = route.repositoryID else { return [] }
+        return [.init(id: repositoryID, displayName: Self.project, origin: nil, defaultBranchStatus: nil, branches: branches)]
     }
 
     private func finishPendingStudioLoad() {
@@ -92,7 +108,7 @@ struct AddWorktreeFixture: View {
         init(_ submission: AddWorktreeSheetView.Submission, lateStudioFailures: Int?) {
             let request = submission.request
             var fields = [
-                submission.route.id, request.repoPath, request.worktreeName, request.branchName,
+                submission.route.host.label, request.repoPath, request.worktreeName, request.branchName,
                 request.existing ? "existing" : "new", submission.existingSource?.rawValue ?? "none",
                 request.agent.provider ?? "default", request.agent.taskDescription.isEmpty ? "none" : request.agent.taskDescription,
             ]

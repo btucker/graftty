@@ -47,7 +47,6 @@ struct MainWindow: View {
     /// can present the Add Worktree sheet pre-scoped to the current repo.
     @State private var pendingAddWorktree: AddWorktreeRequest?
     @State private var isShowingAddRemoteMacSheet = false
-    @State private var isShowingLinuxHostSetupSheet = false
     @State private var pendingHostMaintenance: LinuxHostMaintenanceRequest?
     @State private var linuxHostSetupClient: LinuxHostTrustRequest?
     @State private var worktreeHistory = WorktreeNavigationHistory()
@@ -173,7 +172,6 @@ struct MainWindow: View {
                 onWakeRemoteWorktree: selectRemoteWorktree,
                 onDeleteRemoteWorktree: deleteRemoteWorktree,
                 onAddRemoteMac: { isShowingAddRemoteMacSheet = true },
-                onSetupLinuxHost: presentLinuxHostSetup,
                 onUpdateHost: { remote in
                     if let pin = remoteMacsModel.maintenanceHost(for: remote) {
                         pendingHostMaintenance = .init(remote: remote, pinnedHost: pin)
@@ -314,14 +312,7 @@ struct MainWindow: View {
             previewWindows.updateTheme(theme)
         }
         .installUpdateBadgeAccessory(controller: updaterController)
-        .sheet(isPresented: $isShowingAddRemoteMacSheet) {
-            AddRemoteMacSheet(
-                model: remoteMacsModel,
-                onCancel: { isShowingAddRemoteMacSheet = false },
-                onPaired: { isShowingAddRemoteMacSheet = false }
-            )
-        }
-        .sheet(isPresented: $isShowingLinuxHostSetupSheet) {
+        .sheet(isPresented: $isShowingAddRemoteMacSheet, onDismiss: { linuxHostSetupClient = nil }) {
             if let linuxHostSetupClient {
                 LinuxHostSetupSheet(
                     client: linuxHostSetupClient,
@@ -334,6 +325,9 @@ struct MainWindow: View {
                     },
                     onConnect: completeLinuxHostSetup
                 )
+            } else {
+                AddRemoteMacSheet(model: remoteMacsModel, installLinux: presentLinuxHostSetup,
+                                  onDismiss: { isShowingAddRemoteMacSheet = false })
             }
         }
         .sheet(item: $pendingHostMaintenance) { request in
@@ -1194,7 +1188,6 @@ struct MainWindow: View {
                 displayName: AppServices.localHostDisplayName(),
                 publicKey: key.publicKey.rawRepresentation.base64EncodedString()
             )
-            isShowingLinuxHostSetupSheet = true
         } catch {
             let alert = NSAlert()
             alert.messageText = "Could not prepare remote runner setup"
@@ -1498,6 +1491,13 @@ struct MainWindow: View {
         branch: BranchSelection,
         agent: WorktreeAgentConfiguration
     ) async -> String? {
+        if !agent.launchAgent {
+            switch await worktreeManagement.create(repoPath: repo.path, worktreeName: worktreeName, branch: branch,
+                                                  entryPoint: .nativeSidebar, launchAgent: false) {
+            case .success(let result): selectWorktree(result.worktreePath); return nil
+            case .failure(let error): return error.userMessage
+            }
+        }
         let beginResult = await worktreeManagement.beginCreation(
             repoPath: repo.path,
             worktreeName: worktreeName,

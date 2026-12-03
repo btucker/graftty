@@ -169,6 +169,7 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
     case wakeOnLAN
     case hostPresentation
     case listRepositories
+    case setupProject(RemoteProjectSetup)
     case listRemoteMacConnections
     case connectRemoteMac(
         deviceID: RemoteDeviceID,
@@ -199,7 +200,7 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
 
 extension WorktreeManagementRequest: Codable {
     private enum CodingKeys: String, CodingKey {
-        case openResource, placement, agentSkills, agentID, action, conversation, provider, operationID, launchDefaultAgent, agent
+        case setupProject, openResource, placement, agentSkills, agentID, action, conversation, provider, operationID, launchDefaultAgent, agent
         case type, repositoryID, worktreeID, worktreeName, branchName,
              existingSource, force, paneID, deviceID, fingerprint, id, relativeTo, after, revision, occurrence, mode, rank, changedAt, text, lines
     }
@@ -220,6 +221,9 @@ extension WorktreeManagementRequest: Codable {
         case .agentSkills(let request):
             try c.encode("agent_skills", forKey: .type)
             try c.encode(request, forKey: .agentSkills)
+        case .setupProject(let setup):
+            try c.encode("setup_project", forKey: .type)
+            try c.encode(setup, forKey: .setupProject)
         case .placement(let request):
             try c.encode("placement", forKey: .type)
             try c.encode(request, forKey: .placement)
@@ -336,6 +340,7 @@ extension WorktreeManagementRequest: Codable {
                 provider: try c.decodeIfPresent(String.self, forKey: .provider),
                 operationID: try c.decode(UUID.self, forKey: .operationID))
         case "agent_skills": self = .agentSkills(try c.decode(RemoteSkillTransferRequest.self, forKey: .agentSkills))
+        case "setup_project": self = .setupProject(try c.decode(RemoteProjectSetup.self, forKey: .setupProject))
         case "placement": self = .placement(try c.decode(HostPlacementRequest.self, forKey: .placement))
         case "agent_conversation":
             self = .agentConversation(worktreeID: try c.decode(String.self, forKey: .worktreeID),

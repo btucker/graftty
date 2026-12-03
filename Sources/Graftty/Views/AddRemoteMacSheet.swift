@@ -5,8 +5,8 @@ import GrafttyRemoteClient
 
 struct AddRemoteMacSheet: View {
     @ObservedObject var model: RemoteMacsModel
-    let onCancel: () -> Void
-    let onPaired: () -> Void
+    let installLinux: () -> Void
+    let onDismiss: () -> Void
 
     @FocusState private var inviteFieldFocused: Bool
     @State private var inviteText = ""
@@ -49,9 +49,11 @@ struct AddRemoteMacSheet: View {
             }
 
             HStack {
+                Button("Install on Linux via SSH…", action: installLinux)
+                    .disabled(isRedeemingInvite)
                 Spacer()
                 Button("Cancel", role: .cancel) {
-                    onCancel()
+                    onDismiss()
                 }
                 .keyboardShortcut(.cancelAction)
 
@@ -88,9 +90,8 @@ struct AddRemoteMacSheet: View {
             do {
                 await model.loadSavedRemotes()
                 let pins = PinnedHostStore(directory: PinnedHostStore.defaultDirectory)
-                let saved = try await RunnerInviteRedemption(pinnedHostStore: pins).redeem(
+                let saved = try await RunnerInviteRedemption(client: TailcatInviteClient(pinnedHostStore: pins)).redeem(
                     inviteText: text,
-                    client: TailcatInviteClient(pinnedHostStore: pins),
                     clientKey: try ClientIdentityStore(directory: ClientIdentityStore.defaultDirectory)
                         .loadOrGenerateAndPersist(),
                     clientDeviceID: try AppServices.localRemoteDeviceID(),
@@ -98,7 +99,7 @@ struct AddRemoteMacSheet: View {
                     model: model
                 )
                 Task { _ = try? await model.connect(to: saved) }
-                onPaired()
+                onDismiss()
             } catch {
                 inviteError = LinuxHostSetupError.message(for: error)
             }
