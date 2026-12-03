@@ -107,8 +107,9 @@ invite. On mobile, paste it in **Pair a Host**.
 
 1. Open **Add Worktree** for the project and choose the runner in **Host**.
 2. If the host needs the project, choose how to set it up.
-   - **Copy from This Mac** sends committed local branches and tags over the
-     paired connection, including unpushed commits. The runner checks out the
+   - **Copy from This Mac** is available when Graftty knows the source checkout's
+     Git origin. It sends committed local branches and tags over the paired
+     connection, including unpushed commits. The runner checks out the
      source's current branch and saves the reviewed origin for future fetches.
      Working edits, stashes, and Git credentials stay on the Mac. On mobile,
      choose a directly paired source checkout to copy through the device.
