@@ -59,6 +59,10 @@ struct AddWorktreeSheet: View {
         _controller = State(initialValue: controller)
     }
 
+    /// Another host's branches are loading. Input waits too, since that
+    /// host's sheet replaces this one with what was entered when it was chosen.
+    private var isLoadingHost: Bool { hostContext?.loadingID != nil }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Add Worktree to \(hostContext?.projectName ?? repoDisplayName)")
@@ -69,8 +73,9 @@ struct AddWorktreeSheet: View {
                     GridRow {
                         Text("Host:")
                             .foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
                         Picker("Host", selection: Binding(
-                            get: { hostContext.selectedID },
+                            get: { hostContext.loadingID ?? hostContext.selectedID },
                             set: { id in
                                 guard id != hostContext.selectedID else { return }
                                 hostContext.onSelect(id, controller.worktreeName, controller.existingSelection?.name, controller.agent)
@@ -81,7 +86,21 @@ struct AddWorktreeSheet: View {
                             }
                         }
                         .labelsHidden()
-                        .disabled(isSubmitting || isPreparingImages)
+                        .disabled(isSubmitting || isPreparingImages || isLoadingHost)
+                        if isLoadingHost {
+                            ProgressView().controlSize(.small)
+                                .accessibilityLabel("Loading branches")
+                        }
+                        }
+                    }
+                    if let loadError = hostContext.loadError {
+                        GridRow {
+                            Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                            Text(loadError)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
                 GridRow {
@@ -149,7 +168,7 @@ struct AddWorktreeSheet: View {
                     }
                 }
             }
-            .disabled(isSubmitting)
+            .disabled(isSubmitting || isLoadingHost)
 
             Picker("Agent", selection: $controller.agent.provider) {
                 Text("Default agent").tag(String?.none)
@@ -157,7 +176,7 @@ struct AddWorktreeSheet: View {
                 Text("Claude").tag(Optional("claude"))
                 Text("Antigravity").tag(Optional("antigravity"))
             }
-            .disabled(isSubmitting)
+            .disabled(isSubmitting || isLoadingHost)
             VStack(alignment: .leading, spacing: 6) {
                 Text("What do you want to do?").foregroundStyle(.secondary)
                 WorktreePromptImages(images: $controller.agent.promptImages, isLoading: $isPreparingImages) {
@@ -172,7 +191,7 @@ struct AddWorktreeSheet: View {
                 Text("Optional. Text and images go to the agent's first turn.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            .disabled(isSubmitting)
+            .disabled(isSubmitting || isLoadingHost)
 
             if shouldOfferDefaultBranchPull, let status = defaultBranchStatus {
                 VStack(alignment: .leading, spacing: 8) {
@@ -183,12 +202,13 @@ struct AddWorktreeSheet: View {
                         Button("Pull First") {
                             Task { await pullDefaultBranch() }
                         }
-                        .disabled(isPullingDefaultBranch || isSubmitting)
+                        .disabled(isPullingDefaultBranch || isSubmitting || isLoadingHost)
                         Button("Create Anyway") {
                             defaultBranchOfferDismissed = true
                             startSubmission()
                         }
-                        .disabled(isPullingDefaultBranch || isSubmitting || isPreparingImages || !controller.canSubmit)
+                        .disabled(isPullingDefaultBranch || isSubmitting || isPreparingImages || !controller.canSubmit
+                                  || isLoadingHost)
                     }
                 }
                 .padding(10)
@@ -220,7 +240,8 @@ struct AddWorktreeSheet: View {
                     }
                 }
                 .keyboardShortcut(.return, modifiers: taskFieldFocused ? .command : [])
-                .disabled(!controller.canSubmit || isSubmitting || isPreparingImages || isPullingDefaultBranch || shouldOfferDefaultBranchPull)
+                .disabled(!controller.canSubmit || isSubmitting || isPreparingImages || isPullingDefaultBranch
+                          || shouldOfferDefaultBranchPull || isLoadingHost)
             }
         }
         .padding(20)
@@ -237,7 +258,7 @@ struct AddWorktreeSheet: View {
     }
 
     private func startSubmission() {
-        guard controller.canSubmit, !isSubmitting, !isPreparingImages,
+        guard controller.canSubmit, !isSubmitting, !isPreparingImages, !isLoadingHost,
               !isPullingDefaultBranch, !shouldOfferDefaultBranchPull else { return }
         errorMessage = nil
         isSubmitting = true

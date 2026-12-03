@@ -55,7 +55,7 @@ struct HeadlessWorktreeLifecycleTests {
 
     private func commit(_ message: String, at path: String) async throws {
         try await git(["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid",
-            "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-m", message], at: path)
+            "-c", "core.hooksPath=/dev/null", "commit", "--no-gpg-sign", "--allow-empty", "-m", message], at: path)
     }
 
     private func create(_ host: Host, name: String, branch: String? = nil, existing: Bool = false,
@@ -358,6 +358,24 @@ struct HeadlessWorktreeLifecycleTests {
         #expect(local.state == .ready)
         #expect(local.worktreePath == host.repo + "/.worktrees/local")
         #expect(host.terminals.starts.count == 3)
+    }
+
+    @Test("Paired deletion requires unpinning the linked worktree", arguments: [false, true])
+    func pairedDeleteRequiresUnpin(force: Bool) async throws {
+        let host = try await host()
+        defer { try? FileManager.default.removeItem(at: host.root) }
+        let path = try await createdWorktree(host, name: "feature")
+        try #require(await host.runtime.handle(.setWorktreePinned(worktreePath: path, isPinned: true)) == .ok)
+        let request = WorktreeManagementRequest.delete(worktreeID: path, force: force)
+
+        #expect(await host.runtime.manage(request) == .error(code: "git-failed", message: "unpin the worktree before deleting it",
+            forceAllowed: false, shortStatus: nil))
+        #expect(host.runtime.state.worktree(forPath: path)?.isPinned == true)
+        try #require(FileManager.default.fileExists(atPath: path + "/.git"))
+
+        try #require(await host.runtime.handle(.setWorktreePinned(worktreePath: path, isPinned: false)) == .ok)
+        #expect(await host.runtime.manage(request) == .deleted(dismissed: false))
+        #expect(!FileManager.default.fileExists(atPath: path))
     }
 
     @Test("@spec REMOTE-22.60: If a paired client asks a headless host to delete a worktree that is still being created or removed, then the application shall reject the request and leave the row to the operation that owns it.")

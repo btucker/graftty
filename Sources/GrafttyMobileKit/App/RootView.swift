@@ -628,6 +628,9 @@ public struct RootView: View {
     }
 
     static func applyCompactSession(_ step: SessionStep, to appState: MobileAppModel) {
+        // A notification or pane switch may reopen the selected worktree,
+        // which changes no list selection, so supersede a creation here.
+        appState.worktreeList.supersedeOpens(keepingCreations: false)
         appState.select(hostID: step.host.id, worktreePath: step.worktreePath, paneID: step.sessionName)
         appState.worktreePickerProject = step.worktreeProject
         if let project = step.worktreeProject {

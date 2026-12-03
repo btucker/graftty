@@ -95,6 +95,7 @@ public enum WorktreeRemovalError: Error, Equatable, Sendable {
     /// Why `DeleteWorktreeFlow` and `graftty worktree remove` refuse a row
     /// whose creation or removal is still running.
     public static let operationInProgressMessage = "a worktree operation is already in progress"
+    public static let unpinBeforeDeletionMessage = "unpin the worktree before deleting it"
 }
 
 public extension AppState {

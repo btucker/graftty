@@ -116,7 +116,7 @@ struct IPadWorktreeFeedTests {
         #expect(changed.isSet)
     }
 
-    @Test("@spec IPAD-1.43: When a notification, recent pane, or context link resolves from a separate snapshot, the application shall open the resolved target and show the selected host's live rows by its next frame, even if that frame repeats.", .timeLimit(.minutes(1)))
+    @Test("@spec IPAD-1.44: When a notification, recent pane, or context link resolves from a separate snapshot, the application shall open the resolved target and show the selected host's live rows by its next frame, even if that frame repeats.", .timeLimit(.minutes(1)))
     func activationBetweenIdenticalFramesKeepsLiveRows() async throws {
         let host = hostValue("mac")
         let state = try appState()

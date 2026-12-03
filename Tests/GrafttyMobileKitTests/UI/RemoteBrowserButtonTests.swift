@@ -466,7 +466,7 @@ struct RemoteBrowserButtonTests {
         func authenticate() async -> Result<Void, Error> { .success(()) }
     }
 
-    @Test("@spec IMAGE-2.4: When a mobile preview request arrives for the focused owning pane, the application shall automatically present native Quick Look once and retain a Preview action for manual reopening after dismissal.", .timeLimit(.minutes(1)))
+    @Test("@spec IMAGE-2.4: When a mobile preview request arrives for the focused owning pane, the application shall automatically present the file preview once and retain a Preview action for manual reopening after dismissal.", .timeLimit(.minutes(1)))
     func previewsAutoOpenOnceAndCanBeReopened() async throws {
         let fixture = try makeButtonFixture(owner: true, image: true, imageInitiallyAvailable: false, autoPreview: true)
         defer { close(fixture) }
@@ -568,7 +568,7 @@ struct RemoteBrowserButtonTests {
         try await waitUntil { fixture.host.presentedViewController is UIAlertController }
         let alert = try #require(fixture.host.presentedViewController as? UIAlertController)
         #expect(alert.message?.contains("graftty preview") == true)
-        #expect(alert.message?.contains(unsupportedPreview ? "Quick Look supported file" : "download") == true)
+        #expect(alert.message?.contains(unsupportedPreview ? "supported file" : "download") == true)
         try await finishPresentation(in: fixture)
         fixture.state.failRead = false
         fixture.state.unsupportedPreview = false

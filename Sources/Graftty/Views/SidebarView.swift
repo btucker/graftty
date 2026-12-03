@@ -932,7 +932,7 @@ struct SidebarView: View {
         switch request.target {
         case .local(let repo):
             // Every way in gets the Host row, including the menu command.
-            let hostContext = request.hostContext ?? localHostContext(repo, merged: merged)
+            let hostContext = (request.hostContext ?? localHostContext(repo, merged: merged))?.presenting(request)
             AddWorktreeSheet(
                 repoDisplayName: repo.displayName,
                 initialWorktreeName: request.prefill,
@@ -980,7 +980,7 @@ struct SidebarView: View {
                 onCancel: { pendingAddWorktree.dismiss(request.id) },
                 existingBranch: request.existingBranch,
                 initialAgent: request.agent,
-                hostContext: request.hostContext
+                hostContext: request.hostContext?.presenting(request)
             )
         }
     }
@@ -1006,9 +1006,6 @@ struct SidebarView: View {
         guard choices.count > 1 else { return nil }
         return AddWorktreeHostContext(projectName: project.name, choices: choices, selectedID: member.id, onSelect: { id, name, branch, agent in
             guard let next = project.members.first(where: { $0.id == id }) else { return }
-            // Close this sheet now, so nothing is created on the old host while
-            // the new one loads; its sheet then opens unless another has.
-            pendingAddWorktree = nil
             presentAddWorktree(member: next, project: project, name: name, branch: branch, agent: agent)
         }, onCreated: {
             UserDefaults.standard.set(member.id, forKey: "addWorktree.lastHost.\(project.id)")
@@ -1036,9 +1033,10 @@ struct SidebarView: View {
         guard !remoteProjectOperationInProgress else { return }
         remoteProjectOperationInProgress = true
         navigationError = nil
-        // The host may take seconds to wake, and the person may open
-        // another sheet meanwhile; this host's sheet doesn't replace it.
+        // The host may take seconds to wake. The open sheet waits, with
+        // Create disabled, so nothing is created on the old host meanwhile.
         let replacing = pendingAddWorktree?.id
+        pendingAddWorktree.beginLoading(host: member.id)
         Task { @MainActor in
             defer { remoteProjectOperationInProgress = false }
             do {
@@ -1050,11 +1048,15 @@ struct SidebarView: View {
                 var target = member
                 target.isAvailable = true
                 let (mac, repository) = try await remoteMacsModel.addWorktreeRepository(for: target)
-                pendingAddWorktree.replace(replacing, with: AddWorktreeRequest(target: .remote(mac, repository), prefill: name,
+                pendingAddWorktree.finishLoading(replacing, host: member.id, with: AddWorktreeRequest(target: .remote(mac, repository), prefill: name,
                                                                               existingBranch: branch, hostContext: context, agent: agent))
             } catch {
-                if let replacing { pendingAddWorktree.dismiss(replacing) }
-                navigationError = error.localizedDescription
+                // A sheet that asked shows the failure; it covers the sidebar.
+                if let replacing {
+                    pendingAddWorktree.failLoading(replacing, host: member.id, message: error.localizedDescription)
+                } else {
+                    navigationError = error.localizedDescription
+                }
             }
         }
     }

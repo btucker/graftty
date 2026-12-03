@@ -8,9 +8,9 @@ import UIKit
 @MainActor
 @Suite("@spec IOS-12.7: When an offered file has a native Quick Look preview, the application shall show it with Quick Look; otherwise, it shall present the system sharing and Open In interface.")
 struct NativeFilePreviewTests {
-    @Test("@spec PREVIEW-2.4: When a mobile preview collection opens, the application shall provide all files to one native Quick Look controller in request order with a Done action.")
+    @Test("@spec PREVIEW-2.4: When a mobile preview collection uses Quick Look for every file, the application shall provide all files to one native Quick Look controller in request order with a Done action.")
     func collectionUsesNativeNavigation() throws {
-        let urls = ["one.html", "two.csv", "three.pdf"].map { URL(fileURLWithPath: "/tmp/" + $0) }
+        let urls = ["one.png", "two.csv", "three.pdf"].map { URL(fileURLWithPath: "/tmp/" + $0) }
         var dismissed = false
         let coordinator = NativeImagePreview.Coordinator(urls: urls, dismiss: { dismissed = true })
         let navigation = NativeImagePreview.makeController(coordinator: coordinator)
