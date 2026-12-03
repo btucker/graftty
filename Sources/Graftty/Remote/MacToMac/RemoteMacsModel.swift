@@ -48,6 +48,7 @@ final class RemoteMacsModel: ObservableObject {
         RemoteNotificationEvent?
 
     private let store: RemoteMacStore
+    private var conversationBackups: [RemoteMacIdentity: Task<Void, Never>] = [:]
     private let connectionRegistry: RemoteMacConnectionRegistry
     let relayRouter: RemoteWorktreeRelayRouter
     var onRemoteNotification: ((RemoteNotificationEvent, @escaping () -> Bool) -> Void)?
@@ -179,6 +180,7 @@ final class RemoteMacsModel: ObservableObject {
             case .idle, .connecting, .connected:
                 return
             }
+            self.conversationBackups.removeValue(forKey: identity)?.cancel()
             self.stopPaneFeedRecovery(identity: identity)
             self.invalidatePaneControlQueue(for: identity)
             self.worktreePanesByRemote[identity] = nil
@@ -521,6 +523,7 @@ final class RemoteMacsModel: ObservableObject {
                 connectAttempts[identity] = nil
             }
             connectionStates[identity] = .connected
+            startConversationBackup(identity)
             // The panes channel publishes an initial snapshot through
             // `onPaneSnapshot`. Reading `store.current` here races that first
             // frame: an empty default can incorrectly prime notification
@@ -551,7 +554,24 @@ final class RemoteMacsModel: ObservableObject {
         }
     }
 
+    private func startConversationBackup(_ identity: RemoteMacIdentity) {
+        conversationBackups.removeValue(forKey: identity)?.cancel()
+        conversationBackups[identity] = Task { [weak self] in
+            let backup = DelegatedConversationBackup()
+            while !Task.isCancelled, self?.connectionState(for: identity) == .connected {
+                do {
+                    guard let send = try await self?.openProjectSetupChannel(identity: identity) else { return }
+                    try await backup.refresh(peer: .init(deviceID: identity.id, fingerprint: identity.fingerprint), send: send)
+                    _ = try await WorktreeConversationMigration.check(send(.projectSetup(.conversations(.waitForBackup))))
+                } catch {
+                    do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                }
+            }
+        }
+    }
+
     func disconnect(identity: RemoteMacIdentity) {
+        conversationBackups.removeValue(forKey: identity)?.cancel()
         stopPaneFeedRecovery(identity: identity)
         connectAttemptIDs[identity] = nil
         connectAttempts.removeValue(forKey: identity)?.task.cancel()

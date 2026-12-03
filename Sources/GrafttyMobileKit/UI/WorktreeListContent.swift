@@ -404,9 +404,8 @@ public struct WorktreeListContent: View {
         }
         .sheet(isPresented: $isAddSheetPresented) {
             AddWorktreeSheetView(targets: addWorktreeTargets,
-                                 initialProjectID: newWorktreeProjectID ?? destinationProjectID(in: merged) ?? (isSidebar ? selectedMergedID : nil)) { submission in
-                beginCreatingWorktree(submission)
-            }
+                initialProjectID: newWorktreeProjectID ?? destinationProjectID(in: merged) ?? (isSidebar ? selectedMergedID : nil),
+                onMigrated: openMigratedWorktree, onSubmit: beginCreatingWorktree)
         }
     }
 
@@ -420,9 +419,11 @@ public struct WorktreeListContent: View {
         return merged.projects.compactMap { project in
             let routes = project.members.compactMap { member -> AddWorktreeSheetView.Route? in
                 guard let host = feed.host(for: member) else { return nil }
+                let direct = (member.owner?.relayDepth ?? 0) == 0
+                    && (host.remoteDeviceID == nil || member.owner == nil || member.owner?.deviceID == host.remoteDeviceID)
                 return AddWorktreeSheetView.Route(
                     choice: AddWorktreeHostChoice(id: member.id, host: member.owner?.deviceLabel ?? host.label,
-                        path: (member.owner?.relayDepth ?? 0) == 0 ? member.repositoryID : nil,
+                        path: direct ? member.repositoryID : nil,
                         availability: merged.availability(ofMember: member.id), owner: member.owner?.deviceID),
                     host: host, provider: feed.provider(for: host), repositoryID: member.repositoryID)
             }
@@ -1298,6 +1299,31 @@ public struct WorktreeListContent: View {
         } catch {
             if selectionIsCurrent() {
                 showErrorToast("Couldn't reach the remote host.")
+            }
+        }
+    }
+
+    private func openMigratedWorktree(on host: Host, path: String) {
+        closeReport()
+        selectionIntentGeneration &+= 1
+        let generation = selectionIntentGeneration
+        navigation.query = ""
+        isAddSheetPresented = false
+        Task {
+            do {
+                let target = try await WorktreeLayoutAwait.poll(rows: feed.state.rawRows(of: host.id),
+                    fetch: { try await feed.fetchRows(on: host) },
+                    checkCurrent: { if generation != selectionIntentGeneration { throw CancellationError() } },
+                    ready: { $0.first { $0.path == path && ($0.origin?.relayDepth ?? 0) == 0 } })
+                guard let target else {
+                    showErrorToast("The worktree was moved, but its row has not appeared on \(host.label).")
+                    return
+                }
+                rememberWorktree(target)
+                await selectWorktree(target, generation: generation, selectionHost: host, provider: feed.provider(for: host))
+            } catch is CancellationError {
+            } catch {
+                if generation == selectionIntentGeneration { showErrorToast(error.localizedDescription) }
             }
         }
     }

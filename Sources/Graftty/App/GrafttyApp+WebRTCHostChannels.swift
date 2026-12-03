@@ -811,7 +811,8 @@ extension GrafttyApp {
                 worktreeManagementMutator: worktreeManagementMutator,
                 projectSetupMutator: { action, sessions in
                     let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
-                    return await sessions.handle(action, setup: .shared, repositories: appStateBinding.wrappedValue.repos,
+                    return await sessions.handle(action, setup: .shared, repositories: appStateBinding.wrappedValue.repos, platform: router,
+                                                 backupClientIdentity: AppServices.conversationBackupClientKey,
                                                  register: router.registerPairedProject)
                 },
                 chromeTabMutator: chromeTabMutator,

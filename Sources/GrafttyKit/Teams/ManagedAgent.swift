@@ -54,7 +54,23 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
     /// Presentation survives terminal cleanup; a restart reserves this same slot.
     public var retainedPaneSlotID: PaneSlotID?
     /// Exact provider conversation ID, never the hashed team routing identity.
-    public var providerSessionID: String?
+    public var providerSessionID: String? {
+        didSet {
+            if let previous = oldValue, !previous.isEmpty, previous != providerSessionID {
+                var sessions = retainedProviderSessions ?? [:]
+                sessions[assignmentID, default: []].insert(previous)
+                retainedProviderSessions = sessions
+            }
+        }
+    }
+    /// Earlier assignments and provider /clear operations can leave more than one native history.
+    public private(set) var retainedProviderSessions: [UUID: Set<String>]?
+    /// Digest installed before launching an imported native history. Retained across retries.
+    var acceptedConversationSHA256: String?
+    /// Exact conversation seen in a provider hook for the current assignment.
+    var observedProviderSessionID: String?
+    /// Registrations from an earlier process in a reused terminal cannot confirm this launch.
+    var resumeLaunchStartedAt: Date?
     public var resumingSessionID: String?
     public var presentationSlotID: PaneSlotID? { paneSlotID ?? retainedPaneSlotID }
     public var paneSessionID: PaneSessionID?
@@ -282,6 +298,7 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
         var value = self
         value.transcript = nil
         value.transcriptHistory = nil
+        value.retainedProviderSessions = nil
         value.initialPrompt = nil
         value.promptImageSet = nil
         value.retainedResultCount = results.count
@@ -309,6 +326,7 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
         }
         resetConversationAssignment()
         resumingSessionID = conversation
+        if acceptedConversationSHA256 != nil { resumeLaunchStartedAt = Date() }
         launchOrigin = .resumedSession
         paneSlotID = presentationSlotID ?? PaneSlotID()
         if paneSessionID == nil { paneSessionID = PaneSessionID() }
@@ -346,12 +364,19 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
     }
 
     private mutating func resetConversationAssignment() {
+        if let providerSessionID {
+            var sessions = retainedProviderSessions ?? [:]
+            sessions[assignmentID, default: []].insert(providerSessionID)
+            retainedProviderSessions = sessions
+        }
         if let transcriptArchive { transcriptHistory = (transcriptHistory ?? [:]).merging([assignmentID: transcriptArchive]) { _, new in new } }
         transcriptArchive = nil
         transcript = nil
         assignmentID = UUID()
         launchAssignmentID = assignmentID
         nativeBindingDate = nil
+        observedProviderSessionID = nil
+        resumeLaunchStartedAt = nil
         completion = nil
         deliveredCompletionID = nil
         deliveryFailure = nil
@@ -362,11 +387,15 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
 
     /// A restart that never acquired a live binding is safe to retry after host recovery.
     public mutating func recoverUnlaunchedConversation() {
-        guard status == .starting, resumingSessionID != nil, let previous = results.last else { return }
-        assignmentID = previous.assignmentID
-        completion = previous
-        launchAssignmentID = previous.assignmentID
-        transcriptArchive = transcriptHistory?[previous.assignmentID]
+        guard status == .starting, resumingSessionID != nil else { return }
+        if let previous = results.last {
+            assignmentID = previous.assignmentID
+            completion = previous
+            launchAssignmentID = previous.assignmentID
+            transcriptArchive = transcriptHistory?[previous.assignmentID]
+        } else if acceptedConversationSHA256 == nil {
+            return
+        }
         paneSlotID = nil
         processObservation = .exited
         resumingSessionID = nil

@@ -74,7 +74,7 @@ struct SSHHostSessionConfiguration: Sendable {
                     return child.eventLoop.makeFailedFuture(SSHHostSessionError.unsupportedChannelType)
                 }
                 return child.eventLoop.makeCompletedFuture {
-                    let projectSessions = ProjectSetupSessions()
+                    let projectSessions = ProjectSetupSessions(peer: peerBox.peer.map { .init(deviceID: $0.id, fingerprint: $0.fingerprint) }, signingKey: hostKey)
                     try child.pipeline.syncOperations.addHandler(SubsystemDispatcher(
                         streamFactory: streamFactory,
                         pagedFactory: pagedFactory,

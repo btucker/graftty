@@ -318,6 +318,12 @@ final class AppServices {
         return RemoteIdentityFingerprint(of: publicKey)
     }
 
+    /// A Mac has separate SSH client and server keys. The writer grant signs this client identity for backup access.
+    nonisolated static func conversationBackupClientKey() throws -> RemoteIdentityPublicKey {
+        let key = try ClientIdentityStore(directory: ClientIdentityStore.defaultDirectory).loadOrGenerateAndPersist()
+        return try RemoteIdentityPublicKey(rawRepresentation: key.publicKey.rawRepresentation)
+    }
+
     /// The Mac's stable device ID, shared by its host and client roles.
     /// REMOTE-1.14: store errors propagate rather than mint a replacement, so
     /// a read failure leaves the calling remote feature unavailable instead

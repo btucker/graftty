@@ -86,7 +86,7 @@ public enum AgentControl {
             // A resumed provider may only send a hook once its first turn
             // starts, even though we already know its saved conversation ID.
             return agent.providerSessionID == nil
-                || (agent.status == .starting && agent.resumingSessionID == providerSessionID)
+                || (agent.observedProviderSessionID == nil && agent.resumingSessionID?.lowercased() == providerSessionID.lowercased())
         }
         guard needsObservation() else { return }
         let presence = platform.teamPresence
@@ -131,8 +131,13 @@ public enum AgentControl {
             }
             agent.paneSlotID = slot
             agent.paneSessionID = worktree.paneSessions[slot]
-            if let providerSessionID, !providerSessionID.isEmpty { agent.providerSessionID = providerSessionID }
-            if isSessionStart || agent.nativeAgentID != agentID { agent.nativeBindingDate = Date() }
+            if let providerSessionID, !providerSessionID.isEmpty {
+                agent.providerSessionID = providerSessionID
+                agent.observedProviderSessionID = providerSessionID
+            } else if agent.nativeAgentID != agentID || isSessionStart {
+                agent.observedProviderSessionID = nil
+            }
+            if isSessionStart || agent.nativeBindingDate == nil || agent.nativeAgentID != agentID { agent.nativeBindingDate = Date() }
             agent.nativeAgentID = agentID
             agent.observeWaiting(false)
             try save(agent, path: path, platform: platform)
@@ -348,7 +353,7 @@ public enum AgentControl {
             $0.status != .closed && $0.nativeAgentID == request.callerAgentID && request.callerAgentID != nil
                 && (callerSlot == nil || $0.paneSlotID == callerSlot)
         }
-        if let owner, [.closing, .interrupted, .failed].contains(owner.status) {
+        if let owner, closingAgents.contains(owner.id) || [.closing, .interrupted, .failed].contains(owner.status) {
             throw ManagedAgent.LifecycleError.invalidState
         }
         let parent = request.callerAgentID.map {
@@ -478,7 +483,16 @@ public enum AgentControl {
         }
     }
 
-    private static func hasOpenChildren(of parent: ManagedAgent, in repo: RepoEntry) -> Bool {
+    /// Hold the same lifecycle locks as local close and restart through the durable writer handoff.
+    static func withHandoffLocks(_ ids: Set<String>, operation: @MainActor () async throws -> Void) async throws {
+        guard closingAgents.isDisjoint(with: ids) else { throw ManagedAgent.LifecycleError.invalidState }
+        closingAgents.formUnion(ids)
+        defer { closingAgents.subtract(ids) }
+        try await operation()
+    }
+
+    static func hasOpenChildren(of parent: ManagedAgent, in repo: RepoEntry, movingFrom path: String? = nil,
+                                to destination: UUID? = nil) -> Bool {
         repo.worktrees.contains { worktree in
             worktree.agents.contains { child in
                 guard child.parent != nil, child.status != .closed else { return false }
@@ -486,6 +500,11 @@ public enum AgentControl {
                 // agent to its creator. Failed creations cannot leave a cleanup trap.
                 if !child.isBoundedAssignment,
                    child.status != .starting || child.launchTargetWorktree == nil || child.launchTargetWorktree == worktree.path { return false }
+                if let destination, worktree.path == path, let session = child.providerSessionID,
+                   child.paneSlotID == nil, child.processObservation == .exited,
+                   worktree.conversationDestinations?[child.provider.rawValue + ":" + session.lowercased()] == destination {
+                    return false
+                }
                 if let stableParent = child.parentManagedAgentID { return stableParent == parent.id }
                 return parent.nativeAgentID != nil && child.parent?.agentID == parent.nativeAgentID
             }
@@ -550,6 +569,10 @@ public enum AgentControl {
             throw AgentControlError.unknownAgent
         }
         guard platform.controlCapabilities.contains(.paneAgent) else { throw AgentControlError.unavailable }
+        if let session = agent.providerSessionID,
+           platform.state.worktree(forPath: path)?.conversationDestinations?[agent.provider.rawValue + ":" + session.lowercased()] != nil {
+            return "This conversation was handed to another worktree. Resume it on its destination."
+        }
         if agent.canRetryLaunch { return try await retryLaunch(agent, path: path, selectTab: selectTab, platform: platform) }
         guard agent.providerSessionID?.isEmpty == false else {
             return "The provider conversation ID was not saved. This transcript cannot resume a conversation."

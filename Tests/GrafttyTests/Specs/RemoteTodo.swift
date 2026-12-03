@@ -186,28 +186,6 @@ struct RemoteTodo {
 """, .disabled("deferred: parent sleep recovery"))
     func remote_26_19() async throws { }
 
-    // MARK: - REMOTE-27.x — Native session replication and restore
-
-    @Test("""
-@spec REMOTE-27.1: While a delegated host is reachable, the application shall regularly copy worktree-associated native Claude and Codex session data to the recorded parent, excluding authentication files.
-""", .disabled("not yet implemented"))
-    func remote_27_1() async throws { }
-
-    @Test("""
-@spec REMOTE-27.2: When receiving native session data, the application shall validate a consistent transfer before replacing a previously usable copy and report session and Git replication progress separately.
-""", .disabled("not yet implemented"))
-    func remote_27_2() async throws { }
-
-    @Test("""
-@spec REMOTE-27.3: When restoring work on another host, the application shall prepare a compatible environment, restore the selected Git and native session data, and invoke the supported native resume mechanism.
-""", .disabled("not yet implemented"))
-    func remote_27_3() async throws { }
-
-    @Test("""
-@spec REMOTE-27.4: If native session data, paths, runtime versions, or destination authentication prevent resumption, then the application shall preserve the copied data and report the incompatibility without claiming successful resume.
-""", .disabled("not yet implemented"))
-    func remote_27_4() async throws { }
-
     // MARK: - REMOTE-28.x - Remote agent configuration
 
     @Test("""

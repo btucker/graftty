@@ -33,7 +33,40 @@ public extension HeadlessHostRuntime {
     }
 
     func handleProjectSetup(_ action: ProjectSetupAction, sessions: ProjectSetupSessions) async -> WorktreeManagementResponse {
-        await sessions.handle(action, setup: projectSetup, repositories: state.repos, register: registerSetupCheckout)
+        let records = placements.retainedRecords.filter { $0.state == .created && $0.owner == sessions.peer }
+        if case .conversations(.waitForBackup) = action, let peer = sessions.peer,
+           !records.isEmpty || state.repos.flatMap(\.worktrees).contains(where: { $0.conversationParents?.values.contains(peer.fingerprint) == true }) {
+            do {
+                for _ in 0..<12 {
+                    try await Task.sleep(for: .seconds(5))
+                    if placements.drain != nil { break }
+                }
+                return .ok
+            } catch { return .error(code: "disconnected", message: "The parent disconnected.", forceAllowed: false, shortStatus: nil) }
+        }
+        if case .conversations(.delegations) = action {
+            let placed = records.map { DelegatedConversationWorktree(generation: $0.operationID, path: $0.intent.worktreePath) }
+            let migrated = state.repos.flatMap(\.worktrees).filter { tree in
+                guard let peer = sessions.peer else { return false }
+                return placements.record(for: tree.path) == nil && tree.conversationParents?.values.contains(peer.fingerprint) == true
+            }
+            return .projectSetup(.conversations(.delegations(placed + migrated.map { .init(generation: $0.id, path: $0.path) })))
+        }
+        let repositories = state.repos.map { repo in
+            var permitted = repo
+            permitted.worktrees = repo.worktrees.filter { worktree in
+                guard let placement = placements.record(for: worktree.path) else { return true }
+                return placement.owner == sessions.peer
+            }
+            return permitted
+        }
+        let containers = Dictionary(uniqueKeysWithValues: placements.retainedRecords.compactMap { record -> (String, PreparedDevContainer)? in
+            guard record.state == .created, record.owner == sessions.peer, let environment = record.environment else { return nil }
+            return (record.intent.worktreePath, environment)
+        })
+        return await sessions.handle(action, setup: projectSetup, repositories: repositories, platform: controlPlatform,
+                                     containers: containers, generations: Dictionary(uniqueKeysWithValues: records.map { ($0.intent.worktreePath, $0.operationID) }),
+                                     admittedAt: Dictionary(uniqueKeysWithValues: records.map { ($0.intent.worktreePath, $0.admittedAt) }), register: registerSetupCheckout)
     }
 
     private func registerSetupCheckout(_ path: String) async throws -> RemoteRepositoryInfo {

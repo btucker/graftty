@@ -192,7 +192,8 @@ public actor DevContainerPreparer {
         }
         return true
     }
-    private func containerIsRunning(_ containerID: String) async throws -> Bool {
+    func containerIsRunning(_ containerID: String) async throws -> Bool {
+        guard Self.validContainerID(containerID) else { throw DevContainerPreparationError(stage: "inspect", message: "Invalid retained container ID") }
         let state = try await docker(["inspect", "--format", "{{.State.Running}}", containerID])
         let running = state.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         guard running == "true" || running == "false" else {

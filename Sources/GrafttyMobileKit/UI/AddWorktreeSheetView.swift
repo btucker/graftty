@@ -14,6 +14,7 @@ public struct AddWorktreeSheetView: View {
         public let provider: RemoteConnectionProvider
         public let repositoryID: String?
         public var id: String { choice.id }
+        var isDirectCheckout: Bool { host.remoteDeviceID != nil && choice.path != nil && choice.path == repositoryID }
     }
 
     public struct Target: Identifiable {
@@ -33,11 +34,13 @@ public struct AddWorktreeSheetView: View {
     }
 
     public let onSubmit: (Submission) -> Void
+    private let onMigrated: ((Host, String) -> Void)?
     private let openSetup: (Route) async throws -> ProjectSetupSend
     private let send: (Route, WorktreeManagementRequest) async throws -> WorktreeManagementResponse
 
     @Environment(\.dismiss) private var dismiss
     @State private var selectedProjectID: String?
+    @State private var migration: WorktreeMigrationSheet.Request?
     @State private var setupRoute: Route?
     @State private var prepared: (project: String, route: Route)?
     @State private var selectedRouteID: String?
@@ -61,6 +64,7 @@ public struct AddWorktreeSheetView: View {
     public init(
         targets: [Target],
         initialProjectID: String?,
+        onMigrated: ((Host, String) -> Void)? = nil,
         onSubmit: @escaping (Submission) -> Void
     ) {
         self.init(targets: targets, initialProjectID: initialProjectID, send: { route, request in
@@ -68,7 +72,7 @@ public struct AddWorktreeSheetView: View {
         }, openSetup: { route in
             guard let link = await route.provider() else { throw RelayedWorktreeManagementClient.ClientError.pairedConnectionUnavailable }
             return try await link.openProjectSetupChannel()
-        }, onSubmit: onSubmit)
+        }, onMigrated: onMigrated, onSubmit: onSubmit)
     }
 
     init(
@@ -76,6 +80,7 @@ public struct AddWorktreeSheetView: View {
         initialProjectID: String?,
         send: @escaping (Route, WorktreeManagementRequest) async throws -> WorktreeManagementResponse,
         openSetup: ((Route) async throws -> ProjectSetupSend)? = nil,
+        onMigrated: ((Host, String) -> Void)? = nil,
         onSubmit: @escaping (Submission) -> Void
     ) {
         self.targets = targets
@@ -83,6 +88,7 @@ public struct AddWorktreeSheetView: View {
         self.send = send
         self.openSetup = openSetup ?? { route in { try await send(route, $0) } }
         self.onSubmit = onSubmit
+        self.onMigrated = onMigrated
         _selectedProjectID = State(initialValue: initialProjectID ?? (targets.count == 1 ? targets[0].id : nil))
     }
 
@@ -207,10 +213,12 @@ public struct AddWorktreeSheetView: View {
                 guard let route, let id, repositoryLoad?.id != id else { return }
                 await loadRepos(for: route, id: id)
             }
+            .sheet(item: $migration) { WorktreeMigrationSheet(request: $0) }
             .sheet(item: $setupRoute) { route in
                 if let target, let hostID = route.choice.setupHost {
                     RemoteProjectSetupSheet(host: route.choice.host, project: target.name, originKey: target.originKey,
                         source: copySource(for: target), open: { try await openSetup(route) },
+                        didMove: onMigrated.map { callback in { path in callback(route.host, path); dismiss() } },
                         ready: { repository, installed in
                             agent.selectInstalledAgent(installed)
                             let id = AddWorktreeHostChoice.checkoutID(hostID, repository.id)
@@ -227,13 +235,21 @@ public struct AddWorktreeSheetView: View {
     }
 
     private func copySource(for target: Target) -> RemoteProjectSetupSheet.CopySource? {
-        guard target.originKey != nil else { return nil }
-        let direct = target.routes.filter { $0.choice.path != nil && $0.host.remoteDeviceID != nil }
-        guard let source = direct.first(where: { $0.id == selectedRouteID }) ?? (direct.count == 1 ? direct.first : nil),
+        guard target.originKey != nil, let source = Self.migrationSource(in: routes, selectedID: selectedRouteID),
               let repositoryID = source.repositoryID else { return nil }
         return .init(name: source.choice.host, repositoryID: repositoryID) {
             try await openSetup(source)
         }
+    }
+
+    static func migrationSource(in routes: [Route], selectedID: String?) -> Route? {
+        let direct = routes.filter(\.isDirectCheckout)
+        if let selectedID { return direct.first { $0.id == selectedID } }
+        return direct.count == 1 ? direct.first : nil
+    }
+
+    static func migrationDestinations(in routes: [Route], from source: Route) -> [Route] {
+        routes.filter { $0.isDirectCheckout && $0.host.remoteDeviceID != source.host.remoteDeviceID }
     }
 
     @ViewBuilder
@@ -256,6 +272,21 @@ public struct AddWorktreeSheetView: View {
                     }
                 }
                 .pickerStyle(.menu)
+                if let onMigrated, let target, let origin = target.originKey, let source = selectedRoute, let copy = copySource(for: target) {
+                    let destinations = Self.migrationDestinations(in: routes, from: source)
+                    if !destinations.isEmpty {
+                        Menu("Move a worktree with its conversations…") {
+                            ForEach(destinations) { route in
+                                let label = choices.first { $0.id == route.id }?.label ?? route.choice.host
+                                Button(label) {
+                                    guard let destinationID = route.repositoryID else { return }
+                                    migration = .init(host: label, source: copy, origin: origin, destination: .checkout(destinationID),
+                                        open: { try await openSetup(route) }, didMove: { onMigrated(route.host, $0); dismiss() })
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

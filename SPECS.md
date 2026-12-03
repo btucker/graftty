@@ -4578,6 +4578,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-27.4** If native session data, paths, runtime versions, or destination authentication prevent resumption, then the application shall preserve the copied data and report the incompatibility without claiming successful resume.
 
+**REMOTE-27.5** When a worktree moves, the application shall inventory each current and retained conversation independently, including unsupported providers.
+
 ### REMOTE-28.x — Remote development skills
 
 **REMOTE-28.1** When an agent uses the project-setup skill, the skill shall guide creation or repair of version-controlled Dev Container configuration, verification of project commands, and documentation of resource and authentication prerequisites without embedding credentials.
