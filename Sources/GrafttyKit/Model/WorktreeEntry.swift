@@ -162,7 +162,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     public var conversationGrantSigners: [String: RemoteIdentityFingerprint]?
     public var conversationWriterHosts: [String: RemoteIdentityFingerprint]?
     public var conversationEpochs: [String: UInt64]?
-    /// Only the paired source signing key receives recurring copies of these migrated conversations.
+    /// The signed handoff identifies the source's paired SSH client key for recurring backups.
     public var conversationParents: [String: RemoteIdentityFingerprint]?
     public var workspaceLayout: WorkspaceLayout<PaneSlotID>?
     /// Last title and PWD for running panes, saved at application quit.

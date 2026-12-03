@@ -48,6 +48,7 @@ final class RemoteMacsModel: ObservableObject {
         RemoteNotificationEvent?
 
     private let store: RemoteMacStore
+    private let conversationBackup: DelegatedConversationBackup?
     private var conversationBackups: [RemoteMacIdentity: Task<Void, Never>] = [:]
     private let connectionRegistry: RemoteMacConnectionRegistry
     let relayRouter: RemoteWorktreeRelayRouter
@@ -107,6 +108,7 @@ final class RemoteMacsModel: ObservableObject {
     init(
         store: RemoteMacStore? = nil,
         connectionRegistry: RemoteMacConnectionRegistry? = nil,
+        conversationBackup: DelegatedConversationBackup? = nil,
         relayRouter: RemoteWorktreeRelayRouter? = nil,
         paneFeedRetryDelay: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(1)) },
         maintenancePins: PinnedHostStore = PinnedHostStore(directory: PinnedHostStore.defaultDirectory),
@@ -117,6 +119,7 @@ final class RemoteMacsModel: ObservableObject {
         }
     ) {
         self.store = store ?? RemoteMacStore()
+        self.conversationBackup = conversationBackup
         self.clearTailcatEndpoint = clearTailcatEndpoint
         self.maintenancePins = maintenancePins
         self.hostSnapshotCache = hostSnapshotCache
@@ -556,13 +559,15 @@ final class RemoteMacsModel: ObservableObject {
 
     private func startConversationBackup(_ identity: RemoteMacIdentity) {
         conversationBackups.removeValue(forKey: identity)?.cancel()
+        guard let backup = conversationBackup else { return }
         conversationBackups[identity] = Task { [weak self] in
-            let backup = DelegatedConversationBackup()
             while !Task.isCancelled, self?.connectionState(for: identity) == .connected {
                 do {
+                    let earliestRetry = ContinuousClock.now + .seconds(5)
                     guard let send = try await self?.openProjectSetupChannel(identity: identity) else { return }
                     try await backup.refresh(peer: .init(deviceID: identity.id, fingerprint: identity.fingerprint), send: send)
                     _ = try await WorktreeConversationMigration.check(send(.projectSetup(.conversations(.waitForBackup))))
+                    try await Task.sleep(until: earliestRetry, clock: .continuous)
                 } catch {
                     do { try await Task.sleep(for: .seconds(60)) } catch { return }
                 }

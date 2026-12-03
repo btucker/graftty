@@ -262,7 +262,8 @@ extension ProjectSetupSessions {
                 throw LinuxHostSetupError.invalidPlan("This Dev Container has no mounted native agent profile.")
             }
             let home = URL(fileURLWithPath: profile)
-            return NativeConversationStore(codex: home.appendingPathComponent(".codex"), claude: home.appendingPathComponent(".claude"), replicas: store.replicas)
+            return NativeConversationStore(codex: home.appendingPathComponent(".codex"), claude: home.appendingPathComponent(".claude"),
+                                           replicas: store.replicas, mountedWorkspace: path)
         }
         func excludedRoots(_ path: String) -> [String] {
             // Independent container homes can expose the same /workspace path.
@@ -488,14 +489,18 @@ extension ProjectSetupSessions {
                     "-c", "submodule.recurse=false"] + args, at: path, timeout: .seconds(600)).stdout
             }
             if let mounted {
-                _ = try tree(mounted.path)
+                // Git returns the physical checkout path even when Graftty registered its filesystem alias.
+                let physical = CanonicalPath.canonicalize(mounted.path)
+                guard let registered = repositories.first(where: { $0.path == repo })?.worktrees.first(where: {
+                    $0.state.hasOnDiskWorktree && $0.branch == info.branch && CanonicalPath.canonicalize($0.path) == physical
+                }) else { throw LinuxHostSetupError.invalidPlan("The destination branch is mounted outside the selected project.") }
                 // Download objects without updating a branch. The mounted checkout can then fast-forward normally.
                 try await git(["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", stage.bundle.path, ref], at: repo)
-                guard try await git(["status", "--porcelain=v1", "--untracked-files=normal"], at: mounted.path).isEmpty,
-                      try await git(["symbolic-ref", "--quiet", "HEAD"], at: mounted.path).trimmingCharacters(in: .whitespacesAndNewlines) == ref else {
+                guard try await git(["status", "--porcelain=v1", "--untracked-files=normal"], at: registered.path).isEmpty,
+                      try await git(["symbolic-ref", "--quiet", "HEAD"], at: registered.path).trimmingCharacters(in: .whitespacesAndNewlines) == ref else {
                     throw LinuxHostSetupError.invalidPlan("Commit or stash the destination worktree changes before moving this branch.")
                 }
-                try await git(["merge", "--ff-only", "--no-autostash", "--no-edit", info.commit], at: mounted.path)
+                try await git(["merge", "--ff-only", "--no-autostash", "--no-edit", info.commit], at: registered.path)
             } else {
                 // Git rejects divergent updates and a branch concurrently checked out in another worktree.
                 try await git(["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", stage.bundle.path, ref + ":" + ref], at: repo)

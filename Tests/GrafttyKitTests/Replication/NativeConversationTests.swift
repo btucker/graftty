@@ -111,6 +111,7 @@ struct NativeConversationTests {
                 .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("scripts/verify-native-resume.py")
             _ = try await CLIRunner().run(command: "/usr/bin/env", args: ["python3", script.path, provider.rawValue, binary, home.path, worktree.path, session],
                                           at: worktree.path, timeout: .seconds(60))
+            print("Verified " + provider.displayName + " native resume with the original session ID and synthetic conversation marker.")
         }
     }
 }

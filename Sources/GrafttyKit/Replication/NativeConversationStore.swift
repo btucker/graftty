@@ -10,11 +10,14 @@ struct NativeConversationStore: Sendable {
     let codex: URL
     let claude: URL
     let replicas: URL
+    private let mountedWorkspace: String?
+    private var localWorkspace: Bool { mountedWorkspace == nil }
 
     init(codex: URL = CodexHomeMirror.defaultSourceDirectory(),
          claude: URL = ClaudePeerSessionRegistry.defaultDirectory().deletingLastPathComponent(),
-         replicas: URL = AppState.defaultDirectory.appendingPathComponent("conversation-replicas")) {
+         replicas: URL = AppState.defaultDirectory.appendingPathComponent("conversation-replicas"), mountedWorkspace: String? = nil) {
         self.codex = codex; self.claude = claude; self.replicas = replicas
+        self.mountedWorkspace = mountedWorkspace
     }
 
     static let limit = 128 * 1024 * 1024
@@ -71,21 +74,23 @@ struct NativeConversationStore: Sendable {
         let path: String
         let excluded: [String]
         let local: Bool
+        let hostRoot: String?
         private var relatives: [String: String] = [:]
 
-        init(_ path: String, excluding paths: [String] = [], local: Bool = false) {
+        init(_ path: String, excluding paths: [String] = [], local: Bool = false, mountedWorkspace: String? = nil) {
             self.local = local
             let root = Self.clean(path, local: local)
             self.path = root
+            self.hostRoot = mountedWorkspace.map(CanonicalPath.canonicalize) ?? (local ? root : nil)
             self.excluded = paths.map { Self.clean($0, local: local) }.filter { $0 != root && Self.contains(root, $0) }
         }
 
         private static func clean(_ path: String, local: Bool) -> String {
             guard path.hasPrefix("/"), !path.contains("\0") else { return "" }
-            if local { return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path }
             // A source path received on another host must never be resolved using this host's symlinks.
+            let absolute = local ? CanonicalPath.canonicalize(path) : path
             var components: [Substring] = []
-            for component in path.split(separator: "/") {
+            for component in absolute.split(separator: "/") {
                 if component == ".." { if !components.isEmpty { components.removeLast() } }
                 else if component != "." { components.append(component) }
             }
@@ -102,10 +107,11 @@ struct NativeConversationStore: Sendable {
             guard Self.contains(path, candidate), !excluded.contains(where: { Self.contains($0, candidate) }) else { return nil }
             let suffix = candidate.dropFirst(path.count).split(separator: "/")
             guard !suffix.contains(".git") else { return nil }
-            if local {
-                var directory = URL(fileURLWithPath: path)
+            if let hostRoot {
+                var directory = URL(fileURLWithPath: hostRoot)
                 for component in suffix {
                     directory.appendPathComponent(String(component))
+                    guard Self.contains(hostRoot, CanonicalPath.canonicalize(directory.path)) else { return nil }
                     if FileManager.default.fileExists(atPath: directory.appendingPathComponent(".git").path) { return nil }
                 }
             }
@@ -136,7 +142,7 @@ struct NativeConversationStore: Sendable {
         }
         if runtime == .claude {
             let projects = claude.appendingPathComponent("projects")
-            let exact = Set([project(path).lastPathComponent, project(Scope(path, local: true).path).lastPathComponent])
+            let exact = Set([project(path).lastPathComponent, project(Scope(path, local: localWorkspace).path).lastPathComponent])
             let directories = try files(projects).filter { directory in
                 exact.contains { slug in
                     directory.lastPathComponent == slug || directory.lastPathComponent.hasPrefix(slug + "-")
@@ -210,7 +216,7 @@ struct NativeConversationStore: Sendable {
         var rows = Self.inventory(tree)
         guard allowUnbound else { return rows }
         let path = nativePath ?? tree.path
-        let scope = Scope(path, excluding: excluding, local: true)
+        let scope = Scope(path, excluding: excluding, local: localWorkspace, mountedWorkspace: mountedWorkspace)
         let cutoff = [tree.createdAt, unboundSince].compactMap { $0 }.max()
         for runtime in [TeamHookRuntime.codex, .claude] {
             var incomplete = false
@@ -378,13 +384,13 @@ struct NativeConversationStore: Sendable {
     func snapshot(_ conversation: NativeConversation, path: String, destinationID: UUID? = nil,
                   resumeIssue: String?, excluding: [String] = []) throws -> (ConversationSnapshot, Data) {
         let uuid = try session(conversation)
-        let scope = Scope(path, excluding: excluding, local: true)
+        let scope = Scope(path, excluding: excluding, local: localWorkspace, mountedWorkspace: mountedWorkspace)
         var inventoryError: (any Error)?
         let found = try logs(conversation.provider, path: path, onError: { inventoryError = $0 }).filter { id(of: $0) == uuid }
         if found.isEmpty, let inventoryError { throw inventoryError }
         let log: URL
         if found.count == 1, let only = found.first { log = only }
-        else if conversation.provider == .claude, let canonical = found.first(where: { $0.deletingLastPathComponent().path == project(path).path }) {
+        else if conversation.provider == .claude, let canonical = found.first(where: { $0.deletingLastPathComponent().path == project(scope.path).path }) {
             log = canonical
         } else { throw LinuxHostSetupError.invalidPlan("The native history is missing or has duplicate session IDs.") }
         let (history, auxiliaryIssue) = try capture(log, conversation: conversation, scope: scope, path: path)
@@ -580,7 +586,7 @@ struct NativeConversationStore: Sendable {
 
     func install(_ snapshot: ConversationSnapshot, at path: String, nativePath: String? = nil,
                  returning: Bool = false, previouslyAccepted: Bool = false) throws {
-        let destination = nativePath ?? path
+        let destination = Scope(nativePath ?? path, local: localWorkspace).path
         let logs = try validatedHistory(archive(snapshot, at: path), snapshot: snapshot, destination: destination)
         let uuid = try session(snapshot.conversation)
         let root = snapshot.conversation.provider == .codex ? codex : claude
@@ -615,10 +621,10 @@ struct NativeConversationStore: Sendable {
                 throw LinuxHostSetupError.invalidPlan("The destination path requires a shortened Claude project directory. Choose a shorter path and retry.")
             }
             let file = project(destination).appendingPathComponent(uuid.uuidString.lowercased() + ".jsonl")
-            let predecessors = try self.logs(.claude, path: destination, onError: { throw $0 }).filter { id(of: $0) == uuid && $0.path != file.path }
+            let predecessors = try self.logs(.claude, path: nativePath ?? path, onError: { throw $0 }).filter { id(of: $0) == uuid && $0.path != file.path }
             if !predecessors.isEmpty {
                 guard returning || previouslyAccepted else { throw conflict }
-                try verifyPredecessors(predecessors, conversation: snapshot.conversation, scope: Scope(destination, local: true),
+                try verifyPredecessors(predecessors, conversation: snapshot.conversation, scope: Scope(destination, local: localWorkspace),
                                        path: destination, current: logs)
             }
             let directory = file.deletingPathExtension().appendingPathComponent("subagents")

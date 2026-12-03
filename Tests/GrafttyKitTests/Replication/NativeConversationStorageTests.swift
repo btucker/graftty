@@ -91,6 +91,17 @@ struct NativeConversationStorageTests {
         #expect(throws: (any Error).self) { _ = try NativeHistoryFile.read(log, under: store.claude) }
     }
 
+    @Test func containerDiscoveryRespectsNestedGitRootsInTheHostMount() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let mount = root.appendingPathComponent("host-checkout")
+        try FileManager.default.createDirectory(at: mount.appendingPathComponent("other/.git"), withIntermediateDirectories: true)
+        let (selected, _) = try claudeLog("/workspace/src", time: "2026-11-01T00:00:00Z")
+        _ = try claudeLog("/workspace/other", time: "2026-11-01T00:00:00Z")
+        let container = NativeConversationStore(codex: store.codex, claude: store.claude, replicas: store.replicas, mountedWorkspace: mount.path)
+        let rows = try container.discover(WorktreeEntry(path: mount.path, branch: "main"), nativePath: "/workspace")
+        #expect(rows.compactMap(\.sessionID) == [selected.sessionID])
+    }
+
     @Test func authenticatedReturnAdoptsOnlyCanonicalExtensionsAndKeepsAdvancedRetries() throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let (row, original) = try claudeLog("/source/subdir", time: "2026-11-01T00:00:00Z")

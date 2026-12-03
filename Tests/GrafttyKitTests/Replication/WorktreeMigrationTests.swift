@@ -46,7 +46,8 @@ struct WorktreeMigrationTests {
         let source = try Platform()
         let destination = try Platform()
         let src = source.root.resolvingSymlinksInPath().appendingPathComponent("source-checkout")
-        let dst = destination.root.resolvingSymlinksInPath().appendingPathComponent("new-checkout")
+        let physicalDestination = destination.root.appendingPathComponent("new-checkout")
+        let dst = destination.root.appendingPathComponent("registered-checkout")
         try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
         @discardableResult func git(_ args: [String], at url: URL) async throws -> String {
             try await GitRunner.run(args: ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
@@ -55,7 +56,8 @@ struct WorktreeMigrationTests {
         }
         try await git(["init", "-b", "main"], at: src)
         try await git(["commit", "--allow-empty", "-m", "Fixture"], at: src)
-        try await git(["clone", "--local", src.path, dst.path], at: destination.root)
+        try await git(["clone", "--local", src.path, physicalDestination.path], at: destination.root)
+        try FileManager.default.createSymbolicLink(at: dst, withDestinationURL: physicalDestination)
         try await git(["commit", "--allow-empty", "-m", "Only on source"], at: src)
         let head = try await git(["rev-parse", "HEAD"], at: src)
         func store(_ root: URL) -> NativeConversationStore {
