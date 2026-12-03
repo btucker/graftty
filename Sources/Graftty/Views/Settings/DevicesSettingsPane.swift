@@ -1,5 +1,6 @@
 import GrafttyHostAgent
 import GrafttyKit
+import GrafttyRemoteClient
 import SwiftUI
 
 /// The "Devices" tab of the Settings window: both halves of pairing (let a
@@ -17,8 +18,11 @@ struct DevicesSettingsPane: View {
     let localRepos: () -> [RepoEntry]
     @ObservedObject var pairingRequests: PairingRequestQueue
     @ObservedObject var pairingVisibility: PairingVisibility
+    @ObservedObject var nearbyGate: NearbyPairingGate
+    @ObservedObject var nearbyListener: NearbyPairingListener
     /// Whether Devices is the selected Settings tab.
     let isSelected: Bool
+    @StateObject private var nearbyBrowser = NearbyHostBrowser()
 
     @StateObject private var hostSheets: RemoteHostSheetController
     @State private var copiedLabel = CopiedLabel()
@@ -28,8 +32,11 @@ struct DevicesSettingsPane: View {
          makeInvite: @escaping () throws -> String?,
          idleSleepController: IdleSleepController, remoteMacsModel: RemoteMacsModel,
          localRepos: @escaping () -> [RepoEntry],
-         pairingRequests: PairingRequestQueue, pairingVisibility: PairingVisibility, isSelected: Bool) {
+         pairingRequests: PairingRequestQueue, pairingVisibility: PairingVisibility,
+         nearbyGate: NearbyPairingGate, nearbyListener: NearbyPairingListener, isSelected: Bool) {
         self.isSelected = isSelected
+        self.nearbyGate = nearbyGate
+        self.nearbyListener = nearbyListener
         self.pairingRequests = pairingRequests
         self.pairingVisibility = pairingVisibility
         self.trustedPeerStore = trustedPeerStore
@@ -80,15 +87,37 @@ struct DevicesSettingsPane: View {
 
     /// The first row of Pair: whether a new device can be accepted right now.
     struct AcceptanceStatus: Equatable {
-        let text: String
-        let canResume: Bool
+        enum Action: Equatable { case none, makeVisible, openLocalNetworkSettings }
 
-        static func make(isVisible: Bool, isPausedForIdle: Bool) -> AcceptanceStatus {
-            if isPausedForIdle { return .init(text: "Paused after 10 minutes", canResume: true) }
-            return .init(text: isVisible ? "Devices can be accepted while this pane is open"
-                                         : "Not accepting new devices right now", canResume: false)
+        static let inviteStillWorks = "A pasted invite can still be accepted here."
+
+        let text: String
+        var detail: String?
+        var action = Action.none
+        /// This Mac can be found and asked right now.
+        var isOn = false
+
+        static func make(isVisible: Bool, isPausedForIdle: Bool, nearby: NearbyPairingGate.State,
+                         localNetworkDenied: Bool) -> AcceptanceStatus {
+            if isPausedForIdle {
+                return .init(text: "Not visible to nearby devices",
+                             detail: "Paused after 10 minutes without use. Invites wait too.", action: .makeVisible)
+            }
+            guard isVisible else { return .init(text: "Not accepting new devices right now") }
+            if nearby == .turnedOff {
+                return .init(text: "Nearby pairing turned off after three requests that were not accepted",
+                             detail: inviteStillWorks, action: .makeVisible)
+            }
+            if localNetworkDenied {
+                return .init(text: "Nearby pairing needs Local Network access", detail: inviteStillWorks,
+                             action: .openLocalNetworkSettings)
+            }
+            guard nearby == .visible else { return .init(text: "Starting…") }
+            return .init(text: "Visible to nearby devices while this pane is open", isOn: true)
         }
     }
+
+    static let localNetworkSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")
 
     var body: some View {
         Form {
@@ -119,6 +148,9 @@ struct DevicesSettingsPane: View {
                 Text("Pair")
             }
 
+            NearbyHostsSection(browser: nearbyBrowser, model: remoteMacsModel,
+                               ownDeviceID: try? AppServices.localRemoteDeviceID().value)
+
             PairedDevicesSection(
                 trustedPeerStore: trustedPeerStore,
                 sshConnectionRegistry: sshConnectionRegistry,
@@ -143,16 +175,33 @@ struct DevicesSettingsPane: View {
         // The main window loads saved hosts at launch; this keeps the list
         // populated when Settings is the only window that has appeared.
         .task { await remoteMacsModel.loadSavedRemotes() }
+        // This Mac looks for others only while it can itself be found: one rule, stated in the status row.
+        .onChange(of: pairingVisibility.isVisible, initial: true) { _, visible in
+            if visible { nearbyBrowser.start() } else { nearbyBrowser.stop() }
+        }
+        .onDisappear { nearbyBrowser.stop() }
     }
 
     @ViewBuilder private var acceptanceStatusRow: some View {
-        let status = AcceptanceStatus.make(isVisible: pairingVisibility.isVisible,
-                                           isPausedForIdle: pairingVisibility.isPausedForIdle)
-        HStack(spacing: 6) {
-            Circle().fill(pairingVisibility.isVisible ? Color.green : Color.secondary).frame(width: 6, height: 6)
-            Text(status.text).font(.callout).foregroundStyle(.secondary)
+        let status = AcceptanceStatus.make(
+            isVisible: pairingVisibility.isVisible, isPausedForIdle: pairingVisibility.isPausedForIdle,
+            nearby: nearbyGate.state,
+            localNetworkDenied: nearbyListener.localNetworkDenied || nearbyBrowser.state == .denied)
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Circle().fill(status.isOn ? Color.green : Color.secondary).frame(width: 6, height: 6)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(status.text).font(.callout).foregroundStyle(.secondary)
+                if let detail = status.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+            }
             Spacer()
-            if status.canResume { Button("Resume") { pairingVisibility.resume() }.controlSize(.small) }
+            switch status.action {
+            case .none: EmptyView()
+            case .makeVisible: Button("Make Visible") { nearbyGate.makeVisible() }.controlSize(.small)
+            case .openLocalNetworkSettings:
+                Button("Open Settings…") {
+                    if let url = Self.localNetworkSettingsURL { NSWorkspace.shared.open(url) }
+                }.controlSize(.small)
+            }
         }
     }
 

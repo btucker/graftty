@@ -478,6 +478,8 @@ struct GrafttyApp: App {
                 localRepos: { appState.repos },
                 pairingRequests: services.pairingRequests,
                 pairingVisibility: services.pairingVisibility,
+                nearbyGate: services.nearbyGate,
+                nearbyListener: services.nearbyListener,
                 isSelected: selectedSettingsTab == .devices
             )
         case .agents:

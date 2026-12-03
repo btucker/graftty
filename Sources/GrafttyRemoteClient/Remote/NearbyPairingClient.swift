@@ -1,4 +1,5 @@
 #if canImport(Network)
+import CryptoKit
 import Foundation
 import GrafttyProtocol
 import Network
@@ -125,6 +126,35 @@ public struct NearbyPairingClient: Sendable {
         let link = NearbyNetworkLink(endpoint: endpoint)
         try await link.open()
         return Link(send: { try await link.send($0) }, receive: { try await link.receive() }, close: { link.close() })
+    }
+}
+
+/// Everything a device does to pair with a nearby Mac: ask, wait for a person
+/// there to accept, then redeem the invite that comes back and pin the host.
+///
+/// @spec REMOTE-35.18
+/// When a nearby host accepts this device, the application shall redeem the invite it sent and save that host, showing no code other than the one already compared.
+public struct NearbyPairingFlow: Sendable {
+    private let client: NearbyPairingClient
+    private let inviteClient: TailcatInviteClient
+
+    public init(inviteClient: TailcatInviteClient, client: NearbyPairingClient = NearbyPairingClient()) {
+        self.inviteClient = inviteClient
+        self.client = client
+    }
+
+    public func pair(with host: NearbyHost, clientKey: Curve25519.Signing.PrivateKey, deviceID: RemoteDeviceID,
+                     displayName: String, kind: RemoteDeviceKind,
+                     onCode: @escaping @Sendable (String) -> Void) async throws -> (invite: HostInvite, pinned: PinnedHost) {
+        let identityKey = try RemoteIdentityPublicKey(rawRepresentation: clientKey.publicKey.rawRepresentation)
+        let invite = try await client.requestInvite(from: host, deviceID: deviceID, displayName: displayName, kind: kind,
+                                                    identityKey: identityKey, onCode: onCode)
+        // The host enrolls an approved invite at once. Its own code is not
+        // shown: the person has already compared one, and a second would differ.
+        let pinned = try await inviteClient.redeem(invite: invite, clientKey: clientKey, clientDeviceID: deviceID,
+                                                   clientDisplayName: displayName, clientDeviceKind: kind,
+                                                   onAwaitingApproval: nil)
+        return (invite, pinned)
     }
 }
 

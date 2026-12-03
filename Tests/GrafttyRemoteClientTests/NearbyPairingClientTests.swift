@@ -1,4 +1,5 @@
 #if canImport(Network)
+import CryptoKit
 import Foundation
 import GrafttyProtocol
 @testable import GrafttyRemoteClient
@@ -169,6 +170,49 @@ struct NearbyPairingClientTests {
                 from: FakeHost(.accept).advertised, deviceID: RemoteDeviceID(value: "phone-1"), displayName: "Test Phone",
                 kind: .iphone, identityKey: Self.deviceKey, onCode: { _ in })
         }
+    }
+
+    @Test("@spec REMOTE-35.18: When a nearby host accepts this device, the application shall redeem the invite it sent and save that host, showing no code other than the one already compared.", .timeLimit(.minutes(1)))
+    func acceptedHostIsRedeemedAndPinnedWithOneCode() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("nearby-flow-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PinnedHostStore(directory: directory)
+        let host = FakeHost(.accept)
+        let codes = Codes()
+        let enrolled = Codes()
+        let clientKey = Curve25519.Signing.PrivateKey()
+        let flow = NearbyPairingFlow(
+            inviteClient: TailcatInviteClient(
+                pinnedHostStore: store,
+                enroll: { hostKey, username, _, endpoint, _ in
+                    #expect(hostKey == host.key)
+                    #expect(endpoint.address == "fixture-address")
+                    enrolled.note(username)
+                },
+                saveTailcatEndpoint: { _, _ in }),
+            client: NearbyPairingClient(transport: { _ in host.link }))
+        let paired = try await flow.pair(with: host.advertised, clientKey: clientKey, deviceID: RemoteDeviceID(value: "phone-1"),
+                                         displayName: "Test Phone", kind: .iphone, onCode: { codes.note($0) })
+        #expect(paired.pinned.publicKey == host.key)
+        #expect(paired.pinned.id == RemoteDeviceID(value: "mac-1"))
+        #expect(try store.list().map(\.id) == [RemoteDeviceID(value: "mac-1")])
+        // One code only: the one the host derived for the nearby request.
+        #expect(codes.seen == [host.code].compactMap { $0 })
+        let token = try #require(enrolled.seen.first.flatMap(HostEnrollmentToken.init(username:)))
+        #expect(token.secret == Data(repeating: 9, count: 32))
+        #expect(token.deviceID == "phone-1")
+
+        // Declined: nothing is redeemed or pinned.
+        let other = PinnedHostStore(directory: directory.appendingPathComponent("declined"))
+        let refusing = NearbyPairingFlow(
+            inviteClient: TailcatInviteClient(pinnedHostStore: other, enroll: { _, _, _, _, _ in Issue.record("Nothing to redeem") },
+                                              saveTailcatEndpoint: { _, _ in }),
+            client: NearbyPairingClient(transport: { _ in FakeHost(.decline).link }))
+        await #expect(throws: NearbyPairingError.declined) {
+            try await refusing.pair(with: host.advertised, clientKey: clientKey, deviceID: RemoteDeviceID(value: "phone-1"),
+                                    displayName: "Test Phone", kind: .iphone, onCode: { _ in })
+        }
+        #expect(try other.list().isEmpty)
     }
 
     @Test(.timeLimit(.minutes(1)))

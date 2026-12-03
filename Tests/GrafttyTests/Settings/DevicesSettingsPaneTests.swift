@@ -115,13 +115,48 @@ struct DevicesSettingsPaneTests {
         #expect(try title("Ben's iPhone") == "\u{201C}Ben's iPhone\u{201D} wants to connect to this Mac")
     }
 
-    @Test @MainActor func acceptanceStatusRow() {
+    @Test("@spec REMOTE-35.16: The Devices pane shall say whether this Mac is visible to nearby devices, and when it is not it shall say why and offer the action that restores it.")
+    @MainActor func acceptanceStatusRow() {
         typealias Status = DevicesSettingsPane.AcceptanceStatus
-        #expect(Status.make(isVisible: true, isPausedForIdle: false)
-            == Status(text: "Devices can be accepted while this pane is open", canResume: false))
-        #expect(Status.make(isVisible: false, isPausedForIdle: true)
-            == Status(text: "Paused after 10 minutes", canResume: true))
-        #expect(!Status.make(isVisible: false, isPausedForIdle: false).canResume)
+        func status(visible: Bool = true, paused: Bool = false, nearby: NearbyPairingGate.State = .visible,
+                    denied: Bool = false) -> Status {
+            Status.make(isVisible: visible, isPausedForIdle: paused, nearby: nearby, localNetworkDenied: denied)
+        }
+        let on = status()
+        #expect(on.text == "Visible to nearby devices while this pane is open")
+        #expect(on.isOn)
+        #expect(on.action == .none)
+        #expect(on.detail == nil)
+
+        let paused = status(visible: false, paused: true, nearby: .off)
+        #expect(paused.text == "Not visible to nearby devices")
+        #expect(paused.action == .makeVisible)
+        #expect(!paused.isOn)
+
+        let struckOut = status(nearby: .turnedOff)
+        #expect(struckOut.text == "Nearby pairing turned off after three requests that were not accepted")
+        #expect(struckOut.action == .makeVisible)
+        #expect(!struckOut.isOn)
+        // A pasted invite is still accepted in these states, and the row says so.
+        #expect(struckOut.detail == Status.inviteStillWorks)
+
+        let denied = status(denied: true)
+        #expect(denied.text == "Nearby pairing needs Local Network access")
+        #expect(denied.action == .openLocalNetworkSettings)
+        #expect(denied.detail == Status.inviteStillWorks)
+        #expect(!denied.isOn)
+
+        let starting = status(nearby: .starting)
+        #expect(starting.text == "Starting…")
+        #expect(starting.action == .none)
+        #expect(!starting.isOn)
+
+        // Screen locked or pane out of view: nothing to click.
+        let hidden = status(visible: false, nearby: .off)
+        #expect(hidden.text == "Not accepting new devices right now")
+        #expect(hidden.action == .none)
+        // Three strikes outrank a refused permission: Make Visible is the action that helps first.
+        #expect(status(nearby: .turnedOff, denied: true).action == .makeVisible)
     }
 
     @Test @MainActor func aWindowCountsAsOnScreenOnlyWhenItCanBeSeen() {
