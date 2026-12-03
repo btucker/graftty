@@ -296,3 +296,29 @@ they differ, this section and the `REMOTE-34.x` specs are current.
 - Compatibility: a client older than this change sends no nonce and is
   refused by an updated Mac host. An updated client can still pair with an
   older Mac host, which enrolls on the invite alone as before.
+
+## Part 2 as built
+
+Where this differs from "Part 2: nearby discovery" above, this section and
+the `REMOTE-35.x` specs are current.
+
+- The strike count is cleared only by Make Visible. Closing and reopening
+  the pane clears the declined devices, not the strikes. A request still
+  waiting counts toward the limit, so three connections at once buy no more
+  guesses than three in a row (REMOTE-35.7).
+- Closing the pane while a nearby request is shown counts as a strike, since
+  that request reached the code and did not end in Accept.
+- A request refused by the limits is closed before message 4, so the device
+  never learns a code for it.
+- The device reports a closed connection as "not taking requests" before the
+  code is shown and "did not accept" after; it cannot tell why the Mac hung up.
+- The Mac looks for other hosts only while it is itself visible.
+- An approved invite is spent only by the key and device ID it was issued
+  for; the ordinary redeem and outstanding checks do not see it (REMOTE-35.6).
+- Redeeming the approved invite shows no second code (REMOTE-35.18).
+- A nearby request from a device ID already trusted with another key is
+  shown like any other and fails at redemption; the listener reads no trust
+  store before Accept.
+- How macOS and iOS report a refused Local Network permission to Bonjour is
+  taken from Apple's documentation (a policy-denied DNS error in the waiting
+  state) and has not been observed on a device.

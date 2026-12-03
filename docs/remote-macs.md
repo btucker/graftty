@@ -22,12 +22,38 @@ the normal Graftty app; no separate server or system SSH setup is required.
 
 A Mac only accepts a new device while its **Settings → Devices** pane is open
 and in view; the first row of that pane says so. If nobody has used the pane
-for ten minutes it pauses, and **Resume** starts it again. A request waits up
+for ten minutes it pauses, and **Make Visible** starts it again. A request waits up
 to two minutes. Someone has to be at the Mac you want to reach to accept, so
 an unattended Mac cannot be paired. **Accept** turns on a moment after a
 request appears and is never triggered by the Return key. If you cancel on
 the device you are pairing, or it disconnects, its request disappears and a
 later **Accept** pairs nothing.
+
+## Pair with a Mac nearby
+
+When both devices are on the same network you can skip the invite.
+
+1. On the Mac you want to reach, open **Settings → Devices** and keep it
+   open. Its first row reads **Visible to nearby devices while this pane is
+   open**.
+2. On the Mac you work from, open **Settings → Devices**. On an iPhone or
+   iPad, open **Pair a Host**. The other Mac appears under **Nearby**.
+3. Click **Connect**. A six-digit code appears.
+4. On the Mac you want to reach, check that the request shows the same code,
+   then click **Accept**. The device connects.
+
+A Mac can be found only while its **Settings → Devices** pane is open and in
+view, the screen is unlocked, and the pane was used in the last ten minutes.
+At any other time it advertises nothing and listens for nothing. A Mac that
+is looking for others is visible itself, for the same reason. Hosts you have
+already saved are listed as **Already added**.
+
+If three nearby requests end without **Accept**, the Mac turns
+nearby pairing off and says so in the first row; **Make Visible** turns it
+back on. A device you decline is ignored until the pane is next opened. If
+macOS or iOS has refused Graftty the local network, the pane says so and
+links to the setting. Pairing by invite is not affected by any of this and
+still works from any network.
 
 The client saves the paired Mac by its stable device ID and full public key,
 not by one changeable hostname or IP address. Paired Macs appear under
@@ -101,6 +127,20 @@ request that times out, or arrives while the pane is closed, leaves the
 invite usable until it expires. A Linux runner has no screen, so it still
 trusts the device that redeems its invite. The client pins the host's key
 from the invite.
+
+Nearby pairing uses the same **Accept**. While visible, a Mac advertises a
+Bonjour service, `_graftty-pair._tcp`, carrying its name, device ID, device
+kind, and the fingerprint of its public key, and nothing else. A device that
+asks to pair sends its name and public keys; nothing it can reach before
+**Accept** touches terminals, files or the list of trusted devices. Both
+sides commit to a random value before either reveals it, and the code covers
+every byte both sent, so someone relaying between the two devices cannot
+steer both screens to the same code, and each attempt is one that reaches
+the Mac's screen. That is why three unaccepted requests turn nearby pairing
+off. On **Accept**, the Mac issues an invite that only the accepted device's
+key and ID can redeem, valid for two minutes, and sends it encrypted to that
+device. That is the only time the Mac's Tailcat address crosses the local
+network.
 
 Every later connection verifies the host's SSH key against the fingerprint
 pinned during pairing. If the key does not match, Graftty fails closed and

@@ -4880,6 +4880,44 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-34.19** When the Devices tab is selected in a window on screen, the application shall report the pane as accepting requests, and when another tab is selected or the window closes it shall report it as not accepting.
 
+### REMOTE-35.x
+
+**REMOTE-35.1** When a device and a host complete the nearby exchange, the application shall show both the same six-digit code derived from every field of the four messages.
+
+**REMOTE-35.2** If a revealed nonce does not match the commitment sent before it, then the application shall end the nearby exchange without raising a request.
+
+**REMOTE-35.3** If a nearby pairing message is oversized, malformed, out of order or repeated, then the application shall reject it.
+
+**REMOTE-35.4** When a host accepts a nearby request, the application shall seal the invite so that only the device whose key agreement key and exchange produced the accepted code can open it.
+
+**REMOTE-35.5** When the device a nearby request was accepted for presents its approved invite, the application shall enroll it once without asking again, whether or not the Devices pane is still accepting requests.
+
+**REMOTE-35.6** If an approved invite is presented by another key or another device ID, or more than 120 seconds after it was issued, then the application shall refuse it without enrolling or asking anyone.
+
+**REMOTE-35.7** When three nearby requests have reached the code and not ended in Accept, the application shall turn nearby pairing off until a person clicks Make Visible.
+
+**REMOTE-35.8** While the Devices pane is shown, the application shall hold at most eight nearby pairing connections, and shall ignore a declined device key and its address until the pane is next shown.
+
+**REMOTE-35.9** While this Mac cannot yet issue an invite, the application shall not offer nearby pairing and shall report that it is starting, and while the Devices pane is not accepting requests it shall report nearby pairing as off.
+
+**REMOTE-35.10** When a device completes the nearby exchange while the Devices pane is accepting requests, the application shall show its request with the code that device derived, and on Accept shall send it an invite only that device can open and redeem.
+
+**REMOTE-35.11** When the Devices pane stops accepting requests, the application shall stop advertising, close its nearby pairing listener and every open connection, and end the nearby request it was showing.
+
+**REMOTE-35.12** If a nearby connection has not completed the exchange within the message deadline, or sends malformed or oversized input, then the application shall close it without showing a request.
+
+**REMOTE-35.13** The nearby pairing advertisement shall carry the protocol version, device ID, display name, device kind and identity key fingerprint of the host, and nothing else.
+
+**REMOTE-35.14** When a nearby host accepts this device, the application shall show the code that host derived and receive an invite for the host that answered.
+
+**REMOTE-35.15** If a nearby host declines, answers with a key other than the one it advertised, or sends an invite for another host, then the application shall save nothing and report why.
+
+**REMOTE-35.16** The Devices pane shall say whether this Mac is visible to nearby devices, and when it is not it shall say why and offer the action that restores it.
+
+**REMOTE-35.17** The Nearby list shall offer Connect for each host found, shall mark a host that is already saved as already added with no button, and shall leave out the device it is shown on.
+
+**REMOTE-35.18** When a nearby host accepts this device, the application shall redeem the invite it sent and save that host, showing no code other than the one already compared.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership
