@@ -19,6 +19,13 @@ public enum PairingVerificationCode {
         digits(salt: "graftty-pair-invite-1", fields: [hostKey.rawRepresentation, deviceKey.rawRepresentation, secret, nonce])
     }
 
+    /// For a request made over the local network. The transcript holds every
+    /// byte of the four messages, including a nonce from each side that was
+    /// committed to before the other's was known.
+    public static func nearby(transcript: Data) -> String {
+        digits(salt: "graftty-pair-nearby-1", fields: [transcript])
+    }
+
     /// Six digits in pairs, as shown on both screens.
     public static func display(_ code: String) -> String {
         stride(from: 0, to: code.count, by: 2).map { offset -> String in
