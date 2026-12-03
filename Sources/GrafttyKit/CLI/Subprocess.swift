@@ -22,7 +22,8 @@ struct SubprocessLaunch: Sendable {
     var executable: String
     var arguments: [String]
     var directory: String?
-    var environment: [String: String] = CLIRunner.enrichedEnvironment()
+    /// An explicit environment replaces the cached CLI defaults.
+    var environment: [String: String]?
     /// File connected to the child's stdin; nil inherits the app's stdin.
     var standardInput: URL?
     var capture: Capture = .pipes
@@ -63,6 +64,10 @@ struct SubprocessOutput: Sendable {
 }
 
 enum Subprocess {
+    #if canImport(Darwin)
+    private static let defaultProcessEnvironment = CLIRunner.enrichedEnvironment() as NSDictionary
+    #endif
+
     /// Runs `launch` to exit. Throws `CLIError.timedOut` when the timeout
     /// stopped the child, `CancellationError` when cancellation did, and the
     /// launcher's own error (`Process.run()`, or `posix_spawn` on Linux) when
@@ -70,13 +75,19 @@ enum Subprocess {
     static func run(_ launch: SubprocessLaunch) async throws -> SubprocessOutput {
         #if os(Linux)
         let process = SubprocessProcess(waitpid: launch.waitpid)
+        process.environment = launch.environment ?? CLIRunner.enrichedEnvironment()
         #else
         let process = SubprocessProcess()
+        if let environment = launch.environment {
+            process.environment = environment
+        } else {
+            // The Swift setter bridges a new NSDictionary for every assignment.
+            process.setValue(defaultProcessEnvironment, forKey: #keyPath(Process.environment))
+        }
         #endif
         process.executableURL = URL(fileURLWithPath: launch.executable)
         process.arguments = launch.arguments
         process.currentDirectoryURL = launch.directory.map { URL(fileURLWithPath: $0) }
-        process.environment = launch.environment
 
         var openedHandles: [FileHandle] = []
         defer { for handle in openedHandles { try? handle.close() } }
@@ -182,14 +193,22 @@ enum Subprocess {
     /// `FileHandle` reads raise an *uncatchable* `NSFileHandleOperationException`
     /// ("Bad file descriptor") when the fd is already closed (CLI-1.1); a raw
     /// `read` reports EBADF as -1, which reads as EOF here.
-    static func drainChunk(fd: Int32, upTo limit: Int = 64 * 1024) -> Data? {
-        var buffer = [UInt8](repeating: 0, count: min(limit, 64 * 1024))
-        while true {
-            let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
-            if count > 0 { return Data(buffer[0..<count]) }
-            if count < 0, errno == EINTR { continue }
-            return nil
+    static func drainChunk(fd: Int32, upTo limit: Int? = nil) -> Data? {
+        // The final drain already knows how many bytes remain. A live pipe
+        // callback can also represent EOF, which still needs one read.
+        let available = limit ?? max(1, pendingByteCount(fd) ?? 4096)
+        guard available > 0 else { return nil }
+        var bytes = Data(count: min(available, 64 * 1024))
+        let count = bytes.withUnsafeMutableBytes { buffer in
+            var count: Int
+            repeat {
+                count = read(fd, buffer.baseAddress, buffer.count)
+            } while count < 0 && errno == EINTR
+            return count
         }
+        guard count > 0 else { return nil }
+        bytes.count = count
+        return bytes
     }
 
     /// Bytes waiting in a pipe right now (`FIONREAD`), or nil if unknown.

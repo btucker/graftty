@@ -79,7 +79,7 @@ struct DivergeTodo {
     func diverge_4_1() async throws { }
 
     @Test("""
-@spec DIVERGE-4.8: The polling ticker for divergence stats shall continue to fire while Graftty is not the frontmost application. Users frequently run their editor or Claude session in a different app while the sidebar's divergence indicator tracks their work; pausing on `resignActive` leaves those updates queued until the user clicks back into Graftty, defeating the purpose of the indicator.
+@spec DIVERGE-4.8: While the Mac is inactive and memory pressure is below critical, the application shall continue polling divergence stats.
 """, .disabled("not yet implemented"))
     func diverge_4_8() async throws { }
 }

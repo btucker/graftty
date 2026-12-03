@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import GrafttyKit
 
 /// @spec MEM-1.1
@@ -25,17 +26,17 @@ final class WorktreeSurfaceBudget {
         }
     }
 
-    private var pressureSource: DispatchSourceMemoryPressure?
+    private var pressureObserver: AnyCancellable?
 
     func observeMemoryPressure(splitTrees: @escaping @MainActor () -> [String: SplitTree]) {
         currentTrees = splitTrees
-        pressureSource?.cancel()
-        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
-        source.setEventHandler { [weak self] in
-            self?.trimForMemoryPressure(using: splitTrees())
+        let pressure = MacMemoryPressure.shared
+        pressureObserver = pressure.changes.sink { [weak self] level in
+            if level != .normal { self?.trimForMemoryPressure(using: splitTrees()) }
         }
-        pressureSource = source
-        source.resume()
+        if pressure.level != .normal {
+            trimForMemoryPressure(using: splitTrees())
+        }
     }
 
     func trimForMemoryPressure(using splitTrees: [String: SplitTree]) {

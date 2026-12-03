@@ -225,6 +225,28 @@ struct TeamPresenceStorageTests {
         #expect(all.first?.paneSessionName == "graftty-bbbbbbbb")
     }
 
+    @Test("Strict presence scans report corrupt records while routine scans return the readable records.")
+    func strictAndRoutinePresenceScans() throws {
+        let storage = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: storage.rootDirectory) }
+        let record = TeamPresenceRecord(
+            teamID: "team", worktree: "/repo", runtime: .codex, paneSessionName: nil,
+            pid: 42, registeredAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        try storage.write(record)
+        try Data().write(to: storage.rootDirectory.appendingPathComponent("unrelated-file"))
+        try FileManager.default.createDirectory(
+            at: storage.rootDirectory.appendingPathComponent("team-without-presence"),
+            withIntermediateDirectories: true
+        )
+        #expect(try storage.listAll(strict: true) == [record])
+
+        let corrupt = storage.rootDirectory.appendingPathComponent("team/presence/corrupt.json")
+        try Data("invalid".utf8).write(to: corrupt)
+        #expect(throws: DecodingError.self) { try storage.listAll(strict: true) }
+        #expect(try storage.listAll() == [record])
+    }
+
     @Test("Scoped presence listing reads only one team's worktree and runtime.")
     func scopedPresenceListing() throws {
         let storage = try makeStorage()

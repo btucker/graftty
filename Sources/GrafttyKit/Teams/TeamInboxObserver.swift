@@ -30,8 +30,8 @@ public final class TeamInboxObserver: @unchecked Sendable {
         public func cancel() { onCancel() }
     }
 
-    private let inbox: TeamInbox
-    private let teamID: String
+    private let messagesURL: URL
+    private let messagesPath: [CChar]
     private let readMessages: () throws -> [TeamInboxMessage]?
     private let queue: DispatchQueue
     /// Backstop poll cadence. kqueue `NOTE_WRITE` events can be dropped under
@@ -39,6 +39,7 @@ public final class TeamInboxObserver: @unchecked Sendable {
     /// deadline; a periodic change-gated re-read guarantees the observer
     /// converges on the on-disk state even when a vnode event never arrives.
     private let pollInterval: DispatchTimeInterval
+    private let pollLeeway: DispatchTimeInterval
     /// Test seam: when false, `attach` skips the kqueue sources so a test can
     /// verify the polling backstop alone detects a late-created file. Always
     /// true in production.
@@ -67,23 +68,27 @@ public final class TeamInboxObserver: @unchecked Sendable {
     }
 
     public convenience init(rootDirectory: URL, teamID: String) {
-        self.init(rootDirectory: rootDirectory, teamID: teamID, pollInterval: .seconds(1))
+        // Leave room for timer coalescing within the one-second delivery budget.
+        self.init(rootDirectory: rootDirectory, teamID: teamID,
+                  pollInterval: .milliseconds(900), pollLeeway: .milliseconds(100))
     }
 
     init(
         rootDirectory: URL,
         teamID: String,
         pollInterval: DispatchTimeInterval,
+        pollLeeway: DispatchTimeInterval = .nanoseconds(0),
         installEventSources: Bool = true,
         closeDescriptor: @escaping @Sendable (Int32) -> Int32 = { close($0) },
         readMessages: (() throws -> [TeamInboxMessage]?)? = nil
     ) {
         let inbox = TeamInbox(rootDirectory: rootDirectory)
-        self.inbox = inbox
+        messagesURL = TeamInbox.messagesURLFor(rootDirectory: rootDirectory, teamID: teamID)
+        messagesPath = Array(messagesURL.path.utf8CString)
         self.readMessages = readMessages ?? { try inbox.messagesIfFileExists(teamID: teamID) }
-        self.teamID = teamID
         self.queue = DispatchQueue(label: "com.btucker.graftty.TeamInboxObserver", qos: .utility)
         self.pollInterval = pollInterval
+        self.pollLeeway = pollLeeway
         self.installEventSources = installEventSources
         self.closeDescriptor = closeDescriptor
     }
@@ -114,10 +119,6 @@ public final class TeamInboxObserver: @unchecked Sendable {
         // sources are disabled for tests).
         guard pollTimer == nil else { return }
 
-        let messagesURL = TeamInbox.messagesURLFor(
-            rootDirectory: inbox.rootDirectory,
-            teamID: teamID
-        )
         let parentURL = messagesURL.deletingLastPathComponent()
 
         // Ensure parent dir exists so we can watch it before any append
@@ -165,7 +166,7 @@ public final class TeamInboxObserver: @unchecked Sendable {
         // A healthy vnode-driven run records the signature first, so the poll
         // emits nothing redundant.
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + pollInterval, repeating: pollInterval)
+        timer.schedule(deadline: .now() + pollInterval, repeating: pollInterval, leeway: pollLeeway)
         timer.setEventHandler { [weak self] in
             self?.maybeEmit(callback: callback, force: false)
         }
@@ -175,11 +176,6 @@ public final class TeamInboxObserver: @unchecked Sendable {
 
     private func attachFileSource(callback: @escaping ([TeamInboxMessage]) -> Void) {
         #if !os(Linux)
-        let messagesURL = TeamInbox.messagesURLFor(
-            rootDirectory: inbox.rootDirectory,
-            teamID: teamID
-        )
-
         // Tear down any existing file source — covers both the
         // first-time attach (no-op) and the inode-replaced-by-truncate
         // case where the previous fd points at a stale inode. Its cancel
@@ -192,8 +188,7 @@ public final class TeamInboxObserver: @unchecked Sendable {
         #endif
         fileFD = -1
 
-        guard FileManager.default.fileExists(atPath: messagesURL.path) else { return }
-        fileFD = open(messagesURL.path, O_EVTONLY)
+        fileFD = open(messagesPath, O_EVTONLY)
         guard fileFD >= 0 else { return }
 
         let src = DispatchSource.makeFileSystemObjectSource(
@@ -279,12 +274,8 @@ public final class TeamInboxObserver: @unchecked Sendable {
     /// a sufficient "content changed" signal; `.absent` covers the
     /// not-yet-created case.
     private func currentSignature() -> FileSignature {
-        let path = TeamInbox.messagesURLFor(
-            rootDirectory: inbox.rootDirectory,
-            teamID: teamID
-        ).path
         var info = stat()
-        guard stat(path, &info) == 0 else { return .absent }
+        guard stat(messagesPath, &info) == 0 else { return .absent }
         return .present(size: Int64(info.st_size))
     }
 

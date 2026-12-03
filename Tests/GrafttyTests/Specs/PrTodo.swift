@@ -90,7 +90,7 @@ struct PrTodo {
     func pr_7_5() async throws { }
 
     @Test("""
-@spec PR-7.6: The PR polling ticker shall continue to fire while Graftty is not the frontmost application. `gh pr list` is the only detection channel for an open→merged transition that happens on GitHub without a local `git fetch`; pausing while the app is backgrounded leaves the sidebar's PR badge stuck on "open" until the user clicks back into Graftty, even though the merge may have happened many minutes earlier. The cost (one `gh pr list` per worktree every 10–30 seconds depending on the `PR-7.1` tier) is negligible compared to the staleness it would otherwise produce.
+@spec PR-7.6: While the Mac is inactive and memory pressure is below critical, the application shall continue polling PR status.
 """, .disabled("not yet implemented"))
     func pr_7_6() async throws { }
 

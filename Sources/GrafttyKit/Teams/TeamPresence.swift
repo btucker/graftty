@@ -147,9 +147,7 @@ public struct TeamPresenceStorage: Sendable {
         )
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let data = try Data(contentsOf: url)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(TeamPresenceRecord.self, from: data)
+        return try Self.recordDecoder().decode(TeamPresenceRecord.self, from: data)
     }
 
     public func delete(
@@ -171,11 +169,15 @@ public struct TeamPresenceStorage: Sendable {
     }
 
     public func listAll(strict: Bool = false) throws -> [TeamPresenceRecord] {
-        let teamDirs = try entries(in: rootDirectory, strict: strict)
+        let rootPath = rootDirectory.path
+        let teams = try entries(in: rootPath, strict: strict)
+        let decoder = Self.recordDecoder()
         var allRecords: [TeamPresenceRecord] = []
-        for teamDir in teamDirs where (try? teamDir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != false {
-            let presenceDir = teamDir.appendingPathComponent("presence", isDirectory: true)
-            allRecords.append(contentsOf: try records(in: presenceDir, strict: strict))
+        for team in teams {
+            let teamPath = "\(rootPath)/\(team)"
+            var info = stat()
+            if lstat(teamPath, &info) == 0, info.st_mode & S_IFMT != S_IFDIR { continue }
+            allRecords.append(contentsOf: try records(in: "\(teamPath)/presence", strict: strict, decoder: decoder))
         }
         return allRecords
     }
@@ -187,7 +189,7 @@ public struct TeamPresenceStorage: Sendable {
         worktree: String,
         runtime: TeamHookRuntime
     ) throws -> [TeamPresenceRecord] {
-        try records(in: presenceDirectory(teamID: teamID), strict: false).filter {
+        try records(in: presenceDirectory(teamID: teamID).path, strict: false, decoder: Self.recordDecoder()).filter {
             $0.teamID == teamID
                 && $0.worktree == worktree
                 && $0.runtime == runtime
@@ -234,8 +236,14 @@ public struct TeamPresenceStorage: Sendable {
         return try body()
     }
 
-    private func entries(in directory: URL, strict: Bool) throws -> [URL] {
-        do { return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey]) }
+    private static func recordDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+
+    private func entries(in directory: String, strict: Bool) throws -> [String] {
+        do { return try FileManager.default.contentsOfDirectory(atPath: directory) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return [] }
         catch {
             if strict { throw error }
@@ -243,14 +251,14 @@ public struct TeamPresenceStorage: Sendable {
         }
     }
 
-    private func records(in directory: URL, strict: Bool) throws -> [TeamPresenceRecord] {
+    private func records(in directory: String, strict: Bool, decoder: JSONDecoder) throws -> [TeamPresenceRecord] {
         let files = try entries(in: directory, strict: strict)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
         return try files.compactMap { file in
-            guard file.pathExtension == "json" else { return nil }
-            do { return try decoder.decode(TeamPresenceRecord.self, from: Data(contentsOf: file)) }
-            catch {
+            guard (file as NSString).pathExtension == "json" else { return nil }
+            do {
+                let data = try NSData(contentsOfFile: "\(directory)/\(file)", options: []) as Data
+                return try decoder.decode(TeamPresenceRecord.self, from: data)
+            } catch {
                 if strict { throw error }
                 return nil
             }

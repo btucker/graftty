@@ -293,18 +293,14 @@ struct ZmxLauncherUnitTests {
         #expect(ZmxLauncher.leakyEnvKeysToStripAtAppLaunch.contains("GIT_WORK_TREE"))
     }
 
-    @Test func sanitizeProcessEnvironmentUnsetsZmxSession() {
-        setenv("ZMX_SESSION", "graftty-leaked-from-parent", 1)
-        defer { unsetenv("ZMX_SESSION") }
-        ZmxLauncher.sanitizeProcessEnvironment()
-        #expect(getenv("ZMX_SESSION") == nil)
-    }
-
-    @Test func sanitizeProcessEnvironmentUnsetsGitDir() {
-        setenv("GIT_DIR", "/some/other/repo/.git", 1)
-        defer { unsetenv("GIT_DIR") }
-        ZmxLauncher.sanitizeProcessEnvironment()
-        #expect(getenv("GIT_DIR") == nil)
+    @Test func sanitizeProcessEnvironmentClearsInheritedScope() async {
+        // A concurrent CLI launch must never snapshot these test values.
+        await #expect(processExitsWith: .success) {
+            setenv("ZMX_SESSION", "graftty-leaked-from-parent", 1)
+            setenv("GIT_DIR", "/some/other/repo/.git", 1)
+            ZmxLauncher.sanitizeProcessEnvironment()
+            if getenv("ZMX_SESSION") != nil || getenv("GIT_DIR") != nil { exit(1) }
+        }
     }
 
     // MARK: isSessionMissing
