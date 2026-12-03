@@ -2026,6 +2026,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIST-4.15** When a Linux archive is installed over a graftty-host.service unit from before the runner rename, the installer shall move its options, drop-ins and autostart setting to graftty-runner.service and remove the legacy unit so only one service runs; if installation fails, the installer shall restore the legacy unit with its autostart and running state.
 
+**DIST-4.16** If a Linux smoke test package download times out, then the script shall retry the download once and install from the cache only after a successful download.
+
 ## WEB — Web Access
 
 ### WEB-1.x — Binding

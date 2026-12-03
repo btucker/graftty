@@ -47,7 +47,17 @@ apt_bounded() {
 apt_bounded apt-get -o APT::Update::Error-Mode=any update
 # Tailcat verifies its control and relay servers against the system CA
 # bundle, which real runners have (setup downloads the archive over HTTPS).
-apt_bounded apt-get install -y --no-install-recommends git ca-certificates
+fixture_packages=(git ca-certificates)
+download_packages() {
+    apt_bounded apt-get install -y --no-install-recommends --download-only "${fixture_packages[@]}"
+}
+download_packages || {
+    status=$?
+    if (( status != 124 )); then exit "$status"; fi
+    echo "Resuming timed-out package downloads from the apt cache." >&2
+    download_packages
+}
+apt_bounded apt-get install -y --no-install-recommends --no-download "${fixture_packages[@]}"
 mkdir /tmp/fixture
 git -C /tmp/fixture init -q -b main
 git -C /tmp/fixture -c user.name=Smoke -c user.email=smoke@example.invalid commit -q --allow-empty -m fixture
