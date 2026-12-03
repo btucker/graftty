@@ -344,7 +344,7 @@ struct TailcatMacHostTests {
 
     private struct ApprovalFixture {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tailcat-approval-\(UUID().uuidString)")
-        let book = RunnerInviteBook()
+        var book = RunnerInviteBook()
         let approvals = Approvals()
         let hostKey = try! RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 1, count: 32))
         let deviceKey = try! RemoteIdentityPublicKey(rawRepresentation: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
@@ -522,5 +522,86 @@ struct TailcatMacHostTests {
         f.approvals.release(.accepted)
         #expect(await enrolled == nil)
         #expect(try f.store.list().isEmpty)
+    }
+
+    // MARK: - Invites approved for one device (REMOTE-35)
+
+    private final class MutableClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _now = Date(timeIntervalSince1970: 1_800_000_000)
+        var now: Date { lock.withLock { _now } }
+        func advance(_ seconds: TimeInterval) { lock.withLock { _now = _now.addingTimeInterval(seconds) } }
+    }
+
+    /// The enrollment hook with the Devices pane closed, as it is once a
+    /// nearby request has been accepted and the person has moved on.
+    private static func enrollWhileNotAccepting(_ f: ApprovalFixture) -> InviteEnrollment {
+        let approvals = f.approvals
+        return TailcatMacHost.inviteEnrollment(
+            book: f.book, trustedPeerStore: f.store, hostKey: f.hostKey, isAccepting: { false },
+            approve: { await approvals.decide($0) }, withdraw: { approvals.withdrawn($0) })
+    }
+
+    @Test("@spec REMOTE-35.5: When the device a nearby request was accepted for presents its approved invite, the application shall enroll it once without asking again, whether or not the Devices pane is still accepting requests.")
+    func approvedInviteEnrollsItsDeviceOnce() async throws {
+        let f = ApprovalFixture(); defer { f.cleanup() }
+        let secret = f.book.issueApproved(for: f.deviceKey, deviceID: "phone").secret
+        let enroll = Self.enrollWhileNotAccepting(f)
+        let start = enroll(f.token(secret), f.deviceKey)
+        #expect(start.enrolledPeer?.id == RemoteDeviceID(value: "phone"))
+        #expect(start.enrolledPeer?.publicKey == f.deviceKey)
+        #expect(try f.store.list().count == 1)
+        #expect(f.approvals.requests.isEmpty)
+        // Spent: a second presentation, even by the same device, is refused.
+        try f.store.remove(id: RemoteDeviceID(value: "phone"))
+        #expect(Self.isRefused(enroll(f.token(secret), f.deviceKey)))
+        #expect(try f.store.list().isEmpty)
+    }
+
+    @Test("@spec REMOTE-35.6: If an approved invite is presented by another key or another device ID, or more than 120 seconds after it was issued, then the application shall refuse it without enrolling or asking anyone.")
+    func approvedInviteIsRefusedForAnyoneElse() async throws {
+        var f = ApprovalFixture(); defer { f.cleanup() }
+        let clock = MutableClock()
+        f.book = RunnerInviteBook(now: { clock.now })
+        let secret = f.book.issueApproved(for: f.deviceKey, deviceID: "phone").secret
+        // The pane is open here, so a leak into the ordinary path would raise a request.
+        let enroll = f.enroll
+        let other = try RemoteIdentityPublicKey(rawRepresentation: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
+        f.approvals.next = .accepted
+        #expect(Self.isRefused(enroll(f.token(secret), other)))
+        #expect(Self.isRefused(enroll(f.token(secret, deviceID: "tablet"), f.deviceKey)))
+        // A device ID already trusted with another key is not replaced.
+        #expect(try f.store.list().isEmpty)
+        #expect(f.approvals.requests.isEmpty)
+
+        clock.advance(121)
+        #expect(Self.isRefused(enroll(f.token(secret), f.deviceKey)))
+        #expect(try f.store.list().isEmpty)
+        #expect(f.approvals.requests.isEmpty)
+
+        // Still good at 119 seconds, and refused for a device ID trusted with another key.
+        let fresh = f.book.issueApproved(for: f.deviceKey, deviceID: "phone").secret
+        clock.advance(119)
+        try f.store.enrollWithoutReplacingIdentity(TrustedPeer(
+            id: RemoteDeviceID(value: "phone"), kind: .iphone, publicKey: other,
+            displayName: "Original", capabilities: .defaultsAfterPairing, pairedAt: Date(), lastSeenAt: nil))
+        #expect(Self.isRefused(enroll(f.token(fresh), f.deviceKey)))
+        #expect(try f.store.get(id: RemoteDeviceID(value: "phone"))?.publicKey == other)
+        try f.store.remove(id: RemoteDeviceID(value: "phone"))
+        #expect(enroll(f.token(fresh), f.deviceKey).enrolledPeer != nil)
+    }
+
+    @Test("An ordinary invite still waits for a person while approved invites exist")
+    func ordinaryInviteStillWaits() async throws {
+        let f = ApprovalFixture(); defer { f.cleanup() }
+        _ = f.book.issueApproved(for: f.deviceKey, deviceID: "phone")
+        let secret = f.book.issue().secret
+        #expect(Self.isRefused(Self.enrollWhileNotAccepting(f)(f.token(secret), f.deviceKey)))
+        f.approvals.next = .declined
+        guard case .pending(let decision, _) = f.enroll(f.token(secret), f.deviceKey) else {
+            Issue.record("An ordinary invite must wait for approval"); return
+        }
+        #expect(await decision() == nil)
+        #expect(f.approvals.requests.count == 1)
     }
 }

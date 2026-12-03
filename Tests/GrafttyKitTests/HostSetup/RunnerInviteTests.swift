@@ -88,6 +88,34 @@ struct RunnerInviteTests {
         #expect(RunnerEnrollmentToken(username: short.username) == nil)
     }
 
+    @Test func inviteBookBindsAnApprovedSecretToOneKeyAndDevice() throws {
+        let clock = Clock()
+        let book = RunnerInviteBook(now: { clock.now })
+        let key = try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 1, count: 32))
+        let other = try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 2, count: 32))
+        let issued = book.issueApproved(for: key, deviceID: "phone")
+        #expect(issued.expiresAt == clock.now.addingTimeInterval(120))
+        #expect(book.approval(of: issued.secret, key: key, deviceID: "phone") == .approved)
+        #expect(book.approval(of: issued.secret, key: other, deviceID: "phone") == .approvedForAnother)
+        #expect(book.approval(of: issued.secret, key: key, deviceID: "tablet") == .approvedForAnother)
+        #expect(book.approval(of: book.issue().secret, key: key, deviceID: "phone") == .none)
+        // The ordinary calls never see or spend an approved secret.
+        #expect(!book.isOutstanding(issued.secret))
+        #expect(!book.redeem(issued.secret))
+        #expect(!book.redeemApproved(issued.secret, key: other, deviceID: "phone"))
+        #expect(!book.redeemApproved(issued.secret, key: key, deviceID: "tablet"))
+        #expect(book.redeemApproved(issued.secret, key: key, deviceID: "phone"))
+        #expect(!book.redeemApproved(issued.secret, key: key, deviceID: "phone"))
+        #expect(book.approval(of: issued.secret, key: key, deviceID: "phone") == .none)
+        // An ordinary secret is not an approved one.
+        let ordinary = book.issue().secret
+        #expect(!book.redeemApproved(ordinary, key: key, deviceID: "phone"))
+        #expect(book.isOutstanding(ordinary))
+        let late = book.issueApproved(for: key, deviceID: "phone")
+        clock.now = clock.now.addingTimeInterval(120)
+        #expect(!book.redeemApproved(late.secret, key: key, deviceID: "phone"))
+    }
+
     @Test func inviteBookReportsAnOutstandingSecretWithoutSpendingIt() {
         let clock = Clock()
         let book = RunnerInviteBook(now: { clock.now })

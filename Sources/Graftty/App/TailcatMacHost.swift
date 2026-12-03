@@ -47,7 +47,14 @@ final class TailcatMacHost {
     private var lastPathSatisfied: Bool?
     private var configuration: Configuration?
     private var generation = UUID()
-    private(set) var endpoint: TailcatEndpoint?
+    private(set) var endpoint: TailcatEndpoint? {
+        didSet { if (oldValue == nil) != (endpoint == nil) { onInviteReadinessChanged?() } }
+    }
+    /// Called when this Mac becomes able, or unable, to issue an invite.
+    var onInviteReadinessChanged: (() -> Void)?
+    /// This Mac's public identity as an invite states it, once the host is configured.
+    var hostIdentity: LinuxHostIdentity? { configuration?.identityProvider?() }
+    var canIssueInvite: Bool { endpoint != nil && hostIdentity != nil }
     /// Why the Tailcat host never started, shown where the user asks for an invite.
     private(set) var startupFailure: StartupFailure?
 
@@ -167,6 +174,16 @@ final class TailcatMacHost {
         )
     }
 
+    /// An invite only this key and device ID can redeem, issued once a person
+    /// has accepted that device's nearby request. Nil until Tailcat is listening.
+    func makeApprovedInvite(for key: RemoteIdentityPublicKey, deviceID: String) -> HostInvite? {
+        guard let endpoint,
+              let identity = configuration?.identityProvider?() else { return nil }
+        let issued = inviteBook.issueApproved(for: key, deviceID: deviceID)
+        return HostInvite(identity: identity, endpoint: endpoint, secret: issued.secret,
+                          expiresAt: issued.expiresAt, hostKind: .mac)
+    }
+
     /// Asks a person to accept a device that presents an unexpired invite, and
     /// trusts it only if they do. Never replaces the key of a trusted device ID.
     ///
@@ -194,6 +211,19 @@ final class TailcatMacHost {
             // A trusted key never reaches this hook, so a known ID here has another key.
             let idIsTrusted: Bool
             do { idIsTrusted = try trustedPeerStore.get(id: id) != nil } catch { return .refused }
+            // REMOTE-35.5: a person already accepted this exact device over the local
+            // network, so its invite enrolls without a second request, and whether or
+            // not the pane is still open. For anyone else that invite is refused.
+            switch book.approval(of: token.secret, key: key, deviceID: token.deviceID) {
+            case .approvedForAnother: return .refused
+            case .approved:
+                guard (try? request.validate()) != nil, !idIsTrusted,
+                      book.redeemApproved(token.secret, key: key, deviceID: token.deviceID),
+                      let enrolled = enrollPeer(token: token, key: key, in: trustedPeerStore) else { return .refused }
+                onEnrolled()
+                return .enrolled(enrolled)
+            case .none: break
+            }
             // Refused here, before the connection is given longer to wait.
             guard isAccepting(),
                   (try? request.validate()) != nil,
@@ -214,11 +244,7 @@ final class TailcatMacHost {
                 case .accepted:
                     // The device may have left, or the invite expired or been spent, while the request waited.
                     guard !left.withLock({ $0 }), book.redeem(token.secret) else { return nil }
-                    let peer = TrustedPeer(
-                        id: id, kind: token.effectiveDeviceKind, publicKey: key, displayName: token.displayName,
-                        capabilities: .defaultsAfterPairing, pairedAt: Date(), lastSeenAt: nil)
-                    guard (try? trustedPeerStore.enrollWithoutReplacingIdentity(peer)) != nil,
-                          let enrolled = try? trustedPeerStore.get(id: id) else { return nil }
+                    guard let enrolled = enrollPeer(token: token, key: key, in: trustedPeerStore) else { return nil }
                     onEnrolled()
                     return enrolled
                 case .declined:
@@ -233,6 +259,17 @@ final class TailcatMacHost {
                 withdraw(pairing.id)
             })
         }
+    }
+
+    /// Trusts the device a token names, never replacing a key already trusted for its ID.
+    private nonisolated static func enrollPeer(token: HostEnrollmentToken, key: RemoteIdentityPublicKey,
+                                               in store: TrustedPeerStore) -> TrustedPeer? {
+        let id = RemoteDeviceID(value: token.deviceID)
+        let peer = TrustedPeer(
+            id: id, kind: token.effectiveDeviceKind, publicKey: key, displayName: token.displayName,
+            capabilities: .defaultsAfterPairing, pairedAt: Date(), lastSeenAt: nil)
+        guard (try? store.enrollWithoutReplacingIdentity(peer)) != nil else { return nil }
+        return try? store.get(id: id)
     }
 
     private func installSystemObservers() {
