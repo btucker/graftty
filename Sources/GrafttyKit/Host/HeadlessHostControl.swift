@@ -43,14 +43,23 @@ public extension HeadlessHostRuntime {
                 let repos = state.repos
                 let presence = presence
                 let readPresence = Self.presenceRecordsReader
+                let hostName = origin?.deviceLabel ?? "Host"
                 return await OffMainIO.run {
                     let candidates = AgentCompletionCatalog.local(repos: repos,
-                        records: (try? readPresence(presence)) ?? [], isReachable: TeamAgentReachability.isReachable)
+                        records: (try? readPresence(presence)) ?? [], isReachable: TeamAgentReachability.isReachable, hostName: hostName)
                     if case .worktreeAgentCompletions(let worktreeID) = request {
                         return .agentCompletions(AgentCompletionCatalog.contextualized(
                             candidates, worktreePath: worktreeID, repos: repos))
                     }
                     return .agentCompletions(candidates)
+                }
+            case .setupProject(let setup):
+                return await projectSetup.run(setup, repositories: state.repos) { path in
+                    let repo = try await self.registerRepository(path)
+                    guard let info = await self.repositoryInfo(path: repo.path).first else {
+                        throw LinuxHostSetupError.invalidPlan("The project was registered but its branches could not be loaded.")
+                    }
+                    return info
                 }
             case .listRepositories:
                 return .repositories(await repositoryInfo())

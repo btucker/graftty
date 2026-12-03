@@ -151,9 +151,9 @@ enum RemoteSessionTransportError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .relayRequiresPairedConnection:
-            return "Remote Mac panes require an active paired connection."
+            return "Remote panes require an active paired connection."
         case .pairedConnectionUnavailable:
-            return "The authenticated connection to this paired Mac is unavailable."
+            return "The authenticated connection to this paired host is unavailable."
         }
     }
 }

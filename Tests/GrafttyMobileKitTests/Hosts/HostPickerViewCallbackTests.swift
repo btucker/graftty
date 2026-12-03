@@ -2,6 +2,7 @@
 import Testing
 import Foundation
 import GrafttyProtocol
+import GrafttyRemoteClient
 import SwiftUI
 import UIKit
 @testable import GrafttyMobileKit
@@ -19,19 +20,26 @@ struct HostPickerViewCallbackTests {
                           remoteDeviceID: .init(value: "studio"))
         let laptop = Host(label: "Laptop", baseURL: URL(string: "https://laptop.local")!,
                           remoteDeviceID: .init(value: "laptop"))
-        try store.add(studio)
-        try store.add(laptop)
+        let coordinator = RemoteConnectionCoordinator(directory: directory)
+        let pins = ClientRemoteStores(directory: directory).pinnedHostStore
+        for (host, kind, byte) in [(studio, RemoteDeviceKind.mac, UInt8(1)), (laptop, .linux, 2)] {
+            try pins.upsertAfterPairing(PinnedHost(id: try #require(host.remoteDeviceID), kind: kind,
+                publicKey: try .init(rawRepresentation: Data(repeating: byte, count: 32)), displayName: host.label,
+                pinnedAt: Date(), pairingURL: host.baseURL))
+            try store.add(host)
+        }
         let feed = MultiHostFeed(coordinator: nil)
         feed.setHosts(store.hosts)
         let worker = RemoteMacConnectionSummary(deviceID: .init(value: "worker"),
             fingerprint: try .init(rawBytes: Data(repeating: 1, count: 32)),
-            label: "Worker", lastKnownHost: "worker.local", state: .offline)
+            label: "Worker", lastKnownHost: "worker.local", state: .offline, kind: .linux)
         await feed.downstreamConnections.refresh(hosts: store.hosts.map {
             .init(id: $0.id, label: $0.label)
         }) { _, _ in .remoteMacConnections([worker]) }
 
         let view = NavigationStack {
             HostPickerView(store: store).environment(\.multiHostFeed, feed)
+                .environment(\.remoteConnectionCoordinator, coordinator)
         }.environment(\.accessibilityEnabled, true)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let previousWindow = scene?.windows.first { $0.isKeyWindow }
@@ -48,6 +56,10 @@ struct HostPickerViewCallbackTests {
             if objects.filter({ $0.accessibilityLabel == "Worker" }).count == 2 { break }
             try await Task.sleep(for: .milliseconds(20))
         }
+        let labels = objects.compactMap(\.accessibilityLabel)
+        #expect(labels.contains("Linux runner · Not connected"))
+        #expect(labels.contains("Mac · Not connected"))
+        #expect(labels.contains { $0.contains("Linux runner · via Studio Mac") })
         let children = objects.filter { $0.accessibilityLabel == "Worker" }
             .sorted { $0.accessibilityFrame.minY < $1.accessibilityFrame.minY }
         #expect(children.count == 2)

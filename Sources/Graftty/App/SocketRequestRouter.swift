@@ -108,7 +108,13 @@ final class SocketRequestRouter {
     /// Mac-specific dispatch for requests the shared core does not own.
     func handlePaneRequest(_ message: NotificationMessage) async -> ResponseMessage? {
         if case .addProject(let path) = message {
-            return await addProject(path: path)
+            do {
+                let repoPath = try await registerProject(path: path)
+                remoteBranchStore.refresh(repoPath: repoPath)
+                return .ok
+            } catch {
+                return .error("Could not add project at \(path): \(error.localizedDescription)")
+            }
         }
         if case .mcpConnection(let request) = message {
             guard let parentMCPConnections else { return .error("Parent MCP service is unavailable") }
@@ -129,33 +135,43 @@ final class SocketRequestRouter {
         return response
     }
 
-    func addProject(
+    func registerProject(
         path: String,
         prepare: (String) async throws -> ProjectRegistration = { try await ProjectRegistration.prepare(path: $0) },
         now: () -> ContinuousClock.Instant = { .now }
-    ) async -> ResponseMessage {
+    ) async throws -> String {
         // SocketServer releases an expired request without cancelling its task.
         // Reserve time for persistence and discard slow preparation before it
         // can register a project after the CLI has reported a lost connection.
         let deadline = now() + .seconds(SocketServer.defaultRequestTimeoutSeconds - 1)
-        do {
-            let registration = try await prepare(path)
-            try Task.checkCancellation()
-            guard now() < deadline, SocketServer.requestIsActive() else {
-                return .error("Project discovery timed out at \(path); retry when the directory is responsive.")
-            }
-            registration.apply(to: &appState.wrappedValue)
-            if let repo = appState.wrappedValue.repos.first(where: { $0.path == registration.repo.path }) {
-                worktreeMonitor.installRepoWatchers(repo: repo)
-            }
-            remoteBranchStore.refresh(repoPath: registration.repo.path)
-            try await GrafttyApp.persistAppStateNow(appState.wrappedValue)
-            return .ok
-        } catch {
-            return .error("Could not add project at \(path): \(error.localizedDescription)")
+        let registration = try await prepare(path)
+        try Task.checkCancellation()
+        guard now() < deadline, SocketServer.requestIsActive() else {
+            throw ProjectDiscoveryTimeout()
         }
+        registration.apply(to: &appState.wrappedValue)
+        let repoPath = registration.repo.path
+        if let repo = appState.wrappedValue.repos.first(where: { $0.path == repoPath }) {
+            worktreeMonitor.installRepoWatchers(repo: repo)
+        }
+        try await GrafttyApp.persistAppStateNow(appState.wrappedValue)
+        return repoPath
     }
 
+    private struct ProjectDiscoveryTimeout: LocalizedError {
+        var errorDescription: String? { "Project discovery timed out. Retry when the directory is responsive." }
+    }
+
+    func registerPairedProject(path: String) async throws -> RemoteRepositoryInfo {
+        let repoPath = try await registerProject(path: path)
+        await withCheckedContinuation { continuation in
+            remoteBranchStore.refresh(repoPath: repoPath) { continuation.resume() }
+        }
+        guard let repo = worktreeManagement.repositories(includingBranches: true, path: repoPath).first else {
+            throw LinuxHostSetupError.invalidPlan("The project was registered but its branches could not be loaded.")
+        }
+        return repo
+    }
 }
 
 extension SocketRequestRouter {
@@ -212,9 +228,8 @@ extension SocketRequestRouter {
             do {
                 await remoteMacsModel.loadSavedRemotes()
                 try Task.checkCancellation()
-                let saved = try RunnerInviteRedemption(
-                    pinnedHostStore: PinnedHostStore(directory: PinnedHostStore.defaultDirectory)
-                ).save(identity: identity, endpoint: endpoint, hostKind: hostKind ?? .linux, model: remoteMacsModel)
+                let client = TailcatInviteClient(pinnedHostStore: PinnedHostStore(directory: PinnedHostStore.defaultDirectory))
+                let saved = try RunnerInviteRedemption(client: client).save(identity: identity, endpoint: endpoint, hostKind: hostKind ?? .linux, model: remoteMacsModel)
                 // Connection progress is reflected by the model after acknowledging the save.
                 Task { _ = try? await remoteMacsModel.connect(to: saved) }
                 return .ok

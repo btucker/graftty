@@ -3,20 +3,6 @@ import GrafttyKit
 import GrafttyHostAgent
 import GrafttyProtocol
 
-// MARK: - RemoteDeviceKind + display
-
-extension RemoteDeviceKind {
-    /// Human-readable label shown in pairing / paired-device UI.
-    var displayLabel: String {
-        switch self {
-        case .mac: return "Mac"
-        case .linux: return "Linux"
-        case .iphone: return "iPhone"
-        case .ipad: return "iPad"
-        }
-    }
-}
-
 // MARK: - PairedDevicesSection
 
 /// Device Pairing settings-pane section. Pairing is initiated from the

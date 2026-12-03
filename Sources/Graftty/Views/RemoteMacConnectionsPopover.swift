@@ -8,7 +8,6 @@ struct RemoteMacConnectionsPopover: View {
     @ObservedObject var model: RemoteMacsModel
     private var downstream: Connections { model.downstreamConnections }
     let onAddRemoteMac: () -> Void
-    var onSetupLinuxHost: (() -> Void)? = nil
     var onUpdateHost: ((RemoteMac) -> Void)? = nil
 
     private var hosts: [Connections.Host] {
@@ -33,7 +32,7 @@ struct RemoteMacConnectionsPopover: View {
                         }
                         if !downstream.routes.isEmpty {
                             Divider()
-                            Text("Through another Mac")
+                            Text("Through another host")
                                 .font(.subheadline).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(12)
                             ForEach(downstream.routes) { route in
@@ -45,15 +44,9 @@ struct RemoteMacConnectionsPopover: View {
             }
             Divider()
             Button(action: onAddRemoteMac) {
-                Label("Add Remote Mac…", systemImage: "plus")
+                Label("Add Remote Host…", systemImage: "plus")
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).padding(12)
-            if let onSetupLinuxHost {
-                Button(action: onSetupLinuxHost) {
-                    Label("Add Remote Runner…", systemImage: "server.rack")
-                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).padding(12)
-            }
         }.frame(width: 340)
         .alert("Couldn't connect host", isPresented: Binding(
             get: { downstream.error != nil },
@@ -84,10 +77,11 @@ struct RemoteMacConnectionsPopover: View {
     private func downstreamRow(_ route: Connections.Route) -> some View {
         let state = route.target.state
         return HStack(spacing: 10) {
-            Image(systemName: "network").foregroundStyle(.secondary)
+            Image(systemName: RemoteDeviceKind.hostSymbol(route.target.kind)).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 3) {
                 Text(route.target.label).lineLimit(1)
-                Text("via \(route.host.label) · \(route.host.isConnected ? RemoteMacConnectionState(state).statusText : "Mac not connected")")
+                Text([route.target.kind?.displayLabel, "via \(route.host.label)",
+                      route.host.isConnected ? state.statusText : "Host not connected"].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
@@ -112,14 +106,15 @@ struct RemoteMacConnectionsPopover: View {
     private func machineRow(_ mac: RemoteMac) -> some View {
         let identity = RemoteMacIdentity(mac)
         let state = model.connectionState(for: identity)
+        let kind = model.pairedKind(for: mac)
         let feedFailure = model.paneFeedFailure(for: identity)
         return HStack(spacing: 10) {
-            Image(systemName: "desktopcomputer").foregroundStyle(.secondary)
+            Image(systemName: RemoteDeviceKind.hostSymbol(kind)).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 3) {
                 Text(mac.label).lineLimit(1)
                 HStack(spacing: 5) {
                     Circle().fill(feedFailure == nil ? state.statusColor : .orange).frame(width: 6, height: 6)
-                    Text(feedFailure == nil ? state.statusText : "Worktree feed unavailable").font(.caption).foregroundStyle(.secondary)
+                    Text([kind?.displayLabel, feedFailure == nil ? state.statusText : "Worktree feed unavailable"].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 8)
@@ -148,17 +143,6 @@ struct RemoteMacConnectionsPopover: View {
 }
 
 extension RemoteMacConnectionState {
-    init(_ state: RemoteMacConnectionSummary.State) {
-        switch state {
-        case .offline: self = .offline
-        case .discovered: self = .discovered
-        case .connecting: self = .connecting
-        case .connected: self = .connected
-        case .failed: self = .failed
-        case .needsPairing: self = .needsPairing
-        }
-    }
-
     var statusText: String {
         switch self {
         case .offline: "Offline"

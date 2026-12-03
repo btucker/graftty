@@ -8,20 +8,21 @@ import GrafttyKit
 /// sheet.
 struct AddWorktreeRequest: Identifiable {
     enum Target {
+        case chooseHost(String)
         case local(RepoEntry)
         case remote(RemoteMac, RemoteRepositoryInfo)
     }
     let target: Target
     var prefill = ""
-    var existingBranch: String? = nil
-    var hostContext: AddWorktreeHostContext? = nil
-    var agent = WorktreeAgentConfiguration()
+    var projectID: String?
+    var draft: AddWorktreeFormController?
     /// A host chosen in the Host row whose branches are still loading.
     var loadingHostID: String? = nil
     var hostLoadError: String? = nil
 
     var id: String {
         switch target {
+        case .chooseHost(let id): "choose:" + id
         case .local(let repo): "local:\(repo.id)"
         case .remote(let mac, let repository): "remote:\(mac.id.value):\(repository.id)"
         }
@@ -77,7 +78,10 @@ struct AddWorktreeHostContext {
     let projectName: String
     let choices: [AddWorktreeHostChoice]
     let selectedID: String
-    let onSelect: (_ id: String, _ name: String, _ branch: String?, _ agent: WorktreeAgentConfiguration) -> Void
+    let onSelect: (_ id: String, _ draft: AddWorktreeFormController) -> Void
+    let originKey: String?
+    let setup: (RemoteDeviceID, RemoteProjectSetup) async throws -> WorktreeManagementResponse
+    let onSetup: (RemoteDeviceID, RemoteRepositoryInfo, AddWorktreeFormController) -> Void
     /// The host whose branches are loading; the sheet waits for it.
     var loadingID: String? = nil
     /// Why the last host chosen couldn't load.

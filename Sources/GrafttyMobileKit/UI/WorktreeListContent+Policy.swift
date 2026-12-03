@@ -47,7 +47,7 @@ extension WorktreeListContent {
                 ? .confirmForce(stderr: message, shortStatus: shortStatus ?? "")
                 : .toast(message)
         }
-        return .toast("The remote Mac returned an unexpected response.")
+        return .toast("The remote host returned an unexpected response.")
     }
 }
 #endif

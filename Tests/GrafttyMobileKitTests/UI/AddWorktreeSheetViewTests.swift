@@ -22,12 +22,12 @@ struct AddWorktreeSheetViewTests {
 """)
     func repositoryListFailsClosedWithoutPairedConnection() async {
         await #expect(throws: RelayedWorktreeManagementClient.ClientError.pairedConnectionUnavailable) {
-            _ = try await AddWorktreeSheetView.loadRepositories(using: nil)
+            _ = try await RelayedWorktreeManagementClient.send(.listRepositories, using: nil)
         }
         // The live provider exists for every host and returns nil while
         // the host is unpaired or disconnected.
         await #expect(throws: RelayedWorktreeManagementClient.ClientError.pairedConnectionUnavailable) {
-            _ = try await AddWorktreeSheetView.loadRepositories(using: { nil })
+            _ = try await RelayedWorktreeManagementClient.send(.listRepositories, using: { nil })
         }
     }
 

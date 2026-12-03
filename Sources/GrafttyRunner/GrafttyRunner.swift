@@ -63,7 +63,7 @@ struct Setup: AsyncParsableCommand {
 
 struct Invite: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        abstract: "Print a one-time invite that adds this runner to Graftty. On the Mac, pass it to graftty remote add-runner.")
+        abstract: "Print a one-time invite that adds this runner to Graftty. On the Mac, pass it to graftty remote add.")
     @OptionGroup var paths: HostOptions
 
     static func render(_ response: HostAdminResponse) throws -> String {

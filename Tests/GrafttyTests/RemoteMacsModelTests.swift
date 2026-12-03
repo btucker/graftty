@@ -808,9 +808,9 @@ struct RemoteMacsModelTests {
     }
 
     @Test("""
-    @spec REMOTE-13.24: While GrafttyMobile views a paired Mac, the \
-    application shall show each saved downstream Mac's connection state and \
-    allow an unavailable downstream Mac to reconnect from the mobile list.
+    @spec REMOTE-13.24: While GrafttyMobile views a paired host, the \
+    application shall show each saved downstream host's connection state and \
+    allow an unavailable downstream host to reconnect from the mobile list.
     """)
     func savedRemoteConnectionCanBeListedAndReconnected() async throws {
         let store = RemoteMacStore(storeURL: try tempStoreURL())
@@ -1612,7 +1612,7 @@ struct RemoteMacsModelTests {
         #expect(model.connectionState(for: identity) == .needsPairing)
 
         #expect(await model.reconnectRemoteMac(target: remote.label) == .error(
-            "Pair \(remote.label) again on the connected Mac."
+            "Pair \(remote.label) again on the connected host."
         ))
 
         registry.onConnectionStateChange(

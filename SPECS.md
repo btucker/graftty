@@ -1246,6 +1246,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.47** When the user removes an image attached to the initial worktree prompt, the application shall show each remaining image's own preview, including on the render that follows the removal.
 
+**GIT-5.48** When first-time host setup finishes, Add Worktree shall keep an explicit launch choice or select an installed agent, opening a shell when none was selected.
+
 ### GIT-6.x — Auto-tracking Pinned Agents
 
 **GIT-6.1** When the user enables auto-tracking on a pinned agent or main checkout, the application shall persist the opt-in across relaunches and default older worktrees to disabled.
@@ -2880,6 +2882,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-9.23** When the user goes back from or browses past a mobile worktree list while a creation started there is running, the application shall still open the created worktree when it finishes, unless the user opened another worktree or pane meanwhile.
 
+**IOS-9.24** When a paired host cannot recognize project setup, the application shall tell the user to update Graftty on that host.
+
+**IOS-9.25** When a user chooses a paired host that lacks the project in Add Worktree, the application shall preserve the draft on cancellation and use the confirmed checkout and selected agent for creation.
+
 ### IOS-10.x
 
 **IOS-10.1** While `scenePhase` is transiently `.inactive`, the application shall preserve active terminal channels so Control Center, app-switcher transitions, and system interruptions do not cause visible reconnect churn. When the scene enters `.background`, the application shall close terminal channels and suspend every paired host connection while keeping live `TerminalPaneView` instances mounted; when the scene becomes active and unlocked, it shall resume transport through the same `SessionClient` and `InMemoryTerminalSession` so foregrounding does not free and remount Ghostty renderers during a QuartzCore transaction.
@@ -4034,7 +4040,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.9** When a Remote Mac connection becomes unavailable, the application shall remove its cached worktree and repository rows so offline remote worktrees are not displayed or relayed.
 
-**REMOTE-13.10** When GrafttyMobile creates a worktree, the Add Worktree sheet shall ask for the project first, then the host when the project is on several, loading each host's own branches.
+**REMOTE-13.10** When GrafttyMobile creates a worktree, the Add Worktree sheet shall ask for the project first, then the destination host, loading that host's branches after any confirmed project setup.
 
 **REMOTE-13.11** When a Remote Mac reconnects with user-notify or agent-stop attention that was not present in its final connected snapshot, the application shall deliver one summary notification for all newly observed items, keep unchanged attention silent, and target the first affected worktree or pane when the summary is activated.
 
@@ -4062,7 +4068,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.23** Remote resize requests shall carry the viewing window's axis extent so the owning Mac applies the same ratio change as a local worktree, while hosts shall still decode legacy requests that omit that optional extent.
 
-**REMOTE-13.24** While GrafttyMobile views a paired Mac, the application shall show each saved downstream Mac's connection state and allow an unavailable downstream Mac to reconnect from the mobile list.
+**REMOTE-13.24** While GrafttyMobile views a paired host, the application shall show each saved downstream host's connection state and allow an unavailable downstream host to reconnect from the mobile list.
 
 **REMOTE-13.25** While a mobile client follows a pane through one intermediary Mac, the application shall relay current-screen checkpoints with their source grid, live bytes, and history pages in order, and forward history and checkpoint requests to the source Mac.
 
@@ -4086,7 +4092,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.44** When a client sets a rank on a relayed project or pinned worktree, the relaying Mac shall forward the write to the owning host using that host's identifiers.
 
-**REMOTE-13.45** When a project is on several hosts, Add Worktree shall offer the hosts that have it, defaulting to the last one used unless that host is asleep and another is awake, so opening the sheet wakes nothing while any host is awake.
+**REMOTE-13.45** When the user adds a worktree, the application shall offer existing checkouts and paired hosts that need project setup, preferring a reachable existing checkout by default.
 
 **REMOTE-13.46** When the user changes host in Add Worktree, the application shall keep the typed name and clear a selected branch that doesn't exist on the new host.
 
@@ -4123,6 +4129,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-13.70** When a paired client requests deletion of a pinned linked worktree, the host shall require the worktree to be unpinned before running Git, even for a forced deletion.
 
 **REMOTE-13.71** While an Add Worktree sheet is open, the application shall leave it open when the user chooses Add Worktree from the menu or presses Command-T, rather than replace it and discard its input.
+
+**REMOTE-13.72** When a user confirms project setup on a paired host, the host shall prepare the checkout, install only the selected missing agents, and return its registered repository for ordinary worktree creation.
+
+**REMOTE-13.73** When a user finishes setting up an empty runner and creates a worktree, the runner shall start its pane in a linked worktree of the newly registered checkout.
+
+**REMOTE-13.74** When a paired host prepares a checkout, it shall reuse the same origin across Git mirror rewrites and retries, and choose a separate checkout if another project or directory occupies the destination.
+
+**REMOTE-13.75** If the selected project has a known Git origin, then paired host setup shall accept an equivalent clone URL and reject a different repository before changing the host.
+
+**REMOTE-13.76** When a runner refreshes branches to list a repository, the application shall report worktree mounts discovered by that refresh.
+
+**REMOTE-13.77** When a paired Mac sets up a project from an existing linked worktree, the application shall return the registered main checkout and its refreshed branches.
 
 ### REMOTE-14.x — Shared project navigation
 
@@ -4250,9 +4268,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-21.30** When setting up a new runner whose archive listens on Tailcat, the application shall bind its SSH and HTTP listeners to loopback; if the archive predates Tailcat, then the application shall bind them to all interfaces so the Mac can reach them directly.
 
-**REMOTE-21.31** When graftty remote add-runner receives an invite, the CLI shall redeem it through the running app instead of installing over SSH.
+**REMOTE-21.31** When graftty remote add or its add-runner alias receives an invite, the CLI shall redeem it through the running app instead of installing over SSH.
 
 **REMOTE-21.32** When graftty remote setup-linux prints its JSON result, the CLI shall omit the runner's Tailcat endpoint.
+
+**REMOTE-21.33** When a Mac without a timeout utility installs an agent, setup shall pass the login PATH to the installer and find the installed executable in the user's local bin directory.
 
 ### REMOTE-22.x
 
@@ -4826,11 +4846,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-33.40** When the Mac's network is already available as its Tailcat listener starts, the application shall not restart that listener.
 
-**REMOTE-33.41** When the user pastes a Mac's invite into Add Remote Mac, the application shall enroll this Mac with the host over Tailcat, then save the host as a Mac reached over Tailcat.
+**REMOTE-33.41** When the user pastes a Mac's invite into Add Remote Host, the application shall enroll this Mac with the host over Tailcat, then save the host as a Mac reached over Tailcat.
 
 **REMOTE-33.42** If reading a host's saved Tailcat endpoint from Keychain fails, then TailcatHostDialer.dial shall treat it as missing and fail with missingEndpoint.
 
 **REMOTE-33.43** If a paired host has no saved Tailcat endpoint, then the dial error shown to the user shall tell them to pair again with a new invite from that host.
+
+**REMOTE-33.44** When a client displays a paired host, the application shall identify Linux runners and Macs by their paired device kind, including after reload and through a relay, and use a generic host icon when the kind is unknown.
 
 ## CHROME — Dedicated Chrome tabs
 

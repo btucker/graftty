@@ -134,7 +134,7 @@ public enum LinuxHostSetupError: Error, LocalizedError, Sendable, Equatable {
     public static func message(for error: any Error) -> String {
         guard let error = error as? CLIError else { return error.localizedDescription }
         switch error {
-        case .notFound(let command): return "Install \(command) on this Mac, then retry setup."
+        case .notFound(let command): return "Install \(command), then retry setup."
         case .timedOut(let command, _): return "\(command) timed out. Check the network or repository size, then retry setup."
         case .launchFailed(let command, let message): return "Could not launch \(command). \(message)"
         case .nonZeroExit(let command, _, let stderr): return "\(command) failed. Check the selected branch and repository, then retry.\n\(stderr)"

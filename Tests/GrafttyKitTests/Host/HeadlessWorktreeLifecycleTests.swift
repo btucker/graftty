@@ -58,6 +58,19 @@ struct HeadlessWorktreeLifecycleTests {
             "-c", "core.hooksPath=/dev/null", "commit", "--no-gpg-sign", "--allow-empty", "-m", message], at: path)
     }
 
+    @Test("@spec REMOTE-13.76: When a runner refreshes branches to list a repository, the application shall report worktree mounts discovered by that refresh.", arguments: [false, true])
+    func repositoryInfoIncludesNewlyDiscoveredMount(scopedToRepository: Bool) async throws {
+        let host = try await host()
+        defer { try? FileManager.default.removeItem(at: host.root) }
+        let mount = host.repo + "/.worktrees/external"
+        try await git(["worktree", "add", "-b", "external", mount], at: host.repo)
+
+        let repositories = await host.runtime.repositoryInfo(path: scopedToRepository ? host.repo : nil)
+        let repository = try #require(repositories.first)
+        let branch = try #require(repository.branches.first { $0.name == "external" })
+        #expect(branch.mountedWorktreeID == mount)
+    }
+
     private func create(_ host: Host, name: String, branch: String? = nil, existing: Bool = false,
                         base: String? = nil, command: String? = nil, agent: TeamHookRuntime? = nil,
                         prompt: String? = nil, caller: String? = nil) async -> ResponseMessage {

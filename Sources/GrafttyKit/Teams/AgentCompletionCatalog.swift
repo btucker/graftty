@@ -52,7 +52,7 @@ public enum AgentCompletionCatalog {
                 return AgentCompletionCandidate(address: stable.rawValue, projectPath: projectPath,
                     projectName: member.projectName ?? components.dropFirst().dropLast().joined(separator: "/"),
                     worktreePath: member.worktreePath, worktreeName: member.isMainWorktree ? "main" : member.branch,
-                    hostName: components.first ?? "Remote Mac", runtime: agent.runtime.rawValue)
+                    hostName: components.first ?? "Remote host", runtime: agent.runtime.rawValue)
             }
         }
     }

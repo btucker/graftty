@@ -11,25 +11,24 @@ import Glibc
 
 struct RemoteSetupLinux: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "setup-linux",
-        abstract: "Install and pair a remote runner on Linux from this Mac",
+        commandName: "add",
+        abstract: "Pair a remote Mac or runner, or install Graftty on Linux over SSH",
         discussion: """
-        Requires Graftty running on this Mac and an SSH destination already trusted
-        and accessible with keys or ssh-agent. Installs missing Claude Code and
+        To pair a running Mac or runner, pass its one-time Graftty invite.
+
+        Linux installation requires Graftty running on this Mac and a trusted SSH
+        destination accessible with keys or ssh-agent. Installs missing Claude Code and
         Codex commands; sign in to providers on Linux separately.
         Projects transfer committed history only, including unpushed commits.
         The default branch is each repository's current branch.
 
-        To add a runner that is already running, such as a container, pass the
-        line printed by graftty-runner invite instead of an SSH destination.
-
         Examples:
           graftty remote setup-linux user@host --version 1.2.3 --project ~/projects/app
           graftty remote setup-linux host-alias --archive ./graftty-linux.tar.gz
-          graftty remote add-runner 'graftty-invite-1:…'
+          graftty remote add 'graftty-invite-1:…'
         """,
-        aliases: ["add-runner"])
-    @Argument(help: "SSH alias, user@host, or a runner invite") var destination: String
+        aliases: ["setup-linux", "add-runner"])
+    @Argument(help: "SSH alias, user@host, or a host invite") var destination: String
     @Option(help: "Published Linux archive version") var version: String?
     @Option(help: "Local Linux development archive") var archive: String?
     @Option(name: .customLong("project"), help: "Local repository to import; repeat for multiple repositories") var projects: [String] = []
@@ -45,7 +44,7 @@ struct RemoteSetupLinux: AsyncParsableCommand {
             do { _ = try RunnerInvite(parsing: destination) }
             catch { throw ValidationError(error.localizedDescription) }
             guard version == nil, archive == nil, projects.isEmpty, branch == nil else {
-                throw ValidationError("An invite adds a running runner; --version, --archive, --project, and --branch apply only to SSH setup.")
+                throw ValidationError("An invite pairs a running host; --version, --archive, --project, and --branch apply only to SSH setup.")
             }
             return
         }
@@ -148,28 +147,22 @@ struct RemoteSetupLinux: AsyncParsableCommand {
         switch try CLIEnv.sendRequest(.linuxSetupIdentity) {
         case .linuxSetupIdentity(let identity): client = identity
         case .error(let message): throw ValidationError(message)
-        default: throw ValidationError("The running Graftty app does not support runner invites. Update and relaunch it, then retry.")
+        default: throw ValidationError("The running Graftty app does not support host invites. Update and relaunch it, then retry.")
         }
         guard let key = try ClientIdentityStore(directory: ClientIdentityStore.defaultDirectory).load(),
-              key.publicKey.rawRepresentation.base64EncodedString() == client.publicKey,
-              let hostKeyData = Data(base64Encoded: invite.identity.publicKey) else {
+              key.publicKey.rawRepresentation.base64EncodedString() == client.publicKey else {
             throw ValidationError("This Mac's Graftty identity is missing or changed. Relaunch Graftty, then retry.")
         }
-        let token = RunnerEnrollmentToken(secret: invite.secret, deviceID: client.deviceID, displayName: client.displayName)
+        let pairing = TailcatInviteClient(pinnedHostStore: PinnedHostStore(directory: PinnedHostStore.defaultDirectory))
         FileHandle.standardError.write(Data("Connecting to \(invite.identity.displayName) over Tailcat…\n".utf8))
         do {
-            try await RunnerInviteEnrollment.enroll(hostPublicKey: RemoteIdentityPublicKey(rawRepresentation: hostKeyData),
-                                                    enrollmentUsername: token.username, clientKey: key, endpoint: invite.endpoint)
-        } catch is CancellationError { throw CancellationError() }
-        catch PinnedHostKeyError.hostKeyMismatch {
-            throw ValidationError(wording.mismatch)
-        } catch DirectSSHHostConnection.ConnectionError.authenticationRejected {
-            throw ValidationError(wording.refused)
-        } catch {
-            throw ValidationError(wording.unreachable)
-        }
+            try await pairing.enroll(invite: invite, clientKey: key, clientDeviceID: .init(value: client.deviceID),
+                                     clientDisplayName: client.displayName, clientDeviceKind: .mac)
+        } catch TailcatInviteClientError.hostKeyMismatch { throw ValidationError(wording.mismatch) }
+        catch TailcatInviteClientError.refused { throw ValidationError(wording.refused) }
+        catch TailcatInviteClientError.unreachable { throw ValidationError(wording.unreachable) }
         try CLIEnv.expectOk(CLIEnv.sendRequest(.addInvitedRunner(identity: invite.identity, endpoint: invite.endpoint, hostKind: invite.hostKind)),
-                            for: "remote add-runner")
+                            for: "remote add")
     }
     #endif
 

@@ -3,59 +3,45 @@ import Foundation
 import GrafttyKit
 import GrafttyProtocol
 import GrafttyRemoteClient
-import GrafttyTailcat
 
-/// Saves a runner added by invite, after the invite was redeemed. The runner
-/// is reached over Tailcat only and has no OpenSSH destination, so it is never
-/// offered Update Runner or project import.
+/// Adds a paired host to the Mac sidebar after the shared invite client pins its identity.
 @MainActor
 struct RunnerInviteRedemption {
-    let pinnedHostStore: PinnedHostStore
-    /// Keychain by default; the endpoint is a secret and never enters the saved host list.
-    var saveTailcatEndpoint: (TailcatEndpoint, RemoteIdentityFingerprint) throws -> Void = { endpoint, fingerprint in
-        try TailcatCredentials.saveEndpoint(endpoint, for: fingerprint)
+    let client: TailcatInviteClient
+
+    /// Saves an invite already redeemed by the CLI.
+    func save(identity: LinuxHostIdentity, endpoint: TailcatEndpoint, hostKind: RemoteDeviceKind = .linux, model: RemoteMacsModel) throws -> RemoteMac {
+        try checkSavedIdentity(identity, in: model)
+        let host = try client.save(identity: identity, hostKind: hostKind, endpoint: endpoint)
+        return try record(host, in: model)
     }
 
-    /// Pins the host key and saves the host. A host already saved with
-    /// the same key is replaced; a device or key that conflicts is refused.
-    func save(identity: LinuxHostIdentity, endpoint: TailcatEndpoint, hostKind: RemoteDeviceKind = .linux, model: RemoteMacsModel) throws -> RemoteMac {
-        try identity.validate()
-        guard let bytes = Data(base64Encoded: identity.publicKey) else {
-            throw LinuxHostSetupError.invalidPlan("The invite has an invalid public key.")
+    func redeem(inviteText: String, clientKey: Curve25519.Signing.PrivateKey,
+                clientDeviceID: RemoteDeviceID, clientDisplayName: String, model: RemoteMacsModel) async throws -> RemoteMac {
+        let invite = try HostInvite(parsing: inviteText)
+        try checkSavedIdentity(invite.identity, in: model)
+        let host = try await client.redeem(invite: invite, clientKey: clientKey, clientDeviceID: clientDeviceID,
+                                           clientDisplayName: clientDisplayName, clientDeviceKind: .mac)
+        return try record(host, in: model)
+    }
+
+    private func checkSavedIdentity(_ identity: LinuxHostIdentity, in model: RemoteMacsModel) throws {
+        guard let saved = model.savedRemoteMacs.first(where: { $0.id.value == identity.deviceID }) else { return }
+        guard let bytes = Data(base64Encoded: identity.publicKey),
+              saved.fingerprint == RemoteIdentityFingerprint(of: (try RemoteIdentityPublicKey(rawRepresentation: bytes))) else {
+            throw TailcatInviteClientError.identityConflict
         }
-        let key = try RemoteIdentityPublicKey(rawRepresentation: bytes)
-        let id = RemoteDeviceID(value: identity.deviceID)
-        let fingerprint = RemoteIdentityFingerprint(of: key)
-        let pins = try pinnedHostStore.list()
-        let saved = model.savedRemoteMacs.filter { $0.id == id }
-        guard pins.allSatisfy({ $0.id == id ? $0.publicKey == key : $0.publicKey != key }),
-              saved.allSatisfy({ $0.fingerprint == fingerprint }) else {
-            throw LinuxHostSetupError.invalidPlan("This host has a different saved Graftty identity. Remove its old pairing explicitly before adding it again.")
-        }
-        let existing = pins.first { $0.id == id }
-        let host = PinnedHost(id: id, kind: hostKind, publicKey: key, displayName: identity.displayName,
-                              pinnedAt: existing?.pinnedAt ?? Date(), lastConnectedAt: existing?.lastConnectedAt,
-                              pairingURL: existing?.pairingURL ?? URL(string: "tailcat:")!,
-                              routes: existing?.routes ?? [], lastSuccessfulRoute: existing?.lastSuccessfulRoute,
-                              wakeOnLAN: existing?.wakeOnLAN)
-        try pinnedHostStore.upsertAfterPairing(host)
-        try saveTailcatEndpoint(endpoint, fingerprint)
-        // A runner first installed over SSH keeps what Update Runner needs.
-        try model.recordPairingResult(.paired(host), transport: .tailcat, directEndpoint: saved.first?.directEndpoint,
-                                      maintenanceDestination: saved.first?.maintenanceDestination)
-        guard let remote = model.savedRemoteMacs.first(where: { $0.id == id && $0.fingerprint == fingerprint }) else {
+    }
+
+    private func record(_ host: PinnedHost, in model: RemoteMacsModel) throws -> RemoteMac {
+        let existing = model.savedRemoteMacs.first { $0.id == host.id }
+        guard existing == nil || existing?.fingerprint == host.fingerprint else { throw TailcatInviteClientError.identityConflict }
+        // Keep the SSH maintenance route of a runner originally installed over SSH.
+        try model.recordPairingResult(.paired(host), transport: .tailcat, directEndpoint: existing?.directEndpoint,
+                                      maintenanceDestination: existing?.maintenanceDestination)
+        guard let remote = model.savedRemoteMacs.first(where: { $0.id == host.id && $0.fingerprint == host.fingerprint }) else {
             throw LinuxHostSetupError.invalidPlan("Could not save the host. Add it again.")
         }
         return remote
-    }
-
-    /// Redeems an invite pasted into Add Remote Mac: enrolls this Mac's key
-    /// with the host over Tailcat, then saves the host with its invite kind.
-    func redeem(inviteText: String, client: TailcatInviteClient, clientKey: Curve25519.Signing.PrivateKey,
-                clientDeviceID: RemoteDeviceID, clientDisplayName: String, model: RemoteMacsModel) async throws -> RemoteMac {
-        let invite = try HostInvite(parsing: inviteText)
-        try await client.redeem(invite: invite, clientKey: clientKey, clientDeviceID: clientDeviceID,
-                                clientDisplayName: clientDisplayName, clientDeviceKind: .mac)
-        return try save(identity: invite.identity, endpoint: invite.endpoint, hostKind: invite.effectiveHostKind, model: model)
     }
 }

@@ -1449,7 +1449,7 @@ struct SingleSessionView: View {
             retainedContainer: retainedPanes?.cached(retainedPaneKey)?.container,
             onOpenURL: { url in
                 guard let coordinator, let worktree = step.worktreePath else {
-                    terminalBrowserError = "Browser links require a tracked worktree on the originating Mac."
+                    terminalBrowserError = "Browser links require a tracked worktree on the originating host."
                     return
                 }
                 terminalBrowserRequest = TerminalBrowserRequest(url: url, scope: .init(
