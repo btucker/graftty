@@ -121,13 +121,19 @@ struct SidebarAttentionIdentityTests {
         func card(_ item: SidebarActivityItem, project: SidebarProject) throws -> Data {
             try render(WorktreeIdentityView(identity: item.iconIdentity, project: project, size: 28))
         }
+        func samePixels(_ left: Data, _ right: Data) -> Bool {
+            // Core Graphics can round an 8-bit channel one level differently on consecutive draws.
+            left.count == right.count && zip(left, right).allSatisfy { abs(Int($0) - Int($1)) <= 1 }
+        }
+
         let oldCard = try card(item, project: project)
         item.worktreeEmoji = "🚀"
-        #expect(try card(item, project: project) == oldCard)
+        #expect(try samePixels(card(item, project: project), oldCard))
         project.initials = "NEW"
-        #expect(try card(item, project: project) != oldCard)
+        let updatedCard = try card(item, project: project)
+        #expect(!samePixels(updatedCard, oldCard))
         item.isMainCheckout = false
-        #expect(try card(item, project: project) != oldCard)
+        #expect(try !samePixels(card(item, project: project), updatedCard))
     }
 
 }
