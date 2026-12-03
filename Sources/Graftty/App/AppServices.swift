@@ -21,6 +21,20 @@ final class AppServices {
     let pairingVisibility = PairingVisibility()
     /// Every first-time device waits here for Accept on the Devices pane.
     private(set) lazy var pairingRequests = PairingRequestQueue(visibility: pairingVisibility)
+    /// The limits on devices asking to pair over the local network.
+    private(set) lazy var nearbyGate = NearbyPairingGate(visibility: pairingVisibility) { [tailcatHost] in
+        tailcatHost.canIssueInvite
+    }
+    /// Advertises this Mac and takes nearby pairing requests while the Devices pane accepts them.
+    private(set) lazy var nearbyListener = NearbyPairingListener(
+        gate: nearbyGate, queue: pairingRequests,
+        identity: { [tailcatHost] in
+            guard let identity = tailcatHost.hostIdentity,
+                  let key = Data(base64Encoded: identity.publicKey).flatMap({ try? RemoteIdentityPublicKey(rawRepresentation: $0) })
+            else { return nil }
+            return .init(deviceID: RemoteDeviceID(value: identity.deviceID), displayName: identity.displayName, kind: .mac, key: key)
+        },
+        makeApprovedInvite: { [tailcatHost] key, deviceID in tailcatHost.makeApprovedInvite(for: key, deviceID: deviceID) })
     let parentMCPProcesses = DuplexSubprocessScope()
     lazy var parentMCPConnections: MCPConnectionSupervisor = {
         let peers = trustedPeerStore
@@ -242,6 +256,8 @@ final class AppServices {
         let localHostFingerprint = try localHostFingerprint()
         let hostPublicKeyBase64 = hostKey()?.publicKey.rawRepresentation.base64EncodedString()
         let hostDisplayName = Self.localHostDisplayName()
+        _ = nearbyListener
+        tailcatHost.onInviteReadinessChanged = { [weak self] in self?.nearbyGate.hostReadinessChanged() }
         tailcatHost.start(
             makeServer: makeTailcatStreamServer,
             fingerprint: localHostFingerprint,
