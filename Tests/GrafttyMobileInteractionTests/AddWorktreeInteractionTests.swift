@@ -50,12 +50,27 @@ final class AddWorktreeInteractionTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Setups: 1"].exists)
     }
 
+    func testInteractiveOriginCloneAcceptsKeyboardInput() {
+        let app = launch("--empty-runner")
+        chooseHost("Build runner · Set Up Project…", in: app)
+        let source = app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "Source", "Source,")).firstMatch
+        source.tap()
+        app.buttons["Clone from origin"].tap()
+        app.buttons["Set Up Project"].tap()
+        let terminal = app.descendants(matching: .any)["project-setup-terminal"].firstMatch
+        XCTAssertTrue(terminal.waitForExistence(timeout: 10), app.debugDescription)
+        terminal.tap()
+        app.typeText("fixture-user\n")
+        XCTAssertTrue(terminal.waitForNonExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.textFields["Automatic if blank"].isHittable)
+    }
+
     /// @spec IOS-9.24: When a paired host cannot recognize project setup, the application shall tell the user to update Graftty on that host.
     func testOldRunnerExplainsSetupUpdate() {
         let app = launch("--empty-runner", "--old-runner")
         chooseHost("Build runner · Set Up Project…", in: app)
         app.buttons["Set Up Project"].tap()
-        XCTAssertTrue(app.staticTexts["Update Graftty on the host to set up this project."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Update Graftty on the destination host to copy committed history."].waitForExistence(timeout: 5))
     }
 
     func testSingleHostCanRetryAfterItRecovers() {

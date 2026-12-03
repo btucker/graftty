@@ -8,6 +8,8 @@ import SwiftUI
 struct AddWorktreeFixture: View {
     @State private var showingSheet = true
     @State private var setupCount = 0
+    @State private var prompted = false
+    @State private var terminalInput = Data()
     @State private var studioLoads = 0
     @State private var lateStudioFailures = 0
     @State private var pendingStudioLoad: CheckedContinuation<Void, Never>?
@@ -15,9 +17,11 @@ struct AddWorktreeFixture: View {
 
     static let project = "Fieldnotes"
     static let lastHostKey = "addWorktree.lastHost.\(project)"
-    private static let desk = Host(label: "Desk Mac", baseURL: URL(string: "https://fixture.invalid")!)
+    private static let desk = Host(label: "Desk Mac", baseURL: URL(string: "https://fixture.invalid")!, remoteDeviceID: .init(value: "desk"))
     private static let studio = Host(label: "Studio Mac", baseURL: URL(string: "https://fixture.invalid")!)
     private static let runner = Host(label: "Build runner", baseURL: URL(string: "https://fixture.invalid")!)
+    private let transferID = UUID()
+    private let fixtureBundle = Data("fixture bundle".utf8)
     private let arguments = ProcessInfo.processInfo.arguments
     private var routes: [AddWorktreeSheetView.Route] {
         let second = arguments.contains("--empty-runner") ? Self.runner : Self.studio
@@ -56,11 +60,34 @@ struct AddWorktreeFixture: View {
                 send: { route, request in
                     switch request {
                     case .listRepositories: return .repositories(try await repositories(route))
-                    case .setupProject where arguments.contains("--old-runner"):
+                    case .projectSetup where arguments.contains("--old-runner"), .setupProject where arguments.contains("--old-runner"):
                         return .error(code: "malformed-request", message: "Unknown request type", forceAllowed: false, shortStatus: nil)
-                    case .setupProject(let setup) where route.host == Self.runner &&
-                        setup == RemoteProjectSetup(origin: "https://github.com/example/fieldnotes", agents: [.claude],
-                                                    expectedOriginKey: "github.com/example/fieldnotes"):
+                    case .projectSetup(.clone) where route.host == Self.runner:
+                        return .projectSetup(.started(transferID))
+                    case .projectSetup(.terminal(_, let input, _, _)) where route.host == Self.runner:
+                        terminalInput.append(input)
+                        if !prompted {
+                            prompted = true
+                            return .projectSetup(.terminal(.init(bytes: Data("Username: ".utf8), exitStatus: nil)))
+                        }
+                        let line = String(decoding: terminalInput, as: UTF8.self)
+                        let entered = line.contains("fixture-user\r") || line.contains("fixture-user\n")
+                        return .projectSetup(.terminal(.init(bytes: Data(), exitStatus: entered ? 0 : nil)))
+                    case .projectSetup(.check(let setup)) where route.host == Self.runner:
+                        guard setup == RemoteProjectSetup(origin: "https://github.com/example/fieldnotes", agents: [.claude],
+                                                          expectedOriginKey: "github.com/example/fieldnotes") else { throw URLError(.badURL) }
+                        return .ok
+                    case .projectSetup(.export(let repository, _)) where route.host == Self.desk && repository == "/desk/fieldnotes":
+                        return .projectSetup(.exported(transferID, .init(branch: "main", commit: String(repeating: "a", count: 40), size: fixtureBundle.count)))
+                    case .projectSetup(.read(_, 0)) where route.host == Self.desk:
+                        return .projectSetup(.bytes(fixtureBundle))
+                    case .projectSetup(.receive) where route.host == Self.runner:
+                        return .projectSetup(.started(transferID))
+                    case .projectSetup(.append(_, 0, let bytes)) where route.host == Self.runner && bytes == fixtureBundle:
+                        return .ok
+                    case .projectSetup(.close):
+                        return .ok
+                    case .projectSetup(.finish) where route.host == Self.runner:
                         setupCount += 1
                         return .repositories([.init(id: "/runner/fieldnotes", displayName: Self.project, origin: nil,
                                                     defaultBranchStatus: nil, branches: [])])

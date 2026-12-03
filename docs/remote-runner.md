@@ -106,11 +106,17 @@ invite. On mobile, paste it in **Pair a Host**.
 ## Create a worktree on a paired host
 
 1. Open **Add Worktree** for the project and choose the runner in **Host**.
-2. If the host needs the project, review the Git origin and select the agents
-   to install. Choose **Set Up Project** to clone into `~/projects` on the host.
-   A private repository needs working Git credentials on that host. The clone
-   contains commits available from the origin. The SSH installation wizard can
-   also import committed branches and tags directly from your Mac.
+2. If the host needs the project, choose how to set it up.
+   - **Copy from This Mac** sends committed local branches and tags over the
+     paired connection, including unpushed commits. The runner checks out the
+     source's current branch and saves the reviewed origin for future fetches.
+     Working edits, stashes, and Git credentials stay on the Mac. On mobile,
+     choose a directly paired source checkout to copy through the device.
+   - **Clone from origin** downloads the repository using the runner's Git
+     credentials. Answer Git or SSH prompts in the setup terminal. GitLab
+     may ask for your username and a token. Password input is hidden by Git.
+   Select any missing agents to install and choose **Set Up Project**. Update
+   both ends of the pairing to use history transfer and interactive sign-in.
 3. Choose the branch and agent, or **Shell only**, and create the worktree.
 
 A container keeps the checkout and installed agents in its persistent home.

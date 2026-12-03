@@ -1,73 +1,153 @@
 import SwiftUI
+import GhosttyTerminal
 import GrafttyProtocol
 
-/// Shared first-checkout confirmation for Mac and mobile. Selecting a host
-/// only presents this form. The request starts when the user confirms.
+/// Shared first-checkout confirmation for Mac and mobile.
 public struct RemoteProjectSetupSheet: View {
+    public struct CopySource {
+        public let name: String
+        let repositoryID: String
+        let open: OpenProjectSetupChannel
+
+        public init(name: String, repositoryID: String, open: @escaping OpenProjectSetupChannel) {
+            self.name = name
+            self.repositoryID = repositoryID
+            self.open = open
+        }
+    }
+
     @Environment(\.dismiss) private var dismiss
     let host: String
     let project: String
     let originKey: String?
-    let send: (RemoteProjectSetup) async throws -> WorktreeManagementResponse
+    let source: CopySource?
+    let open: OpenProjectSetupChannel
     let ready: (RemoteRepositoryInfo, Set<TeamHookRuntime>) -> Void
     @State private var origin: String
+    @State private var copyHistory: Bool
     @State private var agents: Set<TeamHookRuntime> = []
-    @State private var busy = false
+    @State private var job: Task<Void, Never>?
+    @State private var terminal: ProjectCloneTerminal?
+    @State private var transferProgress: (sent: Int, total: Int)?
     @State private var error: String?
+    @FocusState private var terminalFocused: Bool
 
-    public init(host: String, project: String, originKey: String?,
-                send: @escaping (RemoteProjectSetup) async throws -> WorktreeManagementResponse,
+    public init(host: String, project: String, originKey: String?, source: CopySource?,
+                open: @escaping OpenProjectSetupChannel,
                 ready: @escaping (RemoteRepositoryInfo, Set<TeamHookRuntime>) -> Void) {
         self.host = host
         self.project = project
         self.originKey = originKey
-        self.send = send
+        self.source = source
+        self.open = open
         self.ready = ready
         _origin = State(initialValue: RemoteProjectSetup.suggestedOrigin(originKey))
+        _copyHistory = State(initialValue: source != nil)
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Set up \(project) on \(host)?").font(.headline)
-            Text("Graftty will clone the repository using this host’s Git credentials.")
-            TextField("Git origin (HTTPS or SSH)", text: $origin).textFieldStyle(.roundedBorder)
-                .autocorrectionDisabled()
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                #endif
-            Text("Install missing agents").font(.subheadline.weight(.medium))
-            ForEach(TeamHookRuntime.allCases, id: \.self) { agent in
-                Toggle(agent.displayName, isOn: Binding(get: { agents.contains(agent) }, set: { selected in
-                    if selected { agents.insert(agent) } else { agents.remove(agent) }
-                }))
+            if terminal == nil {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let source {
+                        Picker("Source", selection: $copyHistory) {
+                            Text("Copy from \(source.name)").tag(true)
+                            Text("Clone from origin").tag(false)
+                        }
+                        .onChange(of: copyHistory) { terminal = nil; error = nil }
+                    }
+                    Text(copyHistory ? "Copy committed branches and tags, including unpushed commits. If the host already has this checkout, setup reuses it."
+                         : "Git will clone on \(host). You can answer sign-in prompts in the terminal below.")
+                    TextField("Git origin (HTTPS or SSH)", text: $origin).textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                    Text("Install missing agents").font(.subheadline.weight(.medium))
+                    ForEach(TeamHookRuntime.allCases, id: \.self) { agent in
+                        Toggle(agent.displayName, isOn: Binding(get: { agents.contains(agent) }, set: { selected in
+                            if selected { agents.insert(agent) } else { agents.remove(agent) }
+                        }))
+                    }
+                }.disabled(job != nil)
+            }
+            if let terminal {
+                TerminalSurfaceView(context: terminal.view).terminalFocusOnAppear($terminalFocused)
+                    .frame(minHeight: 150, idealHeight: 220)
+                    .accessibilityIdentifier("project-setup-terminal")
             }
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             HStack {
-                if busy { ProgressView().controlSize(.small) }
+                if job != nil {
+                    if let progress = transferProgress, progress.sent < progress.total {
+                        ProgressView(value: Double(progress.sent), total: Double(progress.total)) {
+                            Text("Copying committed history")
+                        }
+                    } else { ProgressView().controlSize(.small) }
+                }
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Set Up Project") { Task { await submit() } }
+                Button("Cancel", role: .cancel) { job?.cancel(); dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                if terminal != nil, job == nil {
+                    Button("Edit Setup") { terminal = nil; error = nil }
+                }
+                Button("Set Up Project") { job = Task { await submit() } }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(job != nil || origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(20)
-        .disabled(busy)
-        .interactiveDismissDisabled(busy)
+        .onDisappear { job?.cancel() }
+        .interactiveDismissDisabled(job != nil)
         #if os(macOS)
-        .frame(width: 440)
+        .frame(width: terminal == nil ? 460 : 620)
         #endif
     }
 
+    @MainActor private func clone(_ setup: RemoteProjectSetup, send: @escaping ProjectSetupSend) async throws -> WorktreeManagementResponse {
+        let start = try await send(.projectSetup(.clone(setup)))
+        if case .error(let code, _, _, _) = start, ["malformed-request", "setup-unavailable"].contains(code) {
+            // Older hosts can still perform their original noninteractive clone.
+            let legacy = try await send(.setupProject(setup))
+            if case .error(let code, let message, let force, let status) = legacy, code != "malformed-request" {
+                return .error(code: code, message: "Update Graftty on \(host) to use interactive sign-in.\n" + message,
+                              forceAllowed: force, shortStatus: status)
+            }
+            return legacy
+        }
+        guard case .projectSetup(.started(let id)) = start else { return start }
+        let display = ProjectCloneTerminal()
+        terminal = display
+        let result: WorktreeManagementResponse
+        do {
+            result = try await display.run(id: id) { try await send(.projectSetup($0)) }
+        } catch {
+            _ = try? await Task { try await send(.projectSetup(.close(id))) }.value
+            throw error
+        }
+        _ = try? await send(.projectSetup(.close(id)))
+        return result
+    }
+
     @MainActor private func submit() async {
-        guard !busy else { return }
-        busy = true
         error = nil
-        defer { busy = false }
+        terminal = nil
+        defer { job = nil; transferProgress = nil }
         do {
             let setup = RemoteProjectSetup(origin: origin.trimmingCharacters(in: .whitespacesAndNewlines),
                                            agents: agents, expectedOriginKey: originKey)
-            switch try await send(setup) {
+            let send = try await open()
+            let response: WorktreeManagementResponse
+            if copyHistory, let source {
+                response = try await ProjectHistoryCopy.run(repositoryID: source.repositoryID, sourceName: source.name, setup: setup,
+                    openSource: source.open, destination: { try await send(.projectSetup($0)) },
+                    progress: { transferProgress = ($0, $1) })
+            } else {
+                response = try await clone(setup, send: send)
+            }
+            try Task.checkCancellation()
+            switch response {
             case .repositories(let repositories) where repositories.count == 1:
                 dismiss()
                 ready(repositories[0], agents)
@@ -75,8 +155,9 @@ public struct RemoteProjectSetupSheet: View {
                 error = code == "malformed-request" ? "Update Graftty on the host to set up this project." : message
             default: error = "The host did not return the prepared checkout."
             }
+        } catch is CancellationError {
         } catch {
-            self.error = "Couldn’t finish setup on \(host). Check the connection and that the host runs a version of Graftty with project setup. \(error.localizedDescription)"
+            self.error = "Couldn’t finish setup on \(host). \(error.localizedDescription)"
         }
     }
 }

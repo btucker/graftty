@@ -32,6 +32,18 @@ public extension HeadlessHostRuntime {
         } catch { return .error(code: "host_operation_failed", message: String(describing: error)) }
     }
 
+    func handleProjectSetup(_ action: ProjectSetupAction, sessions: ProjectSetupSessions) async -> WorktreeManagementResponse {
+        await sessions.handle(action, setup: projectSetup, repositories: state.repos, register: registerSetupCheckout)
+    }
+
+    private func registerSetupCheckout(_ path: String) async throws -> RemoteRepositoryInfo {
+        let repo = try await registerRepository(path)
+        guard let info = await repositoryInfo(path: repo.path).first else {
+            throw LinuxHostSetupError.invalidPlan("The project was registered but its branches could not be loaded.")
+        }
+        return info
+    }
+
     func manage(_ request: WorktreeManagementRequest) async -> WorktreeManagementResponse {
         do {
             switch request {
@@ -54,13 +66,9 @@ public extension HeadlessHostRuntime {
                     return .agentCompletions(candidates)
                 }
             case .setupProject(let setup):
-                return await projectSetup.run(setup, repositories: state.repos) { path in
-                    let repo = try await self.registerRepository(path)
-                    guard let info = await self.repositoryInfo(path: repo.path).first else {
-                        throw LinuxHostSetupError.invalidPlan("The project was registered but its branches could not be loaded.")
-                    }
-                    return info
-                }
+                return await projectSetup.run(setup, repositories: state.repos, register: registerSetupCheckout)
+            case .projectSetup:
+                return .error(code: "setup-forbidden", message: "Open a paired project setup connection.", forceAllowed: false, shortStatus: nil)
             case .listRepositories:
                 return .repositories(await repositoryInfo())
             case .create(let repository, let name, let branch, let source, let launchDefaultAgent, let agent):

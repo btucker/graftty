@@ -18,6 +18,7 @@ struct SSHHostSessionConfiguration: Sendable {
     let panesStateV2Subscribe: PanesStateChannelHandler.Subscribe
     let paneControlMutator: PaneControlChannelHandler.Mutator
     let worktreeManagementMutator: WorktreeManagementChannelHandler.Mutator
+    var projectSetupMutator: ProjectSetupMutator? = nil
     var authenticatedPlacementMutator: AuthenticatedPlacementMutator? = nil
     var authenticatedSkillMutator: AuthenticatedSkillMutator? = nil
     var mcpControl: AuthenticatedMCPControl? = nil
@@ -73,6 +74,7 @@ struct SSHHostSessionConfiguration: Sendable {
                     return child.eventLoop.makeFailedFuture(SSHHostSessionError.unsupportedChannelType)
                 }
                 return child.eventLoop.makeCompletedFuture {
+                    let projectSessions = ProjectSetupSessions()
                     try child.pipeline.syncOperations.addHandler(SubsystemDispatcher(
                         streamFactory: streamFactory,
                         pagedFactory: pagedFactory,
@@ -91,6 +93,17 @@ struct SSHHostSessionConfiguration: Sendable {
                                     return .error(code: "skills-unavailable", message: "This host does not support skill transfer.", forceAllowed: false, shortStatus: nil)
                                 }
                                 return await authenticatedSkillMutator(transfer, .init(deviceID: peer.id, fingerprint: peer.fingerprint))
+                            }
+                            if case .projectSetup(let action) = request {
+                                guard !Task.isCancelled, let peer = peerBox.peer, peer.capabilities.worktreeManagement == .allowed,
+                                      peer.capabilities.terminalControl == .allowed,
+                                      SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore) else {
+                                    return .error(code: "setup-forbidden", message: "Project transfer and interactive setup require current terminal and worktree-management permissions.", forceAllowed: false, shortStatus: nil)
+                                }
+                                guard let projectSetupMutator else {
+                                    return .error(code: "setup-unavailable", message: "Update Graftty on the host to use project transfer or interactive setup.", forceAllowed: false, shortStatus: nil)
+                                }
+                                return await projectSetupMutator(action, projectSessions)
                             }
                             if case .setupProject = request {
                                 guard let peer = peerBox.peer, peer.capabilities.worktreeManagement == .allowed,

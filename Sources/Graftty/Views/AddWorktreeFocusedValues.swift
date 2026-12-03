@@ -1,4 +1,5 @@
 import SwiftUI
+import GrafttyCommandUI
 import GrafttyProtocol
 import GrafttyKit
 
@@ -80,7 +81,8 @@ struct AddWorktreeHostContext {
     let selectedID: String
     let onSelect: (_ id: String, _ draft: AddWorktreeFormController) -> Void
     let originKey: String?
-    let setup: (RemoteDeviceID, RemoteProjectSetup) async throws -> WorktreeManagementResponse
+    let copySource: RemoteProjectSetupSheet.CopySource?
+    let openSetup: (RemoteDeviceID) async throws -> ProjectSetupSend
     let onSetup: (RemoteDeviceID, RemoteRepositoryInfo, AddWorktreeFormController) -> Void
     /// The host whose branches are loading; the sheet waits for it.
     var loadingID: String? = nil

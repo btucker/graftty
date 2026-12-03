@@ -496,6 +496,7 @@ private struct RecentPaneFixture: View {
 private final class RecentPaneFixtureModel {
     let host = Host(label: "Studio", baseURL: URL(string: "https://fixture.invalid")!)
     let state = MobileAppModel(defaults: UserDefaults(suiteName: "recent-pane-fixture-\(UUID())")!)
+    let feed = MultiHostFeed(coordinator: nil)
     var path = NavigationPath()
     var error: String?
     var clients: [String: SessionClient] = [:]
@@ -555,7 +556,7 @@ private final class RecentPaneFixtureModel {
     }
 
     private func select(_ target: MobileNotificationActivation.Target) {
-        RootView.applyActivationTarget(target, host: host, to: state)
+        RootView.applyActivationTarget(target, host: host, feed: feed, to: state)
         state.recentPanes.record(hostID: host.id, hostLabel: host.label, worktree: target.worktree, sessionName: target.pane.sessionName)
         path = RootView.compactSelection(appState: state, hosts: [host], showsProjectRail: false)!.path
     }

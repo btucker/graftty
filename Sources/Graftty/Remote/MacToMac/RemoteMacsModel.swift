@@ -812,6 +812,10 @@ final class RemoteMacsModel: ObservableObject {
         paneControlOperations.removeValue(forKey: identity)?.task.cancel()
     }
 
+    func openProjectSetupChannel(identity: RemoteMacIdentity) async throws -> ProjectSetupSend {
+        try await connectionRegistry.openProjectSetupChannel(identity: identity)
+    }
+
     func sendWorktreeManagement(
         identity: RemoteMacIdentity,
         request: WorktreeManagementRequest
@@ -1190,7 +1194,7 @@ final class RemoteMacsModel: ObservableObject {
         _ request: WorktreeManagementRequest
     ) async -> WorktreeManagementResponse? {
         switch request {
-        case .setupProject, .agentSkills, .placement: return nil // Admission belongs to the directly authenticated parent.
+        case .projectSetup, .setupProject, .agentSkills, .placement: return nil // Admission belongs to the directly authenticated parent.
         case let .addAgent(worktreeID, provider, operationID):
             guard let route = relayRouter.resolveWorktree(worktreeID) else { return nil }
             let response = await forwardManagement(identity: route.identity,

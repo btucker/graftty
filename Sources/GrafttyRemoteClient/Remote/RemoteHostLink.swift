@@ -73,6 +73,23 @@ extension RemoteHostLink {
         }
     }
 
+    /// A setup owns its subsystem channel from the first request through
+    /// cleanup. Closing it cancels the host's active mutator and drops staging.
+    public func openProjectSetupChannel() async throws -> ProjectSetupSend {
+        let channel = try await makeWorktreeManagementDriver()
+        let lifetime = ProjectSetupChannelLifetime(channel)
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await channel.open()
+        } onCancel: { channel.close() }
+        return { request in
+            try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                return try await lifetime.channel.send(request)
+            } onCancel: { lifetime.channel.close() }
+        }
+    }
+
     /// Sends one request on its own worktree-management channel, closing the
     /// channel however the request ends.
     public func sendWorktreeManagement(
@@ -105,4 +122,10 @@ extension DirectSSHHostConnection: DirectHostLink {
     ) async throws -> any WebSocketClient & Sendable {
         try await openTerminalSession(sessionName: sessionName, preferPaged: preferPaged, initialGrid: initialGrid)
     }
+}
+
+private final class ProjectSetupChannelLifetime: Sendable {
+    let channel: any WorktreeManagementChannelDriver
+    init(_ channel: any WorktreeManagementChannelDriver) { self.channel = channel }
+    deinit { channel.close() }
 }
