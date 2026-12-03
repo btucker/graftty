@@ -55,14 +55,12 @@ struct NativeConversationStorageTests {
 
     @Test func accountsForUnknownProvidersAndEveryUnboundHistoryRecord() throws {
         var tree = WorktreeEntry(path: "/selected", branch: "main")
-        var history = WorktreeHistory()
         let conversation = UUID().uuidString.lowercased()
         let time = Date(timeIntervalSince1970: 1_700_000_000)
-        history.record(.init(id: "first", text: "Synthetic", at: time, runtime: "other-cli", sessionID: conversation))
-        history.record(.init(id: "second", text: "Synthetic", at: time, runtime: "other-cli", sessionID: conversation))
-        history.record(.init(id: "missing-1", text: "Synthetic", at: time, runtime: "claude"))
-        history.record(.init(id: "missing-2", text: "Synthetic", at: time, runtime: "claude"))
-        tree.history = history
+        tree.recordAgentResponse(.init(id: "first", text: "Synthetic", at: time, runtime: "other-cli", sessionID: conversation))
+        tree.recordAgentResponse(.init(id: "second", text: "Synthetic", at: time, runtime: "other-cli", sessionID: conversation))
+        tree.recordAgentResponse(.init(id: "missing-1", text: "Synthetic", at: time, runtime: "claude"))
+        tree.recordAgentResponse(.init(id: "missing-2", text: "Synthetic", at: time, runtime: "claude"))
         let rows = NativeConversationStore.inventory(tree)
         #expect(Set(rows.map(\.id)).count == 3)
         #expect(rows.allSatisfy { $0.issue != nil })
