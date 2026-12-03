@@ -164,7 +164,7 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
         // Message previews extend past the cards, over the stage.
         .scrollClipDisabled()
         // The worktree's colour runs on from the header above the column's 3% tint (LAYOUT-2.265).
-        .background(alignment: .top) { WorktreeColumnWash() }
+        .worktreeColumnWash()
         .background(theme.foreground.opacity(0.03))
         .overlay(alignment: .leading) { theme.foreground.opacity(0.08).frame(width: 1) }
     }
