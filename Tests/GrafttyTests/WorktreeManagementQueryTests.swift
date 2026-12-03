@@ -237,6 +237,48 @@ struct WorktreeManagementQueryTests {
         #expect(stats.stats[clone]?.behind == 0)
     }
 
+    @Test("@spec REMOTE-13.70: When a paired client requests deletion of a pinned linked worktree, the host shall require the worktree to be unpinned before running Git, even for a forced deletion.",
+          arguments: [false, true])
+    func pairedDeleteRequiresUnpin(force: Bool) async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = AppState.linkedWorktreePath(repoPath: root.path, worktreeName: "feature")
+        _ = try await GitRunner.run(args: ["init", "-b", "main"], at: root.path)
+        _ = try await GitRunner.run(args: ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "-c", "core.hooksPath=/dev/null", "commit", "--no-gpg-sign", "--allow-empty", "-m", "Initial"], at: root.path)
+        _ = try await GitRunner.run(args: ["-c", "core.hooksPath=/dev/null", "worktree", "add", "-b", "feature", path], at: root.path)
+        var linked = WorktreeEntry(path: path, branch: "feature")
+        linked.isPinned = true
+        let box = StateBox(AppState(repos: [RepoEntry(path: root.path, displayName: "repo", worktrees: [
+            WorktreeEntry(path: root.path, branch: "main"), linked
+        ])]))
+        let service = service(box, root: root)
+        let manage = GrafttyApp.makeWorktreeManagementMutator(
+            appState: box.binding, workspaceWindows: WorkspaceWindows(), terminalManager: service.terminalManager,
+            services: { preconditionFailure("Local deletion should only use the worktree service") },
+            worktreeManagement: service, portScanner: PortScanner(), localWorktreeOrigin: origin)
+        let request = WorktreeManagementRequest.delete(worktreeID: path, force: force)
+        let persister = AppStatePersister(write: { _ in })
+        // The removal flow publishes .deleting immediately before it invokes Git.
+        var beganRemoval = false
+        persister.onMarkDirty = {
+            if box.state.worktree(forPath: path)?.state == .deleting { beganRemoval = true }
+        }
+        try await GrafttyApp.$appStatePersisterOverride.withValue(persister) {
+            #expect(await manage(request) == .error(code: "git-failed", message: "unpin the worktree before deleting it",
+                forceAllowed: false, shortStatus: nil))
+            #expect(!beganRemoval)
+            #expect(box.state.worktree(forPath: path) == linked)
+            try #require(FileManager.default.fileExists(atPath: path + "/.git"))
+
+            try #require(SidebarHostNavigation.setPinned(false, worktreeID: linked.id, in: &box.state.repos))
+            #expect(await manage(request) == .deleted(dismissed: false))
+            #expect(beganRemoval)
+            #expect(box.state.worktree(forPath: path) == nil)
+            #expect(!FileManager.default.fileExists(atPath: path))
+        }
+    }
+
     /// Before #640 a web or paired-device delete pruned a row whose creation
     /// was still running (its directory did not exist yet, so GIT-4.13
     /// treated it as vanished), leaving the new worktree on disk untracked.

@@ -475,7 +475,7 @@ public final class HeadlessHostRuntime {
         let repo = state.repos[index.repo]
         guard path != repo.path else { throw HostRuntimeError.invalid("cannot delete the main checkout") }
         guard !repo.worktrees[index.worktree].isPinned || allowPinned else {
-            throw HostRuntimeError.invalid("unpin the worktree before deleting it")
+            throw HostRuntimeError.invalid(WorktreeRemovalError.unpinBeforeDeletionMessage)
         }
         _ = try await removeWorktree(path, force: force)
     }
