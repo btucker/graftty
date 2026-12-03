@@ -175,6 +175,24 @@ struct NearbyPairingListenerTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func aFourthRequestAtOnceIsRefusedBeforeItLearnsACode() async throws {
+        let f = Fixture()
+        let endpoint = try await f.show()
+        var waiting: [(Task<HostInvite, Error>, Codes)] = []
+        for index in 0..<3 {
+            let codes = Codes()
+            waiting.append((f.ask(endpoint, codes: codes, deviceID: "phone-\(index)"), codes))
+            while codes.seen.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        // Three guesses are out. A fourth connection gets no message 4, so no code to test.
+        let extra = Codes()
+        await #expect(throws: NearbyPairingError.unavailable) { try await f.ask(endpoint, codes: extra, deviceID: "phone-3").value }
+        #expect(extra.seen.isEmpty)
+        for (task, _) in waiting { task.cancel() }
+        for (task, _) in waiting { _ = try? await task.value }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func threeUnacceptedRequestsStopTheListener() async throws {
         let f = Fixture()
         let endpoint = try await f.show()
