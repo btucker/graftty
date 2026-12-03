@@ -253,6 +253,10 @@ final class RemoteMacsModel: ObservableObject {
 
     deinit { for recovery in paneFeedRecoveries.values { recovery.task.cancel() } }
 
+    func classicalKeyExchangeNotice(for identity: RemoteMacIdentity) -> String? {
+        connectionRegistry.classicalKeyExchangeNotice(for: identity)
+    }
+
     func connectionState(for identity: RemoteMacIdentity) -> RemoteMacConnectionState {
         connectionStates[identity] ?? .offline
     }

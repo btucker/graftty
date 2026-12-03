@@ -28,8 +28,11 @@ public struct HostPickerView: View {
     }
 
     private func status(of host: Host) -> String {
-        guard let feed else { return "Paired" }
-        return feed.state.availability(of: host.id).connectionLabel
+        let label = feed?.state.availability(of: host.id).connectionLabel ?? "Paired"
+        if let notice = coordinator?.classicalKeyExchangeNotice(for: host.id) {
+            return "\(label) · \(notice)"
+        }
+        return label
     }
 
     private var downstreamHosts: [Connections.Host] {

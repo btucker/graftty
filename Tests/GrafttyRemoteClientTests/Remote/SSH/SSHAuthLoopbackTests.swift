@@ -61,12 +61,22 @@ struct SSHAuthLoopbackTests {
         let expected = try #require(try pinned.get(fingerprint: serverFingerprint))
         #expect(expected.fingerprint == serverFingerprint)
 
-        let response = try await runAuthLoopback(
-            serverKey: serverKey,
-            trustedPeers: peerStore,
-            clientKey: clientKey,
-            expectedHostFingerprint: serverFingerprint
-        )
+        let response = try await confirmation("Negotiated the initial SSH exchange") { negotiated in
+            try await runAuthLoopback(
+                serverKey: serverKey,
+                trustedPeers: peerStore,
+                clientKey: clientKey,
+                expectedHostFingerprint: serverFingerprint,
+                onInitialKeyExchange: { name in
+                    if #available(iOS 26, *) {
+                        #expect(name == "mlkem768x25519-sha256")
+                    } else {
+                        #expect(name.hasPrefix("ecdh-sha2-"))
+                    }
+                    negotiated()
+                }
+            )
+        }
         #expect(response == "loopback-exec-ok\n")
     }
 
@@ -250,6 +260,7 @@ struct SSHAuthLoopbackTests {
         trustedPeers: InMemoryTrustedPeerSet,
         clientKey: Curve25519.Signing.PrivateKey,
         expectedHostFingerprint: RemoteIdentityFingerprint,
+        onInitialKeyExchange: (@Sendable (String) -> Void)? = nil,
         clientUsername: String = "graftty",
         clientOffersNothing: Bool = false,
         responseDeadline: Duration = .seconds(180)
@@ -306,7 +317,8 @@ struct SSHAuthLoopbackTests {
                     sshHandler = SSHClientSetup.makeHandler(
                         clientKey: clientKey,
                         expectedHostFingerprint: expectedHostFingerprint,
-                        allocator: channel.allocator
+                        allocator: channel.allocator,
+                        onInitialKeyExchange: onInitialKeyExchange
                     )
                 }
                 return channel.eventLoop.makeCompletedFuture {

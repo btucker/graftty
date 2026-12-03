@@ -93,6 +93,15 @@ test_series_export_and_order() {
     || fail "export: patches should carry full index lines for git am -3"
 }
 
+test_ssh_package_contains_only_patched_source() {
+  new_sandbox ssh
+  cp -R "$SB/deps/ghostty" "$SB/deps/ssh"
+  sandbox_env "$DEPS" prepare ssh >/dev/null 2>&1 || { fail "ssh: prepare"; return; }
+  local package="$SB/link/swift-nio-ssh"
+  [[ -f "$package/file.txt" && "$(cat "$package/file.txt")" == $'one\nTWO\nthree\nfour' ]] || fail "ssh: wrong source"
+  [[ ! -e "$package/.git" ]] || fail "ssh: exported Git metadata"
+}
+
 test_checkout_export_roundtrip() {
   new_sandbox roundtrip
   sandbox_env "$DEPS" checkout ghostty "$SB/co" >/dev/null 2>&1 || { fail "roundtrip: checkout"; return; }

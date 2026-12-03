@@ -116,6 +116,7 @@ if [[ "$(uname -s)" == Darwin && -x "$REPO_ROOT/scripts/deps" ]]; then
 fi
 # On Linux, Package.swift links the runner against Tailcat's C archive.
 if [[ "$(uname -s)" == Linux && -x "$REPO_ROOT/scripts/deps" ]]; then
+  "$REPO_ROOT/scripts/deps" prepare ssh
   "$REPO_ROOT/scripts/deps" prepare tailcat
 fi
 

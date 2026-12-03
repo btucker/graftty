@@ -1968,7 +1968,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIST-1.9** When the mobile terminal tests run with the committed dependency, the renderer shall support paging so native checkpoint and history tests execute.
 
-**DIST-1.10** When Xcode Cloud clones the repository for GrafttyMobile, its post-clone script shall prepare libghostty for iOS before Xcode resolves the package.
+**DIST-1.10** When Xcode Cloud clones the repository for GrafttyMobile, its post-clone script shall prepare SwiftNIO SSH and libghostty for iOS before Xcode resolves the package.
 
 **DIST-1.11** When packaging the macOS app icon, the build shall supply PNG-backed small icon representations so macOS can display 16-point and 32-point icons without a gray frame around the artwork.
 
@@ -3872,7 +3872,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### REMOTE-8.x — SSH session layer
 
-**REMOTE-8.1** While accepting a remote attach, the host shall negotiate SSH KEX restricted to the `curve25519-sha256` algorithm and reject any other KEX proposal.
+**REMOTE-8.1** When both SSH peers support hybrid key exchange, the application shall prefer mlkem768x25519-sha256 and authenticate with the existing paired identities.
 
 **REMOTE-8.2** When the host receives a userauth request, the host shall accept only the `publickey` method and reject `password` and `keyboard-interactive` immediately.
 
@@ -3881,6 +3881,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-8.4** When the client receives a host key during SSH KEX, the client shall verify the key against `PinnedHostStore` and abort the connection on mismatch.
 
 **REMOTE-8.5** While accepting a remote attach, the host shall negotiate SSH transport protection from swift-nio-ssh's bundled AEAD ciphers (`aes256-gcm@openssh.com`, `aes128-gcm@openssh.com`) and shall not negotiate any weak or legacy cipher.
+
+**REMOTE-8.6** When a paired connection starts with a classical SSH key exchange, the application shall keep the connection available and identify the classical exchange in its host list.
 
 ### REMOTE-9.x
 

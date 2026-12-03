@@ -116,6 +116,10 @@ public final class RemoteConnectionCoordinator {
         #endif
     }
 
+    func classicalKeyExchangeNotice(for hostID: UUID) -> String? {
+        liveConnections[hostID]?.classicalKeyExchangeNotice
+    }
+
     /// Successfully negotiated, still-live connections, keyed by `Host.id`.
     private var liveConnections: [UUID: DirectSSHHostConnection] = [:]
     /// Long-lived authenticated panes-state subscriptions. Keeping these

@@ -121,6 +121,9 @@ struct RemoteMacConnectionsPopover: View {
                     Circle().fill(feedFailure == nil ? state.statusColor : .orange).frame(width: 6, height: 6)
                     Text(feedFailure == nil ? state.statusText : "Worktree feed unavailable").font(.caption).foregroundStyle(.secondary)
                 }
+                if state == .connected, let notice = model.classicalKeyExchangeNotice(for: identity) {
+                    Text(notice).font(.caption).foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: 8)
             if let onUpdateHost, model.maintenanceHost(for: mac) != nil {

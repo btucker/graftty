@@ -23,6 +23,11 @@ import GrafttyTunnel
 public actor DirectSSHHostConnection {
     public typealias State = RemoteHostConnectionState
     public private(set) var state: State = .idle
+    private let authenticatedExchange = NIOLockedValueBox<String?>(nil)
+    public nonisolated var initialKeyExchangeAlgorithm: String? {
+        authenticatedExchange.withLockedValue { $0 }
+    }
+
     private let clientKey: Curve25519.Signing.PrivateKey
     private let expectedHostFingerprint: RemoteIdentityFingerprint
     private let username: String
@@ -69,13 +74,15 @@ public actor DirectSSHHostConnection {
                 // TCP Happy Eyeballs may initialize several channels. Each
                 // transport owns its authentication state until it wins.
                 let waiter = SSHReplyWaiter<Void>()
+                let exchange = NIOLockedValueBox<String?>(nil)
                 let handler = SSHClientSetup.makeHandler(clientKey: key, expectedHostFingerprint: fingerprint,
                     allocator: channel.allocator, username: username,
+                    onInitialKeyExchange: { algorithm in exchange.withLockedValue { $0 = algorithm } },
                     onAuthenticationRejected: { waiter.finish(.failure(ConnectionError.authenticationRejected)) })
                 channel.closeFuture.whenComplete { _ in waiter.finish(.failure(ChannelError.ioOnClosedChannel)) }
                 return channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.addHandler(handler)
-                    try channel.pipeline.syncOperations.addHandler(DirectSSHAuthenticationHandler(waiter: waiter, handlerBox: DirectSSHHandlerBox(handler)))
+                    try channel.pipeline.syncOperations.addHandler(DirectSSHAuthenticationHandler(waiter: waiter, handlerBox: DirectSSHHandlerBox(handler), exchange: exchange))
                 }
             }
             let channel: Channel
@@ -116,6 +123,8 @@ public actor DirectSSHHostConnection {
                                   onAbort: { channel.close(promise: nil) }, start: {})
             try Task.checkCancellation()
             guard !state.isTerminal, channel.isActive else { throw ChannelError.ioOnClosedChannel }
+            let algorithm = authentication.exchange.withLockedValue { $0 }
+            authenticatedExchange.withLockedValue { $0 = algorithm }
             setState(.connected)
         } catch {
             setState(.failed(reason: String(describing: error)))
@@ -252,7 +261,9 @@ private final class DirectSSHAuthenticationHandler: ChannelInboundHandler, Senda
     typealias InboundIn = ByteBuffer
     let waiter: SSHReplyWaiter<Void>
     let handlerBox: DirectSSHHandlerBox
-    init(waiter: SSHReplyWaiter<Void>, handlerBox: DirectSSHHandlerBox) {
+    let exchange: NIOLockedValueBox<String?>
+    init(waiter: SSHReplyWaiter<Void>, handlerBox: DirectSSHHandlerBox, exchange: NIOLockedValueBox<String?>) {
+        self.exchange = exchange
         self.waiter = waiter
         self.handlerBox = handlerBox
     }

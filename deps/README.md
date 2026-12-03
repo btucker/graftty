@@ -1,11 +1,12 @@
 # Native dependencies
 
-Graftty builds its two native dependencies itself, from pinned upstream
+Graftty builds its patched dependencies from pinned upstream
 commits and patch series kept in this repository. Nothing is forked and no
 separately published binary is consumed.
 
 | Dependency | Pin | Patches | Built by |
 |---|---|---|---|
+| SwiftNIO SSH | `deps/ssh/UPSTREAM_COMMIT` | `deps/ssh/patches/` | SwiftPM local package in `.deps/swift-nio-ssh` |
 | libghostty (Ghostty) | `deps/ghostty/UPSTREAM_COMMIT` | `deps/ghostty/patches/` | `deps/ghostty/build.sh` |
 | zmx | `scripts/zmx/UPSTREAM_COMMIT` | `scripts/zmx/*.patch` | `scripts/zmx/build.sh` |
 | Zig (both) | `deps/zig/VERSION` + `deps/zig/checksums` | `deps/zig/patches/` (iOS std) | downloaded by `scripts/deps zig` |
@@ -14,7 +15,7 @@ separately published binary is consumed.
 
 ## Patch series
 
-`deps/ghostty/patches/` follows Electron's convention for carrying patches
+The Ghostty and SwiftNIO SSH patch directories follow Electron's convention for carrying patches
 against Chromium:
 
 - every patch is `git format-patch` output (author, message and full `index`
@@ -93,3 +94,12 @@ On Linux, `scripts/deps prepare tailcat` builds Tailcat's C archive into
 the `go` line of the pinned Tailcat module. The runner links it, so
 `scripts/swiftpm` and `scripts/linux/package.sh` prepare it first; a bare
 `swift build` on Linux stops with a message until it is prepared.
+
+## SwiftNIO SSH
+
+The embedded client and host use Apple's SwiftNIO SSH 0.15.1 with the patch in
+`deps/ssh/patches/`. It implements [RFC 10042](https://www.rfc-editor.org/rfc/rfc10042.html)
+using Swift Crypto's ML-KEM-768 and X25519. On Apple systems older than OS 26,
+CryptoKit lacks ML-KEM, so the library offers its original classical methods.
+To update the pin, use the Ghostty checkout and export commands with `ssh` as
+the dependency name. Run the OpenSSH interoperability tests in both directions.

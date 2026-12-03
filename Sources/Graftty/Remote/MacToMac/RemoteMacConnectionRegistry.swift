@@ -763,6 +763,10 @@ final class RemoteMacConnectionRegistry {
         onPaneSnapshot(identity, snapshot)
     }
 
+    func classicalKeyExchangeNotice(for identity: RemoteMacIdentity) -> String? {
+        entries[identity]?.connection.classicalKeyExchangeNotice
+    }
+
     func isCurrentConnection(_ entry: Entry) -> Bool {
         entries[entry.identity]?.id == entry.id
     }

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import NIOCore
 import Testing
 @testable import GrafttyHostAgent
 import GrafttyKit
@@ -76,7 +77,15 @@ struct DirectSSHHostServerRevocationTests {
         let client = DirectSSHHostConnection(clientKey: clientKey, expectedHostFingerprint: hostFingerprint)
         defer { Task { await client.close(); await server.close() } }
 
-        try await client.connect(host: "127.0.0.1", port: port)
+        do {
+            try await client.connect(host: "127.0.0.1", port: port)
+        } catch ChannelError.ioOnClosedChannel where change != "metadata" {
+            // Revocation can reach the client before connect returns.
+            let stored = try #require(try store.get(id: peer.id))
+            #expect(stored.kind == updatedPeer.kind)
+            #expect(stored.publicKey == updatedPeer.publicKey)
+            #expect(stored.capabilities == updatedPeer.capabilities)
+        }
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         if change == "metadata" {
             try await Task.sleep(for: .milliseconds(200))

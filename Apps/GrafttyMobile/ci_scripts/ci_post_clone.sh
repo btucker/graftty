@@ -4,4 +4,5 @@
 # the pinned Ghostty commit and patch series in deps/ghostty (downloading the
 # pinned Zig on first use). GrafttyMobile needs only the iOS slices.
 set -eu
+"$CI_PRIMARY_REPOSITORY_PATH/scripts/deps" prepare ssh
 "$CI_PRIMARY_REPOSITORY_PATH/scripts/deps" prepare ghostty --platforms ios

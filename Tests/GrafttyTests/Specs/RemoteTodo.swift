@@ -70,13 +70,6 @@ struct RemoteTodo {
 """, .disabled("WSL2 local setup is not yet implemented"))
     func remote_32_15() async throws { }
 
-    // MARK: - REMOTE-8.x — SSH session layer
-
-    @Test("""
-@spec REMOTE-8.1: While accepting a remote attach, the host shall negotiate SSH KEX restricted to the `curve25519-sha256` algorithm and reject any other KEX proposal.
-""", .disabled("awaits upstream swift-nio-ssh algorithm-allowlist feature"))
-    func remote_8_1() async throws { }
-
     // MARK: - REMOTE-31.x — Provider preferences and placement
 
     @Test("""
