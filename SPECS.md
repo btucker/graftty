@@ -3130,6 +3130,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-1.43** When the user taps the collapsed-sidebar attention dot while a worktree is selected, the application shall continue after the selected host's row, even when another host has a worktree at the same path.
 
+**IPAD-1.44** When a notification, recent pane, or context link resolves from a separate snapshot, the application shall open the resolved target and show the selected host's live rows by its next frame, even if that frame repeats.
+
 ### IPAD-2.x — Multi-Pane Detail View
 
 **IPAD-2.1** While a worktree is selected and the iPad layout is regular-width, the detail column shall render device-local tabs, splits, and a terminal drawer over the worktree's complete host session inventory.
@@ -3869,6 +3871,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-6.20** If a panes-state SSH child cannot open before its deadline, then the client shall fail only the pane feed and preserve the parent transport and its sibling channels.
 
 **REMOTE-6.21** If a connected Mac's worktree feed becomes unhealthy, then the application shall expose that feed failure separately from transport status and exclude its cached rows from live relay snapshots while preserving the connected session.
+
+**REMOTE-6.22** If the client observes a panes-state SSH child close after subsystem acceptance and before open completes, then open shall fail regardless of when the close callback runs.
 
 ### REMOTE-7.x — pane_control Channel
 

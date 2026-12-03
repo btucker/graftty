@@ -136,6 +136,14 @@ final class SubsystemChannel: @unchecked Sendable {
         }
     }
 
+    /// Set by local teardown or the child's close future, before invoking `onClose`.
+    var isClosed: Bool {
+        lock.withLock {
+            if case .closed = state { return true }
+            return false
+        }
+    }
+
     /// Opens the child channel and requests the subsystem. A channel opens
     /// at most once: a repeat call throws `SubsystemErrors.closed` and leaves
     /// the first open untouched; any other failure closes the channel.
