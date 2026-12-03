@@ -13,7 +13,7 @@ struct WorktreeHeaderWashTests {
     /// top row starts with a tab header and continues with terminal content
     /// and an optional right-hand sidebar.
     private struct Fixture: View {
-        let wash: WorktreeHeaderWash?
+        var wash: WorktreeHeaderWash?
         let showsTabs: Bool
         var showsRightColumn: Bool = false
         var rightColumnWidth: CGFloat = 240
@@ -65,22 +65,10 @@ struct WorktreeHeaderWashTests {
 
     private struct Pixel { let r, g, b: Double }
 
-    private final class GalleryState: ObservableObject {
-        @Published var wash: WorktreeHeaderWash?
-    }
-
-    private struct OpenGallery: View {
-        @ObservedObject var state: GalleryState
-
-        var body: some View {
-            Fixture(wash: state.wash, showsTabs: false, showsRightColumn: true, rightColumnWidth: 480, width: 1200)
-        }
-    }
-
     @Test("A drawing added to an open gallery aligns both halves of the watermark without a resize")
     func addingDrawingToOpenGallery() throws {
-        let state = GalleryState()
-        let renderer = ImageRenderer(content: OpenGallery(state: state))
+        let renderer = ImageRenderer(content: Fixture(wash: nil, showsTabs: false, showsRightColumn: true,
+                                                      rightColumnWidth: 480, width: 1200))
         renderer.scale = 1
         let before = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
         #expect(try #require(before.colorAt(x: 798, y: 20)?.usingColorSpace(.sRGB)).redComponent < 0.35)
@@ -90,8 +78,8 @@ struct WorktreeHeaderWashTests {
             rect.fill()
         }
         let project = SidebarProject(id: "repo", repositoryID: "/repo", name: "Graftty", accentHex: "22cc44")
-        state.wash = WorktreeHeaderWash(identity: .project, project: project, iconData: image,
-                                        background: Self.background, isDark: true)
+        renderer.content.wash = WorktreeHeaderWash(identity: .project, project: project, iconData: image,
+                                                   background: Self.background, isDark: true)
         let after = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
         for y in [20, 56] {
             #expect(try #require(after.colorAt(x: 798, y: y)?.usingColorSpace(.sRGB)).redComponent > 0.95)
