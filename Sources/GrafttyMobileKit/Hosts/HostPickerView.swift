@@ -91,7 +91,7 @@ public struct HostPickerView: View {
             }
         }
         .sheet(isPresented: $showingAdd) {
-            AddHostView { host in try store.add(host) }
+            AddHostView(savedDeviceIDs: Set(store.hosts.compactMap { $0.remoteDeviceID?.value })) { host in try store.add(host) }
         }
         .alert(
             "Couldn't forget Mac",

@@ -14,15 +14,22 @@ public struct AddHostView: View {
     @State private var redemption: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
 
-    public let onSave: (Host) throws -> Void
+    @StateObject private var nearby = NearbyHostBrowser()
 
-    public init(onSave: @escaping (Host) throws -> Void) {
+    public let onSave: (Host) throws -> Void
+    /// Device IDs of hosts already saved here, shown as already added.
+    public let savedDeviceIDs: Set<String>
+
+    public init(savedDeviceIDs: Set<String> = [], onSave: @escaping (Host) throws -> Void) {
+        self.savedDeviceIDs = savedDeviceIDs
         self.onSave = onSave
     }
 
     public var body: some View {
         NavigationStack {
             List {
+                nearbySection
+
                 Section {
                     TextField("graftty-invite-1:…", text: $inviteText)
                         .autocorrectionDisabled()
@@ -35,7 +42,7 @@ public struct AddHostView: View {
                 } header: {
                     Text("Invite")
                 } footer: {
-                    Text("Copy a one-time invite from Graftty Settings → Devices on a Mac, or from a Linux runner. A Mac asks you to accept this device in that same pane.")
+                    Text("Works from any network. Copy a one-time invite from Graftty Settings → Devices on a Mac, or from a Linux runner. A Mac asks you to accept this device in that same pane.")
                 }
 
                 if let errorMessage {
@@ -48,8 +55,15 @@ public struct AddHostView: View {
             .navigationTitle("Pair a Host")
             // Leaving this screen or the app stops asking the host; a later
             // Accept there must not pair a device nobody is watching.
-            .onDisappear { stopRedeeming() }
-            .onChange(of: scenePhase) { _, phase in if phase == .background { stopRedeeming() } }
+            .onAppear { nearby.start() }
+            .onDisappear { stopRedeeming(); nearby.stop() }
+            .onChange(of: scenePhase) { _, phase in
+                switch phase {
+                case .background: stopRedeeming(); nearby.stop()
+                case .active: nearby.start()
+                default: break
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -74,6 +88,82 @@ public struct AddHostView: View {
                         .background(.regularMaterial)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
+            }
+        }
+    }
+
+    @ViewBuilder private var nearbySection: some View {
+        Section {
+            let rows = NearbyHostRows.rows(found: nearby.hosts, savedDeviceIDs: savedDeviceIDs, ownDeviceID: nil)
+            ForEach(rows) { row in
+                HStack {
+                    Label(row.host.displayName, systemImage: "desktopcomputer")
+                    Spacer()
+                    if row.isAdded {
+                        Text(NearbyHostRows.alreadyAdded).foregroundStyle(.secondary)
+                    } else {
+                        Button(NearbyHostRows.connect) { connectNearby(row.host) }
+                            .buttonStyle(.borderless)
+                            .disabled(isRedeemingInvite)
+                    }
+                }
+            }
+            if rows.isEmpty {
+                switch nearby.state {
+                case .denied:
+                    Text("Graftty needs Local Network access to find hosts nearby.")
+                    if let settings = URL(string: UIApplication.openSettingsURLString) {
+                        Link("Open Settings", destination: settings)
+                    }
+                case .failed(let message):
+                    Text("Could not look for hosts on this network: \(message)").foregroundStyle(.secondary)
+                case .looking, .stopped:
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(NearbyHostRows.lookingTitle)
+                        Text(NearbyHostRows.lookingHint).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } header: {
+            Text("Nearby")
+        }
+    }
+
+    /// Asks a Mac found on this network. A person accepts on that Mac; no invite is typed.
+    private func connectNearby(_ found: NearbyHost) {
+        guard !isRedeemingInvite else { return }
+        errorMessage = nil
+        isRedeemingInvite = true
+        // Walking to the Mac to accept takes longer than the screen stays on.
+        UIApplication.shared.isIdleTimerDisabled = true
+        let deviceName = UIDevice.current.name
+        let deviceKind: RemoteDeviceKind = UIDevice.current.userInterfaceIdiom == .pad ? .ipad : .iphone
+        redemption = Task {
+            defer {
+                isRedeemingInvite = false
+                waiting = nil
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
+            do {
+                let stores = ClientRemoteStores(directory: ClientIdentityStore.defaultDirectory)
+                let paired = try await NearbyPairingFlow(inviteClient: TailcatInviteClient(pinnedHostStore: stores.pinnedHostStore)).pair(
+                    with: found,
+                    clientKey: try stores.identityStore.loadOrGenerateAndPersist(),
+                    deviceID: try stores.deviceIDStore.loadOrGenerateAndPersist(),
+                    displayName: deviceName, kind: deviceKind,
+                    onCode: { code in
+                        Task { @MainActor in
+                            if isRedeemingInvite { waiting = InviteApprovalWaiting(hostName: found.displayName, code: code) }
+                        }
+                    })
+                let pinned = paired.pinned
+                try Task.checkCancellation()
+                try onSave(Host(label: pinned.displayName, baseURL: pinned.routes.first?.baseURL ?? pinned.pairingURL,
+                                routes: pinned.routes, remoteDeviceID: pinned.id))
+                dismiss()
+            } catch is CancellationError {
+            } catch {
+                errorMessage = error.localizedDescription
             }
         }
     }
