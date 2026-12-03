@@ -1,7 +1,6 @@
 #if canImport(UIKit)
 import GrafttyProtocol
 import GrafttyCommandUI
-import OSLog
 import SwiftUI
 
 public struct WorktreeListContent: View {

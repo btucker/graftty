@@ -69,7 +69,10 @@ final class SidebarHostController: ObservableObject {
         let retainedProjects = Set(remote.projects.map(ProjectIconCache.Key.init))
             .union(snapshot.projects.lazy.filter { !$0.isAvailable }.map(ProjectIconCache.Key.init))
         remoteIconCache.reconcile(remote.projects, retainingOnly: retainedProjects)
-        let retained = (remote.worktrees + sleeping.rows).compactMap { row -> String? in
+        // The sidebar also shows a sleeping host's saved rows and the last rows
+        // of a host whose feed is recovering; their drawings can't be refetched now.
+        let recovering = remoteMacsModel.worktreePanesByRemote.values.flatMap { $0 }
+        let retained = (remote.worktrees + sleeping.rows + recovering).compactMap { row -> String? in
             if case .drawing(let revision, _) = row.iconIdentity { return revision }
             return nil
         }

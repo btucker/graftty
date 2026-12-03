@@ -26,7 +26,7 @@ struct AddWorktreePresentationTests {
     }
 }
 
-@Suite("@spec REMOTE-13.69: While another host loads its branches for an Add Worktree sheet, the application shall show that host as loading and disable the sheet's fields and Create, then present that host's sheet only if the loading sheet is still open, and if loading fails, keep the sheet with its input.")
+@Suite("@spec REMOTE-13.69: While another host loads its branches for an Add Worktree sheet, the application shall show that host as loading and disable the sheet's fields and Create, then present that host's sheet only if the loading sheet is still open, and if loading fails, keep the sheet with its input and show the failure in the sheet.")
 struct AddWorktreeLateHostTests {
     private let repo = RepoEntry(path: "/r", displayName: "r", worktrees: [])
     private let other = RepoEntry(path: "/o", displayName: "o", worktrees: [])
@@ -68,10 +68,14 @@ struct AddWorktreeLateHostTests {
         var presented: AddWorktreeRequest? = AddWorktreeRequest(target: .local(repo), prefill: "typed")
         let asking = presented!.id
         presented.beginLoading(host: "b")
-        presented.finishLoading(asking, host: "b", with: nil)
+        presented.failLoading(asking, host: "b", message: "Host B is unreachable.")
         #expect(presented?.id == asking)
         #expect(presented?.prefill == "typed")
         #expect(presented?.loadingHostID == nil)
+        // The sheet covers the sidebar, so the failure shows in the sheet.
+        #expect(presented?.hostLoadError == "Host B is unreachable.")
+        presented.beginLoading(host: "b")
+        #expect(presented?.hostLoadError == nil)
     }
 
     @Test func hostOpenedWithoutASheetPresentsUnlessOneOpenedMeanwhile() {

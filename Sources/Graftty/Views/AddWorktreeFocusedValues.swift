@@ -18,6 +18,7 @@ struct AddWorktreeRequest: Identifiable {
     var agent = WorktreeAgentConfiguration()
     /// A host chosen in the Host row whose branches are still loading.
     var loadingHostID: String? = nil
+    var hostLoadError: String? = nil
 
     var id: String {
         switch target {
@@ -43,19 +44,30 @@ extension Optional where Wrapped == AddWorktreeRequest {
     /// The open sheet waits, with Create disabled, while `host` loads.
     mutating func beginLoading(host: String) {
         self?.loadingHostID = host
+        self?.hostLoadError = nil
     }
 
     /// A host that finished loading presents its sheet (`next`) only in place
     /// of the sheet still waiting for it, or when none was open and none has
-    /// opened since. A failed load (`next == nil`) leaves the sheet and its
-    /// input in place.
-    mutating func finishLoading(_ id: String?, host: String, with next: AddWorktreeRequest?) {
+    /// opened since.
+    mutating func finishLoading(_ id: String?, host: String, with next: AddWorktreeRequest) {
         guard let id else {
-            if self == nil, let next { self = next }
+            if self == nil { self = next }
             return
         }
-        guard self?.id == id, self?.loadingHostID == host else { return }
-        if let next { self = next } else { self?.loadingHostID = nil }
+        if isLoading(host, in: id) { self = next }
+    }
+
+    /// A failed load leaves the sheet and its input in place, with the
+    /// failure shown in the sheet, which covers the sidebar.
+    mutating func failLoading(_ id: String, host: String, message: String) {
+        guard isLoading(host, in: id) else { return }
+        self?.loadingHostID = nil
+        self?.hostLoadError = message
+    }
+
+    private func isLoading(_ host: String, in id: String) -> Bool {
+        self?.id == id && self?.loadingHostID == host
     }
 }
 
@@ -68,12 +80,15 @@ struct AddWorktreeHostContext {
     let onSelect: (_ id: String, _ name: String, _ branch: String?, _ agent: WorktreeAgentConfiguration) -> Void
     /// The host whose branches are loading; the sheet waits for it.
     var loadingID: String? = nil
+    /// Why the last host chosen couldn't load.
+    var loadError: String? = nil
     /// The chosen host becomes the project's default once a worktree exists on it.
     let onCreated: () -> Void
 
-    func loading(_ id: String?) -> Self {
+    func presenting(_ request: AddWorktreeRequest) -> Self {
         var context = self
-        context.loadingID = id
+        context.loadingID = request.loadingHostID
+        context.loadError = request.hostLoadError
         return context
     }
 }

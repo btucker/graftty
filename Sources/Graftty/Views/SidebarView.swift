@@ -932,7 +932,7 @@ struct SidebarView: View {
         switch request.target {
         case .local(let repo):
             // Every way in gets the Host row, including the menu command.
-            let hostContext = (request.hostContext ?? localHostContext(repo, merged: merged))?.loading(request.loadingHostID)
+            let hostContext = (request.hostContext ?? localHostContext(repo, merged: merged))?.presenting(request)
             AddWorktreeSheet(
                 repoDisplayName: repo.displayName,
                 initialWorktreeName: request.prefill,
@@ -980,7 +980,7 @@ struct SidebarView: View {
                 onCancel: { pendingAddWorktree.dismiss(request.id) },
                 existingBranch: request.existingBranch,
                 initialAgent: request.agent,
-                hostContext: request.hostContext?.loading(request.loadingHostID)
+                hostContext: request.hostContext?.presenting(request)
             )
         }
     }
@@ -1051,8 +1051,12 @@ struct SidebarView: View {
                 pendingAddWorktree.finishLoading(replacing, host: member.id, with: AddWorktreeRequest(target: .remote(mac, repository), prefill: name,
                                                                               existingBranch: branch, hostContext: context, agent: agent))
             } catch {
-                pendingAddWorktree.finishLoading(replacing, host: member.id, with: nil)
-                navigationError = error.localizedDescription
+                // A sheet that asked shows the failure; it covers the sidebar.
+                if let replacing {
+                    pendingAddWorktree.failLoading(replacing, host: member.id, message: error.localizedDescription)
+                } else {
+                    navigationError = error.localizedDescription
+                }
             }
         }
     }

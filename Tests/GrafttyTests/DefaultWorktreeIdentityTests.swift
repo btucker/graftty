@@ -176,7 +176,7 @@ struct DefaultWorktreeIdentityTests {
         return renderer.cgImage.flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
     }
 
-    @Test("The Mac drops the icons of repositories it no longer has")
+    @Test("@spec PERF-1.63: When a repository leaves the Mac's state, the application shall drop its cached project icon, so icons do not accumulate over a long session.")
     func removedReposDropTheirIcons() {
         var kept = RepoEntry(path: "/kept", displayName: "kept", worktrees: [])
         var gone = RepoEntry(path: "/gone", displayName: "gone", worktrees: [])

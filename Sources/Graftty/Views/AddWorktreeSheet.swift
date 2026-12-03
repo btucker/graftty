@@ -93,6 +93,15 @@ struct AddWorktreeSheet: View {
                         }
                         }
                     }
+                    if let loadError = hostContext.loadError {
+                        GridRow {
+                            Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                            Text(loadError)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
                 GridRow {
                     Text("Worktree name:")
@@ -193,12 +202,13 @@ struct AddWorktreeSheet: View {
                         Button("Pull First") {
                             Task { await pullDefaultBranch() }
                         }
-                        .disabled(isPullingDefaultBranch || isSubmitting)
+                        .disabled(isPullingDefaultBranch || isSubmitting || isLoadingHost)
                         Button("Create Anyway") {
                             defaultBranchOfferDismissed = true
                             startSubmission()
                         }
-                        .disabled(isPullingDefaultBranch || isSubmitting || isPreparingImages || !controller.canSubmit)
+                        .disabled(isPullingDefaultBranch || isSubmitting || isPreparingImages || !controller.canSubmit
+                                  || isLoadingHost)
                     }
                 }
                 .padding(10)
