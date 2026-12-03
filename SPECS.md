@@ -4840,6 +4840,30 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-33.56** If removing a saved host fails, then the Devices pane shall keep that host's row and show the error for that host until its removal is retried or succeeds.
 
+### REMOTE-34.x
+
+**REMOTE-34.1** The pairing verification code shall be six digits derived from the host key, the device key, the invite secret and the device nonce.
+
+**REMOTE-34.2** While an invite sign-in waits for approval, the host shall keep that connection open for the approval window and shall keep the ordinary sign-in deadline for every other connection.
+
+**REMOTE-34.3** When a device the Mac does not trust redeems an invite, the application shall enroll it only after a person accepts the request on the Devices pane.
+
+**REMOTE-34.4** If a pairing request is declined, then the application shall spend its invite, and if it times out or the Devices pane stops accepting requests, then the application shall leave the invite usable.
+
+**REMOTE-34.5** While a request for an invite is waiting, the application shall refuse another sign-in presenting the same invite without spending it.
+
+**REMOTE-34.6** While a pairing request is shown, the application shall hold at most four more waiting requests and shall refuse any beyond that.
+
+**REMOTE-34.7** While the Settings window is on screen with the Devices pane selected, the screen is unlocked and the pane was used within the idle limit, the application shall accept pairing requests, and shall refuse them at every other time.
+
+**REMOTE-34.8** If an invite is presented by a device ID already trusted with another key, by a token without a nonce, or after the invite was spent or expired, then the application shall refuse it without asking anyone and without spending an invite.
+
+**REMOTE-34.9** While a pairing request is waiting, the Devices pane shall show the requesting device's name and its verification code with Accept and Decline.
+
+**REMOTE-34.10** When redeeming a Mac host's invite, the application shall show the verification code and wait for the host to accept, and when redeeming a runner's invite it shall do neither.
+
+**REMOTE-34.11** If a Mac host does not accept an invite, then the application shall say the host did not accept and how to retry.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership

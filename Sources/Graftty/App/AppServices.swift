@@ -17,6 +17,10 @@ import GrafttyRemoteClient
 @MainActor
 final class AppServices {
     let tailcatHost = TailcatMacHost()
+    /// Whether the Devices pane is open and able to accept a new device.
+    let pairingVisibility = PairingVisibility()
+    /// Every first-time device waits here for Accept on the Devices pane.
+    private(set) lazy var pairingRequests = PairingRequestQueue(visibility: pairingVisibility)
     let parentMCPProcesses = DuplexSubprocessScope()
     lazy var parentMCPConnections: MCPConnectionSupervisor = {
         let peers = trustedPeerStore

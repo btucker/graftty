@@ -14,10 +14,12 @@ public enum RunnerInviteEnrollment {
         hostPublicKey: RemoteIdentityPublicKey,
         enrollmentUsername: String,
         clientKey: Curve25519.Signing.PrivateKey,
+        authenticationTimeout: Duration = DirectSSHHostConnection.defaultAuthenticationTimeout,
         connect: @Sendable (DirectSSHHostConnection) async throws -> Void
     ) async throws {
         let connection = DirectSSHHostConnection(clientKey: clientKey,
-            expectedHostFingerprint: RemoteIdentityFingerprint(of: hostPublicKey), username: enrollmentUsername)
+            expectedHostFingerprint: RemoteIdentityFingerprint(of: hostPublicKey), username: enrollmentUsername,
+            authenticationTimeout: authenticationTimeout)
         do { try await connect(connection) } catch { await connection.close(); throw error }
         await connection.close()
     }
@@ -28,9 +30,11 @@ public enum RunnerInviteEnrollment {
         hostPublicKey: RemoteIdentityPublicKey,
         enrollmentUsername: String,
         clientKey: Curve25519.Signing.PrivateKey,
-        endpoint: TailcatEndpoint
+        endpoint: TailcatEndpoint,
+        authenticationTimeout: Duration = DirectSSHHostConnection.defaultAuthenticationTimeout
     ) async throws {
-        try await enroll(hostPublicKey: hostPublicKey, enrollmentUsername: enrollmentUsername, clientKey: clientKey) {
+        try await enroll(hostPublicKey: hostPublicKey, enrollmentUsername: enrollmentUsername, clientKey: clientKey,
+                         authenticationTimeout: authenticationTimeout) {
             try await $0.connect(tailcat: endpoint)
         }
     }

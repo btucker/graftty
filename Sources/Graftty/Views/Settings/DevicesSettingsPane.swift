@@ -15,6 +15,8 @@ struct DevicesSettingsPane: View {
     @ObservedObject var idleSleepController: IdleSleepController
     let remoteMacsModel: RemoteMacsModel
     let localRepos: () -> [RepoEntry]
+    @ObservedObject var pairingRequests: PairingRequestQueue
+    @ObservedObject var pairingVisibility: PairingVisibility
 
     @StateObject private var hostSheets: RemoteHostSheetController
     @State private var copiedLabel = CopiedLabel()
@@ -23,7 +25,10 @@ struct DevicesSettingsPane: View {
     init(trustedPeerStore: TrustedPeerStore, sshConnectionRegistry: SSHConnectionRegistry,
          makeInvite: @escaping () throws -> String?,
          idleSleepController: IdleSleepController, remoteMacsModel: RemoteMacsModel,
-         localRepos: @escaping () -> [RepoEntry]) {
+         localRepos: @escaping () -> [RepoEntry],
+         pairingRequests: PairingRequestQueue, pairingVisibility: PairingVisibility) {
+        self.pairingRequests = pairingRequests
+        self.pairingVisibility = pairingVisibility
         self.trustedPeerStore = trustedPeerStore
         self.sshConnectionRegistry = sshConnectionRegistry
         self.makeInvite = makeInvite
@@ -70,15 +75,28 @@ struct DevicesSettingsPane: View {
         }
     }
 
+    /// The first row of Pair: whether a new device can be accepted right now.
+    struct AcceptanceStatus: Equatable {
+        let text: String
+        let canResume: Bool
+
+        static func make(isVisible: Bool, isPausedForIdle: Bool) -> AcceptanceStatus {
+            if isPausedForIdle { return .init(text: "Paused after 10 minutes", canResume: true) }
+            return .init(text: isVisible ? "Devices can be accepted while this pane is open"
+                                         : "Not accepting new devices right now", canResume: false)
+        }
+    }
+
     var body: some View {
         Form {
             Section {
+                acceptanceStatusRow
                 LabeledContent {
                     Button(copiedLabel.isShown ? "Copied" : "Copy Invite") { copyInviteTapped() }
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Let a device connect to this Mac")
-                        Text("Copy a one-time invite and paste it on the other device. Works from any network.")
+                        Text("Copy a one-time invite and paste it on the other device, then accept it here. Works from any network.")
                             .font(.caption).foregroundStyle(.secondary)
                         if let inviteError {
                             Text(inviteError).font(.caption).foregroundStyle(.red)
@@ -101,7 +119,8 @@ struct DevicesSettingsPane: View {
             PairedDevicesSection(
                 trustedPeerStore: trustedPeerStore,
                 sshConnectionRegistry: sshConnectionRegistry,
-                trailingRows: AnyView(keepAwakeRows)
+                trailingRows: AnyView(keepAwakeRows),
+                reloadToken: pairingRequests.enrolledCount
             )
 
             SavedHostsSection(model: remoteMacsModel, hostSheets: hostSheets)
@@ -109,9 +128,27 @@ struct DevicesSettingsPane: View {
         .formStyle(.grouped)
         .frame(minWidth: 420, minHeight: 440)
         .remoteHostSheets(hostSheets, model: remoteMacsModel, localRepos: localRepos)
+        .background(PairingVisibilityObserver(visibility: pairingVisibility))
+        // Answered only with the sheet's buttons; Escape is Decline.
+        .sheet(item: Binding(get: { pairingRequests.current }, set: { _ in })) { request in
+            PairingRequestSheet(request: request,
+                                onAccept: { pairingRequests.accept(request.id) },
+                                onDecline: { pairingRequests.decline(request.id) })
+        }
         // The main window loads saved hosts at launch; this keeps the list
         // populated when Settings is the only window that has appeared.
         .task { await remoteMacsModel.loadSavedRemotes() }
+    }
+
+    @ViewBuilder private var acceptanceStatusRow: some View {
+        let status = AcceptanceStatus.make(isVisible: pairingVisibility.isVisible,
+                                           isPausedForIdle: pairingVisibility.isPausedForIdle)
+        HStack(spacing: 6) {
+            Circle().fill(pairingVisibility.isVisible ? Color.green : Color.secondary).frame(width: 6, height: 6)
+            Text(status.text).font(.callout).foregroundStyle(.secondary)
+            Spacer()
+            if status.canResume { Button("Resume") { pairingVisibility.resume() }.controlSize(.small) }
+        }
     }
 
     /// The last rows of "Can connect to this Mac".

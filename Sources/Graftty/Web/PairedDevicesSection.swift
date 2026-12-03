@@ -64,6 +64,8 @@ struct PairedDevicesSection: View {
     let sshConnectionRegistry: SSHConnectionRegistry
     /// Rows rendered after the peer rows, inside this section.
     var trailingRows: AnyView? = nil
+    /// Changes when a device was just accepted, so the list reloads.
+    var reloadToken: Int = 0
 
     @State private var peers: [TrustedPeer] = []
     @State private var listError: String?
@@ -97,6 +99,7 @@ struct PairedDevicesSection: View {
             Text("Can connect to this Mac")
                 .background(HostWindowReader { hostWindow.window = $0 })
                 .onAppear { refreshPeers() }
+                .onChange(of: reloadToken) { _, _ in refreshPeers() }
                 .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
                     if let window = hostWindow.window, (note.object as? NSWindow) === window { refreshPeers() }
                 }

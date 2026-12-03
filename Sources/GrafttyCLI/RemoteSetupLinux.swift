@@ -155,16 +155,32 @@ struct RemoteSetupLinux: AsyncParsableCommand {
               let hostKeyData = Data(base64Encoded: invite.identity.publicKey) else {
             throw ValidationError("This Mac's Graftty identity is missing or changed. Relaunch Graftty, then retry.")
         }
-        let token = RunnerEnrollmentToken(secret: invite.secret, deviceID: client.deviceID, displayName: client.displayName)
+        // A Mac asks a person to accept; a runner enrolls on the invite alone.
+        let awaitsApproval = invite.effectiveHostKind == .mac
+        let nonce = awaitsApproval ? RunnerEnrollmentToken.makeNonce() : nil
+        let hostKey = try RemoteIdentityPublicKey(rawRepresentation: hostKeyData)
+        let token = RunnerEnrollmentToken(secret: invite.secret, deviceID: client.deviceID, displayName: client.displayName,
+                                          nonce: nonce)
         FileHandle.standardError.write(Data("Connecting to \(invite.identity.displayName) over Tailcat…\n".utf8))
+        if let nonce {
+            let waiting = InviteApprovalWaiting(hostName: invite.identity.displayName, code: PairingVerificationCode.invite(
+                hostKey: hostKey, deviceKey: try RemoteIdentityPublicKey(rawRepresentation: key.publicKey.rawRepresentation),
+                secret: invite.secret, nonce: nonce))
+            FileHandle.standardError.write(Data("\(waiting.title)\n\(waiting.instruction) \(waiting.codeDisplay)\n".utf8))
+        }
         do {
-            try await RunnerInviteEnrollment.enroll(hostPublicKey: RemoteIdentityPublicKey(rawRepresentation: hostKeyData),
-                                                    enrollmentUsername: token.username, clientKey: key, endpoint: invite.endpoint)
+            try await RunnerInviteEnrollment.enroll(hostPublicKey: hostKey,
+                                                    enrollmentUsername: token.username, clientKey: key, endpoint: invite.endpoint,
+                                                    authenticationTimeout: awaitsApproval
+                                                        ? DirectSSHHostConnection.approvalAuthenticationTimeout
+                                                        : DirectSSHHostConnection.defaultAuthenticationTimeout)
         } catch is CancellationError { throw CancellationError() }
         catch PinnedHostKeyError.hostKeyMismatch {
             throw ValidationError(wording.mismatch)
         } catch DirectSSHHostConnection.ConnectionError.authenticationRejected {
-            throw ValidationError(wording.refused)
+            throw ValidationError(awaitsApproval ? TailcatInviteClientError.notAccepted.localizedDescription : wording.refused)
+        } catch DirectSSHHostConnection.ConnectionError.timedOut where awaitsApproval {
+            throw ValidationError(TailcatInviteClientError.notAccepted.localizedDescription)
         } catch {
             throw ValidationError(wording.unreachable)
         }

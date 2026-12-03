@@ -10,6 +10,7 @@ public struct AddHostView: View {
     @State private var inviteText = ""
     @State private var isRedeemingInvite = false
     @State private var errorMessage: String?
+    @State private var waiting: InviteApprovalWaiting?
 
     public let onSave: (Host) throws -> Void
 
@@ -25,14 +26,14 @@ public struct AddHostView: View {
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .disabled(isRedeemingInvite)
-                    Button("Connect with Tailcat Invite") {
+                    Button("Connect with Invite") {
                         redeemInvite()
                     }
                     .disabled(isRedeemingInvite || !HostInvite.looksLikeInvite(inviteText))
                 } header: {
-                    Text("Tailcat Invite")
+                    Text("Invite")
                 } footer: {
-                    Text("Copy a one-time Tailcat invite from Graftty Settings on a Mac or from a Linux runner to connect directly over Tailcat.")
+                    Text("Copy a one-time invite from Graftty Settings → Devices on a Mac, or from a Linux runner. A Mac asks you to accept this device in that same pane.")
                 }
 
                 if let errorMessage {
@@ -49,8 +50,20 @@ public struct AddHostView: View {
                 }
             }
             .overlay {
-                if isRedeemingInvite {
-                    ProgressView("Connecting over Tailcat…")
+                if let waiting {
+                    VStack(spacing: 8) {
+                        ProgressView(waiting.title)
+                        Text(waiting.instruction).font(.footnote).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Text(waiting.codeDisplay)
+                            .font(.system(size: 30, weight: .semibold, design: .monospaced))
+                    }
+                    .padding()
+                    .background(.regularMaterial)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .padding()
+                } else if isRedeemingInvite {
+                    ProgressView("Connecting…")
                         .padding()
                         .background(.regularMaterial)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -61,27 +74,39 @@ public struct AddHostView: View {
 
     private func redeemInvite() {
         let trimmed = inviteText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard HostInvite.looksLikeInvite(trimmed) else {
+        guard HostInvite.looksLikeInvite(trimmed), let invite = try? HostInvite(parsing: trimmed) else {
             errorMessage = RunnerInviteError.malformed.localizedDescription
             return
         }
         errorMessage = nil
         isRedeemingInvite = true
+        // Walking to the Mac to accept takes longer than the screen stays on.
+        UIApplication.shared.isIdleTimerDisabled = true
         let deviceName = UIDevice.current.name
         let deviceKind: RemoteDeviceKind = UIDevice.current.userInterfaceIdiom == .pad ? .ipad : .iphone
         Task {
-            defer { isRedeemingInvite = false }
+            defer {
+                isRedeemingInvite = false
+                waiting = nil
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
             do {
                 let stores = ClientRemoteStores(directory: ClientIdentityStore.defaultDirectory)
                 let clientKey = try stores.identityStore.loadOrGenerateAndPersist()
                 let clientDeviceID = try stores.deviceIDStore.loadOrGenerateAndPersist()
                 let client = TailcatInviteClient(pinnedHostStore: stores.pinnedHostStore)
+                let hostName = invite.identity.displayName
                 let pinned = try await client.redeem(
-                    inviteText: trimmed,
+                    invite: invite,
                     clientKey: clientKey,
                     clientDeviceID: clientDeviceID,
                     clientDisplayName: deviceName,
-                    clientDeviceKind: deviceKind
+                    clientDeviceKind: deviceKind,
+                    onAwaitingApproval: { code in
+                        Task { @MainActor in
+                            if isRedeemingInvite { waiting = InviteApprovalWaiting(hostName: hostName, code: code) }
+                        }
+                    }
                 )
                 let host = Host(
                     label: pinned.displayName,

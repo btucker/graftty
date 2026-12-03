@@ -80,14 +80,27 @@ public struct RunnerEnrollmentToken: Codable, Sendable, Equatable, CustomStringC
     /// Nil from older Mac clients, which default to `.mac`.
     public let deviceKind: RemoteDeviceKind?
 
+    /// Random bytes the device chooses per redemption so the verification code
+    /// a Mac host shows cannot be predicted from public keys. Nil from clients
+    /// that predate host approval, and for runner invites.
+    public let nonce: Data?
+
+    public static let nonceLength = 16
     public var effectiveDeviceKind: RemoteDeviceKind { deviceKind ?? .mac }
     public var description: String { "RunnerEnrollmentToken(\(displayName), redacted)" }
 
-    public init(secret: Data, deviceID: String, displayName: String, deviceKind: RemoteDeviceKind? = nil) {
+    public init(secret: Data, deviceID: String, displayName: String, deviceKind: RemoteDeviceKind? = nil,
+                nonce: Data? = nil) {
         self.secret = secret
         self.deviceID = deviceID
         self.displayName = displayName
         self.deviceKind = deviceKind
+        self.nonce = nonce
+    }
+
+    public static func makeNonce() -> Data {
+        var generator = SystemRandomNumberGenerator()
+        return Data((0..<nonceLength).map { _ in UInt8.random(in: .min ... .max, using: &generator) })
     }
 
     public var username: String { Self.prefix + RunnerInviteCoding.encode(self) }
@@ -95,7 +108,8 @@ public struct RunnerEnrollmentToken: Codable, Sendable, Equatable, CustomStringC
     public init?(username: String) {
         guard username.hasPrefix(Self.prefix),
               let token = RunnerInviteCoding.decode(Self.self, from: username.dropFirst(Self.prefix.count)),
-              token.secret.count == RunnerInviteBook.secretLength, !token.deviceID.isEmpty, !token.displayName.isEmpty
+              token.secret.count == RunnerInviteBook.secretLength, !token.deviceID.isEmpty, !token.displayName.isEmpty,
+              token.nonce.map({ $0.count == Self.nonceLength }) ?? true
         else { return nil }
         self = token
     }
@@ -135,6 +149,15 @@ public final class RunnerInviteBook: @unchecked Sendable {
             guard let match else { return false }
             outstanding.remove(at: match)
             return true
+        }
+    }
+
+    /// Whether an unexpired secret this book issued is still unspent. Spends nothing.
+    public func isOutstanding(_ secret: Data) -> Bool {
+        let candidate = Self.digest(secret)
+        return lock.withLock {
+            prune()
+            return outstanding.reduce(false) { $0 || Self.constantTimeEqual($1.digest, candidate) }
         }
     }
 

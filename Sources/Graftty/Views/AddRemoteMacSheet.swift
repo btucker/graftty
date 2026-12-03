@@ -12,6 +12,7 @@ struct AddRemoteMacSheet: View {
     @State private var inviteText = ""
     @State private var isRedeemingInvite = false
     @State private var inviteError: String?
+    @State private var waiting: InviteApprovalWaiting?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -40,6 +41,15 @@ struct AddRemoteMacSheet: View {
                 Text("Copy a one-time invite from Settings → Devices on another Mac, or from a Linux runner.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let waiting {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(waiting.title).font(.callout)
+                        Text(waiting.instruction).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(waiting.codeDisplay)
+                            .font(.system(size: 24, weight: .semibold, design: .monospaced))
+                    }
+                }
                 if let inviteError {
                     Text(inviteError)
                         .font(.callout)
@@ -84,7 +94,7 @@ struct AddRemoteMacSheet: View {
         inviteError = nil
         isRedeemingInvite = true
         Task { @MainActor in
-            defer { isRedeemingInvite = false }
+            defer { isRedeemingInvite = false; waiting = nil }
             do {
                 await model.loadSavedRemotes()
                 let pins = PinnedHostStore(directory: PinnedHostStore.defaultDirectory)
@@ -95,7 +105,13 @@ struct AddRemoteMacSheet: View {
                         .loadOrGenerateAndPersist(),
                     clientDeviceID: try AppServices.localRemoteDeviceID(),
                     clientDisplayName: AppServices.localHostDisplayName(),
-                    model: model
+                    model: model,
+                    onAwaitingApproval: { hostName, code in
+                        Task { @MainActor in
+                            // A late callback must not reappear after the attempt ended.
+                            if isRedeemingInvite { waiting = InviteApprovalWaiting(hostName: hostName, code: code) }
+                        }
+                    }
                 )
                 Task { _ = try? await model.connect(to: saved) }
                 onPaired()

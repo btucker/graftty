@@ -52,10 +52,13 @@ struct RunnerInviteRedemption {
     /// Redeems an invite pasted into Add Remote Mac: enrolls this Mac's key
     /// with the host over Tailcat, then saves the host with its invite kind.
     func redeem(inviteText: String, client: TailcatInviteClient, clientKey: Curve25519.Signing.PrivateKey,
-                clientDeviceID: RemoteDeviceID, clientDisplayName: String, model: RemoteMacsModel) async throws -> RemoteMac {
+                clientDeviceID: RemoteDeviceID, clientDisplayName: String, model: RemoteMacsModel,
+                onAwaitingApproval: (@Sendable (_ hostName: String, _ code: String) -> Void)? = nil) async throws -> RemoteMac {
         let invite = try HostInvite(parsing: inviteText)
+        let hostName = invite.identity.displayName
         try await client.redeem(invite: invite, clientKey: clientKey, clientDeviceID: clientDeviceID,
-                                clientDisplayName: clientDisplayName, clientDeviceKind: .mac)
+                                clientDisplayName: clientDisplayName, clientDeviceKind: .mac,
+                                onAwaitingApproval: onAwaitingApproval.map { notify in { code in notify(hostName, code) } })
         return try save(identity: invite.identity, endpoint: invite.endpoint, hostKind: invite.effectiveHostKind, model: model)
     }
 }

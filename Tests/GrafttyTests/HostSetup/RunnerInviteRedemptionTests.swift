@@ -84,7 +84,7 @@ struct RunnerInviteRedemptionTests {
                                 expiresAt: Date().addingTimeInterval(600), hostKind: .mac)
         let enrolled = Saved()
         let client = TailcatInviteClient(pinnedHostStore: fixture.pins,
-                                         enroll: { _, _, _, endpoint in enrolled.endpoints.append(endpoint) },
+                                         enroll: { _, _, _, endpoint, _ in enrolled.endpoints.append(endpoint) },
                                          saveTailcatEndpoint: { _, _ in })
         let remote = try await fixture.redemption().redeem(
             inviteText: invite.encoded(), client: client, clientKey: .init(),

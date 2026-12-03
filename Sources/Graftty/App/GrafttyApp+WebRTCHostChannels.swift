@@ -778,9 +778,15 @@ extension GrafttyApp {
             await remoteTeamRouter.unregister(deviceID: deviceID, connectionID: connectionID)
         }
         let displayOwnershipStore = services.displayOwnershipStore
+        let pairingRequests = services.pairingRequests
         let inviteEnrollment = TailcatMacHost.inviteEnrollment(
             book: services.tailcatHost.inviteBook,
-            trustedPeerStore: trustedPeerStore
+            trustedPeerStore: trustedPeerStore,
+            // The public half of a valid private key is always 32 bytes.
+            hostKey: try! RemoteIdentityPublicKey(rawRepresentation: hostKey.publicKey.rawRepresentation),
+            approve: { request in await pairingRequests.submit(request) },
+            withdraw: { id in Task { @MainActor in pairingRequests.withdraw(id) } },
+            onEnrolled: { Task { @MainActor in pairingRequests.noteEnrolled() } }
         )
 
         let makeStreamServer: @Sendable () async -> DirectSSHHostServer = {

@@ -15,7 +15,16 @@ the normal Graftty app; no separate server or system SSH setup is required.
 3. On the Mac you work from, open **Settings → Devices** and click
    **Paste Invite…**. You can also click the **Manage Remote Hosts** button
    (the computer icon at the bottom of the sidebar), then
-   **Add Remote Mac…**.
+   **Add Remote Mac…**. It shows a six-digit code and waits.
+4. Back on the Mac you want to reach, with **Settings → Devices** still open,
+   a request appears with the other Mac's name and a code. Check that both
+   Macs show the same code, then click **Accept**.
+
+A Mac only accepts a new device while its **Settings → Devices** pane is open
+and in view; the first row of that pane says so. If nobody has used the pane
+for ten minutes it pauses, and **Resume** starts it again. A request waits up
+to two minutes. Someone has to be at the Mac you want to reach to accept, so
+an unattended Mac cannot be paired.
 
 The client saves the paired Mac by its stable device ID and full public key,
 not by one changeable hostname or IP address. Paired Macs appear under
@@ -79,8 +88,16 @@ Pairing exchanges public identity keys through a one-time invite. The invite
 carries the host's public identity and a one-time secret that expires after
 an hour. The host keeps only a hash of the secret, accepts it once, and holds
 it in memory, so quitting Graftty on the host cancels any outstanding invite.
-The host trusts the device that redeems the invite, and the client pins the
-host's key from the invite.
+A Mac host does not trust a device just because it holds an invite: it shows
+a request on its **Settings → Devices** pane and trusts the device only when
+someone clicks **Accept**. The six-digit code on both screens is derived from
+both devices' keys, the invite and a random value the device sends encrypted,
+so a request raised by someone else with a copied invite shows a different
+code. Declining a request spends the invite, so copy a new one afterwards. A
+request that times out, or arrives while the pane is closed, leaves the
+invite usable until it expires. A Linux runner has no screen, so it still
+trusts the device that redeems its invite. The client pins the host's key
+from the invite.
 
 Every later connection verifies the host's SSH key against the fingerprint
 pinned during pairing. If the key does not match, Graftty fails closed and
@@ -96,4 +113,7 @@ connection from a device that is already connected replaces that device's
 earlier connection.
 
 If a connection fails, confirm that both Macs have outbound internet access
-and that Graftty is running on the host.
+and that Graftty is running on the host. If pairing reports that the host did
+not accept, open **Settings → Devices** on the host and try again. Both
+devices need a version of Graftty that asks for acceptance; an older client
+gives up before anyone can accept.

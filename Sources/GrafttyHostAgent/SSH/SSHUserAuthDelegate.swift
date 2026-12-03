@@ -4,9 +4,27 @@ import GrafttyProtocol
 import NIO
 import NIOSSH
 
-/// Trusts a key that redeems a one-time runner invite, returning the new peer,
-/// or nil to refuse. Called only for a signed public-key request.
-public typealias InviteEnrollment = @Sendable (RunnerEnrollmentToken, RemoteIdentityPublicKey) -> TrustedPeer?
+/// How a host answers a key that presents a one-time invite.
+public enum InviteEnrollmentStart: Sendable {
+    case refused
+    case enrolled(TrustedPeer)
+    /// The host needs a person to decide. `decision` resolves once with the
+    /// enrolled peer or nil; `cancel` is called if the connection ends first.
+    case pending(decision: @Sendable () async -> TrustedPeer?, cancel: @Sendable () -> Void)
+
+    /// The peer when the host answered without waiting.
+    public var enrolledPeer: TrustedPeer? {
+        if case .enrolled(let peer) = self { return peer }
+        return nil
+    }
+}
+
+/// Answers a key that redeems a one-time invite. Called only for a signed
+/// public-key request from a key the host does not yet trust.
+public typealias InviteEnrollment = @Sendable (RunnerEnrollmentToken, RemoteIdentityPublicKey) -> InviteEnrollmentStart
+
+/// Told when a sign-in starts waiting for a decision, with the way to abandon it.
+public typealias InviteEnrollmentPending = @Sendable (_ cancel: @escaping @Sendable () -> Void) -> Void
 
 /// @spec REMOTE-8.2
 /// @spec REMOTE-8.3
@@ -40,6 +58,7 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate {
     /// This is derived from the authenticated public key, not a client frame.
     private let onAuthenticatedPeer: (@Sendable (TrustedPeer) -> Void)?
     private let enroll: InviteEnrollment?
+    private let onEnrollmentPending: InviteEnrollmentPending?
 
     public init(
         store: TrustedPeerStore,
@@ -50,8 +69,10 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate {
         onActivePeerRegistered: (@Sendable (ActiveRemotePeerRegistry.EntryID) -> Void)? = nil,
         onAuthenticated: (@Sendable (RemoteDeviceID) -> Void)? = nil,
         onAuthenticatedPeer: (@Sendable (TrustedPeer) -> Void)? = nil,
-        enroll: InviteEnrollment? = nil
+        enroll: InviteEnrollment? = nil,
+        onEnrollmentPending: InviteEnrollmentPending? = nil
     ) {
+        self.onEnrollmentPending = onEnrollmentPending
         self.store = store
         self.expectedDeviceID = expectedDeviceID
         self.allowReplicationOnly = allowReplicationOnly
@@ -89,26 +110,27 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate {
                 let fingerprint = RemoteIdentityFingerprint(of: publicKey)
                 // NIOSSH calls this only after verifying the signature, which
                 // covers the username, so the enrolling key proved possession.
-                let known = try store.get(fingerprint: fingerprint)
-                let enrolled = known == nil
-                    ? RunnerEnrollmentToken(username: request.username).flatMap { enroll?($0, publicKey) } : nil
-                if let peer = known ?? enrolled,
-                   Self.permitsAuthentication(peer, allowReplicationOnly: allowReplicationOnly),
-                   expectedDeviceID == nil || peer.id == expectedDeviceID {
-                    if let activePeerRegistry, let closeActiveTransport {
-                        let entryID = activePeerRegistry.register(
-                            peerID: peer.id,
-                            fingerprint: fingerprint,
-                            close: closeActiveTransport
-                        )
-                        onActivePeerRegistered?(entryID)
-                    }
-                    onAuthenticated?(peer.id)
-                    onAuthenticatedPeer?(peer)
-                    responsePromise.succeed(.success)
-                } else {
-                    // Do not distinguish unknown, revoked, or unauthorized peers.
+                if let known = try store.get(fingerprint: fingerprint) {
+                    complete(known, fingerprint: fingerprint, responsePromise)
+                    return
+                }
+                guard let enroll, let token = RunnerEnrollmentToken(username: request.username) else {
                     responsePromise.succeed(.failure)
+                    return
+                }
+                switch enroll(token, publicKey) {
+                case .refused:
+                    responsePromise.succeed(.failure)
+                case .enrolled(let peer):
+                    complete(peer, fingerprint: fingerprint, responsePromise)
+                case .pending(let decision, let cancel):
+                    // REMOTE-34.2: the promise stays open while a person decides.
+                    onEnrollmentPending?(cancel)
+                    let loop = responsePromise.futureResult.eventLoop
+                    Task {
+                        let peer = await decision()
+                        loop.execute { complete(peer, fingerprint: fingerprint, responsePromise) }
+                    }
                 }
             } catch {
                 // A thrown error here (unsupported key format from fingerprint(of:),
@@ -124,6 +146,24 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate {
         @unknown default:
             responsePromise.succeed(.failure)
         }
+    }
+
+    private func complete(_ peer: TrustedPeer?, fingerprint: RemoteIdentityFingerprint,
+                          _ responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>) {
+        guard let peer,
+              Self.permitsAuthentication(peer, allowReplicationOnly: allowReplicationOnly),
+              expectedDeviceID == nil || peer.id == expectedDeviceID else {
+            // Do not distinguish unknown, revoked, or unauthorized peers.
+            responsePromise.succeed(.failure)
+            return
+        }
+        if let activePeerRegistry, let closeActiveTransport {
+            let entryID = activePeerRegistry.register(peerID: peer.id, fingerprint: fingerprint, close: closeActiveTransport)
+            onActivePeerRegistered?(entryID)
+        }
+        onAuthenticated?(peer.id)
+        onAuthenticatedPeer?(peer)
+        responsePromise.succeed(.success)
     }
 
     /// Derives a `RemoteIdentityFingerprint` from an `NIOSSHPublicKey`

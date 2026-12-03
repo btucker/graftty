@@ -473,7 +473,9 @@ struct GrafttyApp: App {
                 },
                 idleSleepController: services.idleSleepController,
                 remoteMacsModel: services.remoteMacsModel,
-                localRepos: { appState.repos }
+                localRepos: { appState.repos },
+                pairingRequests: services.pairingRequests,
+                pairingVisibility: services.pairingVisibility
             )
         case .agents:
             AgentsSettingsPane()

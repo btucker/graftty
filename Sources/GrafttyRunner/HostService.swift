@@ -300,10 +300,13 @@ final class HostService {
         { token, key in
             let request = LinuxHostTrustRequest(deviceID: token.deviceID, displayName: token.displayName,
                                                 publicKey: key.rawRepresentation.base64EncodedString())
+            // A runner has no screen, so the invite secret alone enrolls.
             guard (try? request.validate()) != nil, book.redeem(token.secret),
                   (try? trust(request, publicKeyData: key.rawRepresentation, configuration: configuration,
-                              kind: token.effectiveDeviceKind, replacingIdentity: false)) != nil else { return nil }
-            return try? TrustedPeerStore(directory: configuration.identityDirectory).get(id: RemoteDeviceID(value: token.deviceID))
+                              kind: token.effectiveDeviceKind, replacingIdentity: false)) != nil,
+                  let peer = try? TrustedPeerStore(directory: configuration.identityDirectory).get(id: RemoteDeviceID(value: token.deviceID))
+            else { return .refused }
+            return .enrolled(peer)
         }
     }
 

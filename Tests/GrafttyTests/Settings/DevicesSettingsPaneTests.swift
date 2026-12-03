@@ -79,4 +79,33 @@ struct DevicesSettingsPaneTests {
     private func fingerprint(_ byte: UInt8) -> RemoteIdentityFingerprint {
         try! RemoteIdentityFingerprint(rawBytes: Data(repeating: byte, count: 32))
     }
+
+    @Test("@spec REMOTE-34.9: While a pairing request is waiting, the Devices pane shall show the requesting device's name and its verification code with Accept and Decline.")
+    @MainActor func pairingRequestSheetCopy() throws {
+        let request = PairingRequest(
+            id: UUID(), deviceID: RemoteDeviceID(value: "phone"), displayName: "Ben's iPhone", kind: .iphone,
+            publicKey: try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 2, count: 32)),
+            origin: .invite, code: "471926")
+        let copy = PairingRequestSheet.copy(for: request)
+        #expect(copy.title == "\u{201C}Ben's iPhone\u{201D} wants to connect to this Mac")
+        #expect(copy.prompt == "Check that it shows the same code:")
+        #expect(copy.code == "47 19 26")
+        #expect(copy.detail.contains("invite"))
+    }
+
+    @Test @MainActor func acceptanceStatusRow() {
+        typealias Status = DevicesSettingsPane.AcceptanceStatus
+        #expect(Status.make(isVisible: true, isPausedForIdle: false)
+            == Status(text: "Devices can be accepted while this pane is open", canResume: false))
+        #expect(Status.make(isVisible: false, isPausedForIdle: true)
+            == Status(text: "Paused after 10 minutes", canResume: true))
+        #expect(!Status.make(isVisible: false, isPausedForIdle: false).canResume)
+    }
+
+    @Test @MainActor func aWindowCountsAsOnScreenOnlyWhenItCanBeSeen() {
+        #expect(PairingVisibilityObserver.isOnScreen(isVisible: true, isMiniaturized: false, occluded: false))
+        #expect(!PairingVisibilityObserver.isOnScreen(isVisible: false, isMiniaturized: false, occluded: false))
+        #expect(!PairingVisibilityObserver.isOnScreen(isVisible: true, isMiniaturized: true, occluded: false))
+        #expect(!PairingVisibilityObserver.isOnScreen(isVisible: true, isMiniaturized: false, occluded: true))
+    }
 }

@@ -13,6 +13,8 @@ public enum TailcatInviteClientError: Error, LocalizedError, Sendable, Equatable
     case refused
     case hostKeyMismatch
     case unreachable
+    /// A Mac host did not accept this device: declined, unanswered, or its Devices pane was closed.
+    case notAccepted
 
     public var errorDescription: String? {
         switch self {
@@ -26,6 +28,8 @@ public enum TailcatInviteClientError: Error, LocalizedError, Sendable, Equatable
             return "The host refused this invite. It may have been used already, expired, or the host restarted. Copy a new invite from the host."
         case .hostKeyMismatch:
             return "The host's identity does not match this invite. Nothing was saved."
+        case .notAccepted:
+            return "The host did not accept this device. Open Settings → Devices on it and try again. If it was declined or the invite was already used, copy a new invite."
         case .unreachable:
             return "Could not reach the host over Tailcat. Check that it is running and has outbound internet access, then retry."
         }
@@ -40,8 +44,12 @@ public struct TailcatInviteClient: Sendable {
         _ hostPublicKey: RemoteIdentityPublicKey,
         _ enrollmentUsername: String,
         _ clientKey: Curve25519.Signing.PrivateKey,
-        _ endpoint: TailcatEndpoint
+        _ endpoint: TailcatEndpoint,
+        _ awaitsApproval: Bool
     ) async throws -> Void
+
+    /// Told the verification code to show while a Mac host is asked to accept.
+    public typealias AwaitingApproval = @Sendable (_ code: String) -> Void
 
     public typealias SaveTailcatEndpoint = @Sendable (
         _ endpoint: TailcatEndpoint,
@@ -58,13 +66,16 @@ public struct TailcatInviteClient: Sendable {
         saveTailcatEndpoint: SaveTailcatEndpoint? = nil
     ) {
         self.pinnedHostStore = pinnedHostStore
-        self.enroll = enroll ?? { hostPublicKey, username, clientKey, endpoint in
+        self.enroll = enroll ?? { hostPublicKey, username, clientKey, endpoint, awaitsApproval in
             #if canImport(GrafttyTailcat)
             try await RunnerInviteEnrollment.enroll(
                 hostPublicKey: hostPublicKey,
                 enrollmentUsername: username,
                 clientKey: clientKey,
-                endpoint: endpoint
+                endpoint: endpoint,
+                authenticationTimeout: awaitsApproval
+                    ? DirectSSHHostConnection.approvalAuthenticationTimeout
+                    : DirectSSHHostConnection.defaultAuthenticationTimeout
             )
             #else
             throw RunnerInviteError.malformed
@@ -86,7 +97,8 @@ public struct TailcatInviteClient: Sendable {
         clientKey: Curve25519.Signing.PrivateKey,
         clientDeviceID: RemoteDeviceID,
         clientDisplayName: String,
-        clientDeviceKind: RemoteDeviceKind
+        clientDeviceKind: RemoteDeviceKind,
+        onAwaitingApproval: AwaitingApproval? = nil
     ) async throws -> PinnedHost {
         let invite = try HostInvite(parsing: inviteText)
         return try await redeem(
@@ -94,7 +106,8 @@ public struct TailcatInviteClient: Sendable {
             clientKey: clientKey,
             clientDeviceID: clientDeviceID,
             clientDisplayName: clientDisplayName,
-            clientDeviceKind: clientDeviceKind
+            clientDeviceKind: clientDeviceKind,
+            onAwaitingApproval: onAwaitingApproval
         )
     }
 
@@ -104,7 +117,8 @@ public struct TailcatInviteClient: Sendable {
         clientKey: Curve25519.Signing.PrivateKey,
         clientDeviceID: RemoteDeviceID,
         clientDisplayName: String,
-        clientDeviceKind: RemoteDeviceKind
+        clientDeviceKind: RemoteDeviceKind,
+        onAwaitingApproval: AwaitingApproval? = nil
     ) async throws -> PinnedHost {
         guard invite.expiresAt > Date() else { throw TailcatInviteClientError.expired }
         try invite.identity.validate()
@@ -120,21 +134,32 @@ public struct TailcatInviteClient: Sendable {
             throw TailcatInviteClientError.identityConflict
         }
 
+        // A Mac asks a person to accept; a runner has no screen and enrolls on the secret.
+        let awaitsApproval = invite.effectiveHostKind == .mac
+        let nonce = awaitsApproval ? HostEnrollmentToken.makeNonce() : nil
         let token = HostEnrollmentToken(
             secret: invite.secret,
             deviceID: clientDeviceID.value,
             displayName: clientDisplayName,
-            deviceKind: clientDeviceKind
+            deviceKind: clientDeviceKind,
+            nonce: nonce
         )
+        if let nonce {
+            let deviceKey = try RemoteIdentityPublicKey(rawRepresentation: clientKey.publicKey.rawRepresentation)
+            onAwaitingApproval?(PairingVerificationCode.invite(
+                hostKey: hostKey, deviceKey: deviceKey, secret: invite.secret, nonce: nonce))
+        }
         // Callers show this error to the user, so map transport failures to readable ones.
         do {
-            try await enroll(hostKey, token.username, clientKey, invite.endpoint)
+            try await enroll(hostKey, token.username, clientKey, invite.endpoint, awaitsApproval)
         } catch is CancellationError {
             throw CancellationError()
         } catch PinnedHostKeyError.hostKeyMismatch {
             throw TailcatInviteClientError.hostKeyMismatch
         } catch DirectSSHHostConnection.ConnectionError.authenticationRejected {
-            throw TailcatInviteClientError.refused
+            throw awaitsApproval ? TailcatInviteClientError.notAccepted : TailcatInviteClientError.refused
+        } catch DirectSSHHostConnection.ConnectionError.timedOut where awaitsApproval {
+            throw TailcatInviteClientError.notAccepted
         } catch {
             throw TailcatInviteClientError.unreachable
         }

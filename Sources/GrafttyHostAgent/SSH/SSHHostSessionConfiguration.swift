@@ -40,6 +40,7 @@ struct SSHHostSessionConfiguration: Sendable {
         activeRemotePeers: ActiveRemotePeerRegistry,
         peerBox: AuthenticatedPeerBox,
         closeTransport: @escaping @Sendable () async -> Void,
+        onEnrollmentPending: InviteEnrollmentPending? = nil,
         onAuthenticatedPeer: @escaping @Sendable (TrustedPeer) -> Void
     ) -> NIOSSHHandler {
         SSHServerSetup.makeHandler(
@@ -60,6 +61,7 @@ struct SSHHostSessionConfiguration: Sendable {
                 onAuthenticatedPeer(peer)
             },
             enroll: inviteEnrollment,
+            onEnrollmentPending: onEnrollmentPending,
             inboundChildChannelInitializer: { child, type in
                 if case .directTCPIP(let destination) = type {
                     guard peerBox.terminalControlAllowed, peerBox.browserTunnelAllowed(host: destination.targetHost, port: destination.targetPort) else {

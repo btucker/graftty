@@ -26,6 +26,7 @@ public actor DirectSSHHostConnection {
     private let clientKey: Curve25519.Signing.PrivateKey
     private let expectedHostFingerprint: RemoteIdentityFingerprint
     private let username: String
+    private let authenticationTimeout: Duration
     /// Resources such as a Tailcat peer that must outlive the SSH transport.
     private var closeHandlers: [@Sendable () async -> Void] = []
     private var channel: Channel?
@@ -34,10 +35,17 @@ public actor DirectSSHHostConnection {
 
     public static let defaultUsername = "graftty"
 
+    /// How long sign-in may take, and how long when a Mac host must first be
+    /// asked to accept this device (REMOTE-34.10).
+    public static let defaultAuthenticationTimeout: Duration = .seconds(10)
+    public static let approvalAuthenticationTimeout: Duration = .seconds(150)
+
     /// `username` is ignored by hosts for trusted keys; a runner reads an
     /// invite enrollment from it for an unknown key (REMOTE-33.8).
     public init(clientKey: Curve25519.Signing.PrivateKey, expectedHostFingerprint: RemoteIdentityFingerprint,
-                username: String = defaultUsername) {
+                username: String = defaultUsername,
+                authenticationTimeout: Duration = defaultAuthenticationTimeout) {
+        self.authenticationTimeout = authenticationTimeout
         self.clientKey = clientKey
         self.expectedHostFingerprint = expectedHostFingerprint
         self.username = username
@@ -112,7 +120,7 @@ public actor DirectSSHHostConnection {
             let authentication = try await channel.pipeline.handler(type: DirectSSHAuthenticationHandler.self).get()
             handlerBox = authentication.handlerBox
             channel.closeFuture.whenComplete { [weak self] _ in Task { await self?.transportClosed() } }
-            try await authentication.waiter.wait(timeout: .seconds(10), timeoutError: ConnectionError.timedOut,
+            try await authentication.waiter.wait(timeout: authenticationTimeout, timeoutError: ConnectionError.timedOut,
                                   onAbort: { channel.close(promise: nil) }, start: {})
             try Task.checkCancellation()
             guard !state.isTerminal, channel.isActive else { throw ChannelError.ioOnClosedChannel }

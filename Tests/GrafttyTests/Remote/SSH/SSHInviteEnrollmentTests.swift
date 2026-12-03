@@ -28,7 +28,7 @@ struct SSHInviteEnrollmentTests {
                                 calls: Calls, enrolled: TrustedPeer? = nil) throws -> NIOSSHUserAuthenticationOutcome {
         let loop = EmbeddedEventLoop()
         defer { try! loop.syncShutdownGracefully() }
-        let delegate = SSHUserAuthDelegate(store: store, enroll: { token, _ in calls.record(token); return enrolled })
+        let delegate = SSHUserAuthDelegate(store: store, enroll: { token, _ in calls.record(token); return enrolled.map { .enrolled($0) } ?? .refused })
         let promise = loop.makePromise(of: NIOSSHUserAuthenticationOutcome.self)
         delegate.requestReceived(request: .init(username: username, serviceName: "ssh-connection", request: method),
                                  responsePromise: promise)
