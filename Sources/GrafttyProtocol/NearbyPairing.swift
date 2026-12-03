@@ -86,6 +86,56 @@ public enum NearbyPairing {
 
     public static func commitment(to nonce: Data) -> Data { Data(SHA256.hash(data: nonce)) }
 
+    /// What a Mac says about itself in its Bonjour record. Anyone on the
+    /// network can read and copy it, so it carries nothing secret and proves
+    /// nothing: the code a person compares is what ties a request to a device.
+    ///
+    /// @spec REMOTE-35.13
+    /// The nearby pairing advertisement shall carry the protocol version, device ID, display name, device kind and identity key fingerprint of the host, and nothing else.
+    public struct Advertisement: Equatable, Sendable {
+        static let maxValueBytes = 200
+        public let deviceID: String
+        public let displayName: String
+        public let kind: RemoteDeviceKind
+        /// Lowercase hex of the SHA-256 of the host's identity key.
+        public let fingerprint: String
+
+        public init(deviceID: String, displayName: String, kind: RemoteDeviceKind, key: RemoteIdentityPublicKey) {
+            self.deviceID = deviceID
+            // One TXT entry holds 255 bytes, key included.
+            var name = displayName
+            while name.utf8.count > Self.maxValueBytes { name.removeLast() }
+            self.displayName = name
+            self.kind = kind
+            fingerprint = NearbyPairing.fingerprint(of: key)
+        }
+
+        public var txt: [String: String] {
+            ["v": String(NearbyPairing.protocolVersion), "id": deviceID, "name": displayName, "kind": kind.rawValue,
+             "fp": fingerprint]
+        }
+
+        /// Nil for another protocol version or a record that is missing a field.
+        public init?(txt: [String: String]) {
+            guard txt["v"] == String(NearbyPairing.protocolVersion),
+                  let deviceID = txt["id"], !deviceID.isEmpty, deviceID.utf8.count <= NearbyPairing.maxDeviceIDBytes,
+                  let displayName = txt["name"], !displayName.isEmpty, displayName.utf8.count <= Self.maxValueBytes,
+                  let kind = txt["kind"].flatMap(RemoteDeviceKind.init(rawValue:)),
+                  let fingerprint = txt["fp"], fingerprint.utf8.count == 64 else { return nil }
+            self.deviceID = deviceID
+            self.displayName = displayName
+            self.kind = kind
+            self.fingerprint = fingerprint
+        }
+    }
+
+    public static func fingerprint(of key: RemoteIdentityPublicKey) -> String {
+        RemoteIdentityFingerprint(of: key).rawBytes.map { byte in
+            let hex = String(byte, radix: 16)
+            return hex.count == 1 ? "0" + hex : hex
+        }.joined()
+    }
+
     /// The bytes of a message as sent. Keys are sorted so a session produces
     /// the same bytes each time it is asked.
     public static func encode<Message: Encodable>(_ message: Message) throws -> Data {
@@ -209,6 +259,8 @@ public struct NearbyPairingDeviceSession {
     private let agreementKey: Curve25519.KeyAgreement.PrivateKey
     private let nonce: Data
     private let helloBody: Data
+    /// The identity key the host sent in message 2, once it has.
+    public private(set) var hostKey: RemoteIdentityPublicKey?
     private var stage = Stage.awaitingHostHello
     private var bodies: [Data]
 
@@ -235,8 +287,9 @@ public struct NearbyPairingDeviceSession {
     public mutating func receiveHostHello(_ body: Data) throws -> Data {
         guard case .awaitingHostHello = stage else { throw fail(.unexpected) }
         guard let hostHello = try? NearbyPairing.decode(NearbyPairing.HostHello.self, from: body) else { throw fail(.malformed) }
-        guard hostHello.identityKey.count == NearbyPairing.keyLength else { throw fail(.badKey) }
+        guard let key = try? RemoteIdentityPublicKey(rawRepresentation: hostHello.identityKey) else { throw fail(.badKey) }
         guard hostHello.nonceCommitment.count == NearbyPairing.commitmentLength else { throw fail(.malformed) }
+        hostKey = key
         let reveal = try NearbyPairing.encode(NearbyPairing.Reveal(nonce: nonce))
         bodies += [body, reveal]
         stage = .awaitingHostReveal(hostHello)
@@ -249,7 +302,7 @@ public struct NearbyPairingDeviceSession {
         guard let reveal = try? NearbyPairing.decode(NearbyPairing.Reveal.self, from: body),
               reveal.nonce.count == RunnerEnrollmentToken.nonceLength else { throw fail(.malformed) }
         guard NearbyPairing.commitment(to: reveal.nonce) == hostHello.nonceCommitment else { throw fail(.badCommitment) }
-        guard let hostKey = try? RemoteIdentityPublicKey(rawRepresentation: hostHello.identityKey) else { throw fail(.badKey) }
+        guard let hostKey else { throw fail(.unexpected) }
         bodies.append(body)
         stage = .awaitingOutcome
         return (hostKey, PairingVerificationCode.nearby(transcript: NearbyPairing.transcript(of: bodies)))

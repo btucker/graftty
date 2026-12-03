@@ -1,0 +1,217 @@
+#if canImport(Network)
+import Foundation
+import GrafttyProtocol
+@testable import GrafttyRemoteClient
+import Network
+import Testing
+
+@Suite("Asking a nearby Mac to pair")
+struct NearbyPairingClientTests {
+    /// A host on the other end of an in-memory link, running the real host session.
+    private final class FakeHost: @unchecked Sendable {
+        enum Answer { case accept, acceptForAnotherHost, decline, hangUpBeforeCode, hangUpAfterCode, wait }
+
+        let key = try! RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 2, count: 32))
+        private let lock = NSLock()
+        private var session: NearbyPairingHostSession
+        private let answer: Answer
+        private var outbox: [Data] = []
+        private var waiter: CheckedContinuation<Data, Error>?
+        private var _closed = false
+        private var _code: String?
+        private var _received = 0
+
+        struct Closed: Error {}
+
+        init(_ answer: Answer) {
+            self.answer = answer
+            session = NearbyPairingHostSession(hostIdentityKey: key)
+        }
+
+        var code: String? { lock.withLock { _code } }
+        var isClosed: Bool { lock.withLock { _closed } }
+        var received: Int { lock.withLock { _received } }
+
+        var advertised: NearbyHost {
+            NearbyHost(txt: NearbyPairing.Advertisement(deviceID: "mac-1", displayName: "Studio Mac", kind: .mac, key: key).txt,
+                       endpoint: .hostPort(host: "127.0.0.1", port: 9))!
+        }
+
+        func invite(key: RemoteIdentityPublicKey) -> HostInvite {
+            HostInvite(
+                identity: LinuxHostIdentity(deviceID: "mac-1", displayName: "Studio Mac",
+                                            publicKey: key.rawRepresentation.base64EncodedString(), port: 8801, supportsTailcat: true),
+                endpoint: TailcatEndpoint(address: "fixture-address", port: 8801), secret: Data(repeating: 9, count: 32),
+                expiresAt: Date().addingTimeInterval(120), hostKind: .mac)
+        }
+
+        var link: NearbyPairingClient.Link {
+            .init(send: { [self] in try receive($0) }, receive: { [self] in try await next() }, close: { [self] in close() })
+        }
+
+        private func receive(_ body: Data) throws {
+            var replies: [Data] = []
+            var hangUp = false
+            try lock.withLock {
+                guard !_closed else { throw Closed() }
+                _received += 1
+                if _received == 1 {
+                    replies.append(try session.receiveHello(body))
+                    return
+                }
+                let revealed = try session.receiveReveal(body)
+                if case .hangUpBeforeCode = answer { hangUp = true; return }
+                _code = revealed.code
+                replies.append(revealed.reply)
+                let other = try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 7, count: 32))
+                switch answer {
+                case .accept, .acceptForAnotherHost:
+                    let invite = invite(key: { if case .accept = answer { return key } else { return other } }())
+                    let sealed = try NearbyPairing.seal(invite.encoded(), to: revealed.request.agreementKey, transcript: session.transcript)
+                    replies.append(try NearbyPairing.encode(NearbyPairing.Outcome.accepted(sealedInvite: sealed)))
+                case .decline:
+                    replies.append(try NearbyPairing.encode(NearbyPairing.Outcome.declined))
+                case .hangUpAfterCode: hangUp = true
+                case .hangUpBeforeCode, .wait: break
+                }
+            }
+            for reply in replies { deliver(reply) }
+            if hangUp { hangUpWhenRead() }
+        }
+
+        private func deliver(_ body: Data) {
+            let waiting = lock.withLock { () -> CheckedContinuation<Data, Error>? in
+                guard let waiter else { outbox.append(body); return nil }
+                self.waiter = nil
+                return waiter
+            }
+            waiting?.resume(returning: body)
+        }
+
+        /// Closes once everything already sent has been read.
+        private var closeWhenDrained = false
+        private func hangUpWhenRead() {
+            let now = lock.withLock { () -> Bool in closeWhenDrained = true; return outbox.isEmpty }
+            if now { close() }
+        }
+
+        private func next() async throws -> Data {
+            try await withCheckedThrowingContinuation { continuation in
+                let ready = lock.withLock { () -> Result<Data, Error>? in
+                    if !outbox.isEmpty { return .success(outbox.removeFirst()) }
+                    if _closed || closeWhenDrained { _closed = true; return .failure(Closed()) }
+                    waiter = continuation
+                    return nil
+                }
+                if let ready { continuation.resume(with: ready) }
+            }
+        }
+
+        func close() {
+            let waiting = lock.withLock { () -> CheckedContinuation<Data, Error>? in
+                _closed = true
+                defer { waiter = nil }
+                return waiter
+            }
+            waiting?.resume(throwing: Closed())
+        }
+    }
+
+    private final class Codes: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _seen: [String] = []
+        var seen: [String] { lock.withLock { _seen } }
+        func note(_ code: String) { lock.withLock { _seen.append(code) } }
+    }
+
+    private static let deviceKey = try! RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 1, count: 32))
+
+    private static func ask(_ host: FakeHost, advertised: NearbyHost? = nil, codes: Codes = Codes()) async throws -> HostInvite {
+        try await NearbyPairingClient(transport: { _ in host.link }).requestInvite(
+            from: advertised ?? host.advertised, deviceID: RemoteDeviceID(value: "phone-1"), displayName: "Test Phone",
+            kind: .iphone, identityKey: deviceKey, onCode: { codes.note($0) })
+    }
+
+    @Test("@spec REMOTE-35.14: When a nearby host accepts this device, the application shall show the code that host derived and receive an invite for the host that answered.", .timeLimit(.minutes(1)))
+    func acceptReturnsTheHostsInvite() async throws {
+        let host = FakeHost(.accept)
+        let codes = Codes()
+        let invite = try await Self.ask(host, codes: codes)
+        #expect(Data(base64Encoded: invite.identity.publicKey) == host.key.rawRepresentation)
+        #expect(invite.endpoint.address == "fixture-address")
+        #expect(codes.seen.count == 1)
+        #expect(codes.seen.first == host.code)
+        #expect(host.isClosed)
+    }
+
+    @Test("@spec REMOTE-35.15: If a nearby host declines, answers with a key other than the one it advertised, or sends an invite for another host, then the application shall save nothing and report why.", .timeLimit(.minutes(1)))
+    func refusalsAreReported() async throws {
+        await #expect(throws: NearbyPairingError.declined) { try await Self.ask(FakeHost(.decline)) }
+        await #expect(throws: NearbyPairingError.hostMismatch) { try await Self.ask(FakeHost(.acceptForAnotherHost)) }
+
+        // Another Mac answers for the advertised one: stopped before this device reveals its nonce.
+        let impostor = FakeHost(.accept)
+        let codes = Codes()
+        let other = try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 5, count: 32))
+        let listed = try #require(NearbyHost(
+            txt: NearbyPairing.Advertisement(deviceID: "mac-1", displayName: "Studio Mac", kind: .mac, key: other).txt,
+            endpoint: .hostPort(host: "127.0.0.1", port: 9)))
+        await #expect(throws: NearbyPairingError.hostMismatch) { try await Self.ask(impostor, advertised: listed, codes: codes) }
+        #expect(codes.seen.isEmpty)
+        #expect(impostor.received == 1)
+        #expect(impostor.isClosed)
+
+        await #expect(throws: NearbyPairingError.unavailable) { try await Self.ask(FakeHost(.hangUpBeforeCode)) }
+        await #expect(throws: NearbyPairingError.notAccepted) { try await Self.ask(FakeHost(.hangUpAfterCode)) }
+        struct Down: Error {}
+        await #expect(throws: NearbyPairingError.unreachable) {
+            try await NearbyPairingClient(transport: { _ in throw Down() }).requestInvite(
+                from: FakeHost(.accept).advertised, deviceID: RemoteDeviceID(value: "phone-1"), displayName: "Test Phone",
+                kind: .iphone, identityKey: Self.deviceKey, onCode: { _ in })
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func cancellingClosesTheConnection() async throws {
+        let host = FakeHost(.wait)
+        let codes = Codes()
+        let asking = Task { try await Self.ask(host, codes: codes) }
+        while codes.seen.isEmpty { await Task.yield() }
+        #expect(!host.isClosed)
+        asking.cancel()
+        await #expect(throws: CancellationError.self) { try await asking.value }
+        #expect(host.isClosed)
+    }
+
+    @Test("@spec REMOTE-35.17: The Nearby list shall offer Connect for each host found, shall mark a host that is already saved as already added with no button, and shall leave out the device it is shown on.")
+    func nearbyRows() throws {
+        func host(_ id: String, _ name: String) throws -> NearbyHost {
+            let key = try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 3, count: 32))
+            return try #require(NearbyHost(
+                txt: NearbyPairing.Advertisement(deviceID: id, displayName: name, kind: .mac, key: key).txt,
+                endpoint: .hostPort(host: "127.0.0.1", port: 9)))
+        }
+        let found = [try host("a", "Attic Mac"), try host("me", "This Mac"), try host("s", "Studio Mac")]
+        let rows = NearbyHostRows.rows(found: found, savedDeviceIDs: ["s"], ownDeviceID: "me")
+        #expect(rows.map(\.id) == ["a", "s"])
+        #expect(rows.map(\.isAdded) == [false, true])
+        #expect(NearbyHostRows.rows(found: [], savedDeviceIDs: [], ownDeviceID: nil).isEmpty)
+        #expect(NearbyHostRows.lookingTitle == "Looking for hosts on this network…")
+        #expect(NearbyHostRows.lookingHint == "To find a Mac, open Settings → Devices on it and keep it open.")
+        #expect(NearbyHostRows.alreadyAdded == "Already added")
+
+        // A record from another protocol version is not a host.
+        var txt = found[0].advertisement.txt
+        txt["v"] = "2"
+        #expect(NearbyHost(txt: txt, endpoint: .hostPort(host: "127.0.0.1", port: 9)) == nil)
+    }
+
+    @Test func aRefusedLocalNetworkPermissionIsToldApart() {
+        #expect(NearbyHostBrowser.state(for: .waiting(.dns(DNSServiceErrorType(kDNSServiceErr_PolicyDenied)))) == .denied)
+        #expect(NearbyHostBrowser.state(for: .failed(.dns(DNSServiceErrorType(kDNSServiceErr_PolicyDenied)))) == .denied)
+        #expect(NearbyHostBrowser.state(for: .ready) == .looking)
+        if case .failed = NearbyHostBrowser.state(for: .failed(.posix(.ENETDOWN))) {} else { Issue.record("Another failure is reported as a failure") }
+        #expect(NearbyHostBrowser.state(for: .setup) == nil)
+    }
+}
+#endif

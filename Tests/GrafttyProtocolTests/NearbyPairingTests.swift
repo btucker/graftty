@@ -210,4 +210,30 @@ struct NearbyPairingTests {
         let swappedReveal = try swappedHost.receiveReveal(swappedThird)
         #expect(try second.receiveHostReveal(swappedReveal.reply).code != swappedReveal.code)
     }
+
+    @Test("@spec REMOTE-35.13: The nearby pairing advertisement shall carry the protocol version, device ID, display name, device kind and identity key fingerprint of the host, and nothing else.")
+    func advertisementCarriesOnlyPublicIdentity() throws {
+        let key = try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 2, count: 32))
+        let advertisement = NearbyPairing.Advertisement(deviceID: "mac-1", displayName: "Studio Mac", kind: .mac, key: key)
+        let txt = advertisement.txt
+        #expect(Set(txt.keys) == ["v", "id", "name", "kind", "fp"])
+        #expect(txt["v"] == "1")
+        #expect(txt["id"] == "mac-1")
+        #expect(txt["name"] == "Studio Mac")
+        #expect(txt["kind"] == "mac")
+        #expect(txt["fp"] == NearbyPairing.fingerprint(of: key))
+        #expect(txt["fp"]?.count == 64)
+        #expect(NearbyPairing.Advertisement(txt: txt) == advertisement)
+        // Every entry fits one TXT string, whatever the Mac is called.
+        let long = NearbyPairing.Advertisement(deviceID: "mac-1", displayName: String(repeating: "é", count: 400), kind: .mac, key: key)
+        #expect(long.txt.allSatisfy { $0.key.utf8.count + 1 + $0.value.utf8.count <= 255 })
+
+        for (field, value) in [("v", "2"), ("id", ""), ("name", ""), ("kind", "toaster"), ("fp", "abc")] {
+            var changed = txt
+            changed[field] = value
+            #expect(NearbyPairing.Advertisement(txt: changed) == nil, "\(field)")
+            changed[field] = nil
+            #expect(NearbyPairing.Advertisement(txt: changed) == nil, "missing \(field)")
+        }
+    }
 }
