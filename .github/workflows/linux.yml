@@ -53,7 +53,17 @@ jobs:
             echo "Ubuntu package index update failed; retrying in 5 seconds"
             sleep 5
           done
-          timeout -k 10 180 apt-get "${apt_options[@]}" install -y --no-install-recommends python3 curl ca-certificates xz-utils git file netcat-openbsd
+          packages=(python3 curl ca-certificates xz-utils git file netcat-openbsd)
+          download_packages() {
+            timeout -k 10 300 apt-get "${apt_options[@]}" install -y --no-install-recommends --download-only "${packages[@]}"
+          }
+          download_packages || {
+            status=$?
+            if (( status != 124 )); then exit "$status"; fi
+            echo "Resuming timed-out build-tool downloads from the apt cache."
+            download_packages
+          }
+          timeout -k 10 180 apt-get "${apt_options[@]}" install -y --no-install-recommends --no-download "${packages[@]}"
           scripts/linux/install-zig.sh /opt/zig
           echo /opt/zig >> "$GITHUB_PATH"
       - name: Verify toolchain and architecture

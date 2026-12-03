@@ -948,7 +948,7 @@ exit 0
             self.assertEqual((self.home / ".local/bin" / name).resolve(), (release / "bin" / name).resolve())
 
 class BuildToolsTests(unittest.TestCase):
-    def run_install_step(self, update_failures=0, install_status=0):
+    def run_install_step(self, update_failures=0, download_statuses=(), install_status=0):
         workflow = (ROOT.parent.parent / ".github/workflows/linux.yml").read_text()
         step = workflow.split("      - name: Install build tools\n        run: |\n", 1)[1]
         step = step.split("      - name:", 1)[0]
@@ -974,9 +974,18 @@ import sys
 log = Path({str(log)!r})
 calls = log.read_text().splitlines() if log.exists() else []
 operation = 'update' if sys.argv[-1] == 'update' else 'install'
+if '--download-only' in sys.argv:
+    operation = 'download'
+elif operation == 'install':
+    assert '--no-download' in sys.argv
 with log.open('a') as handle: handle.write(operation + '\\n')
-sys.exit((124 if calls.count('update') < {update_failures} else 0)
-         if operation == 'update' else {install_status})
+if operation == 'update':
+    sys.exit(124 if calls.count('update') < {update_failures} else 0)
+if operation == 'download':
+    statuses = {download_statuses!r}
+    index = calls.count('download')
+    sys.exit(statuses[index] if index < len(statuses) else 0)
+sys.exit({install_status})
 """)
             (tools / "sleep").write_text("#!/bin/sh\nexit 0\n")
             for tool in ("timeout", "sleep", "sed"):
@@ -1002,7 +1011,7 @@ sys.exit((124 if calls.count('update') < {update_failures} else 0)
     def test_update_timeout_is_retried_before_installing(self):
         result, calls, _ = self.run_install_step(update_failures=1)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["update", "update", "install"])
+        self.assertEqual(calls, ["update", "update", "download", "install"])
 
     def test_repeated_update_failure_stops_before_installing(self):
         result, calls, _ = self.run_install_step(update_failures=10)
@@ -1012,12 +1021,24 @@ sys.exit((124 if calls.count('update') < {update_failures} else 0)
     def test_successful_update_is_not_repeated(self):
         result, calls, _ = self.run_install_step()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["update", "install"])
+        self.assertEqual(calls, ["update", "download", "install"])
+
+    def test_download_timeout_resumes_before_install(self):
+        result, calls, _ = self.run_install_step(download_statuses=(124, 0))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["update", "download", "download", "install"])
+
+    def test_download_failures_stop_before_install(self):
+        for statuses in [(100,), (124, 124)]:
+            with self.subTest(statuses=statuses):
+                result, calls, _ = self.run_install_step(download_statuses=statuses)
+                self.assertEqual(result.returncode, statuses[-1], result.stderr)
+                self.assertEqual(calls, ["update"] + ["download"] * len(statuses))
 
     def test_install_failure_is_not_swallowed(self):
         result, calls, _ = self.run_install_step(install_status=100)
         self.assertEqual(result.returncode, 100, result.stderr)
-        self.assertEqual(calls, ["update", "install"])
+        self.assertEqual(calls, ["update", "download", "install"])
 
 class LibraryTests(unittest.TestCase):
     def test_glibc_and_loader_stay_on_target(self):
