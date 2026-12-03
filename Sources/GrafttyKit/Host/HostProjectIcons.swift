@@ -62,7 +62,7 @@ extension HeadlessHostRuntime {
         if isDue {
             originKeysCheckedAt = Date()
             for repo in state.repos where repo.isGitTracked {
-                if let origin = try? await GitRepositoryOrigin.detect(repoPath: repo.path) { keys[repo.path] = origin.identityKey }
+                if let origin = try? await GitRepositoryOrigin.advertised(repoPath: repo.path) { keys[repo.path] = origin.identityKey }
             }
         }
         var candidate = state

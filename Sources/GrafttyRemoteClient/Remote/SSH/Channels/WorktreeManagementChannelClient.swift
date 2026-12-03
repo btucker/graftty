@@ -70,7 +70,11 @@ public final class WorktreeManagementChannelClient: @unchecked Sendable {
     public func send(
         _ request: WorktreeManagementRequest
     ) async throws -> WorktreeManagementResponse {
-        try await rpc.send(request)
+        // The clone and selected native installers each have their own host-side timeout.
+        if case .setupProject(let setup) = request {
+            return try await rpc.send(request, deadline: .after(.seconds(660 + 450 * setup.agents.count)))
+        }
+        return try await rpc.send(request)
     }
 
     public func close() {

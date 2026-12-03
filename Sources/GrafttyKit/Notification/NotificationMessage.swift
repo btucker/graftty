@@ -1,21 +1,7 @@
 import Foundation
 import GrafttyProtocol
 
-public enum TeamHookRuntime: String, Codable, Sendable, Equatable, CaseIterable {
-    case codex
-    case claude
-    case antigravity
-
-    public var executable: String { self == .antigravity ? "agy" : rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .codex: "Codex"
-        case .claude: "Claude"
-        case .antigravity: "Antigravity"
-        }
-    }
-}
+@_exported import enum GrafttyProtocol.TeamHookRuntime
 
 public enum TeamHookEvent: String, Codable, Sendable, Equatable, CaseIterable {
     case sessionStart = "session-start"

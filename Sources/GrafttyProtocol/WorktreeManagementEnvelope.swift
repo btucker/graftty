@@ -1,9 +1,9 @@
 import Foundation
 
 /// @spec REMOTE-13.24
-/// While GrafttyMobile views a paired Mac, the application shall show each
-/// saved downstream Mac's connection state and allow an unavailable
-/// downstream Mac to reconnect from the mobile list.
+/// While GrafttyMobile views a paired host, the application shall show each
+/// saved downstream host's connection state and allow an unavailable
+/// downstream host to reconnect from the mobile list.
 public struct RemoteMacConnectionSummary: Codable, Sendable, Hashable,
     Identifiable {
     public struct ID: Codable, Sendable, Hashable {
@@ -26,11 +26,23 @@ public struct RemoteMacConnectionSummary: Codable, Sendable, Hashable,
         case connected
         case failed
         case needsPairing
+
+        public func systemImage(for kind: RemoteDeviceKind?) -> String {
+            switch self {
+            case .offline: RemoteDeviceKind.hostSymbol(kind)
+            case .discovered: "wifi"
+            case .connecting: "arrow.triangle.2.circlepath"
+            case .connected: "checkmark.circle.fill"
+            case .failed: "exclamationmark.triangle"
+            case .needsPairing: "key"
+            }
+        }
     }
 
     public let deviceID: RemoteDeviceID
     public let fingerprint: RemoteIdentityFingerprint
     public let label: String
+    public let kind: RemoteDeviceKind?
     public let lastKnownHost: String?
     public let state: State
     public let resourceObservation: HostResourceObservation?
@@ -46,11 +58,13 @@ public struct RemoteMacConnectionSummary: Codable, Sendable, Hashable,
         label: String,
         lastKnownHost: String?,
         state: State,
+        kind: RemoteDeviceKind? = nil,
         resourceObservation: HostResourceObservation? = nil
     ) {
         self.deviceID = deviceID
         self.fingerprint = fingerprint
         self.label = label
+        self.kind = kind
         self.lastKnownHost = lastKnownHost
         self.state = state
         self.resourceObservation = state == .connected ? resourceObservation : nil
@@ -169,6 +183,7 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
     case wakeOnLAN
     case hostPresentation
     case listRepositories
+    case setupProject(RemoteProjectSetup)
     case listRemoteMacConnections
     case connectRemoteMac(
         deviceID: RemoteDeviceID,
@@ -199,7 +214,7 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
 
 extension WorktreeManagementRequest: Codable {
     private enum CodingKeys: String, CodingKey {
-        case openResource, placement, agentSkills, agentID, action, conversation, provider, operationID, launchDefaultAgent, agent
+        case setupProject, openResource, placement, agentSkills, agentID, action, conversation, provider, operationID, launchDefaultAgent, agent
         case type, repositoryID, worktreeID, worktreeName, branchName,
              existingSource, force, paneID, deviceID, fingerprint, id, relativeTo, after, revision, occurrence, mode, rank, changedAt, text, lines
     }
@@ -220,6 +235,9 @@ extension WorktreeManagementRequest: Codable {
         case .agentSkills(let request):
             try c.encode("agent_skills", forKey: .type)
             try c.encode(request, forKey: .agentSkills)
+        case .setupProject(let setup):
+            try c.encode("setup_project", forKey: .type)
+            try c.encode(setup, forKey: .setupProject)
         case .placement(let request):
             try c.encode("placement", forKey: .type)
             try c.encode(request, forKey: .placement)
@@ -302,15 +320,18 @@ extension WorktreeManagementRequest: Codable {
         case let .create(repositoryID, worktreeName, branchName, existingSource, launchDefaultAgent, agent):
             // Older peers ignore unknown fields on `create`. Require them to
             // reject configured launches before they can discard the task.
-            let configured = launchDefaultAgent && agent != .init()
-            let type = agent.promptImages.isEmpty ? (configured ? "create_with_agent" : "create") : "create_with_prompt_images"
+            var type = "create"
+            if launchDefaultAgent {
+                if !agent.promptImages.isEmpty { type = "create_with_prompt_images" }
+                else if agent != .init() { type = "create_with_agent" }
+                try c.encode(agent, forKey: .agent)
+            }
             try c.encode(type, forKey: .type)
             try c.encode(repositoryID, forKey: .repositoryID)
             try c.encode(worktreeName, forKey: .worktreeName)
             try c.encode(branchName, forKey: .branchName)
             try c.encodeIfPresent(existingSource, forKey: .existingSource)
             try c.encode(launchDefaultAgent, forKey: .launchDefaultAgent)
-            try c.encode(agent, forKey: .agent)
         case .pullDefaultBranch(let repositoryID):
             try c.encode("pull_default_branch", forKey: .type)
             try c.encode(repositoryID, forKey: .repositoryID)
@@ -336,6 +357,7 @@ extension WorktreeManagementRequest: Codable {
                 provider: try c.decodeIfPresent(String.self, forKey: .provider),
                 operationID: try c.decode(UUID.self, forKey: .operationID))
         case "agent_skills": self = .agentSkills(try c.decode(RemoteSkillTransferRequest.self, forKey: .agentSkills))
+        case "setup_project": self = .setupProject(try c.decode(RemoteProjectSetup.self, forKey: .setupProject))
         case "placement": self = .placement(try c.decode(HostPlacementRequest.self, forKey: .placement))
         case "agent_conversation":
             self = .agentConversation(worktreeID: try c.decode(String.self, forKey: .worktreeID),

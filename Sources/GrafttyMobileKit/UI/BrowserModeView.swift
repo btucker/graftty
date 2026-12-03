@@ -131,7 +131,7 @@ final class LocalBrowserController {
                     tunnel = await makeTunnel()
                     try self.checkCurrent(attempt)
                     guard let tunnel, await tunnel.isConnected() else {
-                        throw LocalBrowserSession.Failure(message: "The originating Mac is disconnected.")
+                        throw LocalBrowserSession.Failure(message: "The originating host is disconnected.")
                     }
                     try self.checkCurrent(attempt)
                     do {
@@ -168,7 +168,7 @@ final class LocalBrowserController {
                             let connected = await currentTunnel?.isConnected() == true
                             guard !Task.isCancelled, self.attempt == attempt else { return }
                             if self.allowed, !connected {
-                                self.stop(reason: "Local browsing paused because the Mac disconnected. Select Local after reconnecting.")
+                                self.stop(reason: "Local browsing paused because the host disconnected. Select Local after reconnecting.")
                                 return
                             }
                         }

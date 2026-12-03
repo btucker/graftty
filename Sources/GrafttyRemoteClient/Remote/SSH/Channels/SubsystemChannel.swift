@@ -136,6 +136,14 @@ final class SubsystemChannel: @unchecked Sendable {
         }
     }
 
+    /// Set by local teardown or the child's close future, before invoking `onClose`.
+    var isClosed: Bool {
+        lock.withLock {
+            if case .closed = state { return true }
+            return false
+        }
+    }
+
     /// Opens the child channel and requests the subsystem. A channel opens
     /// at most once: a repeat call throws `SubsystemErrors.closed` and leaves
     /// the first open untouched; any other failure closes the channel.
@@ -298,17 +306,17 @@ final class SubsystemRPCChannel<Request: Encodable & Sendable, Response: Sendabl
         )
     }
 
-    func send(_ request: Request) async throws -> Response {
-        try await send(encoded: JSONEncoder.shared.encode(request))
+    func send(_ request: Request, deadline: ReplyDeadline? = nil) async throws -> Response {
+        try await send(encoded: JSONEncoder.shared.encode(request), deadline: deadline)
     }
 
     /// Sends an already-encoded request, for callers that bound its size.
-    func send(encoded body: Data) async throws -> Response {
+    func send(encoded body: Data, deadline: ReplyDeadline? = nil) async throws -> Response {
         if policy.closesOnCancellation {
-            return try await exchange(body)
+            return try await exchange(body, deadline: deadline ?? policy.deadline)
         }
         // An unstructured task does not inherit the caller's cancellation.
-        return try await Task { try await self.exchange(body) }.value
+        return try await Task { try await self.exchange(body, deadline: deadline ?? self.policy.deadline) }.value
     }
 
     func close() {
@@ -316,7 +324,7 @@ final class SubsystemRPCChannel<Request: Encodable & Sendable, Response: Sendabl
         failPending()
     }
 
-    private func exchange(_ body: Data) async throws -> Response {
+    private func exchange(_ body: Data, deadline: ReplyDeadline) async throws -> Response {
         guard let child = channel.channel else { throw errors.closed }
         let waiter = SSHReplyWaiter<Response>()
         let registered = lock.withLock {
@@ -328,7 +336,7 @@ final class SubsystemRPCChannel<Request: Encodable & Sendable, Response: Sendabl
         defer { lock.withLock { if pending === waiter { pending = nil } } }
         let buffer = child.allocator.buffer(bytes: body)
         return try await waiter.wait(
-            scheduleTimeout: policy.deadline.schedule,
+            scheduleTimeout: deadline.schedule,
             timeoutError: errors.timedOut,
             onAbort: { [weak self] in self?.desynchronized() },
             // Reachable only when `closesOnCancellation`: `send` shields

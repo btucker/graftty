@@ -159,7 +159,7 @@ public struct ProjectNavigationRail: View {
                 ProjectIdentityView(project: project, imageData: icons[project.id])
                     .overlay(alignment: .bottomLeading) {
                         if collapsed, let owner = project.owner, owner.deviceID != localDeviceID {
-                            Image(systemName: "desktopcomputer").font(.system(size: 8))
+                            Image(systemName: "network").font(.system(size: 8))
                                 .padding(2).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 3))
                         }
                     }

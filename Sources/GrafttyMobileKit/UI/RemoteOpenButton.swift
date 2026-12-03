@@ -334,7 +334,8 @@ struct RemoteOpenButton: View {
                                 if let launch = preview.chromeLaunch { coordinator.completeAuthenticationOffer(launch.offerID) }
                             })
         } else if let url = preview.url, preview.imageRequest != nil {
-            NativeImagePreview(urls: preview.files.isEmpty ? [url] : preview.files, dismiss: { if self.preview?.id == preview.id { showingPreview = false } })
+            MobilePreviewCollection(urls: preview.files.isEmpty ? [url] : preview.files, snapshot: preview.retainedFiles,
+                                    dismiss: { if self.preview?.id == preview.id { showingPreview = false } })
         } else if let url = preview.url, url.isFileURL {
             NativeFilePreview(url: url)
         } else if let url = preview.url {
@@ -463,7 +464,7 @@ struct RemoteOpenButton: View {
             defer { previewRefresh = nil }
             guard let files = try? await FilePreviewDownload.download(collection, read: readChunk) else { return }
             guard self.preview?.id == item.id, chromePresentation.isMounted,
-                  files.allSatisfy({ QLPreviewController.canPreview($0 as NSURL) }) else {
+                  files.allSatisfy(MobilePreviewCollection.canPreview) else {
                 files.forEach(FilePreviewDownload.remove)
                 return
             }
@@ -594,10 +595,10 @@ struct RemoteOpenButton: View {
                         coordinator.deferPreviewAutoOpen(offer.id)
                         return
                     }
-                    guard files.allSatisfy({ QLPreviewController.canPreview($0 as NSURL) }) else {
+                    guard files.allSatisfy(MobilePreviewCollection.canPreview) else {
                         removeFiles()
                         coordinator.completePreviewAutoOpen(offer.id)
-                        self.error = "This file could not be previewed. Run graftty preview again with a Quick Look supported file."
+                        self.error = "This file could not be previewed. Run graftty preview again with a supported file."
                         return
                     }
                 }
@@ -701,11 +702,17 @@ private struct MountedResourceContent<Content: View>: View {
 /// Apple owns rendering and the share/open-in UI, including for HTML and CSV.
 struct NativeFilePreview: UIViewControllerRepresentable {
     let url: URL
+    var selectableHTML = false
 
     func makeCoordinator() -> Coordinator { Coordinator(url: url) }
 
     func makeUIViewController(context: Context) -> UIViewController {
-        Self.makeController(url: url, dataSource: context.coordinator)
+        if selectableHTML, SelectableFilePreview.rendersHTML(url), let web = SelectableFilePreview.displaying(url) {
+            let controller = UIViewController()
+            controller.view = web
+            return controller
+        }
+        return Self.makeController(url: url, dataSource: context.coordinator)
     }
 
     static func makeController(url: URL, dataSource: any QLPreviewControllerDataSource) -> UIViewController {

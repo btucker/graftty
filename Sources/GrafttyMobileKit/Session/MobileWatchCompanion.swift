@@ -128,7 +128,7 @@ final class MobileWatchCompanion: NSObject, WCSessionDelegate {
         do {
             switch request {
             case .terminal(let target):
-                guard let host = hosts.first(where: { $0.id == target.hostID }) else { return .failure("This Mac is no longer paired.") }
+                guard let host = hosts.first(where: { $0.id == target.hostID }) else { return .failure("This host is no longer paired.") }
                 let rows = try await coordinator.worktreePanes(for: host, wake: .now)
                 let request = try WatchAttentionProjection.terminalRequest(target, rows: rows, host: host)
                 guard access.isActive(lease), !Task.isCancelled else { return .failure("This watch request expired or access was turned off.") }
@@ -137,7 +137,7 @@ final class MobileWatchCompanion: NSObject, WCSessionDelegate {
                     guard access.isActive(lease), !Task.isCancelled else { return .failure("This watch request expired.") }
                     return .terminal(.init(targetID: target.id, text: text))
                 case .error(let code, let message, _, _):
-                    return .failure(code == "malformed-request" ? "Update Graftty on this Mac to view its terminal on the watch." : message)
+                    return .failure(code == "malformed-request" ? "Update Graftty on the host to view its terminal on the watch." : message)
                 default: return .failure("The host couldn't read this terminal.")
                 }
             case .refresh:
@@ -165,7 +165,7 @@ final class MobileWatchCompanion: NSObject, WCSessionDelegate {
                 // Bound interactive responses as well as application context.
                 return .snapshot(try JSONDecoder().decode(WatchAttentionSnapshot.self, from: snapshot.encodedForTransfer()))
             case .answer(_, let card, let text):
-                guard let host = hosts.first(where: { $0.id == card.hostID }) else { return .failure("This Mac is no longer paired. Open Graftty on iPhone.") }
+                guard let host = hosts.first(where: { $0.id == card.hostID }) else { return .failure("This host is no longer paired. Open Graftty on iPhone.") }
                 let rows = try await coordinator.worktreePanes(for: host, wake: .now)
                 let answer = try WatchAttentionProjection.answer(card, text: text, rows: rows, host: host)
                 guard access.isActive(lease), !Task.isCancelled else { return .failure("This watch request expired or access was turned off.") }

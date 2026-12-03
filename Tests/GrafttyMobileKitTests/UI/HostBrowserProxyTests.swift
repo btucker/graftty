@@ -786,7 +786,7 @@ struct HostBrowserProxyTests {
         }
     }
 
-    @Test func conflictingMacCannotTakeOverAnotherHostsEndpoint() async throws {
+    @Test func conflictingHostPreservesTheOpenBrowser() async throws {
         let first = HostBrowserNetwork(), second = HostBrowserNetwork()
         defer { first.stop(); second.stop() }
         let url = URL(string: "http://127.0.0.1:32126/")!
@@ -796,9 +796,9 @@ struct HostBrowserProxyTests {
         }
         do {
             _ = try await second.start(url: url, dataStoreIdentifier: UUID()) { socket, _, _, _ in socket.cancel() }
-            Issue.record("A different Mac took over the active endpoint")
+            Issue.record("A different host took over the active endpoint")
         } catch {
-            #expect(error.localizedDescription.contains("another Mac"))
+            #expect(error.localizedDescription.contains("another host"))
         }
         let socket = NWConnection(host: "127.0.0.1", port: 32126, using: .tcp)
         socket.start(queue: DispatchQueue(label: "graftty.browser.conflict.test"))

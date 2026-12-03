@@ -1244,6 +1244,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.46** When the user pastes images into the initial worktree prompt on Mac or mobile, the application shall preserve the images in order with the optional text and send them to the owning host for the first agent turn.
 
+**GIT-5.47** When the user removes an image attached to the initial worktree prompt, the application shall show each remaining image's own preview, including on the render that follows the removal.
+
+**GIT-5.48** When first-time host setup finishes, Add Worktree shall keep an explicit launch choice or select an installed agent, opening a shell when none was selected.
+
 ### GIT-6.x — Auto-tracking Pinned Agents
 
 **GIT-6.1** When the user enables auto-tracking on a pinned agent or main checkout, the application shall persist the opt-in across relaunches and default older worktrees to disabled.
@@ -2676,6 +2680,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.74** When Context reveals an event in a mobile agent terminal, the application shall find that terminal by its host and session name, since two paired hosts can use the same session name.
 
+**IOS-4.75** When answering hosts stop reporting a project or a worktree drawing, the application shall drop its cached image, so images do not accumulate over a long session.
+
+**IOS-4.76** While the feed has not yet reported a terminal's host live, the application shall keep the rows the terminal opened with, and once it has, show no rows while the host is unreachable.
+
 ### IOS-5.x — Multi-pane layout
 
 **IOS-5.4** When multiple panes exist, only one pane shall be focused at a time. The keyboard accessory bar and hardware keyboard routing shall deliver input only to the focused pane.
@@ -2871,6 +2879,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-9.21** When the user switches hosts in mobile Add Worktree, the application shall preserve the draft, use the selected host's repository and branch source, and ignore superseded repository load results.
 
 **IOS-9.22** While a mobile worktree creation is running, the application shall show its creating row and auto-select the created worktree from whichever worktree list is displayed, since the iPhone Projects list and a pushed project list are separate screens.
+
+**IOS-9.23** When the user goes back from or browses past a mobile worktree list while a creation started there is running, the application shall still open the created worktree when it finishes, unless the user opened another worktree or pane meanwhile.
+
+**IOS-9.24** When a paired host cannot recognize project setup, the application shall tell the user to update Graftty on that host.
+
+**IOS-9.25** When a user chooses a paired host that lacks the project in Add Worktree, the application shall preserve the draft on cancellation and use the confirmed checkout and selected agent for creation.
 
 ### IOS-10.x
 
@@ -3113,6 +3127,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IPAD-1.41** When the user taps the sidebar button in the iPad toolbar, the application shall show the agent sidebar when it is hidden and hide it when it is shown, and the toolbar shall hold no new-agent button, because the sidebar holds the new-agent tile.
 
 **IPAD-1.42** When the user taps the collapsed-sidebar attention dot, the application shall route to the next pending worktree across every live paired host, the same hosts the dot reflects, rather than only the selected host's worktrees.
+
+**IPAD-1.43** When the user taps the collapsed-sidebar attention dot while a worktree is selected, the application shall continue after the selected host's row, even when another host has a worktree at the same path.
+
+**IPAD-1.44** When a notification, recent pane, or context link resolves from a separate snapshot, the application shall open the resolved target and show the selected host's live rows by its next frame, even if that frame repeats.
 
 ### IPAD-2.x — Multi-Pane Detail View
 
@@ -3854,6 +3872,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-6.21** If a connected Mac's worktree feed becomes unhealthy, then the application shall expose that feed failure separately from transport status and exclude its cached rows from live relay snapshots while preserving the connected session.
 
+**REMOTE-6.22** If the client observes a panes-state SSH child close after subsystem acceptance and before open completes, then open shall fail regardless of when the close callback runs.
+
 ### REMOTE-7.x — pane_control Channel
 
 **REMOTE-7.1** When a client opens a channel with `channel_type: "pane_control"` over an authenticated `RemoteHostConnection`, the host shall accept the channel only when the requesting trusted peer holds the `terminal_control` capability.
@@ -4022,7 +4042,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.9** When a Remote Mac connection becomes unavailable, the application shall remove its cached worktree and repository rows so offline remote worktrees are not displayed or relayed.
 
-**REMOTE-13.10** When GrafttyMobile creates a worktree, the Add Worktree sheet shall ask for the project first, then the host when the project is on several, loading each host's own branches.
+**REMOTE-13.10** When GrafttyMobile creates a worktree, the Add Worktree sheet shall ask for the project first, then the destination host, loading that host's branches after any confirmed project setup.
 
 **REMOTE-13.11** When a Remote Mac reconnects with user-notify or agent-stop attention that was not present in its final connected snapshot, the application shall deliver one summary notification for all newly observed items, keep unchanged attention silent, and target the first affected worktree or pane when the summary is activated.
 
@@ -4050,7 +4070,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.23** Remote resize requests shall carry the viewing window's axis extent so the owning Mac applies the same ratio change as a local worktree, while hosts shall still decode legacy requests that omit that optional extent.
 
-**REMOTE-13.24** While GrafttyMobile views a paired Mac, the application shall show each saved downstream Mac's connection state and allow an unavailable downstream Mac to reconnect from the mobile list.
+**REMOTE-13.24** While GrafttyMobile views a paired host, the application shall show each saved downstream host's connection state and allow an unavailable downstream host to reconnect from the mobile list.
 
 **REMOTE-13.25** While a mobile client follows a pane through one intermediary Mac, the application shall relay current-screen checkpoints with their source grid, live bytes, and history pages in order, and forward history and checkpoint requests to the source Mac.
 
@@ -4074,7 +4094,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.44** When a client sets a rank on a relayed project or pinned worktree, the relaying Mac shall forward the write to the owning host using that host's identifiers.
 
-**REMOTE-13.45** When a project is on several hosts, Add Worktree shall offer the hosts that have it, defaulting to the last one used unless that host is asleep and another is awake, so opening the sheet wakes nothing while any host is awake.
+**REMOTE-13.45** When the user adds a worktree, the application shall offer existing checkouts and paired hosts that need project setup, preferring a reachable existing checkout by default.
 
 **REMOTE-13.46** When the user changes host in Add Worktree, the application shall keep the typed name and clear a selected branch that doesn't exist on the new host.
 
@@ -4104,9 +4124,25 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.67** When a Mac relays a worktree to a paired viewer, the application shall map live and retained agent session names to the same aliases as pane inventory so agents remain identifiable.
 
-**REMOTE-13.68** When the user picks another host in Add Worktree, the application shall close the sheet and present that host's sheet once its branches load, without waiting out a dismissal, and a sheet that finishes or cancels after being replaced shall not close its replacement.
+**REMOTE-13.68** When the user picks another host in Add Worktree, the application shall replace the sheet with that host's sheet once its branches load, without waiting out a dismissal, and a sheet that finishes or cancels after being replaced shall not close its replacement.
 
-**REMOTE-13.69** If the user cancels, finishes, or replaces an Add Worktree sheet while another host loads its branches for it, then the application shall not present that host's sheet when the branches arrive.
+**REMOTE-13.69** While another host loads its branches for an Add Worktree sheet, the application shall show that host as loading and disable the sheet's fields and Create, then present that host's sheet only if the loading sheet is still open, and if loading fails, keep the sheet with its input and show the failure in the sheet.
+
+**REMOTE-13.70** When a paired client requests deletion of a pinned linked worktree, the host shall require the worktree to be unpinned before running Git, even for a forced deletion.
+
+**REMOTE-13.71** While an Add Worktree sheet is open, the application shall leave it open when the user chooses Add Worktree from the menu or presses Command-T, rather than replace it and discard its input.
+
+**REMOTE-13.72** When a user confirms project setup on a paired host, the host shall prepare the checkout, install only the selected missing agents, and return its registered repository for ordinary worktree creation.
+
+**REMOTE-13.73** When a user finishes setting up an empty runner and creates a worktree, the runner shall start its pane in a linked worktree of the newly registered checkout.
+
+**REMOTE-13.74** When a paired host prepares a checkout, it shall reuse the same origin across Git mirror rewrites and retries, and choose a separate checkout if another project or directory occupies the destination.
+
+**REMOTE-13.75** If the selected project has a known Git origin, then paired host setup shall accept an equivalent clone URL and reject a different repository before changing the host.
+
+**REMOTE-13.76** When a runner refreshes branches to list a repository, the application shall report worktree mounts discovered by that refresh.
+
+**REMOTE-13.77** When a paired Mac sets up a project from an existing linked worktree, the application shall return the registered main checkout and its refreshed branches.
 
 ### REMOTE-14.x — Shared project navigation
 
@@ -4234,9 +4270,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-21.30** When setting up a new runner whose archive listens on Tailcat, the application shall bind its SSH and HTTP listeners to loopback; if the archive predates Tailcat, then the application shall bind them to all interfaces so the Mac can reach them directly.
 
-**REMOTE-21.31** When graftty remote add-runner receives an invite, the CLI shall redeem it through the running app instead of installing over SSH.
+**REMOTE-21.31** When graftty remote add or its add-runner alias receives an invite, the CLI shall redeem it through the running app instead of installing over SSH.
 
 **REMOTE-21.32** When graftty remote setup-linux prints its JSON result, the CLI shall omit the runner's Tailcat endpoint.
+
+**REMOTE-21.33** When a Mac without a timeout utility installs an agent, setup shall pass the login PATH to the installer and find the installed executable in the user's local bin directory.
 
 ### REMOTE-22.x
 
@@ -4810,11 +4848,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-33.40** When the Mac's network is already available as its Tailcat listener starts, the application shall not restart that listener.
 
-**REMOTE-33.41** When the user pastes a Mac's invite into Add Remote Mac, the application shall enroll this Mac with the host over Tailcat, then save the host as a Mac reached over Tailcat.
+**REMOTE-33.41** When the user pastes a Mac's invite into Add Remote Host, the application shall enroll this Mac with the host over Tailcat, then save the host as a Mac reached over Tailcat.
 
 **REMOTE-33.42** If reading a host's saved Tailcat endpoint from Keychain fails, then TailcatHostDialer.dial shall treat it as missing and fail with missingEndpoint.
 
 **REMOTE-33.43** If a paired host has no saved Tailcat endpoint, then the dial error shown to the user shall tell them to pair again with a new invite from that host.
+
+**REMOTE-33.44** When a client displays a paired host, the application shall identify Linux runners and Macs by their paired device kind, including after reload and through a relay, and use a generic host icon when the kind is unknown.
 
 ## CHROME — Dedicated Chrome tabs
 
@@ -5026,7 +5066,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IMAGE-2.3** If an image download or presentation loses its original host, worktree, pane, device, focus, ownership or latest offer, then the application shall reject its completion and cancel the stale preview.
 
-**IMAGE-2.4** When a mobile preview request arrives for the focused owning pane, the application shall automatically present native Quick Look once and retain a Preview action for manual reopening after dismissal.
+**IMAGE-2.4** When a mobile preview request arrives for the focused owning pane, the application shall automatically present the file preview once and retain a Preview action for manual reopening after dismissal.
 
 **IMAGE-2.5** If the latest mobile image changes during download or viewing, then the application shall discard stale bytes, close the old preview and automatically open the replacement when the pane remains focused and owned.
 
@@ -5056,7 +5096,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.2** When files are requested for native preview, the application shall snapshot readable regular files of any type in order and reject empty collections, more than 20 files, files over 20 MB, or collections over 50 MB.
 
-**PREVIEW-1.3** When a native file preview collection opens on macOS, the application shall embed Quick Look, navigate files in request order, reset selection on replacement, and retain its private snapshot files until the tray releases them.
+**PREVIEW-1.3** When a native file preview collection opens on macOS, the application shall use Quick Look for files without a selectable text renderer, navigate files in request order, reset selection on replacement, and retain its private snapshot files until the tray releases them.
 
 **PREVIEW-1.4** When a preview file snapshot is released, the application shall remove its private temporary directory without deleting the original file.
 
@@ -5090,13 +5130,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.19** If a followed source file is removed, unreadable, or too large, then the application shall keep showing the last good content and resume updating when the file becomes readable again.
 
-**PREVIEW-1.20** When a preview revision reaches an open native preview, the application shall show the new content in the same preview, keeping the selected file of its collection and the retained old snapshot until Quick Look has switched.
+**PREVIEW-1.20** When a preview revision reaches an open native preview, the application shall show the new content in the same preview, keeping the selected file of its collection and the retained old snapshot until the renderer has switched.
 
 **PREVIEW-1.21** When a remote host's catalog reports a newer revision of a displayed preview, the application shall download it and update that preview in place.
 
 **PREVIEW-1.22** When a macOS preview window is resized, hidden, or updated, the application shall preserve its requested size without repeated titlebar-height growth or constraint exceptions.
 
 **PREVIEW-1.23** While a macOS preview file menu is visible, the application shall fit its width to its menu items up to 360 points and the available header space, leaving unused header space available for dragging.
+
+**PREVIEW-1.24** When a Mac preview displays HTML or plain text, the application shall allow the user to select and copy the displayed text in the window or inline tray.
 
 ### PREVIEW-2.x
 
@@ -5106,7 +5148,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-2.3** When a new preview is available on the focused mobile pane the user controls, the application shall open it once when presentation is available, defer while another resource is open, retry after cancellation before presentation, and retain consumption after presentation or failure across navigation and reconnect.
 
-**PREVIEW-2.4** When a mobile preview collection opens, the application shall provide all files to one native Quick Look controller in request order with a Done action.
+**PREVIEW-2.4** When a mobile preview collection uses Quick Look for every file, the application shall provide all files to one native Quick Look controller in request order with a Done action.
 
 **PREVIEW-2.5** When multiple files share a native preview collection identity, mobile shall retain request order and exclude files from other collections, panes or devices.
 
@@ -5125,6 +5167,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PREVIEW-2.12** When a followed preview's source files change, the host shall revise its stored collection in place, keeping its collection and offer identities and raising its content revision so that clients can refresh without treating it as a new request.
 
 **PREVIEW-2.13** When the host revises a mobile preview being viewed, the application shall download the new content and show it in the open preview without closing it, and shall not reopen a preview the user dismissed.
+
+**PREVIEW-2.14** When a mobile preview displays HTML, the application shall allow the user to select a word in the rendered document and copy it.
 
 ### PREVIEW-3.x
 
@@ -6293,6 +6337,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERF-1.61** When launch publishes retained contexts in the background, the application shall preserve a newer snapshot published by the current host.
 
 **PERF-1.62** When a discovered project icon file changes, the Mac shall refresh that project's thumbnail without waiting for the discovery fallback.
+
+**PERF-1.63** When a repository leaves the Mac's state, the application shall drop its cached project icon, so icons do not accumulate over a long session.
 
 ## PORTS — PORTS
 

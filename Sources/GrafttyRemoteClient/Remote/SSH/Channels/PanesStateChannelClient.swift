@@ -32,6 +32,8 @@ public final class PanesStateChannelClient: @unchecked Sendable {
     private var onSnapshot: OnSnapshot
     private var onClosed: OnClosed
     private var didNotifyClosed = false
+    private static let closedReason = "channel-closed"
+    public var observedCloseReason: String? { channel.isClosed ? Self.closedReason : nil }
     private let onSidebarSnapshot: @Sendable (SidebarSnapshot?) async -> Void
 
     /// Serial inbound queue. The frame relay yields raw frame bytes onto
@@ -113,6 +115,9 @@ public final class PanesStateChannelClient: @unchecked Sendable {
                 onError: { [weak self] _ in self?.failFeed() },
                 onClose: { [self] in handleChildClose() }
             )
+            // The subsystem reply can resume this task after NIO has already
+            // observed the child close. Its async callback may still be queued.
+            guard !channel.isClosed else { throw ClientError.channelClosed }
         } catch {
             // The inbound stream stays untouched: a rejected repeat open must
             // not end delivery for the channel that is already open, and a
@@ -167,6 +172,6 @@ public final class PanesStateChannelClient: @unchecked Sendable {
         guard let onClosed else { return }
         // Finish the inbound stream so the drain task exits cleanly.
         inboundContinuation.finish()
-        Task { await onClosed("channel-closed") }
+        Task { await onClosed(Self.closedReason) }
     }
 }

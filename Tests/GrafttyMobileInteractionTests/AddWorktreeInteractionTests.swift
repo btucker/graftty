@@ -28,6 +28,36 @@ final class AddWorktreeInteractionTests: XCTestCase {
         expectReceipt("Desk Mac | /desk/fieldnotes | docs-pass | docs-pass | new | none | default | none", in: app)
     }
 
+    /// @spec IOS-9.25: When a user chooses a paired host that lacks the project in Add Worktree, the application shall preserve the draft on cancellation and use the confirmed checkout and selected agent for creation.
+    func testFirstWorktreeOnRunner() {
+        let app = launch("--empty-runner")
+        enterName("first-worktree", in: app)
+        finishEditing(in: app)
+        let host = "Build runner · Set Up Project…"
+        chooseHost(host, in: app)
+        let confirm = app.buttons["Set Up Project"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertEqual(app.textFields["Automatic if blank"].value as? String, "first-worktree")
+        chooseHost(host, in: app)
+        let agent = app.switches["Claude"]
+        agent.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertEqual(agent.value as? String, "1")
+        confirm.tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5), app.debugDescription)
+        create(in: app)
+        expectReceipt("Build runner | /runner/fieldnotes | first-worktree | first-worktree | new | none | claude | none", in: app)
+        XCTAssertTrue(app.staticTexts["Setups: 1"].exists)
+    }
+
+    /// @spec IOS-9.24: When a paired host cannot recognize project setup, the application shall tell the user to update Graftty on that host.
+    func testOldRunnerExplainsSetupUpdate() {
+        let app = launch("--empty-runner", "--old-runner")
+        chooseHost("Build runner · Set Up Project…", in: app)
+        app.buttons["Set Up Project"].tap()
+        XCTAssertTrue(app.staticTexts["Update Graftty on the host to set up this project."].waitForExistence(timeout: 5))
+    }
+
     func testSingleHostCanRetryAfterItRecovers() {
         let app = launch("--studio-only", "--studio-recovers")
         XCTAssertTrue(app.staticTexts["Couldn't reach Studio Mac."].waitForExistence(timeout: 5))

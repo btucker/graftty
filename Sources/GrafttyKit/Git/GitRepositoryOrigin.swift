@@ -82,6 +82,28 @@ public struct GitRepositoryOrigin: Codable, Sendable, Equatable {
                     transport: isForge && port == nil ? nil : scheme, sshUser: sshUser)
     }
 
+    func matchingCheckouts(in repositories: [RepoEntry], using readOrigin: Loader) async throws -> [RepoEntry] {
+        var matches: [RepoEntry] = []
+        for repo in repositories where repo.isGitTracked {
+            if try await readOrigin(repo.path) == self { matches.append(repo) }
+        }
+        return matches
+    }
+
+    /// The project identity shared in sidebar snapshots. Keep a configured network
+    /// origin stable across host-specific mirrors, but expand local Git aliases.
+    public static func advertised(repoPath: String) async throws -> Self? {
+        let raw = try await GitRunner.capture(args: ["config", "--local", "--null", "--get-all", "remote.origin.url"],
+                                              at: repoPath, timeout: .seconds(2))
+        // Git fetches from the first URL when the remote has several.
+        let configured = String(raw.stdout.prefix { $0 != "\0" })
+        if raw.exitCode == 0, let origin = parse(configured),
+           configured.contains("://") || origin.sshUser != nil || origin.host.contains(".") || origin.host.hasPrefix("[") {
+            return origin
+        }
+        return try await detect(repoPath: repoPath)
+    }
+
     public static func detect(repoPath: String) async throws -> Self? {
         do {
             return parse(try await GitRunner.run(

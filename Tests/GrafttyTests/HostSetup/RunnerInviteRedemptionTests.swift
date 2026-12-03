@@ -15,19 +15,43 @@ struct RunnerInviteRedemptionTests {
         let saved = Saved()
         var pins: PinnedHostStore { PinnedHostStore(directory: root.appendingPathComponent("pins")) }
         func model() async -> RemoteMacsModel {
-            let model = RemoteMacsModel(store: RemoteMacStore(storeURL: root.appendingPathComponent("remotes.json")))
+            let model = RemoteMacsModel(store: RemoteMacStore(storeURL: root.appendingPathComponent("remotes.json")), maintenancePins: pins)
             await model.loadSavedRemotes()
             return model
         }
-        func redemption() -> RunnerInviteRedemption {
+        func redemption(enroll: TailcatInviteClient.Enroll? = nil) -> RunnerInviteRedemption {
             let saved = saved
-            return RunnerInviteRedemption(pinnedHostStore: pins, saveTailcatEndpoint: { endpoint, _ in saved.endpoints.append(endpoint) })
+            return RunnerInviteRedemption(client: TailcatInviteClient(pinnedHostStore: pins, enroll: enroll,
+                saveTailcatEndpoint: { endpoint, _ in saved.endpoints.append(endpoint) }))
         }
     }
 
     private static func identity(name: String = "Build Box", keyByte: UInt8 = 4) -> LinuxHostIdentity {
         LinuxHostIdentity(deviceID: "runner-id", displayName: name,
                           publicKey: Data(repeating: keyByte, count: 32).base64EncodedString(), port: 8801)
+    }
+
+    @Test("@spec REMOTE-33.44: When a client displays a paired host, the application shall identify Linux runners and Macs by their paired device kind, including after reload and through a relay, and use a generic host icon when the kind is unknown.", arguments: [RemoteDeviceKind.linux, .mac])
+    func presentsPairedHostKind(_ kind: RemoteDeviceKind) async throws {
+        let fixture = Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let model = await fixture.model()
+        let host = try fixture.redemption().save(identity: Self.identity(), endpoint: .init(address: "fixture", port: 8801),
+                                                  hostKind: kind, model: model)
+        #expect(model.pairedKind(for: host) == kind)
+        let reloaded = await fixture.model()
+        let summaries = await reloaded.remoteMacConnectionSummaries()
+        let summary = try #require(summaries.first)
+        #expect(summary.kind == kind)
+        #expect(summary.kind?.displayLabel == (kind == .linux ? "Linux runner" : "Mac"))
+        #expect(RemoteDeviceKind.hostSymbol(summary.kind) == (kind == .linux ? "server.rack" : "desktopcomputer"))
+        let bytes = try JSONEncoder().encode(summary)
+        #expect(try JSONDecoder().decode(RemoteMacConnectionSummary.self, from: bytes).kind == kind)
+        var legacy = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        legacy.removeValue(forKey: "kind")
+        let old = try JSONDecoder().decode(RemoteMacConnectionSummary.self, from: JSONSerialization.data(withJSONObject: legacy))
+        #expect(old.kind == nil)
+        #expect(RemoteDeviceKind.hostSymbol(old.kind) == "network")
     }
 
     @Test("@spec REMOTE-33.18: When the user adds a runner with an invite, the application shall pin the invite key and save the runner with the Tailcat transport and no OpenSSH destination.")
@@ -55,7 +79,7 @@ struct RunnerInviteRedemptionTests {
         _ = try fixture.redemption().save(identity: Self.identity(name: "Renamed"), endpoint: endpoint, model: model)
         #expect(model.savedRemoteMacs.count == 1)
         #expect(model.savedRemoteMacs.first?.label == "Renamed")
-        #expect(throws: LinuxHostSetupError.self) {
+        #expect(throws: TailcatInviteClientError.identityConflict) {
             try fixture.redemption().save(identity: Self.identity(keyByte: 5), endpoint: endpoint, model: model)
         }
         #expect(model.savedRemoteMacs.count == 1)
@@ -73,7 +97,7 @@ struct RunnerInviteRedemptionTests {
         #expect(remote.transport == .tailcat)
     }
 
-    @Test("@spec REMOTE-33.41: When the user pastes a Mac's invite into Add Remote Mac, the application shall enroll this Mac with the host over Tailcat, then save the host as a Mac reached over Tailcat.")
+    @Test("@spec REMOTE-33.41: When the user pastes a Mac's invite into Add Remote Host, the application shall enroll this Mac with the host over Tailcat, then save the host as a Mac reached over Tailcat.")
     func pastedMacInviteEnrollsThenSaves() async throws {
         let fixture = Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -83,11 +107,9 @@ struct RunnerInviteRedemptionTests {
                                 secret: Data(repeating: 9, count: RunnerInviteBook.secretLength),
                                 expiresAt: Date().addingTimeInterval(600), hostKind: .mac)
         let enrolled = Saved()
-        let client = TailcatInviteClient(pinnedHostStore: fixture.pins,
-                                         enroll: { _, _, _, endpoint in enrolled.endpoints.append(endpoint) },
-                                         saveTailcatEndpoint: { _, _ in })
-        let remote = try await fixture.redemption().redeem(
-            inviteText: invite.encoded(), client: client, clientKey: .init(),
+        let redemption = fixture.redemption { _, _, _, endpoint in enrolled.endpoints.append(endpoint) }
+        let remote = try await redemption.redeem(
+            inviteText: invite.encoded(), clientKey: .init(),
             clientDeviceID: RemoteDeviceID(value: "this-mac"), clientDisplayName: "This Mac", model: model)
         #expect(enrolled.endpoints == [endpoint])
         #expect(try fixture.pins.get(id: remote.id)?.kind == .mac)

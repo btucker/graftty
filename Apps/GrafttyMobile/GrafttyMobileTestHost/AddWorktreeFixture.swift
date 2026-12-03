@@ -7,6 +7,7 @@ import SwiftUI
 @MainActor
 struct AddWorktreeFixture: View {
     @State private var showingSheet = true
+    @State private var setupCount = 0
     @State private var studioLoads = 0
     @State private var lateStudioFailures = 0
     @State private var pendingStudioLoad: CheckedContinuation<Void, Never>?
@@ -16,10 +17,16 @@ struct AddWorktreeFixture: View {
     static let lastHostKey = "addWorktree.lastHost.\(project)"
     private static let desk = Host(label: "Desk Mac", baseURL: URL(string: "https://fixture.invalid")!)
     private static let studio = Host(label: "Studio Mac", baseURL: URL(string: "https://fixture.invalid")!)
+    private static let runner = Host(label: "Build runner", baseURL: URL(string: "https://fixture.invalid")!)
     private let arguments = ProcessInfo.processInfo.arguments
     private var routes: [AddWorktreeSheetView.Route] {
-        let hosts = arguments.contains("--studio-only") ? [Self.studio] : [Self.desk, Self.studio]
+        let second = arguments.contains("--empty-runner") ? Self.runner : Self.studio
+        let hosts = arguments.contains("--studio-only") ? [second] : [Self.desk, second]
         return hosts.map { host in
+            if host == Self.runner {
+                return .init(choice: .init(setupHost: .init(value: "runner"), host: host.label, availability: .reachable),
+                             host: host, provider: { nil }, repositoryID: nil)
+            }
             let repositoryID = host.id == Self.desk.id ? "/desk/fieldnotes" : "/studio/fieldnotes"
             return .init(
                 choice: .init(id: host.label, host: host.label, path: repositoryID, availability: .reachable),
@@ -34,6 +41,7 @@ struct AddWorktreeFixture: View {
         NavigationStack {
             List {
                 Button("Add Worktree") { showingSheet = true }
+                Text("Setups: \(setupCount)")
                 Text("Requests: \(receipts.count)")
                 ForEach(receipts.indices, id: \.self) { index in
                     Text(receipts[index].summary)
@@ -43,9 +51,22 @@ struct AddWorktreeFixture: View {
         }
         .sheet(isPresented: $showingSheet, onDismiss: finishPendingStudioLoad) {
             AddWorktreeSheetView(
-                targets: [.init(id: Self.project, name: Self.project, routes: routes)],
+                targets: [.init(id: Self.project, name: Self.project, routes: routes, originKey: "github.com/example/fieldnotes")],
                 initialProjectID: Self.project,
-                repositoryLoader: repositories
+                send: { route, request in
+                    switch request {
+                    case .listRepositories: return .repositories(try await repositories(route))
+                    case .setupProject where arguments.contains("--old-runner"):
+                        return .error(code: "malformed-request", message: "Unknown request type", forceAllowed: false, shortStatus: nil)
+                    case .setupProject(let setup) where route.host == Self.runner &&
+                        setup == RemoteProjectSetup(origin: "https://github.com/example/fieldnotes", agents: [.claude],
+                                                    expectedOriginKey: "github.com/example/fieldnotes"):
+                        setupCount += 1
+                        return .repositories([.init(id: "/runner/fieldnotes", displayName: Self.project, origin: nil,
+                                                    defaultBranchStatus: nil, branches: [])])
+                    default: throw URLError(.badServerResponse)
+                    }
+                }
             ) { submission in
                 let lateFailures = arguments.contains("--studio-late-error") ? lateStudioFailures : nil
                 receipts.append(Receipt(submission, lateStudioFailures: lateFailures))
@@ -77,7 +98,8 @@ struct AddWorktreeFixture: View {
                 mountedWorktreeID: nil, pullRequest: nil
             )
         }
-        return [.init(id: route.repositoryID, displayName: Self.project, origin: nil, defaultBranchStatus: nil, branches: branches)]
+        guard let repositoryID = route.repositoryID else { return [] }
+        return [.init(id: repositoryID, displayName: Self.project, origin: nil, defaultBranchStatus: nil, branches: branches)]
     }
 
     private func finishPendingStudioLoad() {
@@ -92,7 +114,7 @@ struct AddWorktreeFixture: View {
         init(_ submission: AddWorktreeSheetView.Submission, lateStudioFailures: Int?) {
             let request = submission.request
             var fields = [
-                submission.route.id, request.repoPath, request.worktreeName, request.branchName,
+                submission.route.host.label, request.repoPath, request.worktreeName, request.branchName,
                 request.existing ? "existing" : "new", submission.existingSource?.rawValue ?? "none",
                 request.agent.provider ?? "default", request.agent.taskDescription.isEmpty ? "none" : request.agent.taskDescription,
             ]

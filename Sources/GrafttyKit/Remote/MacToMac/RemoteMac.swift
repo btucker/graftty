@@ -104,14 +104,7 @@ public struct RemoteMac: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-public enum RemoteMacConnectionState: String, Codable, Sendable, Equatable {
-    case offline
-    case discovered
-    case connecting
-    case connected
-    case failed
-    case needsPairing
-}
+public typealias RemoteMacConnectionState = RemoteMacConnectionSummary.State
 
 /// @spec REMOTE-20.1
 /// When a saved remote host has no transport field or a legacy WebRTC transport, the application shall use Tailcat.

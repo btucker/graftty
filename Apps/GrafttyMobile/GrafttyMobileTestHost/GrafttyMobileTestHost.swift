@@ -351,21 +351,33 @@ private struct BrowserControlFixture: View {
 /// Launch-only interaction fixture for the production clipped-pane controls.
 private struct ImageControlsFixture: View {
     private var wide: Bool { ProcessInfo.processInfo.arguments.contains("--wide-controls") }
+    private var previewsHTML: Bool { ProcessInfo.processInfo.arguments.contains("--preview-html") }
     @State private var coordinator = RemoteConnectionCoordinator(
         directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
         connectionsAllowedInitially: false)
     @State private var host = Host(label: "Fixture Mac", baseURL: URL(string: "https://host.invalid")!)
     @State private var offer: RemoteOpenOffer?
+    @State private var selectionWord = "sample" + UUID().uuidString.prefix(8).lowercased()
+    @State private var pastedSelection = false
     private let device = RemoteDeviceID(value: "fixture-phone")
     private var bytes: Data {
-        UIGraphicsImageRenderer(size: CGSize(width: 160, height: 120)).pngData { context in
+        if previewsHTML {
+            return Data("<!doctype html><meta name='viewport' content='width=device-width'><style>p { -webkit-user-select: none }</style><p>\(selectionWord) in this passage</p>".utf8)
+        }
+        return UIGraphicsImageRenderer(size: CGSize(width: 160, height: 120)).pngData { context in
             UIColor.red.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 160, height: 120))
         }
     }
 
     var body: some View {
-        if wide {
+        if previewsHTML {
+            VStack {
+                pane
+                PasteButton(payloadType: String.self) { pastedSelection = $0 == [selectionWord] }
+                if pastedSelection { Text("Pasted the selected word") }
+            }
+        } else if wide {
             VStack(spacing: 0) { pane; Spacer(minLength: 0) }
                 .frame(maxWidth: .infinity).background(.black)
                 .preferredColorScheme(.dark)
@@ -408,8 +420,8 @@ private struct ImageControlsFixture: View {
             .preferredColorScheme(wide ? .dark : .light)
             .onAppear {
                 guard offer == nil else { return }
-                offer = RemoteOpenOffer(id: UUID(), filename: "image.png", byteCount: bytes.count,
-                    paneSessionName: "pane", previewKind: "image", previewOwnerDeviceID: device)
+                offer = RemoteOpenOffer(id: UUID(), filename: previewsHTML ? "report.html" : "image.png", byteCount: bytes.count,
+                    paneSessionName: "pane", previewKind: previewsHTML ? "file" : "image", previewOwnerDeviceID: device)
             }
     }
 }

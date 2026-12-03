@@ -69,7 +69,10 @@ final class SidebarHostController: ObservableObject {
         let retainedProjects = Set(remote.projects.map(ProjectIconCache.Key.init))
             .union(snapshot.projects.lazy.filter { !$0.isAvailable }.map(ProjectIconCache.Key.init))
         remoteIconCache.reconcile(remote.projects, retainingOnly: retainedProjects)
-        let retained = (remote.worktrees + sleeping.rows).compactMap { row -> String? in
+        // The sidebar also shows a sleeping host's saved rows and the last rows
+        // of a host whose feed is recovering; their drawings can't be refetched now.
+        let recovering = remoteMacsModel.worktreePanesByRemote.values.flatMap { $0 }
+        let retained = (remote.worktrees + sleeping.rows + recovering).compactMap { row -> String? in
             if case .drawing(let revision, _) = row.iconIdentity { return revision }
             return nil
         }
@@ -359,7 +362,7 @@ final class SidebarHostController: ObservableObject {
 
     /// An origin rarely changes, so look again every few minutes, and at once
     /// for a repository this host hasn't checked yet.
-    func refreshOriginKeys(state: Binding<AppState>, loader: GitRepositoryOrigin.Loader = { try await GitRepositoryOrigin.detect(repoPath: $0) }) async {
+    func refreshOriginKeys(state: Binding<AppState>, loader: GitRepositoryOrigin.Loader = { try await GitRepositoryOrigin.advertised(repoPath: $0) }) async {
         let now = Date()
         let due = state.wrappedValue.repos.filter { repo in
             repo.isGitTracked && now.timeIntervalSince(originKeysChecked[repo.path] ?? .distantPast) > 300

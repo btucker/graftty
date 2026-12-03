@@ -30,6 +30,25 @@ public enum RemoteDeviceKind: String, Codable, Sendable, Equatable, Hashable {
     case linux
     case iphone
     case ipad
+
+    public var displayLabel: String {
+        switch self {
+        case .mac: "Mac"
+        case .linux: "Linux runner"
+        case .iphone: "iPhone"
+        case .ipad: "iPad"
+        }
+    }
+
+    public static func hostSymbol(_ kind: Self?) -> String {
+        switch kind {
+        case .linux: "server.rack"
+        case .mac: "desktopcomputer"
+        case .iphone: "iphone"
+        case .ipad: "ipad"
+        case nil: "network"
+        }
+    }
 }
 
 // MARK: - RemoteIdentityError
