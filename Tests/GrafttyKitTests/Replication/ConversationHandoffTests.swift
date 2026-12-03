@@ -147,6 +147,67 @@ struct ConversationHandoffTests {
         #expect(platform.state.repos[0].worktrees[0].agents.count == 1)
     }
 
+    @Test func relinquishesOnlyTheRegisteredActiveProviderAndKeepsItsHistory() async throws {
+        let platform = try Platform()
+        let (store, snapshot) = try makeCopy(on: platform)
+        let session = try #require(snapshot.conversation.sessionID)
+        let slot = try #require(platform.state.repos[0].worktrees[0].paneSessions.keys.first)
+        let pane = platform.paneSession
+        let routing = TeamAgentIdentity(runtime: .codex, nativeSessionID: UUID().uuidString).rawValue
+        var agent = ManagedAgent(name: "Live source", provider: .codex, parent: nil)
+        agent.providerSessionID = session
+        agent.paneSlotID = slot
+        agent.paneSessionID = platform.state.repos[0].worktrees[0].paneSessions[slot]
+        agent.nativeAgentID = routing
+        platform.state.repos[0].worktrees[0].agents = [agent]
+        try store.install(snapshot, at: "/repo")
+        let original = try store.snapshot(snapshot.conversation, path: "/repo", resumeIssue: nil).1
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["60"]
+        try process.run()
+        defer {
+            if process.isRunning { process.terminate(); process.waitUntilExit() }
+        }
+        let pid = process.processIdentifier
+        let birth = try #require(ProcessIdentityReader.startTimeMicroseconds(ofPID: pid))
+        try platform.teamPresence.write(.init(teamID: "/repo", worktree: "/repo", runtime: .codex, paneSessionName: pane,
+            pid: pid, processStartTimeMicroseconds: birth, registeredAt: Date(), runtimeSessionID: session, agentID: routing))
+        platform.beforeAgentClose = { [weak platform] in
+            #expect(platform?.state.repos[0].worktrees[0].conversationEpochs?.isEmpty != false)
+            process.terminate()
+            process.waitUntilExit()
+        }
+        let target = UUID()
+        try await ConversationHandoff.relinquish(snapshot.conversation, path: "/repo", destination: target,
+                                                  platform: platform, destinationKey: sourceKey)
+        #expect(!TeamPresenceMonitor.kernelIsAlive(pid))
+        #expect(try store.snapshot(snapshot.conversation, path: "/repo", resumeIssue: nil).1 == original)
+        #expect(platform.closedAgentSlots == [slot])
+        let tree = platform.state.repos[0].worktrees[0]
+        #expect(tree.agents.first?.status == .interrupted)
+        #expect(tree.agents.first?.providerSessionID == session)
+        #expect(tree.conversationEpochs?[snapshot.conversation.id.lowercased()] == 1)
+        #expect(tree.conversationDestinations?[snapshot.conversation.id.lowercased()] == target)
+        #expect(store.hasCopy(snapshot, at: "/repo"))
+    }
+
+    @Test func retainsTheShellOfAnExitedProvider() async throws {
+        let platform = try Platform()
+        let (_, snapshot) = try makeCopy(on: platform)
+        var agent = ManagedAgent(name: "Ended provider", provider: .codex, parent: nil)
+        agent.providerSessionID = snapshot.conversation.sessionID
+        agent.paneSlotID = platform.state.repos[0].worktrees[0].paneSessions.keys.first
+        agent.paneSessionID = platform.state.repos[0].worktrees[0].paneSessions.values.first
+        agent.sessionEnded(reason: "Provider exited")
+        platform.state.repos[0].worktrees[0].agents = [agent]
+        let target = UUID()
+        try await ConversationHandoff.relinquish(snapshot.conversation, path: "/repo", destination: target,
+                                                  platform: platform, destinationKey: sourceKey)
+        #expect(platform.closedAgentSlots.isEmpty)
+        #expect(platform.state.repos[0].worktrees[0].conversationDestinations?[snapshot.conversation.id.lowercased()] == target)
+    }
+
     @Test func activeDescendantBlocksParentTeardown() async throws {
         let platform = try Platform()
         let (_, snapshot) = try makeCopy(on: platform)

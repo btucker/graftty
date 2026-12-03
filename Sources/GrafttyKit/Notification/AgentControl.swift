@@ -501,7 +501,7 @@ public enum AgentControl {
                 if !child.isBoundedAssignment,
                    child.status != .starting || child.launchTargetWorktree == nil || child.launchTargetWorktree == worktree.path { return false }
                 if let destination, worktree.path == path, let session = child.providerSessionID,
-                   child.paneSlotID == nil, child.processObservation == .exited,
+                   child.processObservation == .exited,
                    worktree.conversationDestinations?[child.provider.rawValue + ":" + session.lowercased()] == destination {
                     return false
                 }

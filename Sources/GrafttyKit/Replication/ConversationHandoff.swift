@@ -92,6 +92,15 @@ enum ConversationHandoff {
                     throw LinuxHostSetupError.invalidPlan("This agent has open child assignments. Hand off or close its children first, then retry.")
                 }
             }
+            let registered = try await liveRecords(for: row, platform: platform, requiringProcessIdentity: false)
+            func owned(_ record: TeamPresenceRecord, by agent: ManagedAgent) -> Bool {
+                guard record.worktree == path, record.isSubagent != true, let pane = agent.paneSessionID,
+                      record.paneSessionName == ZmxLauncher.sessionName(for: pane) else { return false }
+                return TeamAgentDirectory.identity(for: record).rawValue == agent.nativeAgentID
+            }
+            guard registered.allSatisfy({ record in agents.contains { owned(record, by: $0) } }) else {
+                throw LinuxHostSetupError.invalidPlan("A provider outside this managed terminal still owns the session. Close it and retry.")
+            }
             var endedSlots: [(agent: ManagedAgent, slot: PaneSlotID)] = []
             for agent in agents {
                 guard let slot = agent.paneSlotID else { continue }
@@ -108,6 +117,15 @@ enum ConversationHandoff {
                     throw LinuxHostSetupError.invalidPlan("The source agent changed during handoff. Retry the migration.")
                 }
                 try checkChildren(current)
+                if !registered.contains(where: { owned($0, by: current) }) {
+                    if current.processObservation == .exited || current.status == .closed { continue }
+                    if container != nil {
+                        // Docker confirmed the provider is stopped. Its host-side shell can remain open.
+                        try AgentControl.sessionEnded(path: path, slot: slot, reason: "Source container stopped", preserveView: true, platform: platform)
+                        continue
+                    }
+                    throw LinuxHostSetupError.invalidPlan("The source pane is open, but its provider process could not be verified. Close that source tab and retry.")
+                }
                 try await platform.closeAgentSession(worktree: path, slot: slot)
                 try AgentControl.sessionEnded(path: path, slot: slot, reason: "Moved to a paired host", platform: platform)
             }
