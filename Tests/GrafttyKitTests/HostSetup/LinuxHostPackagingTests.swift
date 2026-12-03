@@ -190,6 +190,39 @@ struct LinuxHostPackagingTests {
         #expect(Int(timeoutArgs.dropFirst(2).first ?? "") == outer, "outer bound must be apt_timeout")
     }
 
+    @Test("@spec DIST-4.16: If a Linux smoke test package download times out, then the script shall retry the download once and install from the cache only after a successful download.")
+    func smokeTestRetriesOnlyTimedOutDownloads() throws {
+        let script = try repositoryText("scripts/linux/smoke-test.sh")
+        let steps = try #require(try firstMatch(#"^(apt_bounded apt-get [^\n]* update\n.*?)\nmkdir /tmp/fixture"#, in: script))
+        for (firstDownload, secondDownload, install, expectedSteps, expectedStatus) in [
+            (0, 0, 0, ["update", "download", "install"], 0),
+            (124, 0, 0, ["update", "download", "download", "install"], 0),
+            (124, 124, 0, ["update", "download", "download"], 124),
+            (100, 0, 0, ["update", "download"], 100),
+            (0, 0, 124, ["update", "download", "install"], 124),
+        ] {
+            let run = try runBash("""
+            set -euo pipefail
+            download_status=\(firstDownload)
+            apt_bounded() {
+                case " $* " in
+                    *" update "*) echo update ;;
+                    *" --download-only "*)
+                        echo download
+                        local status=$download_status
+                        download_status=\(secondDownload)
+                        return "$status" ;;
+                    *" --no-download "*) echo install; return \(install) ;;
+                    *) echo "unexpected apt invocation: $*" >&2; return 99 ;;
+                esac
+            }
+            \(steps)
+            """)
+            #expect(run.stdout.split(separator: "\n").map(String.init) == expectedSteps)
+            #expect(run.status == Int32(expectedStatus))
+        }
+    }
+
     private func firstMatch(_ pattern: String, in text: String, group: Int = 1) throws -> String? {
         let regex = try NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines, .dotMatchesLineSeparators])
         let range = NSRange(text.startIndex..., in: text)

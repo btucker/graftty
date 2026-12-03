@@ -13,7 +13,7 @@ struct RendererBuildTests {
         try run(["python3", "-B", "scripts/ghostty-paging/test-renderer-identity.py"])
     }
 
-    @Test("@spec DIST-1.10: When Xcode Cloud clones the repository for GrafttyMobile, its post-clone script shall prepare libghostty for iOS before Xcode resolves the package.")
+    @Test("@spec DIST-1.10: When Xcode Cloud clones the repository for GrafttyMobile, its post-clone script shall prepare SwiftNIO SSH and libghostty for iOS before Xcode resolves the package.")
     func xcodeCloudPreparesNativeDependencies() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -32,7 +32,7 @@ struct RendererBuildTests {
         try process.run()
         process.waitUntilExit()
         #expect(process.terminationStatus == 0)
-        #expect(try String(contentsOf: log, encoding: .utf8) == "prepare ghostty --platforms ios\n")
+        #expect(try String(contentsOf: log, encoding: .utf8) == "prepare ssh\nprepare ghostty --platforms ios\n")
     }
 
     private func run(_ arguments: [String]) throws {

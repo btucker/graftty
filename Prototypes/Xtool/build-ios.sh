@@ -25,6 +25,8 @@ if [[ ! -f "$root/.deps/ghostty.key" ||
     exit 1
 fi
 
+"$root/scripts/deps" prepare ssh
+
 # xtool seeds its SwiftPM workspace from the Xcode project's lockfile.
 lock_dir="$project/project.xcworkspace/xcshareddata/swiftpm"
 mkdir -p "$lock_dir"

@@ -1,5 +1,5 @@
 {
-  "originHash" : "7d346049cb7753a3f365f0009d606ec273d135fad958ea432980b9f1d0705426",
+  "originHash" : "8146b29fa037c5413c3cf5dcfb060ece885b2e70cf150a75041d06bd58be1338",
   "pins" : [
     {
       "identity" : "displaylink",
@@ -179,15 +179,6 @@
       "state" : {
         "revision" : "0f3e54e29c944c2e835ad52159da7d9e1c94ac69",
         "version" : "1.46.0"
-      }
-    },
-    {
-      "identity" : "swift-nio-ssh",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/apple/swift-nio-ssh.git",
-      "state" : {
-        "revision" : "d1985926494b624e751b379009dc83f3395fd88a",
-        "version" : "0.15.1"
       }
     },
     {

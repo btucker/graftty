@@ -1,2 +1,3 @@
 # Unified diffs use a single space to represent an empty context line.
 scripts/ghostty-paging/*.patch whitespace=-blank-at-eol
+deps/ssh/patches/*.patch whitespace=-blank-at-eol

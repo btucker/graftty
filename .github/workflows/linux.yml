@@ -65,23 +65,25 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: .build
-          key: linux-${{ matrix.arch }}-swift642-${{ hashFiles('Package.resolved', 'Package.swift') }}
+          key: linux-${{ matrix.arch }}-swift642-${{ hashFiles('Package.resolved', 'Package.swift', 'deps/ssh/**') }}
           restore-keys: linux-${{ matrix.arch }}-swift642-
       - name: Cache zmx compilation
         uses: actions/cache@v4
         with:
           path: .ci-cache/zmx
           key: zmx-v1-${{ matrix.arch }}-${{ hashFiles('scripts/linux/build-zmx.sh', 'deps/zig/VERSION', 'scripts/zmx/UPSTREAM_COMMIT', 'scripts/zmx/GRAFTTY_REVISION', 'scripts/zmx/*.patch') }}
-      - name: Cache Tailcat and Go
+      - name: Cache SSH, Tailcat and Go
         uses: actions/cache@v4
         with:
           path: .ci-cache/deps
-          key: tailcat-linux-v1-${{ matrix.arch }}-${{ hashFiles('Prototypes/Tailcat/UPSTREAM_COMMIT', 'scripts/build-tailcat-linux', 'deps/go/VERSION', 'deps/go/checksums') }}
-      - name: Prepare Tailcat
+          key: linux-deps-v1-${{ matrix.arch }}-${{ hashFiles('Prototypes/Tailcat/UPSTREAM_COMMIT', 'scripts/build-tailcat-linux', 'deps/go/VERSION', 'deps/go/checksums', 'deps/ssh/**') }}
+      - name: Prepare SSH and Tailcat
         env:
           GRAFTTY_DEPS_CACHE: ${{ github.workspace }}/.ci-cache/deps
           GRAFTTY_DEPS_LINK_MODE: copy
-        run: scripts/deps prepare tailcat
+        run: |
+          scripts/deps prepare ssh
+          scripts/deps prepare tailcat
       - name: Run portable tests
         run: |
           python3 scripts/generate-specs.py --check

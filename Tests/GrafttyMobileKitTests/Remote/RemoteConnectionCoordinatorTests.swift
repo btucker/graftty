@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import CryptoKit
 import Foundation
+import Observation
 import GrafttyProtocol
 import GrafttyRemoteClient
 import GrafttyRemoteTestSupport
@@ -1060,6 +1061,29 @@ struct RemoteConnectionCoordinatorTests {
     }
 
     // MARK: - Stale eviction guard
+
+    @Test("The host picker refreshes key exchange status on registration and eviction before a pane snapshot arrives")
+    func hostPickerObservesKeyExchangeChanges() throws {
+        let dir = try RemoteConnectionTestSupport.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
+        let coordinator = Self.makeCoordinator(directory: dir)
+        let key = Curve25519.Signing.PrivateKey()
+        let fingerprint = RemoteIdentityFingerprint(of: try RemoteIdentityPublicKey(rawRepresentation: key.publicKey.rawRepresentation))
+        let connection = DirectSSHHostConnection(clientKey: key, expectedHostFingerprint: fingerprint)
+        let changes = CallCounter()
+        func observeStatus() {
+            withObservationTracking {
+                _ = coordinator.classicalKeyExchangeNotice(for: host.id)
+            } onChange: { changes.increment() }
+        }
+        observeStatus()
+        coordinator.registerLiveConnectionForTesting(connection, hostID: host.id)
+        #expect(changes.count == 1)
+        observeStatus()
+        coordinator.evict(hostID: host.id, connectionIdentity: ObjectIdentifier(connection))
+        #expect(changes.count == 2)
+    }
 
     @Test(.timeLimit(.minutes(1)))
     func staleTerminalNotificationDoesNotEvictANewerConnection() async throws {

@@ -134,11 +134,13 @@ sys.exit(subprocess.call([{native_install!r}] + sys.argv[1:]))
             for name in ("libexec/graftty-runner", "libexec/graftty-cli", "libexec/Graftty_GrafttyKit.resources/marker"):
                 self.assertIn(b"expected worktree", bundle.extractfile("./" + name).read(), name)
 
-    def test_package_prepares_tailcat(self):
+    def test_package_prepares_ssh_and_tailcat(self):
         result = subprocess.run(["bash", str(self.repo / "scripts/linux/package.sh"), "test"],
                                 cwd=self.repo, env=self.env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("prepare tailcat", (self.repo / "deps.log").read_text())
+        prepared = (self.repo / "deps.log").read_text().splitlines()
+        self.assertIn("prepare ssh", prepared)
+        self.assertIn("prepare tailcat", prepared)
 
     def test_legacy_launcher_runs_the_runner(self):
         result = subprocess.run(["bash", str(self.repo / "scripts/linux/package.sh"), "test"],

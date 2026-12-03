@@ -1,0 +1,473 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Graftty <deps@graftty.invalid>
+Date: Wed, 2 Dec 2026 20:03:41 -0600
+Subject: Negotiate ML-KEM-768 with X25519 and report the initial exchange
+
+
+diff --git a/Package.swift b/Package.swift
+index 93b2664b8a47e9801bb3a4094556754819e5ad14..00966ec50aa18d5b13888077c03e451565060ce2 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -38,7 +38,7 @@ let package = Package(
+     ],
+     dependencies: [
+         .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
+-        .package(url: "https://github.com/apple/swift-crypto.git", "1.0.0"..<"6.0.0"),
++        .package(url: "https://github.com/apple/swift-crypto.git", "4.5.0"..<"6.0.0"),
+         .package(url: "https://github.com/apple/swift-atomics.git", from: "1.0.2"),
+     ],
+     targets: [
+diff --git a/Sources/NIOSSH/Key Exchange/ECDHCompatibleKey.swift b/Sources/NIOSSH/Key Exchange/ECDHCompatibleKey.swift
+index 4b8e981ac45be6b38c2d8934745bf0e5f1ade740..8a7a4de73cf7b060709fba6ae60c203622217e20 100644
+--- a/Sources/NIOSSH/Key Exchange/ECDHCompatibleKey.swift	
++++ b/Sources/NIOSSH/Key Exchange/ECDHCompatibleKey.swift	
+@@ -33,11 +33,9 @@ protocol ECDHCompatiblePublicKey {
+ ///
+ /// We use this protocol to abstract the various portions of the ECDH key exchange that are key-specific
+ /// while keeping common the various protocol elements that don't vary.
+-protocol ECDHCompatiblePrivateKey {
++protocol ECDHCompatiblePrivateKey: SSHKeyExchangeKey {
+     associatedtype PublicKey: ECDHCompatiblePublicKey
+ 
+-    associatedtype Hasher: HashFunction
+-
+     init()
+ 
+     var publicKey: PublicKey { get }
+@@ -47,6 +45,17 @@ protocol ECDHCompatiblePrivateKey {
+     static var keyExchangeAlgorithmNames: [Substring] { get }
+ }
+ 
++extension ECDHCompatiblePrivateKey {
++    init(role: SSHConnectionRole) { self.init() }
++
++    @discardableResult
++    func writeShare(to buffer: inout ByteBuffer) -> Int { publicKey.write(to: &buffer) }
++
++    func completeExchange(with peerShare: ByteBuffer) throws -> SSHKeyExchangeSecret {
++        .ecdh(try generatedSharedSecret(with: PublicKey(buffer: peerShare)))
++    }
++}
++
+ // MARK: Conformances
+ 
+ extension Curve25519.KeyAgreement.PublicKey: ECDHCompatiblePublicKey {
+diff --git a/Sources/NIOSSH/Key Exchange/EllipticCurveKeyExchange.swift b/Sources/NIOSSH/Key Exchange/EllipticCurveKeyExchange.swift
+index c30177f66bdfa1344cdb6dc31ebf6477b5fde941..b4304cd09f736abcbb4e7b0df74ded66c4d994a9 100644
+--- a/Sources/NIOSSH/Key Exchange/EllipticCurveKeyExchange.swift	
++++ b/Sources/NIOSSH/Key Exchange/EllipticCurveKeyExchange.swift	
+@@ -25,7 +25,7 @@ import Foundation
+ /// This protocol defines a container used by the key exchange state machine to manage key exchange.
+ /// This type erases the specific key exchanger.
+ protocol EllipticCurveKeyExchangeProtocol: _NIOSSHSendableMetatype {
+-    init(ourRole: SSHConnectionRole, previousSessionIdentifier: ByteBuffer?)
++    init(ourRole: SSHConnectionRole, previousSessionIdentifier: ByteBuffer?) throws
+ 
+     func initiateKeyExchangeClientSide(allocator: ByteBufferAllocator) -> SSHMessage.KeyExchangeECDHInitMessage
+ 
+@@ -47,16 +47,14 @@ protocol EllipticCurveKeyExchangeProtocol: _NIOSSHSendableMetatype {
+     static var keyExchangeAlgorithmNames: [Substring] { get }
+ }
+ 
+-struct EllipticCurveKeyExchange<PrivateKey: ECDHCompatiblePrivateKey>: EllipticCurveKeyExchangeProtocol {
++struct EllipticCurveKeyExchange<PrivateKey: SSHKeyExchangeKey>: EllipticCurveKeyExchangeProtocol {
+     private var previousSessionIdentifier: ByteBuffer?
+     private var ourKey: PrivateKey
+-    private var theirKey: PrivateKey.PublicKey?
+     private var ourRole: SSHConnectionRole
+-    private var sharedSecret: SharedSecret?
+ 
+-    init(ourRole: SSHConnectionRole, previousSessionIdentifier: ByteBuffer?) {
++    init(ourRole: SSHConnectionRole, previousSessionIdentifier: ByteBuffer?) throws {
+         self.ourRole = ourRole
+-        self.ourKey = PrivateKey()
++        self.ourKey = try PrivateKey(role: ourRole)
+         self.previousSessionIdentifier = previousSessionIdentifier
+     }
+ }
+@@ -72,9 +70,8 @@ extension EllipticCurveKeyExchange {
+     func initiateKeyExchangeClientSide(allocator: ByteBufferAllocator) -> SSHMessage.KeyExchangeECDHInitMessage {
+         precondition(self.ourRole.isClient, "Only clients may initiate the client side key exchange!")
+ 
+-        // The largest key we're likely to end up with here is 256 bytes.
+-        var buffer = allocator.buffer(capacity: 256)
+-        self.ourKey.publicKey.write(to: &buffer)
++        var buffer = allocator.buffer(capacity: 0)
++        self.ourKey.writeShare(to: &buffer)
+ 
+         return .init(publicKey: buffer)
+     }
+@@ -109,9 +106,8 @@ extension EllipticCurveKeyExchange {
+         let exchangeHashSignature = try serverHostKey.sign(digest: kexResult.exchangeHash)
+ 
+         // Ok, time to write the final message. We need to write our public key into it.
+-        // The largest key we're likely to end up with here is 256 bytes.
+-        var publicKeyBytes = allocator.buffer(capacity: 256)
+-        self.ourKey.publicKey.write(to: &publicKeyBytes)
++        var publicKeyBytes = allocator.buffer(capacity: 0)
++        self.ourKey.writeShare(to: &publicKeyBytes)
+ 
+         // Now we have all we need.
+         let responseMessage = SSHMessage.KeyExchangeECDHReplyMessage(
+@@ -173,8 +169,7 @@ extension EllipticCurveKeyExchange {
+         allocator: ByteBufferAllocator,
+         expectedKeySizes: ExpectedKeySizes
+     ) throws -> EllipticCurveKeyExchangeResult {
+-        self.theirKey = try PrivateKey.PublicKey(buffer: theirKeyBytes)
+-        self.sharedSecret = try self.ourKey.generatedSharedSecret(with: self.theirKey!)
++        let sharedSecret = try self.ourKey.completeExchange(with: theirKeyBytes)
+ 
+         // Ok, we have a nice shared secret. Now we want to generate the exchange hash. We were given the initial
+         // portion from the state machine: here we just need to append the Curve25519 parts. That is:
+@@ -182,18 +177,18 @@ extension EllipticCurveKeyExchange {
+         // - the public host key bytes, as an SSH string
+         // - the client public key octet string
+         // - the server public key octet string
+-        // - the shared secret, as an mpint.
++        // - the shared secret, encoded as specified by the negotiated method.
+         initialExchangeBytes.writeCompositeSSHString {
+             $0.writeSSHHostKey(serverHostKey)
+         }
+ 
+         switch self.ourRole {
+         case .client:
+-            initialExchangeBytes.writeCompositeSSHString { self.ourKey.publicKey.write(to: &$0) }
+-            initialExchangeBytes.writeCompositeSSHString { self.theirKey!.write(to: &$0) }
++            initialExchangeBytes.writeCompositeSSHString { self.ourKey.writeShare(to: &$0) }
++            initialExchangeBytes.writeSSHString(theirKeyBytes.readableBytesView)
+         case .server:
+-            initialExchangeBytes.writeCompositeSSHString { self.theirKey!.write(to: &$0) }
+-            initialExchangeBytes.writeCompositeSSHString { self.ourKey.publicKey.write(to: &$0) }
++            initialExchangeBytes.writeSSHString(theirKeyBytes.readableBytesView)
++            initialExchangeBytes.writeCompositeSSHString { self.ourKey.writeShare(to: &$0) }
+         }
+ 
+         // Handling the shared secret is more awkward. We want to avoid putting the shared secret into unsecured
+@@ -203,7 +198,7 @@ extension EllipticCurveKeyExchange {
+         hasher.update(data: initialExchangeBytes.readableBytesView)
+ 
+         // Finally, we update with the shared secret
+-        hasher.updateAsMPInt(sharedSecret: self.sharedSecret!)
++        sharedSecret.update(&hasher)
+ 
+         // Ok, now finalize the exchange hash. If we don't have a previous session identifier at this stage, we do now!
+         let exchangeHash = hasher.finalize()
+@@ -219,7 +214,7 @@ extension EllipticCurveKeyExchange {
+ 
+         // Now we can generate the keys.
+         let keys = self.generateKeys(
+-            sharedSecret: self.sharedSecret!,
++            sharedSecret: sharedSecret,
+             exchangeHash: exchangeHash,
+             sessionID: sessionID,
+             expectedKeySizes: expectedKeySizes
+@@ -230,7 +225,7 @@ extension EllipticCurveKeyExchange {
+     }
+ 
+     private func generateKeys(
+-        sharedSecret: SharedSecret,
++        sharedSecret: SSHKeyExchangeSecret,
+         exchangeHash: PrivateKey.Hasher.Digest,
+         sessionID: ByteBuffer,
+         expectedKeySizes: ExpectedKeySizes
+@@ -253,7 +248,7 @@ extension EllipticCurveKeyExchange {
+         // As all of these hashes begin the same way we save a trivial amount of compute by
+         // using the value semantics of the hasher.
+         var baseHasher = PrivateKey.Hasher()
+-        baseHasher.updateAsMPInt(sharedSecret: sharedSecret)
++        sharedSecret.update(&baseHasher)
+         exchangeHash.withUnsafeBytes { hashPtr in
+             baseHasher.update(bufferPointer: hashPtr)
+         }
+@@ -448,7 +443,7 @@ extension EllipticCurveKeyExchange {
+ }
+ 
+ extension KeyExchangeResult {
+-    fileprivate init<PrivateKey: ECDHCompatiblePrivateKey>(
++    fileprivate init<PrivateKey: SSHKeyExchangeKey>(
+         _ innerResult: EllipticCurveKeyExchange<PrivateKey>.EllipticCurveKeyExchangeResult
+     ) {
+         self.keys = innerResult.keys
+@@ -467,7 +462,7 @@ extension SymmetricKey {
+ }
+ 
+ extension HashFunction {
+-    fileprivate mutating func updateAsMPInt(sharedSecret: SharedSecret) {
++    mutating func updateAsMPInt(sharedSecret: SharedSecret) {
+         sharedSecret.withUnsafeBytes { secretBytesPtr in
+             var secretBytesPtr = secretBytesPtr[...]
+ 
+diff --git a/Sources/NIOSSH/Key Exchange/MLKEM768X25519.swift b/Sources/NIOSSH/Key Exchange/MLKEM768X25519.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..45fac0df9a245f6dd72d4864054c1d3065293034
+--- /dev/null
++++ b/Sources/NIOSSH/Key Exchange/MLKEM768X25519.swift	
+@@ -0,0 +1,72 @@
++// SPDX-License-Identifier: Apache-2.0
++import Crypto
++import Foundation
++import NIOCore
++
++protocol SSHKeyExchangeKey {
++    associatedtype Hasher: HashFunction
++    static var keyExchangeAlgorithmNames: [Substring] { get }
++    init(role: SSHConnectionRole) throws
++    @discardableResult func writeShare(to buffer: inout ByteBuffer) -> Int
++    mutating func completeExchange(with peerShare: ByteBuffer) throws -> SSHKeyExchangeSecret
++}
++
++enum SSHKeyExchangeSecret {
++    case ecdh(SharedSecret)
++    case hybrid(SHA256.Digest)
++
++    func update<H: HashFunction>(_ hash: inout H) {
++        switch self {
++        case .ecdh(let secret):
++            hash.updateAsMPInt(sharedSecret: secret)
++        case .hybrid(let digest):
++            // RFC 10042 encodes K as an SSH string in both the transcript and the KDF.
++            withUnsafeBytes(of: UInt32(SHA256.Digest.byteCount).bigEndian) { hash.update(bufferPointer: $0) }
++            digest.withUnsafeBytes { hash.update(bufferPointer: $0) }
++        }
++    }
++}
++
++@available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, macCatalyst 26, *)
++struct MLKEM768X25519: SSHKeyExchangeKey {
++    typealias Hasher = SHA256
++    static let keyExchangeAlgorithmNames: [Substring] = ["mlkem768x25519-sha256"]
++
++    private let x25519 = Curve25519.KeyAgreement.PrivateKey()
++    private let decapsulationKey: MLKEM768.PrivateKey?
++    private var kemShare: Data
++
++    init(role: SSHConnectionRole) throws {
++        // Only the client needs a decapsulation key. The server sends a ciphertext.
++        decapsulationKey = role.isClient ? try MLKEM768.PrivateKey() : nil
++        kemShare = decapsulationKey?.publicKey.rawRepresentation ?? Data()
++    }
++
++    @discardableResult
++    func writeShare(to buffer: inout ByteBuffer) -> Int {
++        buffer.writeBytes(kemShare) + buffer.writeBytes(x25519.publicKey.rawRepresentation)
++    }
++
++    mutating func completeExchange(with peerShare: ByteBuffer) throws -> SSHKeyExchangeSecret {
++        let kemLength = decapsulationKey == nil ? 1184 : 1088
++        let bytes = peerShare.readableBytesView
++        guard bytes.count == kemLength + 32 else {
++            throw NIOSSHError.invalidSSHMessage(reason: "Invalid ML-KEM-768/X25519 share length")
++        }
++        let peerKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: bytes.suffix(32))
++        let classical = try x25519.generatedSharedSecret(with: peerKey)
++        let kemBytes = Data(bytes.prefix(kemLength))
++        let quantum: SymmetricKey
++        if let decapsulationKey {
++            quantum = try decapsulationKey.decapsulate(kemBytes)
++        } else {
++            let encapsulation = try MLKEM768.PublicKey(rawRepresentation: kemBytes).encapsulate()
++            kemShare = encapsulation.encapsulated
++            quantum = encapsulation.sharedSecret
++        }
++        var hash = SHA256()
++        quantum.withUnsafeBytes { hash.update(bufferPointer: $0) }
++        classical.withUnsafeBytes { hash.update(bufferPointer: $0) }
++        return .hybrid(hash.finalize())
++    }
++}
+diff --git a/Sources/NIOSSH/Key Exchange/SSHKeyExchangeStateMachine.swift b/Sources/NIOSSH/Key Exchange/SSHKeyExchangeStateMachine.swift
+index 3ef830dccb5d1c6409329e6066f1e29b078238ed..2ee1607b256bb098b7178e2a2efb6ac7afa9e9e1 100644
+--- a/Sources/NIOSSH/Key Exchange/SSHKeyExchangeStateMachine.swift	
++++ b/Sources/NIOSSH/Key Exchange/SSHKeyExchangeStateMachine.swift	
+@@ -351,9 +351,11 @@ struct SSHKeyExchangeStateMachine {
+     mutating func handleNewKeys() throws -> NIOSSHTransportProtection {
+         switch self.state {
+         case .keysExchanged(let result, let protection, let negotiated):
++            self.reportInitialExchange(negotiated)
+             self.state = .newKeysReceived(result: result, protection: protection, negotiated: negotiated)
+             return protection
+-        case .newKeysSent(let result, let protection, _):
++        case .newKeysSent(let result, let protection, let negotiated):
++            self.reportInitialExchange(negotiated)
+             self.state = .complete(result: result)
+             return protection
+         case .idle, .keyExchangeSent, .keyExchangeReceived, .awaitingKeyExchangeInit,
+@@ -363,6 +365,12 @@ struct SSHKeyExchangeStateMachine {
+         }
+     }
+ 
++    private func reportInitialExchange(_ result: NegotiationResult) {
++        if self.previousSessionIdentifier == nil, case .client(let config) = self.role {
++            config.onInitialKeyExchange?(String(result.negotiatedKeyExchangeAlgorithm))
++        }
++    }
++
+     mutating func sendNewKeys() -> NIOSSHTransportProtection {
+         switch self.state {
+         case .keysExchanged(let result, let protection, let negotiated):
+@@ -539,7 +547,7 @@ struct SSHKeyExchangeStateMachine {
+     private func exchangerForAlgorithm(_ algorithm: Substring) throws -> EllipticCurveKeyExchangeProtocol {
+         for implementation in Self.supportedKeyExchangeImplementations {
+             if implementation.keyExchangeAlgorithmNames.contains(algorithm) {
+-                return implementation.init(
++                return try implementation.init(
+                     ourRole: self.role,
+                     previousSessionIdentifier: self.previousSessionIdentifier
+                 )
+@@ -588,13 +596,18 @@ struct SSHKeyExchangeStateMachine {
+ }
+ 
+ extension SSHKeyExchangeStateMachine {
+-    // For now this is a static list.
+-    static let supportedKeyExchangeImplementations: [EllipticCurveKeyExchangeProtocol.Type] = [
+-        EllipticCurveKeyExchange<P384.KeyAgreement.PrivateKey>.self,
+-        EllipticCurveKeyExchange<P256.KeyAgreement.PrivateKey>.self,
+-        EllipticCurveKeyExchange<P521.KeyAgreement.PrivateKey>.self,
+-        EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>.self,
+-    ]
++    static let supportedKeyExchangeImplementations: [EllipticCurveKeyExchangeProtocol.Type] = {
++        var methods: [EllipticCurveKeyExchangeProtocol.Type] = []
++        if #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, macCatalyst 26, *) {
++            methods.append(EllipticCurveKeyExchange<MLKEM768X25519>.self)
++        }
++        return methods + [
++            EllipticCurveKeyExchange<P384.KeyAgreement.PrivateKey>.self,
++            EllipticCurveKeyExchange<P256.KeyAgreement.PrivateKey>.self,
++            EllipticCurveKeyExchange<P521.KeyAgreement.PrivateKey>.self,
++            EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>.self,
++        ]
++    }()
+ 
+     static let supportedKeyExchangeAlgorithms: [Substring] = supportedKeyExchangeImplementations.flatMap {
+         $0.keyExchangeAlgorithmNames
+diff --git a/Sources/NIOSSH/SSHClientConfiguration.swift b/Sources/NIOSSH/SSHClientConfiguration.swift
+index 455538013ad6a2589a4d855a58bb3f17df5620a7..2dbbacfede7f2667ce0c04793648042a4d42a6fb 100644
+--- a/Sources/NIOSSH/SSHClientConfiguration.swift
++++ b/Sources/NIOSSH/SSHClientConfiguration.swift
+@@ -14,6 +14,10 @@
+ 
+ /// Configuration for an SSH client.
+ public struct SSHClientConfiguration {
++    /// Reports the negotiated algorithm on receipt of the peer's initial NEWKEYS message.
++    /// The server host-key delegate may still be validating the host.
++    public var onInitialKeyExchange: (@Sendable (String) -> Void)?
++
+     /// The user authentication delegate to be used with this client.
+     public var userAuthDelegate: NIOSSHClientUserAuthenticationDelegate
+ 
+diff --git a/Tests/NIOSSHTests/ECKeyExchangeTests.swift b/Tests/NIOSSHTests/ECKeyExchangeTests.swift
+index f9e6450ba8a44f9b3561537c7298ce25571d4497..8b3d84417aee921861a23eade0f42728c5d653f2 100644
+--- a/Tests/NIOSSHTests/ECKeyExchangeTests.swift
++++ b/Tests/NIOSSHTests/ECKeyExchangeTests.swift
+@@ -59,11 +59,11 @@ final class KeyExchangeTests: XCTestCase {
+     private func basicSuccessfulKeyExchangeNoPreviousSession<KeyType: ECDHCompatiblePrivateKey>(
+         _: KeyType.Type = KeyType.self
+     ) throws {
+-        var server = EllipticCurveKeyExchange<KeyType>(
++        var server = try EllipticCurveKeyExchange<KeyType>(
+             ourRole: .server([.init(ed25519Key: .init())]),
+             previousSessionIdentifier: nil
+         )
+-        var client = EllipticCurveKeyExchange<KeyType>(ourRole: .client, previousSessionIdentifier: nil)
++        var client = try EllipticCurveKeyExchange<KeyType>(ourRole: .client, previousSessionIdentifier: nil)
+         let serverHostKey = NIOSSHPrivateKey(ed25519Key: .init())
+ 
+         var initialExchangeBytes = ByteBufferAllocator().buffer(capacity: 1024)
+@@ -116,11 +116,11 @@ final class KeyExchangeTests: XCTestCase {
+         var previousSessionIdentifier = ByteBufferAllocator().buffer(capacity: 1024)
+         previousSessionIdentifier.writeBytes(0...255)
+ 
+-        var server = EllipticCurveKeyExchange<KeyType>(
++        var server = try EllipticCurveKeyExchange<KeyType>(
+             ourRole: .server([.init(ed25519Key: .init())]),
+             previousSessionIdentifier: previousSessionIdentifier
+         )
+-        var client = EllipticCurveKeyExchange<KeyType>(
++        var client = try EllipticCurveKeyExchange<KeyType>(
+             ourRole: .client,
+             previousSessionIdentifier: previousSessionIdentifier
+         )
+@@ -155,11 +155,11 @@ final class KeyExchangeTests: XCTestCase {
+     }
+ 
+     func testKeyExchangeWithECDSAP256Signatures() throws {
+-        var server = EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
++        var server = try EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
+             ourRole: .server([.init(ed25519Key: .init())]),
+             previousSessionIdentifier: nil
+         )
+-        var client = EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
++        var client = try EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
+             ourRole: .client,
+             previousSessionIdentifier: nil
+         )
+@@ -194,11 +194,11 @@ final class KeyExchangeTests: XCTestCase {
+     }
+ 
+     func testKeyExchangeWithECDSAP384Signatures() throws {
+-        var server = EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
++        var server = try EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
+             ourRole: .server([.init(ed25519Key: .init())]),
+             previousSessionIdentifier: nil
+         )
+-        var client = EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
++        var client = try EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
+             ourRole: .client,
+             previousSessionIdentifier: nil
+         )
+@@ -233,11 +233,11 @@ final class KeyExchangeTests: XCTestCase {
+     }
+ 
+     func testKeyExchangeWithECDSAP521Signatures() throws {
+-        var server = EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
++        var server = try EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
+             ourRole: .server([.init(ed25519Key: .init())]),
+             previousSessionIdentifier: nil
+         )
+-        var client = EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
++        var client = try EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
+             ourRole: .client,
+             previousSessionIdentifier: nil
+         )
+@@ -272,11 +272,11 @@ final class KeyExchangeTests: XCTestCase {
+     }
+ 
+     func testBasicSuccessfulKeyExchangeWithWiderKeys() throws {
+-        var server = EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
++        var server = try EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
+             ourRole: .server([.init(ed25519Key: .init())]),
+             previousSessionIdentifier: nil
+         )
+-        var client = EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
++        var client = try EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
+             ourRole: .client,
+             previousSessionIdentifier: nil
+         )
+@@ -311,11 +311,11 @@ final class KeyExchangeTests: XCTestCase {
+     }
+ 
+     func testDisagreeingOnInitialExchangeBytesLeadsToFailedKeyExchange() throws {
+-        var server = EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
++        var server = try EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
+             ourRole: .server([.init(ed25519Key: .init())]),
+             previousSessionIdentifier: nil
+         )
+-        var client = EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
++        var client = try EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
+             ourRole: .client,
+             previousSessionIdentifier: nil
+         )
+@@ -351,11 +351,11 @@ final class KeyExchangeTests: XCTestCase {
+     }
+ 
+     func testWeValidateTheExchangeHash() throws {
+-        var server = EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
++        var server = try EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
+             ourRole: .server([.init(ed25519Key: .init())]),
+             previousSessionIdentifier: nil
+         )
+-        var client = EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
++        var client = try EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>(
+             ourRole: .client,
+             previousSessionIdentifier: nil
+         )

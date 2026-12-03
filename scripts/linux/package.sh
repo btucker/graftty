@@ -22,6 +22,7 @@ else
     build_command=(scripts/swiftpm --graftty-swiftpm-lock-held)
 fi
 # The runner links Tailcat's C archive (a no-op when already prepared).
+scripts/deps prepare ssh
 scripts/deps prepare tailcat
 "${build_command[@]}" build --jobs "$build_jobs" -c release --product graftty-runner
 "${build_command[@]}" build --jobs "$build_jobs" -c release --product graftty-cli

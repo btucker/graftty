@@ -22,12 +22,14 @@ public enum SSHClientSetup {
         expectedHostFingerprint: RemoteIdentityFingerprint,
         allocator: ByteBufferAllocator,
         username: String = "graftty",
+        onInitialKeyExchange: (@Sendable (String) -> Void)? = nil,
         onAuthenticationRejected: (@Sendable () -> Void)? = nil
     ) -> NIOSSHHandler {
         var config = SSHClientConfiguration(
             userAuthDelegate: SingleKeyUserAuthDelegate(key: clientKey, username: username, onRejected: onAuthenticationRejected),
             serverAuthDelegate: PinnedHostKeyAuthDelegate(expectedFingerprint: expectedHostFingerprint)
         )
+        config.onInitialKeyExchange = onInitialKeyExchange
         config.maximumPacketSize = SSHChannelWindow.maximumPacketSize  // REMOTE-9.26
         return NIOSSHHandler(
             role: .client(config),

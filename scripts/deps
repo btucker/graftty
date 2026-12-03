@@ -8,13 +8,13 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: scripts/deps <command> [arguments]
 
-  prepare [ghostty|zmx|tailcat|all] [--platforms macos[,ios]] [--rebuild] [--record FILE]
+  prepare [ghostty|zmx|tailcat|ssh|all] [--platforms macos[,ios]] [--rebuild] [--record FILE]
                           Build (or reuse) and link artifacts into .deps/.
-  checkout ghostty DIR    Clone the pinned upstream into DIR and apply the
+  checkout ghostty|ssh DIR Clone the pinned upstream into DIR and apply the
                           patch series as commits (git am -3).
-  export ghostty DIR      Rewrite deps/ghostty/patches/ from DIR's commits
+  export ghostty|ssh DIR   Rewrite the dependency patch series from DIR's commits
                           on top of the pinned upstream commit.
-  key ghostty|zmx         Print the cache key for the current inputs.
+  key ghostty|zmx|ssh         Print the cache key for the current inputs.
   test ghostty [--once]   Run the Ghostty gate against .deps/ (--once: skip a
                           library and gate that already passed here).
   zig                     Print the path of the pinned Zig, downloading it.
@@ -181,6 +181,7 @@ key_inputs() {
   case "$name" in
     # The gate's probes and docs cannot change the library.
     ghostty) find "$DEPS_ROOT/ghostty" "$DEPS_ROOT/zig" -type f ! -path "$DEPS_ROOT/ghostty/tests/*" ! -name '*.md' ;;
+    ssh) find "$DEPS_ROOT/ssh" -type f ;;
     zmx)
       find "$DEPS_ROOT/zig" -type f
       for file in UPSTREAM_COMMIT GRAFTTY_REVISION graftty.patch paging.patch build.sh; do
@@ -279,15 +280,15 @@ checkout() {
 
 # A cached source tree for KEY, checked out from the current inputs.
 ensure_source() {
-  local key="$1" source status=0
-  source="$CACHE/ghostty/src/$key"
+  local key="$1" name="${2:-ghostty}" source status=0
+  source="$CACHE/$name/src/$key"
   if [[ ! -d "$source" ]]; then
-    mkdir -p "$CACHE/ghostty/src" || die "could not create $CACHE/ghostty/src"
+    mkdir -p "$CACHE/$name/src" || die "could not create $CACHE/$name/src"
     rm -rf "$source.tmp"
-    checkout ghostty "$source.tmp" || status=$?
+    checkout "$name" "$source.tmp" || status=$?
     if [[ "$status" != 0 ]]; then
       rm -rf "$source.tmp"
-      [[ "$status" != 2 ]] || echo "reproduce it with scripts/deps checkout ghostty DIR, resolve it there with git am --continue, then run scripts/deps export ghostty DIR" >&2
+      [[ "$status" != 2 ]] || echo "reproduce it with scripts/deps checkout $name DIR, resolve it there with git am --continue, then run scripts/deps export $name DIR" >&2
       exit 1
     fi
     mv "$source.tmp" "$source" || die "could not publish $source"
@@ -413,9 +414,10 @@ write_record() {
     echo "{"
     echo "  \"zig\": \"$(zig_version)\","
     echo "  \"ghostty\": {\"upstream\": \"$(upstream_commit ghostty)\", \"key\": \"$(cut -d ' ' -f 1 "$LINK_DIR/ghostty.key" 2>/dev/null)\"},"
+    echo "  \"ssh\": {\"upstream\": \"$(upstream_commit ssh)\", \"key\": \"$(cat "$LINK_DIR/ssh.key" 2>/dev/null)\"},"
     echo "  \"zmx\": {\"upstream\": \"$(tr -d '[:space:]' < "$REPO/scripts/zmx/UPSTREAM_COMMIT")\", \"key\": \"$(cat "$LINK_DIR/zmx.key" 2>/dev/null)\"},"
     echo "  \"inputs\": {"
-    { key_inputs ghostty; key_inputs zmx; } | LC_ALL=C sort -u | while IFS= read -r path; do
+    { key_inputs ghostty; key_inputs zmx; key_inputs ssh; } | LC_ALL=C sort -u | while IFS= read -r path; do
       echo "    \"${path#"$REPO"/}\": \"$(sha256 < "$path")\","
     done | sed '$ s/,$//'
     echo "  },"
@@ -480,11 +482,30 @@ prepare_tailcat() {
   echo "$key ${artifact##*/}" > "$LINK_DIR/tailcat.key"
 }
 
+prepare_ssh() {
+  local rebuild="$1" key source stage="$LINK_DIR/.swift-nio-ssh-stage"
+  # The preparation lock makes an existing stage an interrupted export.
+  rm -rf "$stage"
+  key="$(input_key ssh)"
+  if [[ "$rebuild" != 1 && -f "$LINK_DIR/swift-nio-ssh/Package.swift" && "$(cat "$LINK_DIR/ssh.key" 2>/dev/null)" == "$key" ]]; then
+    return
+  fi
+  source="$(ensure_source "$key" ssh)"
+  # SwiftPM needs only the tracked source. Keep Git metadata out of CI artifacts.
+  mkdir -p "$stage"
+  if ! git -C "$source" archive HEAD | tar -xf - -C "$stage"; then
+    rm -rf "$stage"; die "could not export the patched SSH package"
+  fi
+  rm -rf "$LINK_DIR/swift-nio-ssh"
+  mv "$stage" "$LINK_DIR/swift-nio-ssh"
+  echo "$key" > "$LINK_DIR/ssh.key"
+}
+
 prepare() {
   local which=all platforms=macos rebuild=0 record=
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      ghostty|zmx|tailcat|all) which="$1"; shift ;;
+      ghostty|zmx|tailcat|ssh|all) which="$1"; shift ;;
       --platforms) platforms="$2"; shift 2 ;;
       --rebuild) rebuild=1; shift ;;
       --record) record="$2"; shift 2 ;;
@@ -492,6 +513,7 @@ prepare() {
     esac
   done
   platforms="$(normalize_platforms "$platforms")"
+  if [[ "$which" == all || "$which" == ssh ]]; then prepare_ssh "$rebuild"; fi
   if [[ "$which" == all || "$which" == ghostty ]]; then prepare_ghostty "$platforms" "$rebuild"; fi
   if [[ "$which" == all || "$which" == zmx ]]; then prepare_zmx "$rebuild"; fi
   if [[ "$which" == all || "$which" == tailcat ]]; then prepare_tailcat "$platforms" "$rebuild"; fi
@@ -532,7 +554,7 @@ shift
 case "$command" in
   prepare) prepare "$@" ;;
   checkout)
-    [[ "${1:-}" == ghostty && -n "${2:-}" ]] || { usage; exit 64; }
+    [[ ( "${1:-}" == ghostty || "${1:-}" == ssh ) && -n "${2:-}" ]] || { usage; exit 64; }
     status=0
     checkout "$@" || status=$?
     [[ "$status" != 2 ]] || echo "resolve it in $2 with git am --continue, then run scripts/deps export $1 $2" >&2
@@ -540,9 +562,9 @@ case "$command" in
   gate-source) # internal: run_gate's locked checkout
     [[ "${1:-}" == "$(input_key ghostty)" ]] || die "gate-source: inputs changed"
     ensure_source "$1" ;;
-  export) [[ "${1:-}" == ghostty && -n "${2:-}" ]] || { usage; exit 64; }; export_series "$@" ;;
+  export) [[ ( "${1:-}" == ghostty || "${1:-}" == ssh ) && -n "${2:-}" ]] || { usage; exit 64; }; export_series "$@" ;;
   key)
-    [[ "${1:-}" == ghostty || "${1:-}" == zmx ]] || { usage; exit 64; }
+    [[ "${1:-}" == ghostty || "${1:-}" == zmx || "${1:-}" == ssh ]] || { usage; exit 64; }
     input_key "$1" ;;
   test) run_gate "$@" ;;
   zig) zig_path ;;

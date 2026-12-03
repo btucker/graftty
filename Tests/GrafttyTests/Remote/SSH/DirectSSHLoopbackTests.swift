@@ -10,7 +10,10 @@ import Foundation
 import GrafttyHostAgent
 import GrafttyKit
 import GrafttyProtocol
-import GrafttyRemoteClient
+@testable import GrafttyRemoteClient
+#if os(macOS)
+import NIOSSH
+#endif
 import Testing
 import MCP
 #if canImport(Network)
@@ -340,6 +343,31 @@ struct DirectSSHLoopbackTests {
     }
 
     #endif
+
+    @Test("@spec REMOTE-8.1: When both SSH peers support hybrid key exchange, the application shall prefer mlkem768x25519-sha256 and authenticate with the existing paired identities.", .timeLimit(.minutes(1)))
+    func pairedSSHKeyExchange() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        try f.store.add(f.peer(key: f.clientKey))
+        let server = f.server()
+        let client = try f.client()
+        do {
+            let port = try await server.start(host: "127.0.0.1", port: 0)
+            try await client.connect(host: "127.0.0.1", port: port)
+            let algorithm = client.initialKeyExchangeAlgorithm
+            if #available(macOS 26, iOS 26, *) {
+                #expect(algorithm == "mlkem768x25519-sha256")
+            } else {
+                #expect(algorithm?.hasPrefix("ecdh-") == true)
+            }
+        } catch {
+            await client.close()
+            await server.close()
+            throw error
+        }
+        await client.close()
+        await server.close()
+    }
 
     private struct Fixture {
         let directory = URL.temporaryDirectory.appendingPathComponent("direct-ssh-\(UUID())")
@@ -1237,3 +1265,92 @@ private final class ReconnectingMCPProvider: HostProvider, @unchecked Sendable {
         guard lock.withLock({ !revoked }) else { throw HostProviderConnectionError.authorization }
     }
 }
+
+#if os(macOS)
+extension DirectSSHLoopbackTests {
+    private static var hasHybridCrypto: Bool {
+        if #available(macOS 26, *) { return true }
+        return false
+    }
+
+    @Test("OpenSSH verifies the Graftty host signature and decrypts its userauth response",
+          .enabled(if: hasHybridCrypto), .timeLimit(.minutes(1)))
+    func openSSHClientToGrafttyHost() async throws {
+        let fixture = Fixture()
+        defer { fixture.cleanup() }
+        let server = fixture.server()
+        let port = try await server.start(host: "127.0.0.1", port: 0)
+        do {
+            try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+            let knownHosts = fixture.directory.appendingPathComponent("known_hosts")
+            let key = NIOSSHPrivateKey(ed25519Key: fixture.hostKey).publicKey
+            try "[127.0.0.1]:\(port) \(String(openSSHPublicKey: key))\n".write(to: knownHosts, atomically: true, encoding: .utf8)
+            // Repeated exchanges exercise independent random shared secrets.
+            for _ in 0..<8 {
+                let output = try await CLIRunner().capture(command: "/usr/bin/ssh", args: [
+                    "-F", "/dev/null", "-vT", "-p", String(port), "-o", "KexAlgorithms=mlkem768x25519-sha256",
+                    "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
+                    "-o", "UserKnownHostsFile=\(knownHosts.path)", "-o", "BatchMode=yes",
+                    "-o", "IdentityAgent=none", "-o", "IdentityFile=none", "-o", "PreferredAuthentications=none",
+                    "graftty@127.0.0.1",
+                ], at: fixture.directory.path, timeout: .seconds(5))
+                // No user key is offered. This rejection is encrypted with the negotiated keys.
+                try #require(output.stderr.contains("Permission denied (publickey)"), "\(output.stderr)")
+            }
+        } catch {
+            await server.close()
+            throw error
+        }
+        await server.close()
+    }
+
+    @Test("@spec REMOTE-8.6: When a paired connection starts with a classical SSH key exchange, the application shall keep the connection available and identify the classical exchange in its host list.",
+          .timeLimit(.minutes(1)), arguments: ["curve25519-sha256", "mlkem768x25519-sha256"])
+    func grafttyClientToOpenSSHHost(algorithm: String) async throws {
+        let classical = algorithm == "curve25519-sha256"
+        if !classical && !Self.hasHybridCrypto { return }
+        let f = Fixture()
+        defer { f.cleanup() }
+        try FileManager.default.createDirectory(at: f.directory, withIntermediateDirectories: true)
+        let hostKey = f.directory.appendingPathComponent("host")
+        _ = try await CLIRunner().run(command: "/usr/bin/ssh-keygen", args: [
+            "-q", "-t", "ed25519", "-N", "", "-f", hostKey.path,
+        ], at: f.directory.path, timeout: .seconds(5))
+        let hostLine = try String(contentsOf: hostKey.appendingPathExtension("pub"), encoding: .utf8)
+        let fingerprint = try PinnedHostKeyAuthDelegate.fingerprint(of: NIOSSHPublicKey(openSSHPublicKey: hostLine))
+        let authorized = f.directory.appendingPathComponent("authorized_keys")
+        try String(openSSHPublicKey: NIOSSHPrivateKey(ed25519Key: f.clientKey).publicKey)
+            .appending("\n").write(to: authorized, atomically: true, encoding: .utf8)
+
+        let config = f.directory.appendingPathComponent("sshd_config")
+        try """
+        HostKey "\(hostKey.path)"
+        AuthorizedKeysFile "\(authorized.path)"
+        KexAlgorithms \(algorithm)
+        StrictModes no
+        UsePAM no
+        PasswordAuthentication no
+        KbdInteractiveAuthentication no
+        LoginGraceTime 10
+
+        """.write(to: config, atomically: true, encoding: .utf8)
+
+        for _ in 0..<(classical ? 1 : 8) {
+            // Inetd mode uses anonymous pipes. No daemon, listening port or system configuration.
+            let process = try DuplexSubprocess(command: "/usr/sbin/sshd", arguments: ["-i", "-e", "-f", config.path])
+            let client = DirectSSHHostConnection(clientKey: f.clientKey, expectedHostFingerprint: fingerprint, username: NSUserName())
+            do {
+                try await client.connect(input: process.output, output: process.input)
+            } catch {
+                Issue.record(error, "sshd reported \(process.diagnostics)")
+                await process.stop()
+                return
+            }
+            #expect(client.initialKeyExchangeAlgorithm == algorithm)
+            #expect(client.classicalKeyExchangeNotice == (classical ? "Classical SSH key exchange" : nil))
+            await client.close()
+            await process.stop()
+        }
+    }
+}
+#endif

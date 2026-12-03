@@ -138,7 +138,10 @@ Dependency updates are routine: about every two weeks, an agent updates
 everything in one PR. The layout and cache are described in `deps/README.md`.
 
 1. **Swift packages:** `swift package update`, then read each changed
-   package's release notes for behavior changes.
+   package's release notes for behavior changes. SwiftNIO SSH is pinned in
+   `deps/ssh/UPSTREAM_COMMIT`. Rebase its patch series with `scripts/deps
+   checkout ssh DIR` and `scripts/deps export ssh DIR`, then run the OpenSSH
+   interoperability tests in both directions.
 2. **Ghostty:** `scripts/deps checkout ghostty /tmp/ghostty`; fetch the new
    upstream commit there and rebase the patch commits onto it, resolving
    conflicts as ordinary git commits; write the new SHA to

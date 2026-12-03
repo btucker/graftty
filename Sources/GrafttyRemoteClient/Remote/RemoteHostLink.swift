@@ -5,6 +5,7 @@ import GrafttyProtocol
 /// `DirectSSHHostConnection` (Tailcat / TCP) conforms directly; the Mac-to-Mac
 /// registry and its tests depend on this protocol and `DirectHostLink`.
 public protocol RemoteHostLink: PanesStateDriverMaking {
+    var initialKeyExchangeAlgorithm: String? { get }
     var state: RemoteHostConnectionState { get async }
     func setOnStateChange(
         _ handler: (@Sendable (RemoteHostConnectionState) -> Void)?
@@ -49,6 +50,14 @@ public protocol DirectHostLink: RemoteHostLink {
 }
 
 extension RemoteHostLink {
+    public var initialKeyExchangeAlgorithm: String? { nil }
+
+    public var classicalKeyExchangeNotice: String? {
+        guard let algorithm = initialKeyExchangeAlgorithm,
+              algorithm.hasPrefix("ecdh-sha2-") || algorithm.hasPrefix("curve25519-sha256") else { return nil }
+        return "Classical SSH key exchange"
+    }
+
     public func openTerminalClient(sessionName: String, preferPaged: Bool, initialGrid: DisplayGrid?) async throws -> any WebSocketClient & Sendable {
         try await openTerminalClient(sessionName: sessionName, preferPaged: preferPaged)
     }
