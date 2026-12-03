@@ -65,6 +65,23 @@ final class AddWorktreeInteractionTests: XCTestCase {
         XCTAssertTrue(app.textFields["Automatic if blank"].isHittable)
     }
 
+    func testFirstCheckoutMigration() {
+        let app = launch("--empty-runner", "--migration")
+        chooseHost("Build runner · Set Up Project…", in: app)
+        app.switches["Claude"].coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        let origin = app.textFields["Git origin (HTTPS or SSH)"]
+        origin.tap()
+        origin.typeText("git@fixture.invalid:fieldnotes.git")
+        app.buttons["Move a worktree with its conversations…"].tap()
+        let move = app.buttons["Move and Resume"]
+        XCTAssertTrue(move.waitForExistence(timeout: 5))
+        move.tap()
+        XCTAssertTrue(app.staticTexts["This Antigravity history cannot be resumed."].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Retry Migration"].waitForExistence(timeout: 5))
+        app.buttons["Open Worktree"].tap()
+        XCTAssertTrue(app.staticTexts["Opened Build runner /runner/worktrees/trail"].waitForExistence(timeout: 5), app.debugDescription)
+    }
+
     /// @spec IOS-9.24: When a paired host cannot recognize project setup, the application shall tell the user to update Graftty on that host.
     func testOldRunnerExplainsSetupUpdate() {
         let app = launch("--empty-runner", "--old-runner")

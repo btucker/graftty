@@ -76,14 +76,23 @@ extension Optional where Wrapped == AddWorktreeRequest {
 /// The Host row, for a project on several hosts. Changing host reopens the
 /// sheet for that host, because each host has its own branch list.
 struct AddWorktreeHostContext {
+    struct Checkout: Identifiable {
+        let id: String
+        let host: RemoteDeviceID
+        let label: String
+        let repository: String
+    }
     let projectName: String
     let choices: [AddWorktreeHostChoice]
     let selectedID: String
     let onSelect: (_ id: String, _ draft: AddWorktreeFormController) -> Void
     let originKey: String?
     let copySource: RemoteProjectSetupSheet.CopySource?
+    let migrationTargets: [Checkout]
     let openSetup: (RemoteDeviceID) async throws -> ProjectSetupSend
     let onSetup: (RemoteDeviceID, RemoteRepositoryInfo, AddWorktreeFormController) -> Void
+    let onMigrated: (RemoteDeviceID, String) -> Void
+    var runnerClaudeSource: (name: String, copy: @MainActor () async throws -> Void)?
     /// The host whose branches are loading; the sheet waits for it.
     var loadingID: String? = nil
     /// Why the last host chosen couldn't load.
@@ -121,5 +130,16 @@ struct AddWorktreeCommandButton: View {
         Button("Add Worktree...") { action?() }
             .keyboardShortcut("t", modifiers: .command)
             .disabled(action == nil)
+    }
+}
+
+private struct LocalSetupChannelKey: EnvironmentKey {
+    static let defaultValue: OpenProjectSetupChannel? = nil
+}
+
+extension EnvironmentValues {
+    var localSetupChannel: OpenProjectSetupChannel? {
+        get { self[LocalSetupChannelKey.self] }
+        set { self[LocalSetupChannelKey.self] = newValue }
     }
 }

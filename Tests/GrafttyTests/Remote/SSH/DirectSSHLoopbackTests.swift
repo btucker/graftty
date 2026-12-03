@@ -488,6 +488,59 @@ struct DirectSSHLoopbackTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    @MainActor func scopedNativeHistoryTravelsOnlyOnItsAuthenticatedSSHChannel() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let allowed = try f.peer(key: f.clientKey, managementAllowed: true)
+        try f.store.add(allowed)
+        let owner = RemoteMacConnectionSummary.ID(deviceID: allowed.id, fingerprint: allowed.fingerprint)
+        let root = f.directory.appendingPathComponent("checkout")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        _ = try await GitRunner.run(args: ["init", "-b", "main"], at: root.path)
+        _ = try await GitRunner.run(args: ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-m", "Fixture"], at: root.path)
+        let profile = f.directory.appendingPathComponent("isolated-profile")
+        let logs = profile.appendingPathComponent(".codex/sessions/2026/12/03")
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        let session = UUID().uuidString.lowercased()
+        let bytes = Data(("{\"type\":\"session_meta\",\"payload\":{\"id\":\"" + session + "\",\"cwd\":\"/workspace\"}}\n").utf8)
+        try bytes.write(to: logs.appendingPathComponent("rollout-2026-12-03T12-34-56-" + session + ".jsonl"))
+        let environment = PreparedDevContainer(containerID: "fixture", workspace: root.path, configurationPath: "", configurationDigest: "fixture",
+            remoteWorkspaceFolder: "/workspace", remoteUser: nil, usesRelativeGitWorktree: false, agentSkillHome: profile.path)
+        var tree = WorktreeEntry(path: root.path, branch: "main")
+        var agent = ManagedAgent(name: "Synthetic", provider: .codex, parent: nil, status: .closed)
+        agent.providerSessionID = session
+        tree.agents = [agent]
+        let repo = RepoEntry(path: root.path, displayName: "Fixture", worktrees: [tree])
+        let setup = PairedProjectSetup(root: f.directory)
+        let server = DirectSSHHostServer(hostKey: f.hostKey, trustedPeerStore: f.store,
+            streamFactory: { _, _ in DirectEchoTerminalStream() }, panesStateSubscribe: { _ in .init {} },
+            paneControlMutator: { _ in .ok }, projectSetupMutator: { action, sessions in
+                #expect(sessions.peer == owner)
+                return await sessions.handle(action, setup: setup, repositories: [repo], containers: [root.path: environment]) { _ in throw CancellationError() }
+            }, displayOwnershipStore: .init())
+        let client = try f.client()
+        do {
+            let port = try await server.start(host: "127.0.0.1", port: 0)
+            try await client.connect(host: "127.0.0.1", port: port)
+            let send = try await client.openProjectSetupChannel()
+            let other = try await client.openProjectSetupChannel()
+            let selection = ConversationWorktree(path: root.path, branch: "main", worktreeID: tree.id)
+            let response = try await send(.projectSetup(.conversations(.selectedInventory(selection))))
+            guard case let .projectSetup(.conversations(.inventory(_, rows))) = response else { throw CocoaError(.fileReadCorruptFile) }
+            let row = try #require(rows.first { $0.sessionID == session })
+            let exported = try await send(.projectSetup(.conversations(.export(path: root.path, conversation: row.id, destinationID: nil))))
+            guard case let .projectSetup(.conversations(.exported(id, snapshot))) = exported else { throw CocoaError(.fileReadCorruptFile) }
+            #expect(snapshot.verifiedParent == RemoteIdentityFingerprint(of: try RemoteIdentityPublicKey(rawRepresentation: f.hostKey.publicKey.rawRepresentation)))
+            guard case .error = try await other(.projectSetup(.read(id, offset: 0))) else { throw CocoaError(.fileReadCorruptFile) }
+            #expect(try await send(.projectSetup(.read(id, offset: 0))) == .projectSetup(.bytes(bytes)))
+            try f.store.remove(id: allowed.id)
+            guard case .error = try await send(.projectSetup(.read(id, offset: 0))) else { throw CocoaError(.fileReadCorruptFile) }
+        } catch { await client.close(); await server.close(); throw error }
+        await client.close(); await server.close()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     @MainActor func projectUploadsStayOnTheirAuthenticatedChannel() async throws {
         let f = Fixture()
         defer { f.cleanup() }

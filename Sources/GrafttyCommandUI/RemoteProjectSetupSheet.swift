@@ -22,24 +22,29 @@ public struct RemoteProjectSetupSheet: View {
     let originKey: String?
     let source: CopySource?
     let open: OpenProjectSetupChannel
+    let didMove: ((String) -> Void)?
     let ready: (RemoteRepositoryInfo, Set<TeamHookRuntime>) -> Void
     @State private var origin: String
     @State private var copyHistory: Bool
+    @State private var copyClaudeProfile = true
     @State private var agents: Set<TeamHookRuntime> = []
     @State private var job: Task<Void, Never>?
     @State private var terminal: ProjectCloneTerminal?
     @State private var transferProgress: (sent: Int, total: Int)?
+    @State private var migration: WorktreeMigrationSheet.Request?
     @State private var error: String?
     @FocusState private var terminalFocused: Bool
 
     public init(host: String, project: String, originKey: String?, source: CopySource?,
                 open: @escaping OpenProjectSetupChannel,
+                didMove: ((String) -> Void)? = nil,
                 ready: @escaping (RemoteRepositoryInfo, Set<TeamHookRuntime>) -> Void) {
         self.host = host
         self.project = project
         self.originKey = originKey
         self.source = source
         self.open = open
+        self.didMove = didMove
         self.ready = ready
         _origin = State(initialValue: RemoteProjectSetup.suggestedOrigin(originKey))
         _copyHistory = State(initialValue: source != nil)
@@ -59,6 +64,12 @@ public struct RemoteProjectSetupSheet: View {
                     }
                     Text(copyHistory ? "Copy committed branches and tags, including unpushed commits. If the host already has this checkout, setup reuses it."
                          : "Git will clone on \(host). You can answer sign-in prompts in the terminal below.")
+                    if copyHistory, let source, let originKey, let didMove {
+                        Button("Move a worktree with its conversations…") {
+                            migration = .init(host: host, source: source, origin: originKey, destination: .firstCheckout(setup),
+                                open: open, didMove: { path in dismiss(); didMove(path) })
+                        }.disabled(setup.origin.isEmpty)
+                    }
                     TextField("Git origin (HTTPS or SSH)", text: $origin).textFieldStyle(.roundedBorder)
                         .autocorrectionDisabled()
                         #if os(iOS)
@@ -69,6 +80,9 @@ public struct RemoteProjectSetupSheet: View {
                         Toggle(agent.displayName, isOn: Binding(get: { agents.contains(agent) }, set: { selected in
                             if selected { agents.insert(agent) } else { agents.remove(agent) }
                         }))
+                    }
+                    if agents.contains(.claude), let source {
+                        Toggle("On runners, use Claude preferences, CLAUDE.md and user skills from " + source.name, isOn: $copyClaudeProfile)
                     }
                 }.disabled(job != nil)
             }
@@ -94,15 +108,22 @@ public struct RemoteProjectSetupSheet: View {
                 }
                 Button("Set Up Project") { job = Task { await submit() } }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(job != nil || origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(job != nil || setup.origin.isEmpty)
             }
         }
+        .sheet(item: $migration) { WorktreeMigrationSheet(request: $0) }
         .padding(20)
         .onDisappear { job?.cancel() }
         .interactiveDismissDisabled(job != nil)
         #if os(macOS)
         .frame(width: terminal == nil ? 460 : 620)
         #endif
+    }
+
+    private var setup: RemoteProjectSetup {
+        var setup = RemoteProjectSetup(origin: origin.trimmingCharacters(in: .whitespacesAndNewlines), agents: agents, expectedOriginKey: originKey)
+        setup.copyClaudeProfile = source != nil && agents.contains(.claude) && copyClaudeProfile
+        return setup
     }
 
     @MainActor private func clone(_ setup: RemoteProjectSetup, send: @escaping ProjectSetupSend) async throws -> WorktreeManagementResponse {
@@ -130,13 +151,23 @@ public struct RemoteProjectSetupSheet: View {
         return result
     }
 
+    @MainActor public static func copyClaudeConfiguration(to repository: RemoteRepositoryInfo, from source: CopySource,
+                                                    origin: String, destination: @escaping ProjectSetupSend) async throws {
+        guard let supported = repository.supportsRunnerClaudeProfile else {
+            throw WorktreeConversationMigration.Failure("Update the runner to copy Claude configuration, or turn the option off and retry.")
+        }
+        if supported {
+            try await RunnerClaudeSetup.copy(repositoryID: source.repositoryID, destinationID: repository.id,
+                origin: origin, source: source.open(), destination: destination)
+        }
+    }
+
     @MainActor private func submit() async {
         error = nil
         terminal = nil
         defer { job = nil; transferProgress = nil }
         do {
-            let setup = RemoteProjectSetup(origin: origin.trimmingCharacters(in: .whitespacesAndNewlines),
-                                           agents: agents, expectedOriginKey: originKey)
+            let setup = self.setup
             let send = try await open()
             let response: WorktreeManagementResponse
             if copyHistory, let source {
@@ -149,6 +180,9 @@ public struct RemoteProjectSetupSheet: View {
             try Task.checkCancellation()
             switch response {
             case .repositories(let repositories) where repositories.count == 1:
+                if setup.copyClaudeProfile == true, let source, let originKey {
+                    try await Self.copyClaudeConfiguration(to: repositories[0], from: source, origin: originKey, destination: send)
+                }
                 dismiss()
                 ready(repositories[0], agents)
             case .error(let code, let message, _, _):

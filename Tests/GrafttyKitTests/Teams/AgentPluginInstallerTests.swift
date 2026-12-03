@@ -5,6 +5,20 @@ import Testing
 
 @Suite("Native agent plugin installer")
 struct AgentPluginInstallerTests {
+    @Test("@spec REMOTE-21.34: When a non-root runner prepares its bundled agent plugins, the application shall create user-owned, writable snapshots without requiring ownership of the installed resources.")
+    func preparesPrivateWritablePluginCopies() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try AgentPluginInstaller().prepare(destinationRoot: root)
+        for provider in ["claude", "codex"] {
+            let directory = root.appendingPathComponent(provider + "/plugins/graftty/hooks")
+            let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
+            #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o700)
+            let hooks = directory.appendingPathComponent("hooks.json")
+            #expect(FileManager.default.isWritableFile(atPath: hooks.path))
+        }
+    }
+
     @Test("Plugin providers are the hook runtimes, so every runtime has exactly one plugin provider and display name.")
     func pluginProvidersAreHookRuntimes() {
         let providers: [AgentPluginProvider] = TeamHookRuntime.allCases

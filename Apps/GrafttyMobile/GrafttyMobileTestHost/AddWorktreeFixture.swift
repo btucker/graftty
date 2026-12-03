@@ -14,15 +14,17 @@ struct AddWorktreeFixture: View {
     @State private var lateStudioFailures = 0
     @State private var pendingStudioLoad: CheckedContinuation<Void, Never>?
     @State private var receipts: [Receipt] = []
+    @State private var openedMigration: String?
 
     static let project = "Fieldnotes"
     static let lastHostKey = "addWorktree.lastHost.\(project)"
     private static let desk = Host(label: "Desk Mac", baseURL: URL(string: "https://fixture.invalid")!, remoteDeviceID: .init(value: "desk"))
     private static let studio = Host(label: "Studio Mac", baseURL: URL(string: "https://fixture.invalid")!)
-    private static let runner = Host(label: "Build runner", baseURL: URL(string: "https://fixture.invalid")!)
+    private static let runner = Host(label: "Build runner", baseURL: URL(string: "https://fixture.invalid")!, remoteDeviceID: .init(value: "runner"))
     private let transferID = UUID()
     private let fixtureBundle = Data("fixture bundle".utf8)
     private let arguments = ProcessInfo.processInfo.arguments
+    private var originKey: String { arguments.contains("--migration") ? "ssh://git@fixture.invalid/fieldnotes" : "github.com/example/fieldnotes" }
     private var routes: [AddWorktreeSheetView.Route] {
         let second = arguments.contains("--empty-runner") ? Self.runner : Self.studio
         let hosts = arguments.contains("--studio-only") ? [second] : [Self.desk, second]
@@ -47,6 +49,7 @@ struct AddWorktreeFixture: View {
                 Button("Add Worktree") { showingSheet = true }
                 Text("Setups: \(setupCount)")
                 Text("Requests: \(receipts.count)")
+                if let openedMigration { Text(openedMigration) }
                 ForEach(receipts.indices, id: \.self) { index in
                     Text(receipts[index].summary)
                 }
@@ -55,7 +58,7 @@ struct AddWorktreeFixture: View {
         }
         .sheet(isPresented: $showingSheet, onDismiss: finishPendingStudioLoad) {
             AddWorktreeSheetView(
-                targets: [.init(id: Self.project, name: Self.project, routes: routes, originKey: "github.com/example/fieldnotes")],
+                targets: [.init(id: Self.project, name: Self.project, routes: routes, originKey: originKey)],
                 initialProjectID: Self.project,
                 send: { route, request in
                     switch request {
@@ -74,9 +77,28 @@ struct AddWorktreeFixture: View {
                         let entered = line.contains("fixture-user\r") || line.contains("fixture-user\n")
                         return .projectSetup(.terminal(.init(bytes: Data(), exitStatus: entered ? 0 : nil)))
                     case .projectSetup(.check(let setup)) where route.host == Self.runner:
-                        guard setup == RemoteProjectSetup(origin: "https://github.com/example/fieldnotes", agents: [.claude],
-                                                          expectedOriginKey: "github.com/example/fieldnotes") else { throw URLError(.badURL) }
+                        let expectedOrigin = arguments.contains("--migration") ? "git@fixture.invalid:fieldnotes.git" : "https://github.com/example/fieldnotes"
+                        guard setup.origin == expectedOrigin, setup.agents == [.claude], setup.expectedOriginKey == originKey, setup.copyClaudeProfile == true
+                        else { throw URLError(.badURL) }
                         return .ok
+                    case .projectSetup(.claudeProfile(.export("/desk/fieldnotes", _))) where route.host == Self.desk:
+                        return .projectSetup(.claudeProfile(transferID, .init(size: fixtureBundle.count, sha256: String(repeating: "1", count: 64))))
+                    case .projectSetup(.claudeProfile(.receive("/runner/fieldnotes", _, _))) where route.host == Self.runner:
+                        return .projectSetup(.started(transferID))
+                    case .projectSetup(.claudeProfile(.install)) where route.host == Self.runner:
+                        return .ok
+                    case .projectSetup(.conversations(.worktrees("/desk/fieldnotes", _))) where route.host == Self.desk:
+                        return .projectSetup(.conversations(.worktrees([.init(path: "/desk/trees/trail", branch: "trail")])))
+                    case .projectSetup(.conversations(.inventory)) where route.host == Self.desk:
+                        let history = NativeConversation(provider: .antigravity, sessionID: "fixture", assignmentID: nil,
+                            name: "Earlier agent", issue: "This Antigravity history cannot be resumed.")
+                        return .projectSetup(.conversations(.inventory(commit: String(repeating: "a", count: 40), rows: [history])))
+                    case .projectSetup(.conversations(.branch)) where route.host == Self.runner:
+                        return .ok
+                    case .create("/runner/fieldnotes", "trail", "trail", .local, false, _) where route.host == Self.runner:
+                        return .created(worktreeID: "/runner/worktrees/trail", paneID: "fixture")
+                    case .projectSetup(.conversations(.destination("/runner/worktrees/trail", "trail", _))) where route.host == Self.runner:
+                        return .projectSetup(.conversations(.destination(transferID)))
                     case .projectSetup(.export(let repository, _)) where route.host == Self.desk && repository == "/desk/fieldnotes":
                         return .projectSetup(.exported(transferID, .init(branch: "main", commit: String(repeating: "a", count: 40), size: fixtureBundle.count)))
                     case .projectSetup(.read(_, 0)) where route.host == Self.desk:
@@ -89,11 +111,14 @@ struct AddWorktreeFixture: View {
                         return .ok
                     case .projectSetup(.finish) where route.host == Self.runner:
                         setupCount += 1
-                        return .repositories([.init(id: "/runner/fieldnotes", displayName: Self.project, origin: nil,
-                                                    defaultBranchStatus: nil, branches: [])])
+                        var result = RemoteRepositoryInfo(id: "/runner/fieldnotes", displayName: Self.project, origin: nil,
+                                                    defaultBranchStatus: nil, branches: [])
+                        result.supportsRunnerClaudeProfile = true
+                        return .repositories([result])
                     default: throw URLError(.badServerResponse)
                     }
-                }
+                },
+                onMigrated: { host, path in openedMigration = "Opened \(host.label) \(path)" }
             ) { submission in
                 let lateFailures = arguments.contains("--studio-late-error") ? lateStudioFailures : nil
                 receipts.append(Receipt(submission, lateStudioFailures: lateFailures))

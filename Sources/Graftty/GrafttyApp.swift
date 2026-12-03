@@ -272,6 +272,28 @@ struct GrafttyApp: App {
                 teamEventDispatcher: services.teamEventDispatcher,
                 remoteMacsModel: services.remoteMacsModel
             )
+                .environment(\.localSetupChannel, {
+                    let sessions = ProjectSetupSessions(signingKey: try HostIdentityStore(directory: HostIdentityStore.defaultDirectory)
+                        .loadOrGenerateAndPersist())
+                    let router = SocketRequestRouter(appState: $appState, terminalManager: terminalManager, services: services)
+                    let worktrees = WorktreeManagement(appState: $appState, terminalManager: terminalManager, services: services)
+                    return { request in
+                        switch request {
+                        case .projectSetup(let action):
+                            return await sessions.handle(action, setup: .shared, repositories: router.state.repos, platform: router,
+                                                         backupClientIdentity: AppServices.conversationBackupClientKey,
+                                                         register: router.registerPairedProject)
+                        case .listRepositories:
+                            return .repositories(worktrees.repositories(includingBranches: true))
+                        case .create(let repository, let name, let branch, .local, false, _):
+                            return await WorktreeManagementResponse(creation: worktrees.create(
+                                repoPath: repository, worktreeName: name, branch: .useExisting(name: branch, source: .local),
+                                entryPoint: .pairedClient, launchAgent: false))
+                        default:
+                            throw WorktreeConversationMigration.Failure("This request is unavailable during local project setup.")
+                        }
+                    }
+                })
                 .environment(\.agentWorkspaceRequest, { request in
                     let router = SocketRequestRouter(appState: $appState, terminalManager: terminalManager, services: services)
                     return await router.handleRequest(.agent(request)) ?? .error("Agent operation returned no response")

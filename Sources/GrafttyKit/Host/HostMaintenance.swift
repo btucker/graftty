@@ -126,8 +126,10 @@ public extension HeadlessHostRuntime {
                 RemoteRepositoryInfo.Branch(name: branch.name, source: .remoteOnly, lastCommitDate: branch.lastCommitDate,
                     mountedWorktreeID: repo.branchMountedPath(branch.name), pullRequest: nil)
             }
-            return RemoteRepositoryInfo(id: repo.path, displayName: repo.displayName, origin: origin,
+            var info = RemoteRepositoryInfo(id: repo.path, displayName: repo.displayName, origin: origin,
                 defaultBranchStatus: nil, branches: branches, originKey: repo.originKey)
+            info.supportsRunnerClaudeProfile = true
+            return info
         }
     }
 

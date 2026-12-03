@@ -74,7 +74,7 @@ struct SSHHostSessionConfiguration: Sendable {
                     return child.eventLoop.makeFailedFuture(SSHHostSessionError.unsupportedChannelType)
                 }
                 return child.eventLoop.makeCompletedFuture {
-                    let projectSessions = ProjectSetupSessions()
+                    let projectSessions = ProjectSetupSessions(peer: peerBox.peer.map { .init(deviceID: $0.id, fingerprint: $0.fingerprint) }, signingKey: hostKey)
                     try child.pipeline.syncOperations.addHandler(SubsystemDispatcher(
                         streamFactory: streamFactory,
                         pagedFactory: pagedFactory,
@@ -118,7 +118,9 @@ struct SSHHostSessionConfiguration: Sendable {
                                     return .error(code: "placement-forbidden", message: "Placement requires current pairing and worktree-management permission.", forceAllowed: false, shortStatus: nil)
                                 }
                             }
-                            return await peerBox.manage(request, using: worktreeManagementMutator, placement: authenticatedPlacementMutator)
+                            return await RunnerClaudeSetup.$client.withValue(peerBox.peer?.fingerprint) {
+                                await peerBox.manage(request, using: worktreeManagementMutator, placement: authenticatedPlacementMutator)
+                            }
                         },
                         chromeTabMutator: chromeTabMutator.map { mutator -> ChromeTabChannelHandler.Mutator in
                             { @Sendable request, deviceID, viewerID in

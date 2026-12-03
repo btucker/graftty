@@ -157,6 +157,14 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     public var paneSessions: [PaneSlotID: PaneSessionID]
     /// Retained after terminal teardown so results and parent obligations survive.
     public var agents: [ManagedAgent] = []
+    /// A native writer handed to a destination may only be retried there.
+    public var conversationDestinations: [String: UUID]?
+    public var conversationGrantSigners: [String: RemoteIdentityFingerprint]?
+    public var conversationWriterHosts: [String: RemoteIdentityFingerprint]?
+    public var conversationEpochs: [String: UInt64]?
+    /// The signed handoff identifies the source's paired SSH client key for recurring backups.
+    public var runnerClaudeRevision: String?
+    public var conversationParents: [String: RemoteIdentityFingerprint]?
     public var workspaceLayout: WorkspaceLayout<PaneSlotID>?
     /// Last title and PWD for running panes, saved at application quit.
     public var paneTitleMetadata: [PaneSlotID: PaneTitleMetadata]
@@ -223,13 +231,19 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     // everything.
     private enum CodingKeys: String, CodingKey {
         case id, path, branch, emoji, emojiSource, drawing, drawingHue, emojiChosenByUser, isPinned, pinnedRank, autoTrackEnabled, autoTrackLastAttempt, createdAt, creationProgress, state, staleSince, attention, unseenAgentStop, unreadAgentNotices, lastAgentStop, brief, history, agentProgressTimes, consumedAgentReports, paneAttention,
-             paneSessions, paneTitleMetadata, splitTree, primaryPaneSlotID, agents, workspaceLayout
+             paneSessions, paneTitleMetadata, splitTree, primaryPaneSlotID, agents, conversationDestinations, conversationGrantSigners, conversationWriterHosts, conversationEpochs, conversationParents, runnerClaudeRevision, workspaceLayout
         case focusedPaneSlotID = "focusedTerminalID"
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try container.decode(UUID.self, forKey: .id)
+        conversationGrantSigners = try container.decodeIfPresent([String: RemoteIdentityFingerprint].self, forKey: .conversationGrantSigners)
+        conversationWriterHosts = try container.decodeIfPresent([String: RemoteIdentityFingerprint].self, forKey: .conversationWriterHosts)
+        conversationEpochs = try container.decodeIfPresent([String: UInt64].self, forKey: .conversationEpochs)
+        runnerClaudeRevision = try container.decodeIfPresent(String.self, forKey: .runnerClaudeRevision)
+        conversationParents = try container.decodeIfPresent([String: RemoteIdentityFingerprint].self, forKey: .conversationParents)
+        conversationDestinations = try container.decodeIfPresent([String: UUID].self, forKey: .conversationDestinations)
         self.agents = try container.decodeIfPresent([ManagedAgent].self, forKey: .agents) ?? []
         self.workspaceLayout = try container.decodeIfPresent(WorkspaceLayout<PaneSlotID>.self, forKey: .workspaceLayout)
         self.path = try container.decode(String.self, forKey: .path)

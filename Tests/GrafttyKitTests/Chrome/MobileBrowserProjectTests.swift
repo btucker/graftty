@@ -48,7 +48,8 @@ struct MobileBrowserProjectTests {
         for _ in 0..<4 { repository.deleteLastPathComponent() }
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-browser-project-\(UUID())")
         do {
-            for path in ["Apps/GrafttyMobile/project.yml", "Apps/GrafttyMobile/GrafttyMobileTestHost/Info.plist", "Apps/GrafttyMobile/GrafttyMobile/Info.plist"] {
+            for path in ["Apps/GrafttyMobile/project.yml", "Apps/GrafttyMobile/GrafttyMobileTestHost/Info.plist",
+                         "Apps/GrafttyMobile/GrafttyMobile/Info.plist", "Apps/GrafttyMobile/GrafttyWatch/Info.plist"] {
                 let destination = fixture.appendingPathComponent(path)
                 try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try FileManager.default.copyItem(at: repository.appendingPathComponent(path), to: destination)

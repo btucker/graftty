@@ -201,7 +201,7 @@ final class AppServices {
         } catch {
             NSLog("[Graftty] failed to load remote host identity: %@", String(describing: error))
         }
-        let remoteMacsModel = RemoteMacsModel(store: RemoteMacStore())
+        let remoteMacsModel = RemoteMacsModel(store: RemoteMacStore(), conversationBackup: DelegatedConversationBackup())
         self.remoteMacsModel = remoteMacsModel
         remoteMacsModel.setTeamRouter(remoteTeamRouter)
         self.remoteMacAccessEnabled = Self.remoteMacAccessEnabledDefault()
@@ -316,6 +316,12 @@ final class AppServices {
             rawRepresentation: hostKey.publicKey.rawRepresentation
         )
         return RemoteIdentityFingerprint(of: publicKey)
+    }
+
+    /// A Mac has separate SSH client and server keys. The writer grant signs this client identity for backup access.
+    nonisolated static let conversationBackupClientKey: @Sendable () throws -> RemoteIdentityPublicKey = {
+        let key = try ClientIdentityStore(directory: ClientIdentityStore.defaultDirectory).loadOrGenerateAndPersist()
+        return try RemoteIdentityPublicKey(rawRepresentation: key.publicKey.rawRepresentation)
     }
 
     /// The Mac's stable device ID, shared by its host and client roles.

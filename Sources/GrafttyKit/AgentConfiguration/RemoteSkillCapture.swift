@@ -29,7 +29,7 @@ public extension RemoteSkillSnapshot {
     /// Custom runtime homes are source roots only; output uses portable native layouts.
     static func capture(runtime: TeamHookRuntime, home: URL, workspace: URL,
                         environment: [String: String] = ProcessInfo.processInfo.environment,
-                        limits: Limits = .init()) throws -> Self {
+                        limits: Limits = .init(), userOnly: Bool = false) throws -> Self {
         guard limits.maxFiles >= 0, limits.maxFiles <= 4096, limits.maxFileBytes >= 0,
               limits.maxFileBytes <= 4 * 1024 * 1024, limits.maxTotalBytes >= 0,
               limits.maxTotalBytes <= 16 * 1024 * 1024 else { throw RemoteSkillError("Invalid skill capture limits") }
@@ -75,7 +75,7 @@ public extension RemoteSkillSnapshot {
         // another selected root, but never to arbitrary home or repository files.
         var roots: [(Source, URL)] = []
         let userHome = try SkillFileIO.physical(home)
-        for source in sources {
+        for source in sources where !userOnly || source.scope == .user {
             guard let attributes = try SkillFileIO.attributesIfPresent(source.directory) else { continue }
             guard attributes[.type] as? FileAttributeType == .typeDirectory || attributes[.type] as? FileAttributeType == .typeSymbolicLink else {
                 throw RemoteSkillError("Skill root is not a directory: \(source.directory.path)")
@@ -181,11 +181,12 @@ enum SkillFileIO {
         defer { try? handle.close() }
         var before = stat()
         guard fstat(fd, &before) == 0, before.st_mode & S_IFMT == S_IFREG else { throw RemoteSkillError("Skill content must be a regular file") }
+        guard before.st_nlink == 1 else { throw RemoteSkillError("Hardlinked files cannot be included in an agent profile.") }
         guard before.st_size >= 0, before.st_size <= maximum else { throw RemoteSkillError("Skill file exceeds the size limit") }
         let bytes = try handle.read(upToCount: maximum + 1) ?? Data()
         var after = stat()
         guard bytes.count <= maximum, fstat(fd, &after) == 0, before.st_size == after.st_size, bytes.count == after.st_size,
-              before.st_mode == after.st_mode else { throw RemoteSkillError("Skill file changed during capture or exceeded the size limit") }
+              before.st_mode == after.st_mode, after.st_nlink == 1, TeamFileSignature(before) == TeamFileSignature(after) else { throw RemoteSkillError("Skill file changed during capture or exceeded the size limit") }
         return (bytes, before.st_mode & 0o111 != 0)
     }
 }

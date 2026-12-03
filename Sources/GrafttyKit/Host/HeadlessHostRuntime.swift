@@ -338,6 +338,15 @@ public final class HeadlessHostRuntime {
         }
         defer { busyPaths.remove(path) }
         do {
+            if let peer = RunnerClaudeSetup.client, let index = try? indices(path), prepareEnvironment == nil,
+               let revision = try RunnerClaudeProfile.selectedRevision(root: configuration.claudeProfileDirectory,
+                   repository: state.repos[index.repo].id, peer: peer) {
+                let directory = configuration.claudeProfileDirectory.appendingPathComponent(state.repos[index.repo].id.uuidString).appendingPathComponent(revision)
+                guard FileManager.default.isExecutableFile(atPath: directory.appendingPathComponent("bin/claude").path) else {
+                    throw RemoteSkillError("The runner's selected Claude profile is missing or damaged. Copy the profile again.")
+                }
+                state.repos[index.repo].worktrees[index.worktree].runnerClaudeRevision = revision
+            }
             if let agent = plan.agentRuntime { try await agentSetup.ensure(agent) }
             guard !isShuttingDown, placements.drain == nil else { throw HostRuntimeError.busy("Host is shutting down or draining") }
             let startPoint = await GitWorktreeAdd.startPoint(for: plan.branch, base: plan.base, repoPath: plan.repoPath)
@@ -517,6 +526,15 @@ public final class HeadlessHostRuntime {
             inheritedPath: environment["PATH"] ?? "/usr/local/bin:/usr/bin:/bin", home: NSHomeDirectory())
         #endif
         environment["SHELL"] = configuration.shell
+        if let inherited = environment.removeValue(forKey: "GRAFTTY_CLAUDE_PROFILE"), let path = environment["PATH"] {
+            environment["PATH"] = path.components(separatedBy: ":").filter { $0 != inherited + "/bin" }.joined(separator: ":")
+        }
+        if placements.environment(for: path) == nil, let index = try? indices(path),
+           let revision = state.repos[index.repo].worktrees[index.worktree].runnerClaudeRevision, RunnerClaudeProfile.valid(revision) {
+            let profile = configuration.claudeProfileDirectory.appendingPathComponent(state.repos[index.repo].id.uuidString).appendingPathComponent(revision)
+            environment["GRAFTTY_CLAUDE_PROFILE"] = profile.path
+            environment["PATH"] = profile.appendingPathComponent("bin").path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
+        }
         environment["GRAFTTY_STATE_DIR"] = configuration.stateDirectory.path
         var config = ZmxSpawnConfiguration.make(launcher: launcher, paneSessionID: session, worktreePath: path,
             socketPath: configuration.socketPath, processEnv: environment,

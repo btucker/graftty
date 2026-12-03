@@ -99,7 +99,7 @@ struct HostBrowserProxyTests {
             : [(Data(), true)]
         var received = 0
         var responses: [Data] = []
-        try await Self.servePage("fixture-page", receive: { maximumLength in
+        try await Self.serveHTTP(receive: { maximumLength in
             try #require(received < chunks.count, "The fixture read beyond the supplied request")
             #expect(responses.isEmpty, "The fixture must not respond before the complete request arrives")
             let chunk = chunks[received]
@@ -109,7 +109,7 @@ struct HostBrowserProxyTests {
         }, send: { response in
             #expect(received == chunks.count)
             responses.append(response)
-        })
+        }, response: { _ in Self.pageResponse("fixture-page") })
         #expect(received == chunks.count)
         if fragmented {
             let expected = Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 12\r\nConnection: close\r\n\r\nfixture-page".utf8)
@@ -117,6 +117,33 @@ struct HostBrowserProxyTests {
         } else {
             #expect(responses.isEmpty, "An unused connection must receive no response")
         }
+    }
+
+    @Test("The fixture establishes a browser tunnel before the client sends its HTTP request", .timeLimit(.minutes(1)))
+    func fixtureHandshakeCompletesBeforeHTTPRequest() async throws {
+        let (connections, signal) = AsyncStream<Void>.makeStream()
+        let proxy = try BrowserProxy { socket, _, _ in
+            defer { signal.finish() }
+            try await Self.servePage("ready", socket: socket, reply: BrowserProxy.socksSuccessReply)
+            signal.yield(())
+        }
+        let port = try await proxy.start()
+        defer { proxy.stop() }
+        let socket = try await authenticatedConnection(to: proxy, port: port)
+        defer { socket.cancel() }
+        try await BrowserProxy.send(Data([5, 1, 0, 1, 127, 0, 0, 1, 0, 80]), to: socket)
+        #expect(try await Self.receive(10, from: socket) == BrowserProxy.socksSuccessReply)
+        var handshakes = connections.makeAsyncIterator()
+        try #require(await handshakes.next() != nil, "The connector waited for HTTP during the SOCKS handshake")
+        try await BrowserProxy.send(Data("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8), to: socket)
+        let response = Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nready".utf8)
+        var bytes = Data()
+        while true {
+            let (chunk, complete) = try await Self.receiveChunk(from: socket, maximumLength: 16_384)
+            bytes.append(chunk)
+            if complete { break }
+        }
+        #expect(bytes == response)
     }
 
     // Ten minutes leaves room for a WebKit launch stall; see MainThreadStallDeadline.
@@ -128,20 +155,15 @@ struct HostBrowserProxyTests {
         let network = HostBrowserNetwork()
         defer { network.stop() }
         let configuration = try await network.start(url: authorization.url!, dataStoreIdentifier: UUID()) { socket, host, port, reply in
-            defer { socket.cancel() }
-            if !reply.isEmpty { try await BrowserProxy.send(reply, to: socket) }
-            let request = try await Self.readRequest(from: socket)
-            guard !request.isEmpty else { return }
-            let text = String(decoding: request, as: UTF8.self)
-            if host == "example.invalid" {
-                #expect(port == 32134)
-                try await BrowserProxy.send(Self.redirectResponse(to: callback), to: socket)
-            } else {
+            try await Self.startHTTPFixture(socket: socket, reply: reply) { request in
+                if host == "example.invalid" {
+                    #expect(port == 32134)
+                    #expect(String(decoding: request, as: UTF8.self).hasPrefix("GET /authorize?"))
+                    return Self.redirectResponse(to: callback)
+                }
                 #expect(host == "127.0.0.1" && port == 32135)
-                #expect(text.hasPrefix("GET /callback/mcp?code=test-code&state=test-state HTTP/1.1"))
-                let body = "mcp-sign-in-complete"
-                let response = "HTTP/1.1 200 OK\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-                try await BrowserProxy.send(Data(response.utf8), to: socket)
+                #expect(String(decoding: request, as: UTF8.self).hasPrefix("GET /callback/mcp?code=test-code&state=test-state HTTP/1.1"))
+                return Self.pageResponse("mcp-sign-in-complete")
             }
         }
         try await expectPage("mcp-sign-in-complete", url: authorization.url!, configuration: configuration)
@@ -206,15 +228,12 @@ struct HostBrowserProxyTests {
         let network = HostBrowserNetwork()
         defer { network.stop() }
         let configuration = try await network.start(url: authorization.url!, dataStoreIdentifier: UUID(), callbackHost: "127.0.0.1") { socket, host, port, reply in
-            defer { socket.cancel() }
             #expect(host == "127.0.0.1" && port == 32137)
             #expect(reply.isEmpty)
-            let request = try await Self.readRequest(from: socket)
-            guard !request.isEmpty else { return }
-            #expect(String(decoding: request, as: UTF8.self).hasPrefix("GET /callback?code=test&state=unchanged HTTP/1.1"))
-            let body = "scoped-auth-complete"
-            let response = "HTTP/1.1 200 OK\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-            try await BrowserProxy.send(Data(response.utf8), to: socket)
+            try await Self.startHTTPFixture(socket: socket, reply: reply) { request in
+                #expect(String(decoding: request, as: UTF8.self).hasPrefix("GET /callback?code=test&state=unchanged HTTP/1.1"))
+                return Self.pageResponse("scoped-auth-complete")
+            }
         }
         #expect(configuration.websiteDataStore.proxyConfigurations.isEmpty)
         #expect(!configuration.websiteDataStore.isPersistent)
@@ -289,13 +308,12 @@ struct HostBrowserProxyTests {
         let browserSheet = try #require(anchor.presentedViewController)
         local.open(url: authorization.url!, hostID: hostID, makeTunnel: {
             LocalBrowserTunnel(isConnected: { true }, connect: { socket, host, port, reply in
-                defer { socket.cancel() }
                 #expect(host == "127.0.0.1" && port == 32182 && reply.isEmpty)
                 await probe.callbackConnected()
-                let request = try await Self.readRequest(from: socket)
-                guard !request.isEmpty else { return }
-                await probe.record(request)
-                try await Self.serveCallbackResponse(socket)
+                try await Self.startHTTPFixture(socket: socket, reply: reply) { request in
+                    await probe.record(request)
+                    return Self.pageResponse("Fixture callback received by the original host")
+                }
             })
         }, authenticate: { url in .init(url: url, callbackHost: "127.0.0.1") }, isPaneOwner: { true })
         try await waitForBrowserState("Safari must finish presenting before its callback is awaited") {
@@ -603,28 +621,27 @@ struct HostBrowserProxyTests {
         func record(_ bytes: Data) { request = String(decoding: bytes, as: UTF8.self) }
     }
 
-    private static func serveCallbackResponse(_ socket: NWConnection) async throws {
-        let body = "Fixture callback received by the original host"
-        try await BrowserProxy.send(Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)".utf8), to: socket)
-    }
-
-    private static func readRequest(from socket: NWConnection) async throws -> Data {
+    nonisolated private static func readRequest(from socket: NWConnection) async throws -> Data {
         // Speculative WebKit connections may remain idle. Cancel the socket
         // independently of the main actor so a pending receive always resumes.
         let deadline = DispatchWorkItem { socket.cancel() }
         DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: deadline)
         defer { deadline.cancel() }
         return try await readRequest { maximumLength in
-            try await withCheckedThrowingContinuation { continuation in
-                socket.receive(minimumIncompleteLength: 1, maximumLength: maximumLength) { data, _, complete, error in
-                    if let error { continuation.resume(throwing: error) }
-                    else { continuation.resume(returning: (data ?? Data(), complete)) }
-                }
+            try await receiveChunk(from: socket, maximumLength: maximumLength)
+        }
+    }
+
+    nonisolated private static func receiveChunk(from socket: NWConnection, maximumLength: Int) async throws -> (Data, Bool) {
+        try await withCheckedThrowingContinuation { continuation in
+            socket.receive(minimumIncompleteLength: 1, maximumLength: maximumLength) { data, _, complete, error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume(returning: (data ?? Data(), complete)) }
             }
         }
     }
 
-    private static func readRequest(receive: (Int) async throws -> (Data, Bool)) async throws -> Data {
+    nonisolated private static func readRequest(receive: (Int) async throws -> (Data, Bool)) async throws -> Data {
         var request = Data()
         let headerEnd = Data("\r\n\r\n".utf8)
         while request.range(of: headerEnd) == nil {
@@ -686,41 +703,48 @@ struct HostBrowserProxyTests {
         #expect(body == expected)
     }
 
-    private static func servePage(_ body: String, socket: NWConnection, reply: Data) async throws {
-        defer { socket.cancel() }
-        // Bound a pending receive too: cancellation resumes Network's continuation.
-        let deadline = DispatchWorkItem { socket.cancel() }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: deadline)
-        defer { deadline.cancel() }
-        if !reply.isEmpty { try await BrowserProxy.send(reply, to: socket) }
-        func receive(_ maximumLength: Int) async throws -> (Data, Bool) {
-            try await withCheckedThrowingContinuation { continuation in
-                socket.receive(minimumIncompleteLength: 1, maximumLength: maximumLength) { data, _, complete, error in
-                    if let error { continuation.resume(throwing: error) }
-                    else { continuation.resume(returning: (data ?? Data(), complete)) }
-                }
-            }
-        }
-        try await servePage(body, receive: receive, send: { response in
-            // Send a TCP FIN with the response. Wait for the client to close
-            // before cancelling the connection, with the deadline as a fallback.
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                socket.send(content: response, contentContext: .finalMessage, isComplete: true,
-                            completion: .contentProcessed { error in
-                    if let error { continuation.resume(throwing: error) }
-                    else { continuation.resume() }
-                })
-            }
-            while let (_, complete) = try? await receive(16_384), !complete {}
-        })
+    nonisolated private static func servePage(_ body: String, socket: NWConnection, reply: Data) async throws {
+        try await startHTTPFixture(socket: socket, reply: reply) { _ in pageResponse(body) }
     }
 
-    private static func servePage(_ body: String,
-                                  receive: (Int) async throws -> (Data, Bool),
-                                  send: (Data) async throws -> Void) async throws {
-        guard !(try await readRequest(receive: receive)).isEmpty else { return }
+    nonisolated private static func startHTTPFixture(socket: NWConnection, reply: Data,
+                                                     response: @escaping @Sendable (Data) async -> Data) async throws {
+        if !reply.isEmpty { try await BrowserProxy.send(reply, to: socket) }
+        // The SSH bridge returns once the tunnel is established. Serve HTTP
+        // independently so its request does not consume the SOCKS handshake deadline.
+        Task {
+            let deadline = DispatchWorkItem { socket.cancel() }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 60, execute: deadline)
+            defer { deadline.cancel(); socket.cancel() }
+            // Unused speculative sockets can reset before sending a request.
+            try? await serveHTTP(receive: { try await receiveChunk(from: socket, maximumLength: $0) }, send: { bytes in
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    socket.send(content: bytes, contentContext: .finalMessage, isComplete: true,
+                                completion: .contentProcessed { error in
+                        if let error { continuation.resume(throwing: error) }
+                        else { continuation.resume() }
+                    })
+                }
+                while let (_, complete) = try? await receiveChunk(from: socket, maximumLength: 16_384), !complete {}
+            }, response: response)
+        }
+    }
+
+    nonisolated private static func serveHTTP(receive: (Int) async throws -> (Data, Bool), send: (Data) async throws -> Void,
+                                              response: (Data) async -> Data) async throws {
+        let request = try await readRequest(receive: receive)
+        guard !request.isEmpty else { return }
+        do {
+            try await send(response(request))
+        } catch {
+            Issue.record("HTTP fixture could not send its response: \(error)")
+            throw error
+        }
+    }
+
+    nonisolated private static func pageResponse(_ body: String) -> Data {
         let response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-        try await send(Data(response.utf8))
+        return Data(response.utf8)
     }
 
     @Test func browserWindowsShareTheSameHostEndpoint() async throws {

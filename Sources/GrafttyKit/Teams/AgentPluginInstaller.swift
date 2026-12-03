@@ -235,8 +235,7 @@ public struct AgentPluginInstaller: Sendable {
                 isDirectory: true
             )
             defer { try? FileManager.default.removeItem(at: staging) }
-            try FileManager.default.copyItem(at: source, to: staging)
-            try materializeSymbolicLinks(from: source, into: staging)
+            try materializeResource(source, at: staging)
             try materializeHookCommands(at: staging.appendingPathComponent("plugins/graftty/hooks/hooks.json"))
             for path in [
                 "skills/graftty/SKILL.md", "skills/graftty-team/SKILL.md",
@@ -327,11 +326,10 @@ public struct AgentPluginInstaller: Sendable {
             attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: staging) }
         let plugin = staging.appendingPathComponent("graftty", isDirectory: true)
-        try FileManager.default.copyItem(at: sourceRoot.appendingPathComponent("antigravity"), to: plugin)
+        try materializeResource(sourceRoot.appendingPathComponent("antigravity"), at: plugin)
         let skills = sourceRoot.appendingPathComponent("codex/plugins/graftty/skills", isDirectory: true)
         let destination = plugin.appendingPathComponent("skills", isDirectory: true)
-        try FileManager.default.copyItem(at: skills, to: destination)
-        try materializeSymbolicLinks(from: skills, into: destination)
+        try materializeResource(skills, at: destination)
         try materializeHookCommands(at: plugin.appendingPathComponent("hooks.json"))
         try stampPluginVersion(at: plugin.appendingPathComponent("plugin.json"))
         _ = try await executor.run(command: TeamHookRuntime.antigravity.executable,
@@ -510,34 +508,25 @@ public struct AgentPluginInstaller: Sendable {
         return plan.shellScript + "\n" + antigravityCommand
     }
 
-    /// Resolve source links before traversing them: a provider cache cannot
-    /// depend on another provider's files or linked reference directories.
-    private func materializeSymbolicLinks(
-        from source: URL,
-        into destination: URL,
-        ancestors: Set<URL> = []
-    ) throws {
+    /// Package resources may be owned by root. Create the snapshot as the invoking
+    /// user and expand bundled links so the provider can cache it independently.
+    private func materializeResource(_ source: URL, at destination: URL, ancestors: Set<URL> = []) throws {
         let fm = FileManager.default
-        let attributes = try fm.attributesOfItem(atPath: source.path)
         let resolved = source.resolvingSymlinksInPath()
-        let resolvedAttributes = try fm.attributesOfItem(atPath: resolved.path)
-        guard resolvedAttributes[.type] as? FileAttributeType != .typeSymbolicLink else {
+        let attributes = try fm.attributesOfItem(atPath: resolved.path)
+        switch attributes[.type] as? FileAttributeType {
+        case .typeDirectory where !ancestors.contains(resolved):
+            try fm.createDirectory(at: destination, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            let parents = ancestors.union([resolved])
+            for child in try fm.contentsOfDirectory(at: resolved, includingPropertiesForKeys: nil) {
+                try materializeResource(child, at: destination.appendingPathComponent(child.lastPathComponent), ancestors: parents)
+            }
+        case .typeRegular:
+            let executable = (attributes[.posixPermissions] as? NSNumber)?.intValue ?? 0
+            try Data(contentsOf: resolved).write(to: destination, options: .withoutOverwriting)
+            try fm.setAttributes([.posixPermissions: executable & 0o111 == 0 ? 0o600 : 0o700], ofItemAtPath: destination.path)
+        default:
             throw CocoaError(.fileReadInvalidFileName, userInfo: [NSFilePathErrorKey: source.path])
-        }
-        if attributes[.type] as? FileAttributeType == .typeSymbolicLink {
-            try fm.removeItem(at: destination)
-            try fm.copyItem(at: resolved, to: destination)
-        }
-        guard resolvedAttributes[.type] as? FileAttributeType == .typeDirectory else { return }
-        guard !ancestors.contains(resolved) else {
-            throw CocoaError(.fileReadInvalidFileName, userInfo: [NSFilePathErrorKey: source.path])
-        }
-        for child in try fm.contentsOfDirectory(at: resolved, includingPropertiesForKeys: nil) {
-            try materializeSymbolicLinks(
-                from: child,
-                into: destination.appendingPathComponent(child.lastPathComponent),
-                ancestors: ancestors.union([resolved])
-            )
         }
     }
 

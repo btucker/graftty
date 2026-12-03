@@ -78,6 +78,9 @@ public final class WorktreeManagementChannelClient: @unchecked Sendable {
             switch action {
             case .export, .check, .clone, .finish:
                 return try await rpc.send(request, deadline: .after(.seconds(660 + 450 * TeamHookRuntime.allCases.count)))
+            case .conversations:
+                // Git, native history validation and writer handoff can each outlast a normal RPC round trip.
+                return try await rpc.send(request, deadline: .after(.seconds(660)))
             default: break
             }
         }

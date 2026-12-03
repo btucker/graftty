@@ -384,14 +384,29 @@ struct RemoteMacsModelTests {
         ])
     }
 
-    private func projectControlModel(remotes: [RemoteMac], recorder: RemoteMacsModelManagementRecorder) async throws -> (RemoteMacsModel, RemoteMacConnectionRegistry) {
+    @Test func connectedParentChecksForDelegatedConversationBackups() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let remote = try remoteMac()
+        let recorder = RemoteMacsModelManagementRecorder(response: .projectSetup(.conversations(.delegations([]))))
+        let (model, _) = try await projectControlModel(remotes: [remote], recorder: recorder, backup: .init(root: directory))
+        defer { model.disconnect(identity: RemoteMacIdentity(remote)) }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await recorder.requests().count < 2 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(await recorder.requests().prefix(2) == [.projectSetup(.conversations(.delegations)), .projectSetup(.conversations(.waitForBackup))])
+    }
+
+    private func projectControlModel(remotes: [RemoteMac], recorder: RemoteMacsModelManagementRecorder,
+                                     backup: DelegatedConversationBackup? = nil) async throws -> (RemoteMacsModel, RemoteMacConnectionRegistry) {
         let store = RemoteMacStore(storeURL: try tempStoreURL())
         for remote in remotes { try store.add(remote) }
         let registry = RemoteMacConnectionRegistry { remoteMac, identity in
             .init(id: UUID(), identity: identity, remoteMac: remoteMac, createdAt: Date(),
                   connection: RemoteMacsModelRecordingConnection(managementRecorder: recorder), paneEnvironment: .empty)
         }
-        let model = RemoteMacsModel(store: store, connectionRegistry: registry)
+        let model = RemoteMacsModel(store: store, connectionRegistry: registry, conversationBackup: backup)
         await model.loadSavedRemotes()
         for remote in remotes { _ = try await model.connect(to: remote) }
         return (model, registry)

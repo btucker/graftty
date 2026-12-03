@@ -7,6 +7,8 @@ public typealias OpenProjectSetupChannel = @MainActor () async throws -> Project
 /// are repository identifiers and must resolve to a registered checkout.
 public enum ProjectSetupAction: Codable, Equatable, Sendable {
     public static let chunkSize = 256 * 1024
+    case claudeProfile(ClaudeProfileAction)
+    case conversations(ConversationTransferAction)
     case check(RemoteProjectSetup)
     case export(repositoryID: String, originKey: String)
     case read(UUID, offset: Int)
@@ -39,6 +41,8 @@ public struct ProjectTerminalOutput: Codable, Equatable, Sendable {
 }
 
 public enum ProjectSetupReply: Codable, Equatable, Sendable {
+    case claudeProfile(UUID, ClaudeProfileInfo)
+    case conversations(ConversationTransferReply)
     case exported(UUID, ProjectBundleInfo)
     case started(UUID)
     case bytes(Data)
