@@ -164,6 +164,138 @@ struct AgentChatModelTests {
         #expect(model.draft.isEmpty)
     }
 
+    @Test("@spec AGENT-6.201: When a user row in the same conversation confirms the current uncertain submission ID, the application shall dismiss its delivery warning, clear an untouched draft, and preserve the entire draft if edited.", arguments: [false, true], [false, true])
+    func uncertainSubmissionIsConfirmed(echoBeforeResult: Bool, editDraft: Bool) async throws {
+        let host = idleHost()
+        host.result = .uncertain
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        let original = "Hold the Friday export."
+        let edited = original + " Next: review Bay."
+        model.draft = original
+        model.isDraftExpanded = true
+
+        @MainActor @Sendable func publishEcho() async {
+            guard let submission = host.submissions.first else { Issue.record("Missing submission"); return }
+            if editDraft { model.draft = edited }
+            let echo = AgentChatItem(id: "echo", turnID: "turn", kind: .user, text: submission.text,
+                submissionID: submission.submissionID, isComplete: true)
+            host.push.yield(.init(sequence: 1, event: .turnState(.active)))
+            host.push.yield(.init(sequence: 2, event: .item(echo)))
+            while model.snapshot?.sequence != 2 { await Task.yield() }
+            #expect(!model.canSend)
+        }
+        if echoBeforeResult { host.whileSubmitting = { await publishEcho() } }
+        await model.send()
+        if !echoBeforeResult {
+            #expect(model.notice != nil)
+            #expect(model.draft == original)
+            await publishEcho()
+        }
+        host.push.yield(.init(sequence: 3, event: .turnState(.idle)))
+        while model.snapshot?.sequence != 3 { await Task.yield() }
+
+        #expect(model.notice == nil)
+        #expect(model.draft == (editDraft ? edited : ""))
+        #expect(model.isDraftExpanded == editDraft)
+        #expect(model.canSend == editDraft)
+        #expect(host.submissions.map(\.text) == [original])
+        #expect(model.snapshot?.items.map(\.id) == ["echo"])
+    }
+
+    @Test func onlyTheCurrentUserSubmissionCanConfirmDelivery() async throws {
+        let host = idleHost()
+        host.result = .uncertain
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        model.draft = "same text"
+        await model.send()
+        await model.send()
+        let prior = try #require(host.submissions.first)
+        let current = try #require(host.submissions.last)
+        #expect(prior.submissionID != current.submissionID)
+        for (index, item) in [
+            AgentChatItem(id: "previous", turnID: nil, kind: .user, text: prior.text,
+                          submissionID: prior.submissionID, isComplete: true),
+            AgentChatItem(id: "reply", turnID: nil, kind: .agent, text: current.text,
+                          submissionID: current.submissionID, isComplete: true)
+        ].enumerated() {
+            host.push.yield(.init(sequence: index + 1, event: .item(item)))
+        }
+        while model.snapshot?.sequence != 2 { await Task.yield() }
+        #expect(model.notice != nil)
+        #expect(model.draft == current.text)
+    }
+
+    @Test(arguments: [false, true])
+    func reattachedSnapshotCanConfirmOnlyTheSameConversation(sameBinding: Bool) async throws {
+        let host = idleHost()
+        host.result = .uncertain
+        let (model, first) = await attached(host)
+        model.draft = "hold"
+        await model.send()
+        let submission = try #require(host.submissions.first)
+        first.cancel()
+        await first.value
+
+        let next = sameBinding ? binding : AgentChatBinding(agentID: "codex-1", assignmentID: "A", conversationID: "other")
+        let echo = AgentChatItem(id: "echo", turnID: nil, kind: .user, text: submission.text,
+            submissionID: submission.submissionID, isComplete: true)
+        let reattached = Host(.init(binding: next, items: [echo], endedReason: "done"))
+        reattached.push.finish()
+        await model.run(reattached.connection)
+        #expect(model.draft == (sameBinding ? "" : submission.text))
+        #expect(model.notice == nil)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func confirmingDeliveryKeepsANewerAnswerErrorAndAnyRetypedDraft(retyped: Bool, answerBeforeResult: Bool) async throws {
+        let host = idleHost()
+        host.result = .uncertain
+        host.answerAccepted = false
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        let original = "hold"
+        let request = AgentChatPendingRequest(id: "question", kind: .other, summary: "Continue?", canAnswerInChat: true)
+        @MainActor @Sendable func answerRequest() async {
+            if retyped {
+                model.draft = ""
+                model.draft = original
+            }
+            await model.answer(request, .accept)
+        }
+        if answerBeforeResult { host.whileSubmitting = { await answerRequest() } }
+        model.draft = original
+        await model.send()
+        let submission = try #require(host.submissions.first)
+        if !answerBeforeResult { await answerRequest() }
+        let answerError = try #require(model.notice)
+        #expect(answerError.contains("already answered"))
+        let echo = AgentChatItem(id: "echo", turnID: nil, kind: .user, text: submission.text,
+            submissionID: submission.submissionID, isComplete: true)
+        host.push.yield(.init(sequence: 1, event: .item(echo)))
+        while model.snapshot?.sequence != 1 { await Task.yield() }
+        #expect(model.draft == (retyped ? submission.text : ""))
+        #expect(model.notice == answerError)
+    }
+
+    @Test func confirmationPreservesAUnicodeEditWithTheSameAppearance() async throws {
+        let host = idleHost()
+        host.result = .uncertain
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        model.draft = "caf\u{e9}"
+        await model.send()
+        let submission = try #require(host.submissions.first)
+        let edited = "cafe\u{301}"
+        model.draft = edited
+        let echo = AgentChatItem(id: "echo", turnID: nil, kind: .user, text: submission.text,
+            submissionID: submission.submissionID, isComplete: true)
+        host.push.yield(.init(sequence: 1, event: .item(echo)))
+        while model.snapshot?.sequence != 1 { await Task.yield() }
+        #expect(model.draft.utf8.elementsEqual(edited.utf8))
+    }
+
     @Test func sendIsOfferedOnlyWhenTheSessionCanTakeATurn() async {
         let host = idleHost()
         let (model, task) = await attached(host)

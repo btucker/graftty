@@ -5918,6 +5918,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.200** When a viewer opens agent Chat, the application shall render the conversation with the viewer's Ghostty background and foreground and use its readable ANSI blue for links.
 
+**AGENT-6.201** When a user row in the same conversation confirms the current uncertain submission ID, the application shall dismiss its delivery warning, clear an untouched draft, and preserve the entire draft if edited.
+
+**AGENT-6.202** While the Work details disclosure is enabled in agent Chat, the application shall render its label with at least 4.5:1 contrast against the viewer's theme background.
+
 ## CLI — CLI
 
 ### CLI-1.x

@@ -83,7 +83,7 @@ public struct AgentChatView: View {
 
     @ViewBuilder private func transcript(_ snapshot: AgentChatSnapshot) -> some View {
         let scroll = ScrollView {
-            AgentChatTranscriptView(snapshot: snapshot)
+            AgentChatTranscriptView(snapshot: snapshot, disclosureForeground: theme.chatDisclosureForeground)
         }
         .defaultScrollAnchor(.bottom)
         if #available(macOS 15, iOS 18, *) {

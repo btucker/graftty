@@ -125,10 +125,46 @@ struct AgentChatRenderingTests {
             && abs(pixel.blueComponent - color.blueComponent) < tolerance
     }
 
+    @Test("@spec AGENT-6.202: While the Work details disclosure is enabled in agent Chat, the application shall render its label with at least 4.5:1 contrast against the viewer's theme background.")
+    func workDetailsLabelContrast() throws {
+        let themes: [GhosttyThemeColors] = [
+            .fallback,
+            .init(backgroundRGB: .init(r: 1, g: 1, b: 1), foregroundRGB: .init(r: 0.15, g: 0.15, b: 0.15)),
+            .init(backgroundRGB: .init(r: 0.6, g: 0.6, b: 0.6), foregroundRGB: .init(r: 0.7, g: 0.7, b: 0.7)),
+            .init(backgroundRGB: .init(r: 0.2, g: 0.2, b: 0.2), foregroundRGB: .init(r: 0.3, g: 0.3, b: 0.3))
+        ]
+        let row = AgentChatPresentation.rows(Self.snapshot.items)[1]
+        for theme in themes {
+            let view = AgentChatActivityRow(row: row, disclosureForeground: theme.chatDisclosureForeground)
+                .foregroundStyle(theme.foreground).background(theme.background)
+                .environment(\.colorScheme, theme.isDark ? .dark : .light)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 3
+            let image = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+            func luminance(x: Int, y: Int) throws -> Double {
+                let rgb = try #require(image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                func linear(_ c: Double) -> Double { c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+                return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
+            }
+            let background = try luminance(x: 0, y: 0)
+            var readablePixels = 0
+            // The middle third falls inside “Work details”, clear of the chevron and step count.
+            for y in 0..<image.pixelsHigh {
+                for x in image.pixelsWide / 3 ..< image.pixelsWide / 2 {
+                    let ink = try luminance(x: x, y: y)
+                    if (max(ink, background) + 0.05) / (min(ink, background) + 0.05) >= 4.5 {
+                        readablePixels += 1
+                    }
+                }
+            }
+            #expect(readablePixels >= 20, "Expected readable glyphs against \(theme.backgroundRGB)")
+        }
+    }
+
     @Test("@spec AGENT-6.198: When the user expands work details and command output in agent Chat, the application shall reveal the retained activity and output while keeping the conversation within the pane width.")
     func workDetailsRevealCommandOutput() async throws {
         let row = AgentChatPresentation.rows(Self.snapshot.items)[1]
-        let host = NSHostingView(rootView: AgentChatActivityRow(row: row).padding(20).frame(width: 390)
+        let host = NSHostingView(rootView: AgentChatActivityRow(row: row, disclosureForeground: .black).padding(20).frame(width: 390)
             .fixedSize(horizontal: false, vertical: true).foregroundStyle(.black).background(.white)
             .environment(\.colorScheme, .light).environment(\.accessibilityEnabled, true))
         let window = NSWindow(contentRect: .init(origin: .init(x: -10000, y: -10000), size: host.fittingSize),
