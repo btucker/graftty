@@ -80,14 +80,27 @@ public struct RunnerEnrollmentToken: Codable, Sendable, Equatable, CustomStringC
     /// Nil from older Mac clients, which default to `.mac`.
     public let deviceKind: RemoteDeviceKind?
 
+    /// Random bytes the device chooses per redemption so the verification code
+    /// a Mac host shows cannot be predicted from public keys. Nil from clients
+    /// that predate host approval, and for runner invites.
+    public let nonce: Data?
+
+    public static let nonceLength = 16
     public var effectiveDeviceKind: RemoteDeviceKind { deviceKind ?? .mac }
     public var description: String { "RunnerEnrollmentToken(\(displayName), redacted)" }
 
-    public init(secret: Data, deviceID: String, displayName: String, deviceKind: RemoteDeviceKind? = nil) {
+    public init(secret: Data, deviceID: String, displayName: String, deviceKind: RemoteDeviceKind? = nil,
+                nonce: Data? = nil) {
         self.secret = secret
         self.deviceID = deviceID
         self.displayName = displayName
         self.deviceKind = deviceKind
+        self.nonce = nonce
+    }
+
+    public static func makeNonce() -> Data {
+        var generator = SystemRandomNumberGenerator()
+        return Data((0..<nonceLength).map { _ in UInt8.random(in: .min ... .max, using: &generator) })
     }
 
     public var username: String { Self.prefix + RunnerInviteCoding.encode(self) }
@@ -95,7 +108,8 @@ public struct RunnerEnrollmentToken: Codable, Sendable, Equatable, CustomStringC
     public init?(username: String) {
         guard username.hasPrefix(Self.prefix),
               let token = RunnerInviteCoding.decode(Self.self, from: username.dropFirst(Self.prefix.count)),
-              token.secret.count == RunnerInviteBook.secretLength, !token.deviceID.isEmpty, !token.displayName.isEmpty
+              token.secret.count == RunnerInviteBook.secretLength, !token.deviceID.isEmpty, !token.displayName.isEmpty,
+              token.nonce.map({ $0.count == Self.nonceLength }) ?? true
         else { return nil }
         self = token
     }
@@ -107,35 +121,91 @@ public final class RunnerInviteBook: @unchecked Sendable {
     public static let secretLength = 32
     private let now: @Sendable () -> Date
     private let lock = NSLock()
-    private var outstanding: [(digest: Data, expiresAt: Date)] = []
+    private var outstanding: [Entry] = []
+
+    private struct Entry {
+        let digest: Data
+        let expiresAt: Date
+        /// Set for a secret issued after a person accepted one device; only that device may spend it.
+        var approvedFor: (key: RemoteIdentityPublicKey, deviceID: String)?
+    }
+
+    /// What an approved secret means for the device presenting it.
+    public enum Approval: Equatable, Sendable { case none, approved, approvedForAnother }
 
     public init(now: @escaping @Sendable () -> Date = { Date() }) { self.now = now }
 
     /// A new secret and its expiry.
     public func issue(lifetime: TimeInterval = 3600) -> (secret: Data, expiresAt: Date) {
+        issue(lifetime: lifetime, approvedFor: nil)
+    }
+
+    private func issue(lifetime: TimeInterval,
+                       approvedFor: (key: RemoteIdentityPublicKey, deviceID: String)?) -> (secret: Data, expiresAt: Date) {
         var generator = SystemRandomNumberGenerator()
         let secret = Data((0..<Self.secretLength).map { _ in UInt8.random(in: .min ... .max, using: &generator) })
         let expiresAt = now().addingTimeInterval(lifetime)
         lock.withLock {
             prune()
-            outstanding.append((Self.digest(secret), expiresAt))
+            outstanding.append(Entry(digest: Self.digest(secret), expiresAt: expiresAt, approvedFor: approvedFor))
         }
         return (secret, expiresAt)
     }
 
-    /// True once for an unexpired secret this book issued.
-    public func redeem(_ secret: Data) -> Bool {
-        let candidate = Self.digest(secret)
-        return lock.withLock {
+    /// A secret that enrolls exactly this key and device ID without asking
+    /// anyone, because a person has just accepted that device.
+    public func issueApproved(for key: RemoteIdentityPublicKey, deviceID: String,
+                              lifetime: TimeInterval = 120) -> (secret: Data, expiresAt: Date) {
+        issue(lifetime: lifetime, approvedFor: (key, deviceID))
+    }
+
+    /// Whether an unexpired secret was approved, and for this device. Spends nothing.
+    public func approval(of secret: Data, key: RemoteIdentityPublicKey, deviceID: String) -> Approval {
+        lock.withLock { () -> Approval in
             prune()
-            var match: Int?
-            for (index, entry) in outstanding.enumerated() where Self.constantTimeEqual(entry.digest, candidate) {
-                match = index
-            }
-            guard let match else { return false }
-            outstanding.remove(at: match)
+            guard let approvedFor = match(secret).flatMap({ outstanding[$0].approvedFor }) else { return .none }
+            return approvedFor.key == key && approvedFor.deviceID == deviceID ? .approved : .approvedForAnother
+        }
+    }
+
+    /// True once, and only for the key and device ID the secret was approved for.
+    public func redeemApproved(_ secret: Data, key: RemoteIdentityPublicKey, deviceID: String) -> Bool {
+        lock.withLock {
+            prune()
+            guard let index = match(secret), let approvedFor = outstanding[index].approvedFor,
+                  approvedFor.key == key, approvedFor.deviceID == deviceID else { return false }
+            outstanding.remove(at: index)
             return true
         }
+    }
+
+    /// True once for an unexpired ordinary secret this book issued. An
+    /// approved secret is spent only through `redeemApproved`.
+    public func redeem(_ secret: Data) -> Bool {
+        lock.withLock {
+            prune()
+            guard let index = match(secret), outstanding[index].approvedFor == nil else { return false }
+            outstanding.remove(at: index)
+            return true
+        }
+    }
+
+    /// Whether an unexpired ordinary secret this book issued is still unspent. Spends nothing.
+    public func isOutstanding(_ secret: Data) -> Bool {
+        lock.withLock {
+            prune()
+            return match(secret).map { outstanding[$0].approvedFor == nil } ?? false
+        }
+    }
+
+    /// The entry for a secret, compared against every entry in constant time. Call with the lock held.
+    private func match(_ secret: Data) -> Int? {
+        let candidate = Self.digest(secret)
+        var found: Int?
+        for (index, entry) in outstanding.enumerated() where Self.constantTimeEqual(entry.digest, candidate) {
+            found = index
+        }
+        return found
     }
 
     private func prune() {

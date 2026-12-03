@@ -2,42 +2,30 @@ import SwiftUI
 import GrafttyKit
 import GrafttyHostAgent
 
-struct WebSettingsPane: View {
+/// The Web Access `Section` of the Advanced pane.
+struct WebAccessSection: View {
     @StateObject private var settings = WebAccessSettings.shared
     @EnvironmentObject private var controller: WebServerController
-    let trustedPeerStore: TrustedPeerStore
-    let sshConnectionRegistry: SSHConnectionRegistry
-    var makeTailcatInvite: (() throws -> String?)? = nil
 
     private static let tailscaleAdminDNSURL = URL(string: "https://login.tailscale.com/admin/dns")!
 
     var body: some View {
-        Form {
-            Section {
-                Toggle("Enable web access", isOn: $settings.isEnabled)
-                TextField("Port", value: $settings.port, format: WebPortFormat.noGrouping)
-                    .frame(width: 80)
-                statusRow
-                if case let .listening(_, port) = controller.status,
-                   let host = controller.serverHostname {
-                    baseURLRow(url: WebURLComposer.baseURL(host: host, port: port))
-                }
-            } header: {
-                Text("Web Access")
-            } footer: {
-                Text("Serves HTTPS only. Binds to Tailscale IPs. Allows only your Tailscale identity.")
-                    .foregroundStyle(.secondary)
-                    .font(.caption)
+        Section {
+            Toggle("Enable web access", isOn: $settings.isEnabled)
+            TextField("Port", value: $settings.port, format: WebPortFormat.noGrouping)
+                .frame(width: 80)
+            statusRow
+            if case let .listening(_, port) = controller.status,
+               let host = controller.serverHostname {
+                baseURLRow(url: WebURLComposer.baseURL(host: host, port: port))
             }
-
-            PairedDevicesSection(
-                trustedPeerStore: trustedPeerStore,
-                sshConnectionRegistry: sshConnectionRegistry,
-                makeTailcatInvite: makeTailcatInvite
-            )
+        } header: {
+            Text("Web Access")
+        } footer: {
+            Text("Serves HTTPS only. Binds to Tailscale IPs. Allows only your Tailscale identity.")
+                .foregroundStyle(.secondary)
+                .font(.caption)
         }
-        .formStyle(.grouped)
-        .frame(minWidth: 420, minHeight: 440)
     }
 
     /// "Base URL: <link>  [copy]" — a clickable `Link` that opens in the

@@ -24,7 +24,7 @@ Graftty organizes persistent terminal sessions by Git worktree. Every project an
 
 ### Built for coding agents
 
-- **Claude Code and Codex plugins.** Graftty installs provider plugins that connect agents to the app through hooks and skills. It offers to install them on first launch, and they also live under **Settings → Agent Teams**.
+- **Claude Code and Codex plugins.** Graftty installs provider plugins that connect agents to the app through hooks and skills. It offers to install them on first launch, and they also live under **Settings → Agents**.
 - **Attention that means something.** When an agent asks a question or sends a notification, its worktree moves to **Needs you** with a badge and an optional desktop notification. Finished agents stay where they are with an unread result, and busy agents show as working.
 - **Worktree briefs.** Agents keep a short recap of each worktree: what it's for, what's done, decisions made, and what's next. You see it in the sidebar and in the **Context** panel, so you can switch back into a worktree without rereading the transcript.
 - **Pinned agents with roles.** Pin long-lived agents (a lead, a release manager, a crash investigator) and give each durable instructions in a `GRAFTTY.md` file.

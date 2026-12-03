@@ -9,6 +9,8 @@ import GrafttyRemoteClient
 @MainActor
 protocol RemoteWorktreeViewerModel: AnyObject {
     var savedRemoteMacs: [RemoteMac] { get }
+    /// Emits the current list on subscription and the new list on every change.
+    var savedRemoteMacsChanges: AnyPublisher<[RemoteMac], Never> { get }
     var worktreePanesByRemote: [RemoteMacIdentity: [WorktreePanes]] { get }
     func queuePaneControl(on remoteMac: RemoteMac, request: PaneControlRequest) -> Task<PaneControlResponse, Never>
     func connectViewer(to remoteMac: RemoteMac) async throws
@@ -214,6 +216,7 @@ final class RemoteWorktreeViewerController: ObservableObject {
         return selector
     }()
     private var routeSelectorChanges: AnyCancellable?
+    private var savedHostChanges: AnyCancellable?
 
     init(
         model: RemoteWorktreeViewerModel,
@@ -232,6 +235,20 @@ final class RemoteWorktreeViewerController: ObservableObject {
         self.paneMutations = RemotePaneMutationQueue(sleep: sleep)
         self.sleep = sleep
         self.ensureWorktree = ensureWorktree
+        // Not published: a list change that leaves the selected host saved
+        // must not re-evaluate the window (REMOTE-24.13).
+        savedHostChanges = model.savedRemoteMacsChanges.sink { [weak self] saved in
+            self?.leaveSelectionIfHostRemoved(savedHosts: saved)
+        }
+    }
+
+    /// A removed host can no longer back the selection; return to local content
+    /// as a user-initiated deselect does (REMOTE-33.47).
+    private func leaveSelectionIfHostRemoved(savedHosts: [RemoteMac]) {
+        routeSelector.cancelIfHostRemoved(savedHosts: savedHosts)
+        guard let identity = selectedRemoteIdentity,
+              !savedHosts.contains(where: { RemoteMacIdentity($0) == identity }) else { return }
+        leaveForLocalSelection()
     }
 
     static func presentAlert(_ message: String) {
@@ -1018,6 +1035,8 @@ final class RemoteWorktreeViewerController: ObservableObject {
 }
 
 extension RemoteMacsModel: RemoteWorktreeViewerModel {
+    var savedRemoteMacsChanges: AnyPublisher<[RemoteMac], Never> { $savedRemoteMacs.eraseToAnyPublisher() }
+
     func connectViewer(to remoteMac: RemoteMac) async throws {
         _ = try await connectFromUserSelection(to: remoteMac)
     }

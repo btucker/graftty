@@ -4,9 +4,16 @@ import GrafttyProtocol
 @MainActor
 public final class RemoteMacStore {
 
-    public enum StoreError: Error, Equatable {
+    public enum StoreError: Error, LocalizedError, Equatable {
         case io(String)
         case notFound
+
+        public var errorDescription: String? {
+            switch self {
+            case .io: "Graftty could not save the list of remote hosts."
+            case .notFound: "This remote host is no longer saved."
+            }
+        }
     }
 
     public var remoteMacs: [RemoteMac] { list.elements }

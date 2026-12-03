@@ -891,7 +891,7 @@ public struct AgentPluginInstaller: Sendable {
     private static func describe(_ error: Error, action: String = "installation") -> String {
         switch error {
         case CLIError.notFound(let command):
-            return "\(command) was not found on Graftty's PATH. Copy the manual setup commands from Agent Teams Settings and run them in your configured terminal."
+            return "\(command) was not found on Graftty's PATH. Copy the manual setup commands from Agents Settings and run them in your configured terminal."
         case CLIError.nonZeroExit(_, let exitCode, let stderr):
             let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             return detail.isEmpty

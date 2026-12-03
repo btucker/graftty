@@ -766,6 +766,110 @@ struct DirectSSHLoopbackTests {
         await client.close(); await server.close()
     }
 
+    /// Resolved by the test, standing in for a person answering on the Devices pane.
+    private final class EnrollmentGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<TrustedPeer?, Never>?
+        private var answer: TrustedPeer??
+        private var _cancelled = false
+        private var _started = false
+        var cancelled: Bool { lock.withLock { _cancelled } }
+        var started: Bool { lock.withLock { _started } }
+        func wait() async -> TrustedPeer? {
+            await withCheckedContinuation { continuation in
+                let ready = lock.withLock { () -> TrustedPeer?? in
+                    _started = true
+                    if answer == nil { self.continuation = continuation }
+                    return answer
+                }
+                if let ready { continuation.resume(returning: ready) }
+            }
+        }
+        func resolve(_ peer: TrustedPeer?) {
+            let waiting = lock.withLock { () -> CheckedContinuation<TrustedPeer?, Never>? in
+                answer = .some(peer); defer { continuation = nil }; return continuation
+            }
+            waiting?.resume(returning: peer)
+        }
+        func cancel() { lock.withLock { _cancelled = true }; resolve(nil) }
+    }
+
+    private static let enrollmentUsername = RunnerEnrollmentToken(
+        secret: Data(repeating: 5, count: 32), deviceID: "client", displayName: "Client",
+        nonce: Data(repeating: 6, count: 16)).username
+
+    @Test("A sign-in that waits for approval succeeds once the host accepts", .timeLimit(.minutes(1)))
+    func pendingEnrollmentSignsInOnAccept() async throws {
+        let f = Fixture(); defer { f.cleanup() }
+        let server = f.server()
+        let gate = EnrollmentGate()
+        await server.setInviteEnrollment { _, _ in .pending(decision: { await gate.wait() }, cancel: { gate.cancel() }) }
+        let port = try await server.start(host: "127.0.0.1", port: 0)
+        let client = try DirectSSHHostConnection(clientKey: f.clientKey, expectedHostFingerprint: f.fingerprint,
+                                                 username: Self.enrollmentUsername, authenticationTimeout: .seconds(30))
+        do {
+            async let connected: Void = client.connect(host: "127.0.0.1", port: port)
+            while !gate.started { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(await client.state != .connected)
+            let peer = try f.peer(key: f.clientKey)
+            try f.store.add(peer)
+            gate.resolve(peer)
+            try await connected
+            #expect(await client.state == .connected)
+            #expect(!gate.cancelled)
+        } catch { await client.close(); await server.close(); throw error }
+        await client.close(); await server.close()
+    }
+
+    @Test("@spec REMOTE-34.18: When the person cancels on the device while it waits for the host to accept, the application shall end the attempt at once and the host shall withdraw its request.", .timeLimit(.minutes(1)))
+    func cancellingTheDeviceEndsTheWaitAndWithdrawsTheRequest() async throws {
+        let f = Fixture(); defer { f.cleanup() }
+        let server = f.server()
+        let gate = EnrollmentGate()
+        await server.setInviteEnrollment { _, _ in .pending(decision: { await gate.wait() }, cancel: { gate.cancel() }) }
+        let port = try await server.start(host: "127.0.0.1", port: 0)
+        let hostKey = try RemoteIdentityPublicKey(rawRepresentation: f.hostKey.publicKey.rawRepresentation)
+        let clientKey = f.clientKey
+        let attempt = Task {
+            try await RunnerInviteEnrollment.enroll(
+                hostPublicKey: hostKey, enrollmentUsername: Self.enrollmentUsername, clientKey: clientKey,
+                authenticationTimeout: DirectSSHHostConnection.approvalAuthenticationTimeout
+            ) { try await $0.connect(host: "127.0.0.1", port: port) }
+        }
+        while !gate.started { try await Task.sleep(for: .milliseconds(10)) }
+        let cancelledAt = ContinuousClock.now
+        attempt.cancel()
+        await #expect(throws: (any Error).self) { try await attempt.value }
+        #expect(cancelledAt.duration(to: .now) < .seconds(10))
+        while !gate.cancelled { try await Task.sleep(for: .milliseconds(10)) }
+        await server.close()
+    }
+
+    @Test("@spec REMOTE-34.2: While an invite sign-in waits for approval, the host shall keep that connection open for the approval window and shall keep the ordinary sign-in deadline for every other connection.", .timeLimit(.minutes(1)))
+    func pendingEnrollmentOutlivesTheSignInDeadlineAndEndsAtItsOwn() async throws {
+        let f = Fixture(); defer { f.cleanup() }
+        let server = f.server()
+        let gate = EnrollmentGate()
+        await server.setInviteEnrollment { _, _ in .pending(decision: { await gate.wait() }, cancel: { gate.cancel() }) }
+        await server.setSignInDeadlines(signIn: .milliseconds(400), pendingEnrollment: .seconds(4))
+        let port = try await server.start(host: "127.0.0.1", port: 0)
+        let client = try DirectSSHHostConnection(clientKey: f.clientKey, expectedHostFingerprint: f.fingerprint,
+                                                 username: Self.enrollmentUsername, authenticationTimeout: .seconds(30))
+        let started = ContinuousClock.now
+        do {
+            try await client.connect(host: "127.0.0.1", port: port)
+            Issue.record("Nobody accepted, so the sign-in must not succeed")
+        } catch { }
+        // Well past the ordinary deadline, and ended by the host, not by the 30 s client wait.
+        let elapsed = started.duration(to: .now)
+        #expect(elapsed >= .seconds(3))
+        #expect(elapsed < .seconds(25))
+        // The host abandons the request when the connection ends. Its loop
+        // reports the close a turn after the socket shuts, so the client can hear first.
+        while !gate.cancelled { try await Task.sleep(for: .milliseconds(10)) }
+        await client.close(); await server.close()
+    }
+
     @Test("@spec REMOTE-20.20: If an SSH byte-stream connection presents an unpaired client key or an unpinned host key, then the application shall reject authentication before exposing Graftty subsystems.", .timeLimit(.minutes(1)), arguments: [true, false])
     func hostStreamsRejectUntrustedKeys(paired: Bool) async throws {
         let f = Fixture(); defer { f.cleanup() }

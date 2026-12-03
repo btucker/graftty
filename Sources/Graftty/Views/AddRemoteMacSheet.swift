@@ -12,6 +12,8 @@ struct AddRemoteMacSheet: View {
     @State private var inviteText = ""
     @State private var isRedeemingInvite = false
     @State private var inviteError: String?
+    @State private var waiting: InviteApprovalWaiting?
+    @State private var redemption: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -24,7 +26,7 @@ struct AddRemoteMacSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Tailcat Invite")
+                Text("Invite")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .textCase(.uppercase)
@@ -37,9 +39,18 @@ struct AddRemoteMacSheet: View {
                             redeemInvite()
                         }
                     }
-                Text("Copy a one-time Tailcat invite from Graftty Settings on another Mac or from a Linux runner.")
+                Text("Copy a one-time invite from Settings → Devices on another Mac, or from a Linux runner.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let waiting {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(waiting.title).font(.callout)
+                        Text(waiting.instruction).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(waiting.codeDisplay)
+                            .font(.system(size: 24, weight: .semibold, design: .monospaced))
+                    }
+                }
                 if let inviteError {
                     Text(inviteError)
                         .font(.callout)
@@ -76,6 +87,8 @@ struct AddRemoteMacSheet: View {
         .onAppear {
             inviteFieldFocused = true
         }
+        // Closing the sheet stops asking the host; a later Accept there must not pair this Mac.
+        .onDisappear { redemption?.cancel() }
     }
 
     private func redeemInvite() {
@@ -85,8 +98,8 @@ struct AddRemoteMacSheet: View {
         let text = inviteText
         inviteError = nil
         isRedeemingInvite = true
-        Task { @MainActor in
-            defer { isRedeemingInvite = false }
+        redemption = Task { @MainActor in
+            defer { isRedeemingInvite = false; waiting = nil }
             do {
                 await model.loadSavedRemotes()
                 let pins = PinnedHostStore(directory: PinnedHostStore.defaultDirectory)
@@ -96,10 +109,17 @@ struct AddRemoteMacSheet: View {
                         .loadOrGenerateAndPersist(),
                     clientDeviceID: try AppServices.localRemoteDeviceID(),
                     clientDisplayName: AppServices.localHostDisplayName(),
-                    model: model
+                    model: model,
+                    onAwaitingApproval: { hostName, code in
+                        Task { @MainActor in
+                            // A late callback must not reappear after the attempt ended.
+                            if isRedeemingInvite { waiting = InviteApprovalWaiting(hostName: hostName, code: code) }
+                        }
+                    }
                 )
                 Task { _ = try? await model.connect(to: saved) }
                 onDismiss()
+            } catch is CancellationError {
             } catch {
                 inviteError = LinuxHostSetupError.message(for: error)
             }

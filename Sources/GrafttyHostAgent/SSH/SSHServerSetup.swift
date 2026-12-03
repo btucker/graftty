@@ -34,6 +34,7 @@ public enum SSHServerSetup {
         onAuthenticated: (@Sendable (RemoteDeviceID) -> Void)? = nil,
         onAuthenticatedPeer: (@Sendable (TrustedPeer) -> Void)? = nil,
         enroll: InviteEnrollment? = nil,
+        onEnrollmentPending: InviteEnrollmentPending? = nil,
         inboundChildChannelInitializer: @escaping @Sendable (Channel, SSHChannelType) -> EventLoopFuture<Void>
     ) -> NIOSSHHandler {
         var config = SSHServerConfiguration(
@@ -47,7 +48,8 @@ public enum SSHServerSetup {
                 onActivePeerRegistered: onActivePeerRegistered,
                 onAuthenticated: onAuthenticated,
                 onAuthenticatedPeer: onAuthenticatedPeer,
-                enroll: enroll
+                enroll: enroll,
+                onEnrollmentPending: onEnrollmentPending
             )
         )
         config.maximumPacketSize = SSHChannelWindow.maximumPacketSize  // REMOTE-9.26

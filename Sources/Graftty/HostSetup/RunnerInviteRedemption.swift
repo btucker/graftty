@@ -16,12 +16,17 @@ struct RunnerInviteRedemption {
         return try record(host, in: model)
     }
 
+    /// Redeems an invite pasted into Add Remote Mac. A Mac host asks a person
+    /// to accept, and `onAwaitingApproval` is told the code to compare meanwhile.
     func redeem(inviteText: String, clientKey: Curve25519.Signing.PrivateKey,
-                clientDeviceID: RemoteDeviceID, clientDisplayName: String, model: RemoteMacsModel) async throws -> RemoteMac {
+                clientDeviceID: RemoteDeviceID, clientDisplayName: String, model: RemoteMacsModel,
+                onAwaitingApproval: (@Sendable (_ hostName: String, _ code: String) -> Void)? = nil) async throws -> RemoteMac {
         let invite = try HostInvite(parsing: inviteText)
         try checkSavedIdentity(invite.identity, in: model)
+        let hostName = invite.identity.displayName
         let host = try await client.redeem(invite: invite, clientKey: clientKey, clientDeviceID: clientDeviceID,
-                                           clientDisplayName: clientDisplayName, clientDeviceKind: .mac)
+                                           clientDisplayName: clientDisplayName, clientDeviceKind: .mac,
+                                           onAwaitingApproval: onAwaitingApproval.map { notify in { @Sendable code in notify(hostName, code) } })
         return try record(host, in: model)
     }
 

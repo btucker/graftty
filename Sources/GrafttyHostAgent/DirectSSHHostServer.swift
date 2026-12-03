@@ -91,6 +91,15 @@ public actor DirectSSHHostServer {
     /// Lets an unknown key enroll by redeeming a runner invite. Configure before starting.
     public func setInviteEnrollment(_ enrollment: InviteEnrollment?) { configuration.inviteEnrollment = enrollment }
 
+    /// How long a connection may stay unauthenticated, and how long once its
+    /// invite is waiting for a person to accept. Configure before starting.
+    public func setSignInDeadlines(signIn: TimeAmount, pendingEnrollment: TimeAmount) {
+        signInDeadline = signIn
+        pendingEnrollmentDeadline = pendingEnrollment
+    }
+    private var signInDeadline: TimeAmount = .seconds(30)
+    private var pendingEnrollmentDeadline: TimeAmount = .seconds(150)
+
     /// Port zero requests an ephemeral listener for loopback tests.
     @discardableResult
     public func start(host: String = "0.0.0.0", port: Int = defaultPort) async throws -> Int {
@@ -175,6 +184,8 @@ public actor DirectSSHHostServer {
     }
 
     private func connectionInitializer(connections: DirectSSHConnections) -> @Sendable (Channel) -> EventLoopFuture<Void> {
+        let signInDeadline = signInDeadline
+        let pendingEnrollmentDeadline = pendingEnrollmentDeadline
         let config = configuration
         let key = hostKey
         let store = trustedPeerStore
@@ -185,9 +196,18 @@ public actor DirectSSHHostServer {
                 return channel.eventLoop.makeFailedFuture(ChannelError.ioOnClosedChannel)
             }
             let session = DirectSSHSession(channel: channel, store: store, registry: registry, allowReplicationOnly: config.gitControl != nil)
-            let deadline = channel.eventLoop.scheduleTask(in: .seconds(30)) { channel.close(promise: nil) }
+            // Replaced, on this channel's loop, when a sign-in starts waiting for approval.
+            let deadline = NIOLoopBoundBox(
+                channel.eventLoop.scheduleTask(in: signInDeadline) { channel.close(promise: nil) },
+                eventLoop: channel.eventLoop)
+            // Every sign-in on this connection that is waiting for approval.
+            let cancelPendingEnrollments = NIOLoopBoundBox<[@Sendable () -> Void]>([], eventLoop: channel.eventLoop)
+            let deadlineExtended = NIOLoopBoundBox(false, eventLoop: channel.eventLoop)
             channel.closeFuture.whenComplete { _ in
-                deadline.cancel()
+                deadline.value.cancel()
+                let cancels = cancelPendingEnrollments.value
+                cancelPendingEnrollments.value = []
+                cancels.forEach { $0() }
                 connections.remove(channel)
                 Task { await session.close() }
             }
@@ -195,8 +215,19 @@ public actor DirectSSHHostServer {
                 channel: channel, hostKey: key, trustedPeerStore: store,
                 activeRemotePeers: active, peerBox: AuthenticatedPeerBox(),
                 closeTransport: { await session.close() },
+                onEnrollmentPending: { cancel in
+                    // REMOTE-34.2: only a connection whose request waits for a person's answer,
+                    // shown or queued behind another, gets the longer wait, and only once,
+                    // however many times it asks.
+                    cancelPendingEnrollments.value.append(cancel)
+                    guard !deadlineExtended.value else { return }
+                    deadlineExtended.value = true
+                    deadline.value.cancel()
+                    deadline.value = channel.eventLoop.scheduleTask(in: pendingEnrollmentDeadline) { channel.close(promise: nil) }
+                },
                 onAuthenticatedPeer: { peer in
-                    deadline.cancel()
+                    cancelPendingEnrollments.value = []
+                    deadline.value.cancel()
                     Task { await session.register(peer: peer) }
                 }
             )

@@ -174,6 +174,7 @@ struct GrafttyApp: App {
     // because the WindowGroup content closure reruns; `startup()` is
     // one-time-per-launch (ghostty_init, pollers, observers). LAYOUT-5.3.
     @State private var didStartup = false
+    @State private var selectedSettingsTab = SettingsTab.general
     private let launchContexts: Task<Void, Never>
 
     init() {
@@ -199,7 +200,7 @@ struct GrafttyApp: App {
         ZmxLauncher.sanitizeProcessEnvironment()
 
         // Must run before any @AppStorage binding reads `teamEventRoutingPreferences`
-        // (specifically the matrix in AgentTeamsSettingsPane) so SwiftUI binds
+        // (specifically the matrix in AgentsSettingsPane) so SwiftUI binds
         // to the migrated value, not the default. TEAM-1.10.
         SettingsKeyMigration.run()
 
@@ -418,32 +419,19 @@ struct GrafttyApp: App {
             }
         }
 
-        // Settings scene — General pane, Web Access pane, and the unified
-        // Agent Teams pane (absorbs Channels). WebServerController is injected
-        // so WebSettingsPane can read `.status` / `.currentURL`, and so
+        // Settings scene — General, Devices, Agents and Advanced tabs
+        // (`SettingsTab`). WebServerController is injected so the Advanced
+        // pane's WebAccessSection can read `.status` / `.currentURL`, and so
         // toggling `WebAccessSettings.isEnabled` triggers the controller's
         // `reconcile()` via its Combine subscription.
         Settings {
-            TabView {
-                SettingsView(
-                    updaterController: updaterController,
-                    idleSleepController: services.idleSleepController,
-                    onRestartZMX: { restartZMXWithConfirmation() },
-                    editorPreference: terminalManager.editorPreference
-                )
-                    .tabItem { Label("General", systemImage: "gear") }
-                WebSettingsPane(
-                    trustedPeerStore: services.trustedPeerStore,
-                    sshConnectionRegistry: services.sshConnectionRegistry,
-                    makeTailcatInvite: {
-                        if let failure = services.tailcatHost.startupFailure { throw failure }
-                        return services.tailcatHost.makeInvite()?.encoded()
-                    }
-                )
-                    .environmentObject(webController)
-                    .tabItem { Label("Web Access", systemImage: "network") }
-                AgentTeamsSettingsPane()
-                    .tabItem { Label("Agent Teams", systemImage: "person.2.fill") }
+            TabView(selection: $selectedSettingsTab) {
+                // `SettingsTab` owns the tab order (REMOTE-33.48).
+                ForEach(SettingsTab.allCases, id: \.self) { tab in
+                    settingsPane(tab)
+                        .tabItem { Label(tab.title, systemImage: tab.systemImage) }
+                        .tag(tab)
+                }
             }
         }
 
@@ -471,6 +459,38 @@ struct GrafttyApp: App {
                     .padding()
                     .frame(minWidth: 480, minHeight: 360)
             }
+        }
+    }
+
+    @ViewBuilder private func settingsPane(_ tab: SettingsTab) -> some View {
+        switch tab {
+        case .general:
+            GeneralSettingsPane(
+                updaterController: updaterController,
+                editorPreference: terminalManager.editorPreference
+            )
+        case .devices:
+            DevicesSettingsPane(
+                trustedPeerStore: services.trustedPeerStore,
+                sshConnectionRegistry: services.sshConnectionRegistry,
+                makeInvite: {
+                    if let failure = services.tailcatHost.startupFailure { throw failure }
+                    return services.tailcatHost.makeInvite()?.encoded()
+                },
+                idleSleepController: services.idleSleepController,
+                remoteMacsModel: services.remoteMacsModel,
+                localRepos: { appState.repos },
+                pairingRequests: services.pairingRequests,
+                pairingVisibility: services.pairingVisibility,
+                nearbyGate: services.nearbyGate,
+                nearbyListener: services.nearbyListener,
+                isSelected: selectedSettingsTab == .devices
+            )
+        case .agents:
+            AgentsSettingsPane()
+        case .advanced:
+            AdvancedSettingsPane(onRestartZMX: { restartZMXWithConfirmation() })
+                .environmentObject(webController)
         }
     }
 

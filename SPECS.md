@@ -1918,7 +1918,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### ZMX-8.x — Manual Restart
 
-**ZMX-8.1** The Settings → General pane shall expose a "Restart ZMX…" button that, after user confirmation, tears down every running pane across every worktree — invoking the same `destroySurface` / `zmx kill --force` path as per-worktree Stop (`TERM-1.2` / `ZMX-4.3`) — and then marks each affected worktree `.closed` via `prepareForStop` (`STATE-2.11`), preserving each worktree's `splitTree`, `focusedPaneSlotID`, and `primaryPaneSlotID` so re-opening recreates the same layout and startup ownership at the same leaf IDs under freshly-spawned zmx daemons. The confirmation alert (`NSAlert` with `.warning` style) shall name the destructive consequence explicitly — how many sessions across how many worktrees will end, with a "Any unsaved work in those sessions will be lost" warning (pluralization per `ZmxRestartConfirmation.informativeText`) — and shall offer "Restart ZMX" and "Cancel" buttons with Cancel as the default dismissal. If no worktrees are running at click time, the alert shall state that the action will have no effect rather than silently no-op.
+**ZMX-8.1** The Settings → Advanced pane shall expose a "Restart ZMX…" button that, after user confirmation, tears down every running pane across every worktree — invoking the same `destroySurface` / `zmx kill --force` path as per-worktree Stop (`TERM-1.2` / `ZMX-4.3`) — and then marks each affected worktree `.closed` via `prepareForStop` (`STATE-2.11`), preserving each worktree's `splitTree`, `focusedPaneSlotID`, and `primaryPaneSlotID` so re-opening recreates the same layout and startup ownership at the same leaf IDs under freshly-spawned zmx daemons. The confirmation alert (`NSAlert` with `.warning` style) shall name the destructive consequence explicitly — how many sessions across how many worktrees will end, with a "Any unsaved work in those sessions will be lost" warning (pluralization per `ZmxRestartConfirmation.informativeText`) — and shall offer "Restart ZMX" and "Cancel" buttons with Cancel as the default dismissal. If no worktrees are running at click time, the alert shall state that the action will have no effect rather than silently no-op.
 
 **ZMX-8.2** When repositories or worktrees change during Restart ZMX confirmation, the application shall stop only still-running worktrees with the original repository and worktree identities, using their current panes and skipping removed entries.
 
@@ -2520,7 +2520,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-2.3** The application shall persist the saved-host list to a JSON file in `~/Library/Application Support/<bundleID>/hosts.json`, written atomically on each mutation. Each paired host record shall carry its stable device ID, protocol version, advertised routes, and last-known routing hint in addition to its UI identity and timestamps. The full pinned host public key shall remain in `PinnedHostStore`.
 
-**IOS-2.4** For compatibility with older mobile clients, the macOS application's Web Access settings may continue to render its Web Base URL as a scannable QR code alongside the copy/open actions (`WEB-1.12`). Current GrafttyMobile onboarding shall use authenticated device pairing (`IOS-2.1`) and shall not require Web Access.
+**IOS-2.4** For compatibility with older mobile clients, the macOS application's Advanced settings may continue to render its Web Base URL as a scannable QR code alongside the copy/open actions (`WEB-1.12`). Current GrafttyMobile onboarding shall use authenticated device pairing (`IOS-2.1`) and shall not require Web Access.
 
 **IOS-2.5** `HostStore.init` shall not perform filesystem I/O — neither reading `hosts.json` nor creating its parent directory. The picker view shall populate the store by `await store.loadIfNeeded()` from a SwiftUI `.task` modifier, so the JSON read + decode runs after the first frame commits rather than during view-tree construction on the launch path. While `store.hasLoaded` is false, `HostPickerView` shall suppress the "No paired Macs yet." copy so a user with persisted hosts does not see a flicker of the empty-state text in the brief window between view appearance and the detached read landing back on the main actor. Mutations (`add` / `update` / `delete` / `deleteAll`) shall guard with a synchronous `ensureLoaded()` fallback so a user-initiated mutation that races ahead of the async load cannot overwrite persisted state with an empty `next` list. The `~/Library/Application Support/<bundleID>/` parent directory shall be created lazily on first `write(_:)` (idempotent `createDirectory(withIntermediateDirectories:)`), so a launch that performs no mutation makes no directory-creation syscalls.
 
@@ -3346,9 +3346,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEAM-1.5** When the application routes a team event, it shall select recipients from the `teamEventRoutingPreferences` matrix (see TEAM-1.8) without consulting the retired `teamPRNotificationsEnabled` flag.
 
-**TEAM-1.6** The Agent Teams Settings pane shall expose one user-editable Stencil-templated text area, `teamPrompt`, backed by `@AppStorage` and registered into `UserDefaults.standard` at app startup so non-binding readers see the same default until the user overrides it. Clearing the field to the empty string disables that prompt. It shall retain a non-empty compact automated-event default that renders the event body first, adds only event-specific actionable guidance, and omits generic delivery and same-worktree preambles; it shall render per recipient against the four event-scoped `agent` fields plus top-level `body` and `event` (`event.type`, `event.attrs`, `event.body`). Authored `team_message` rows bypass this event template and store no `agent_prompt`; automated events store rendered `agent_prompt` separately from their unchanged `body`. If an event template omits `{{ body }}`, the renderer appends it before rendering so older templates continue to surface event content. Hook delivery emits authored messages from raw `body`, automated events from `agent_prompt` when present, and otherwise falls through to `body`. Agents are customized per repository and worktree through `GRAFTTY.md` instruction files rather than a session prompt setting.
+**TEAM-1.6** The Agents Settings pane shall expose one user-editable Stencil-templated text area, `teamPrompt`, backed by `@AppStorage` and registered into `UserDefaults.standard` at app startup so non-binding readers see the same default until the user overrides it. Clearing the field to the empty string disables that prompt. It shall retain a non-empty compact automated-event default that renders the event body first, adds only event-specific actionable guidance, and omits generic delivery and same-worktree preambles; it shall render per recipient against the four event-scoped `agent` fields plus top-level `body` and `event` (`event.type`, `event.attrs`, `event.body`). Authored `team_message` rows bypass this event template and store no `agent_prompt`; automated events store rendered `agent_prompt` separately from their unchanged `body`. If an event template omits `{{ body }}`, the renderer appends it before rendering so older templates continue to surface event content. Hook delivery emits authored messages from raw `body`, automated events from `agent_prompt` when present, and otherwise falls through to `body`. Agents are customized per repository and worktree through `GRAFTTY.md` instruction files rather than a session prompt setting.
 
-**TEAM-1.8** The Agent Teams Settings pane shall render a 4×3 matrix of toggles (rows: PR state changed / PR merged / CI conclusion changed / Mergability changed; columns: Root agent / Worktree agent / Other worktree agents). Each cell binds to one bit of a `RecipientSet` field on the persisted `TeamEventRoutingPreferences` `Codable` struct. Defaults: state-changed/CI/mergability → worktree only; merged → root only. The matrix is rendered as its own Section between the provider plugins section and the per-event prompt section.
+**TEAM-1.8** The Agents Settings pane shall render a 4×3 matrix of toggles (rows: PR state changed / PR merged / CI conclusion changed / Mergability changed; columns: Root agent / Worktree agent / Other worktree agents). Each cell binds to one bit of a `RecipientSet` field on the persisted `TeamEventRoutingPreferences` `Codable` struct. Defaults: state-changed/CI/mergability → worktree only; merged → root only. The matrix is rendered under the Agents pane's Team events section, above the per-event prompt editor.
 
 **TEAM-1.9** When `PRStatusStore` fires a transition that produces a routable team event (`pr_state_changed`, `ci_conclusion_changed`, `merge_state_changed`), the application shall consult `teamEventRoutingPreferences` for the corresponding row and write one inbox row per recipient resolved by `TeamEventRouter.recipients`. The router classifies `pr_state_changed` events with `attrs.to == "merged"` as the *PR merged* row; all other `pr_state_changed` events are the *PR state changed* row. Single-worktree repos receive the event only when the relevant row's `Worktree agent` cell is set; root and other-worktree cells are no-ops there.
 
@@ -4838,7 +4838,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-33.36** When a client redeems an invite for a host it already paired, the application shall keep the saved routes and wake-on-LAN details.
 
-**REMOTE-33.37** If a client redeems an expired invite, then the application shall report that the invite expired without dialing the host.
+**REMOTE-33.37** If a client redeems an invite that a person entered and that has expired, then the application shall report that the invite expired without dialing the host.
 
 **REMOTE-33.38** If a host refuses an invite, then the application shall report a readable error and pin nothing.
 
@@ -4853,6 +4853,122 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-33.43** If a paired host has no saved Tailcat endpoint, then the dial error shown to the user shall tell them to pair again with a new invite from that host.
 
 **REMOTE-33.44** When a client displays a paired host, the application shall identify Linux runners and Macs by their paired device kind, including after reload and through a relay, and use a generic host icon when the kind is unknown.
+
+**REMOTE-33.45** If deleting a saved host's trust pin or saved record fails, then the application shall keep the host saved and report the error.
+
+**REMOTE-33.46** While another saved host record has the same device ID, removing one record shall keep the shared trust pin.
+
+**REMOTE-33.47** When the saved host a window is showing is removed, the application shall clear that window's remote selection and return it to local content.
+
+**REMOTE-33.48** The Mac Settings window shall present the tabs General, Devices, Agents and Advanced, in that order.
+
+**REMOTE-33.49** When the user asks for an invite before the Tailcat host is listening or after it failed to start, the application shall copy nothing and show the reason.
+
+**REMOTE-33.50** When the user removes a saved Mac, the confirmation shall say its terminals close here and that the other Mac still trusts this Mac until removed there.
+
+**REMOTE-33.51** When the user removes a saved Linux runner, the confirmation shall say the runner keeps this Mac's key and that Update Runner is lost even if the runner is added again.
+
+**REMOTE-33.52** While an invite was just copied, the Devices pane shall show Copied on the Copy Invite button for 3 seconds.
+
+**REMOTE-33.53** When the Settings window becomes key, the application shall reload the list of devices that can connect to this Mac.
+
+**REMOTE-33.54** When Settings is opened with no main window, the application shall load saved hosts so the Devices pane lists them.
+
+**REMOTE-33.55** The Devices pane shall show each saved host's connection status without a Connect or Retry control, and shall offer Update Runner only while that runner can be maintained.
+
+**REMOTE-33.56** If removing a saved host fails, then the Devices pane shall keep that host's row and show the error for that host until its removal is retried or succeeds.
+
+**REMOTE-33.57** When the user removes a saved host, the application shall disconnect it and delete its saved record, trust pin, saved Tailcat endpoint and cached snapshot.
+
+### REMOTE-34.x
+
+**REMOTE-34.1** The pairing verification code shall be six digits derived from the host key, the device key, the invite secret and the device nonce.
+
+**REMOTE-34.2** While an invite sign-in waits for approval, the host shall keep that connection open for the approval window and shall keep the ordinary sign-in deadline for every other connection.
+
+**REMOTE-34.3** When a device the Mac does not trust redeems an invite, the application shall enroll it only after a person accepts the request on the Devices pane.
+
+**REMOTE-34.4** If a pairing request is declined, then the application shall spend its invite, and if it times out or the Devices pane stops accepting requests, then the application shall leave the invite usable.
+
+**REMOTE-34.5** While a request for an invite is waiting, the application shall refuse another sign-in presenting the same invite without spending it.
+
+**REMOTE-34.6** While a pairing request is shown, the application shall hold at most four more waiting requests and shall refuse any beyond that.
+
+**REMOTE-34.7** While the Settings window is on screen with the Devices pane selected, the screen is unlocked and the pane was used within the idle limit, the application shall accept pairing requests, and shall refuse them at every other time.
+
+**REMOTE-34.8** If an invite is presented by a device ID already trusted with another key, by a token without a nonce, or after the invite was spent or expired, then the application shall refuse it without asking anyone and without spending an invite.
+
+**REMOTE-34.9** While a pairing request is waiting, the Devices pane shall show the requesting device's name and its verification code with Accept and Decline.
+
+**REMOTE-34.10** When redeeming a Mac host's invite, the application shall show the verification code and wait for the host to accept, and when redeeming a runner's invite it shall do neither.
+
+**REMOTE-34.11** If a Mac host does not accept an invite, then the application shall say the host did not accept and how to retry.
+
+**REMOTE-34.12** If the requesting connection ends before a person answers, then the application shall enroll nobody and leave the invite usable, even if Accept is clicked afterwards.
+
+**REMOTE-34.13** While the Devices pane is not accepting requests, the application shall refuse an invite sign-in at once, without asking anyone, without spending the invite and without giving the connection longer to wait.
+
+**REMOTE-34.14** When a pairing request appears, the application shall ignore Accept for a moment, and shall accept only the request that is shown.
+
+**REMOTE-34.15** When a pairing request carries a long, multi-line or blank device name, the Devices pane shall show the name as one short line, or as an unnamed device.
+
+**REMOTE-34.16** When the shown pairing request ends without an answer from a person after the idle limit has passed, the application shall refuse the requests still waiting instead of showing the next one.
+
+**REMOTE-34.17** While a sign-in on a connection waits for approval, the host shall refuse every other sign-in on that connection without asking anyone.
+
+**REMOTE-34.18** When the person cancels on the device while it waits for the host to accept, the application shall end the attempt at once and the host shall withdraw its request.
+
+**REMOTE-34.19** When the Devices tab is selected in a window on screen, the application shall report the pane as accepting requests, and when another tab is selected or the window closes it shall report it as not accepting.
+
+### REMOTE-35.x
+
+**REMOTE-35.1** When a device and a host complete the nearby exchange, the application shall show both the same six-digit code derived from every field of the four messages.
+
+**REMOTE-35.2** If a revealed nonce does not match the commitment sent before it, then the application shall end the nearby exchange without raising a request.
+
+**REMOTE-35.3** If a nearby pairing message is oversized, malformed, out of order or repeated, then the application shall reject it.
+
+**REMOTE-35.4** When a host accepts a nearby request, the application shall seal the invite so that only the device whose key agreement key and exchange produced the accepted code can open it.
+
+**REMOTE-35.5** When the device a nearby request was accepted for presents its approved invite, the application shall enroll it once without asking again, whether or not the Devices pane is still accepting requests.
+
+**REMOTE-35.6** If an approved invite is presented by another key or another device ID, or more than 120 seconds after it was issued, then the application shall refuse it without enrolling or asking anyone.
+
+**REMOTE-35.7** When three nearby requests have reached the code and not ended in Accept, the application shall turn nearby pairing off until a person clicks Make Visible.
+
+**REMOTE-35.8** While the Devices pane is shown, the application shall hold at most eight nearby pairing connections, and shall ignore a declined device key and its address until the pane is next shown.
+
+**REMOTE-35.9** While this Mac cannot yet issue an invite, the application shall not offer nearby pairing and shall report that it is starting, and while the Devices pane is not accepting requests it shall report nearby pairing as off.
+
+**REMOTE-35.10** When a device completes the nearby exchange while the Devices pane is accepting requests, the application shall show its request with the code that device derived, and on Accept shall send it an invite only that device can open and redeem.
+
+**REMOTE-35.11** When the Devices pane stops accepting requests, the application shall stop advertising, close its nearby pairing listener and every open connection, and end the nearby request it was showing.
+
+**REMOTE-35.12** If a nearby connection has not completed the exchange within the message deadline, or sends malformed or oversized input, then the application shall close it without showing a request.
+
+**REMOTE-35.13** The nearby pairing advertisement shall carry the protocol version, device ID, display name, device kind and identity key fingerprint of the host, and nothing else.
+
+**REMOTE-35.14** When a nearby host accepts this device, the application shall show the code that host derived and receive an invite for the host that answered.
+
+**REMOTE-35.15** If a nearby host declines, answers with a key other than the one it advertised, or sends an invite for another host, then the application shall save nothing and report why.
+
+**REMOTE-35.16** The Devices pane shall say whether this Mac is visible to nearby devices, and when it is not it shall say why and offer the action that restores it.
+
+**REMOTE-35.17** The Nearby list shall offer Connect for each host found, shall mark a host that is already saved as already added with no button, and shall leave out the device it is shown on.
+
+**REMOTE-35.18** When a nearby host accepts this device, the application shall redeem the invite it sent and save that host, showing no code other than the one already compared.
+
+**REMOTE-35.19** When a nearby pairing message arrives in any encoding of the same fields, the application shall derive the same code, so that no one can steer a code by re-encoding a message.
+
+**REMOTE-35.20** If one device ID is advertised nearby with more than one identity key fingerprint, then the application shall list none of them.
+
+**REMOTE-35.21** If the invite a nearby host has just sent reads as expired by this device's clock, then the application shall redeem it all the same and leave its lifetime to the host.
+
+**REMOTE-35.22** When this Mac leaves the Devices pane or closes the Settings window while it is asking a nearby host to pair, the application shall stop asking.
+
+**REMOTE-35.23** If the search for nearby hosts fails, then the application shall report the failure and search again shortly afterwards, until it is told to stop.
+
+**REMOTE-35.24** When a nearby host accepts this device, the application shall redeem its invite and save that host only after a person confirms on this device that the host shows the same code.
 
 ## CHROME — Dedicated Chrome tabs
 
@@ -5488,7 +5604,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.45** When Graftty installs the team skill, the application shall state that each worktree has exactly one implementer, forbid creating worktrees through git, provider worktree tools, worktree-isolated subagents, or other skills, direct agents to delegate with graftty agent add, and document its existing-worktree option for adding a non-editing reviewer or pair to an existing worktree, addressed by exact agent ID, or by runtime suffix only when no other agent of that runtime shares the worktree.
 
-**AGENT-6.46** While the current Codex and Claude provider plugin integration is not installed, the Agent Teams Settings pane shall warn that agents will not be connected to Graftty until the plugins are installed and offer the install action; once the current integration is installed, the warning shall disappear.
+**AGENT-6.46** While the current Codex and Claude provider plugin integration is not installed, the Agents Settings pane shall warn that agents will not be connected to Graftty until the plugins are installed and offer the install action; once the current integration is installed, the warning shall disappear.
 
 **AGENT-6.47** When a Claude session launched by an older Graftty invokes the removed `graftty team watch-inbox <runtime>` Stop hook, the CLI shall accept its arguments, drain the hook payload from standard input, and exit successfully without output or inbox work, and shall hide the command from help.
 
@@ -5742,7 +5858,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.172** When Graftty inspects provider plugin status, the application shall query each provider's native inventory and report installed, disabled, notInstalled, cliNotFound, or error independently per provider, and shall support installing a single provider without affecting other providers.
 
-**AGENT-6.173** When live provider plugin statuses are inspected in Agent Teams Settings, the application shall treat the integration as installed once at least one Codex or Claude provider is installed and no available Codex or Claude provider remains uninstalled or errored, and shall select only available providers for bulk installation.
+**AGENT-6.173** When live provider plugin statuses are inspected in Agents Settings, the application shall treat the integration as installed once at least one Codex or Claude provider is installed and no available Codex or Claude provider remains uninstalled or errored, and shall select only available providers for bulk installation.
 
 **AGENT-6.174** When inbox rows are deliverable to a reachable Antigravity agent whose presence records a local agent server, the application shall send all of those rows as one message to that agent's conversation through the server and update shared delivery state only after the server accepts the message; if the server credential is unavailable or the server rejects the message, then the rows shall remain unread for hook delivery or retry.
 
@@ -5752,7 +5868,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.177** While rows remain unread for a worktree whose Antigravity presence records a local agent server, the application shall retry native delivery on every presence refresh, so rows that arrived before a hook recorded the server or whose send failed are delivered without waiting for another message.
 
-**AGENT-6.178** When an installation started from Agent Teams Settings completes, the application shall advance the Codex and Claude automatic-refresh build checkpoint only if that installation installed every enabled Codex and Claude plugin, and shall advance the Antigravity build checkpoint only if it installed the Antigravity plugin, so that a plugin it did not install is still refreshed on the next launch.
+**AGENT-6.178** When an installation started from Agents Settings completes, the application shall advance the Codex and Claude automatic-refresh build checkpoint only if that installation installed every enabled Codex and Claude plugin, and shall advance the Antigravity build checkpoint only if it installed the Antigravity plugin, so that a plugin it did not install is still refreshed on the next launch.
 
 **AGENT-6.179** When Antigravity starts a turn that no new user input began, such as a turn woken by a delivered team message, the application shall treat it as a turn start without recording the previous user prompt again.
 

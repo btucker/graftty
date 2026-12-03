@@ -46,9 +46,6 @@ struct MainWindow: View {
     /// SwiftUI scene commands block, which can't reach view-local state)
     /// can present the Add Worktree sheet pre-scoped to the current repo.
     @State private var pendingAddWorktree: AddWorktreeRequest?
-    @State private var isShowingAddRemoteMacSheet = false
-    @State private var pendingHostMaintenance: LinuxHostMaintenanceRequest?
-    @State private var linuxHostSetupClient: LinuxHostTrustRequest?
     @State private var worktreeHistory = WorktreeNavigationHistory()
     @State private var attentionOpenGeneration: UInt64 = 0
     @State private var retryingAgentLaunch = false
@@ -67,6 +64,7 @@ struct MainWindow: View {
     /// pane-mutation queue. Created once per window, like the `@State` it
     /// replaced; it publishes only what this view draws (REMOTE-24.13).
     @StateObject private var remoteViewer: RemoteWorktreeViewerController
+    @StateObject private var hostSheets: RemoteHostSheetController
 
     init(
         appState: Binding<AppState>,
@@ -98,6 +96,7 @@ struct MainWindow: View {
         self.remoteMacsModel = remoteMacsModel
         let workspaceWindow = WorkspaceWindowSelection()
         _workspaceWindow = State(initialValue: workspaceWindow)
+        _hostSheets = StateObject(wrappedValue: RemoteHostSheetController(model: remoteMacsModel))
         _remoteViewer = StateObject(wrappedValue: RemoteWorktreeViewerController(
             model: remoteMacsModel,
             surfaces: terminalManager,
@@ -171,12 +170,8 @@ struct MainWindow: View {
                 onSelectRemoteWorktree: selectRemoteWorktree,
                 onWakeRemoteWorktree: selectRemoteWorktree,
                 onDeleteRemoteWorktree: deleteRemoteWorktree,
-                onAddRemoteMac: { isShowingAddRemoteMacSheet = true },
-                onUpdateHost: { remote in
-                    if let pin = remoteMacsModel.maintenanceHost(for: remote) {
-                        pendingHostMaintenance = .init(remote: remote, pinnedHost: pin)
-                    }
-                },
+                onAddRemoteMac: hostSheets.presentAddRemoteMac,
+                onUpdateHost: hostSheets.presentMaintenance(for:),
                 onAddRepo: addRepository,
                 onAddPath: addPath,
                 onRemoveRepo: removeRepoWithConfirmation,
@@ -314,33 +309,7 @@ struct MainWindow: View {
             previewWindows.updateTheme(theme)
         }
         .installUpdateBadgeAccessory(controller: updaterController)
-        .sheet(isPresented: $isShowingAddRemoteMacSheet, onDismiss: { linuxHostSetupClient = nil }) {
-            if let linuxHostSetupClient {
-                LinuxHostSetupSheet(
-                    client: linuxHostSetupClient,
-                    initialProjects: appState.repos.filter(\.isGitTracked).map { repo in
-                        LinuxHostProject(
-                            localPath: repo.path,
-                            branch: repo.worktrees.first { $0.path == repo.path }?.branch ?? repo.defaultBranchHint ?? "",
-                            directoryName: URL(fileURLWithPath: repo.path).lastPathComponent
-                        )
-                    },
-                    onConnect: completeLinuxHostSetup
-                )
-            } else {
-                AddRemoteMacSheet(model: remoteMacsModel, installLinux: presentLinuxHostSetup,
-                                  onDismiss: { isShowingAddRemoteMacSheet = false })
-            }
-        }
-        .sheet(item: $pendingHostMaintenance) { request in
-            LinuxHostMaintenanceSheet(remote: request.remote, pinnedHost: request.pinnedHost,
-                onValidated: { destination in
-                    try remoteMacsModel.saveMaintenanceDestination(destination, for: RemoteMacIdentity(request.remote))
-                }, onReconnect: {
-                    do { try await remoteMacsModel.reconnectAfterMaintenance(request.remote); return true }
-                    catch { return false }
-                })
-        }
+        .remoteHostSheets(hostSheets, model: remoteMacsModel, localRepos: { appState.repos })
         // Force the SwiftUI color scheme from the theme so SwiftUI-rendered
         // chrome — the NavigationSplitView sidebar toggle in particular —
         // picks the right icon shade. NSWindow.appearance covers AppKit
@@ -762,7 +731,7 @@ struct MainWindow: View {
             } catch {
                 let alert = NSAlert()
                 alert.messageText = "Could not open remote port"
-                alert.informativeText = "\(error.localizedDescription)\nOn a Mac host, check Settings → Device Pairing → Port forwarding. For a Linux host, rerun setup to enable localhost forwarding unless it was explicitly disabled."
+                alert.informativeText = "\(error.localizedDescription)\nOn a Mac host, check Settings → Devices → Port forwarding. For a Linux host, rerun setup to enable localhost forwarding unless it was explicitly disabled."
                 alert.runModal()
             }
         }
@@ -1178,45 +1147,6 @@ struct MainWindow: View {
         AgentNotificationActivation.open(payload, worktree: appState.worktree(forPath: payload.worktreePath),
             selectWorktree: { selectWorktree($0, acknowledging: true) },
             selectPane: { selectPane($0, $1, acknowledging: true) })
-    }
-
-    @MainActor
-    private func presentLinuxHostSetup() {
-        do {
-            let store = ClientIdentityStore(directory: ClientIdentityStore.defaultDirectory)
-            let key = try store.loadOrGenerateAndPersist()
-            linuxHostSetupClient = LinuxHostTrustRequest(
-                deviceID: try AppServices.localRemoteDeviceID().value,
-                displayName: AppServices.localHostDisplayName(),
-                publicKey: key.publicKey.rawRepresentation.base64EncodedString()
-            )
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = "Could not prepare remote runner setup"
-            alert.informativeText = LinuxHostSetupError.message(for: error)
-            alert.alertStyle = .warning
-            alert.runModal()
-        }
-    }
-
-    @MainActor
-    private func completeLinuxHostSetup(_ result: LinuxHostSetupResult) async throws {
-        try Task.checkCancellation()
-        await remoteMacsModel.loadSavedRemotes()
-        try Task.checkCancellation()
-        let controller = LinuxHostSetupConnectionController(
-            pinnedHostStore: PinnedHostStore(directory: PinnedHostStore.defaultDirectory)
-        )
-        let saved = try controller.save(result, model: remoteMacsModel)
-        do {
-            _ = try await remoteMacsModel.connect(to: saved)
-        } catch is CancellationError { throw CancellationError() }
-        catch {
-            if saved.transport == .tailcat {
-                throw LinuxHostSetupError.invalidPlan("The runner is installed and paired, but Graftty could not reach it over Tailcat. Check that the runner has outbound internet access, then retry.\n\(error.localizedDescription)")
-            }
-            throw LinuxHostSetupError.invalidPlan("The runner is installed and paired, but Graftty could not reach \(saved.directEndpoint?.host ?? result.openSSH.hostname):\(result.identity.port). This release predates Tailcat, so the runner needs that port reachable. Check the firewall, then retry.\n\(error.localizedDescription)")
-        }
     }
 
     private func selectRemoteMac(_ remoteMac: RemoteMac) {

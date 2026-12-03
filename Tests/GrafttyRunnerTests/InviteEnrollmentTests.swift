@@ -111,7 +111,7 @@ struct InviteEnrollmentTests {
         let enroll = HostService.inviteEnrollment(book: book, configuration: fixture.configuration)
         let impostor = try RemoteIdentityPublicKey(rawRepresentation: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
         let token = RunnerEnrollmentToken(secret: book.issue().secret, deviceID: "mac-id", displayName: "Impostor")
-        #expect(enroll(token, impostor) == nil)
+        #expect(enroll(token, impostor).enrolledPeer == nil)
         let peer = try #require(try fixture.trusted.get(id: RemoteDeviceID(value: "mac-id")))
         #expect(peer.publicKey.rawRepresentation == original.publicKey.rawRepresentation)
         #expect(peer.displayName == "Original Mac")

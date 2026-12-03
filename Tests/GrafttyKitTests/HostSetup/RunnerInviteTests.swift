@@ -77,6 +77,81 @@ struct RunnerInviteTests {
         #expect(!book.redeem(issued.secret))
     }
 
+    @Test func enrollmentTokenCarriesAnOptionalSixteenByteNonce() throws {
+        let nonce = RunnerEnrollmentToken.makeNonce()
+        #expect(nonce.count == 16)
+        #expect(nonce != RunnerEnrollmentToken.makeNonce())
+        let token = RunnerEnrollmentToken(secret: Data(repeating: 4, count: 32), deviceID: "mac-id", displayName: "My Mac", nonce: nonce)
+        #expect(RunnerEnrollmentToken(username: token.username)?.nonce == nonce)
+        let short = RunnerEnrollmentToken(secret: Data(repeating: 4, count: 32), deviceID: "mac-id", displayName: "My Mac",
+                                          nonce: Data(repeating: 1, count: 15))
+        #expect(RunnerEnrollmentToken(username: short.username) == nil)
+    }
+
+    @Test func inviteBookBindsAnApprovedSecretToOneKeyAndDevice() throws {
+        let clock = Clock()
+        let book = RunnerInviteBook(now: { clock.now })
+        let key = try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 1, count: 32))
+        let other = try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 2, count: 32))
+        let issued = book.issueApproved(for: key, deviceID: "phone")
+        #expect(issued.expiresAt == clock.now.addingTimeInterval(120))
+        #expect(book.approval(of: issued.secret, key: key, deviceID: "phone") == .approved)
+        #expect(book.approval(of: issued.secret, key: other, deviceID: "phone") == .approvedForAnother)
+        #expect(book.approval(of: issued.secret, key: key, deviceID: "tablet") == .approvedForAnother)
+        #expect(book.approval(of: book.issue().secret, key: key, deviceID: "phone") == .none)
+        // The ordinary calls never see or spend an approved secret.
+        #expect(!book.isOutstanding(issued.secret))
+        #expect(!book.redeem(issued.secret))
+        #expect(!book.redeemApproved(issued.secret, key: other, deviceID: "phone"))
+        #expect(!book.redeemApproved(issued.secret, key: key, deviceID: "tablet"))
+        #expect(book.redeemApproved(issued.secret, key: key, deviceID: "phone"))
+        #expect(!book.redeemApproved(issued.secret, key: key, deviceID: "phone"))
+        #expect(book.approval(of: issued.secret, key: key, deviceID: "phone") == .none)
+        // An ordinary secret is not an approved one.
+        let ordinary = book.issue().secret
+        #expect(!book.redeemApproved(ordinary, key: key, deviceID: "phone"))
+        #expect(book.isOutstanding(ordinary))
+        let late = book.issueApproved(for: key, deviceID: "phone")
+        clock.now = clock.now.addingTimeInterval(120)
+        #expect(!book.redeemApproved(late.secret, key: key, deviceID: "phone"))
+    }
+
+    @Test func inviteBookReportsAnOutstandingSecretWithoutSpendingIt() {
+        let clock = Clock()
+        let book = RunnerInviteBook(now: { clock.now })
+        let issued = book.issue(lifetime: 3600)
+        #expect(book.isOutstanding(issued.secret))
+        #expect(book.isOutstanding(issued.secret))
+        #expect(!book.isOutstanding(Data(repeating: 0, count: 32)))
+        #expect(book.redeem(issued.secret))
+        #expect(!book.isOutstanding(issued.secret))
+        let later = book.issue(lifetime: 3600)
+        clock.now = clock.now.addingTimeInterval(3601)
+        #expect(!book.isOutstanding(later.secret))
+    }
+
+    @Test("@spec REMOTE-34.1: The pairing verification code shall be six digits derived from the host key, the device key, the invite secret and the device nonce.")
+    func verificationCodeDependsOnEveryInput() throws {
+        let host = try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 1, count: 32))
+        let device = try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 2, count: 32))
+        let other = try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 3, count: 32))
+        let secret = Data(repeating: 4, count: 32), nonce = Data(repeating: 5, count: 16)
+        let code = PairingVerificationCode.invite(hostKey: host, deviceKey: device, secret: secret, nonce: nonce)
+        #expect(code.count == 6)
+        #expect(code.allSatisfy { $0.isNumber })
+        #expect(code == PairingVerificationCode.invite(hostKey: host, deviceKey: device, secret: secret, nonce: nonce))
+        let variants = [
+            PairingVerificationCode.invite(hostKey: other, deviceKey: device, secret: secret, nonce: nonce),
+            PairingVerificationCode.invite(hostKey: host, deviceKey: other, secret: secret, nonce: nonce),
+            PairingVerificationCode.invite(hostKey: host, deviceKey: device, secret: Data(repeating: 6, count: 32), nonce: nonce),
+            PairingVerificationCode.invite(hostKey: host, deviceKey: device, secret: secret, nonce: Data(repeating: 7, count: 16)),
+        ]
+        // Four independent six-digit values colliding with the original is not a realistic outcome.
+        #expect(variants.contains { $0 != code })
+        #expect(Set(variants + [code]).count >= 4)
+        #expect(PairingVerificationCode.display("471926") == "47 19 26")
+    }
+
     private final class Clock: @unchecked Sendable {
         var now = Date(timeIntervalSince1970: 1_800_000_000)
     }

@@ -53,7 +53,7 @@ struct TailcatInviteClientTests {
 
         let client = TailcatInviteClient(
             pinnedHostStore: store,
-            enroll: { _, username, _, ep in recorder.recordEnroll(username: username, endpoint: ep) },
+            enroll: { _, username, _, ep, _ in recorder.recordEnroll(username: username, endpoint: ep) },
             saveTailcatEndpoint: { ep, fp in recorder.recordEndpoint(ep, for: fp) }
         )
 
@@ -105,7 +105,8 @@ struct TailcatInviteClientTests {
     private static func invite(
         hostKey: Curve25519.Signing.PrivateKey,
         deviceID: String = "studio-mac",
-        expiresAt: Date = Date().addingTimeInterval(3600)
+        expiresAt: Date = Date().addingTimeInterval(3600),
+        hostKind: RemoteDeviceKind = .mac
     ) -> HostInvite {
         HostInvite(
             identity: LinuxHostIdentity(
@@ -118,7 +119,7 @@ struct TailcatInviteClientTests {
             endpoint: TailcatEndpoint(address: "tailcat-secret", port: 8801),
             secret: Data(repeating: 3, count: 32),
             expiresAt: expiresAt,
-            hostKind: .mac
+            hostKind: hostKind
         )
     }
 
@@ -141,7 +142,7 @@ struct TailcatInviteClientTests {
         ))
         let client = TailcatInviteClient(
             pinnedHostStore: store,
-            enroll: { _, _, _, _ in },
+            enroll: { _, _, _, _, _ in },
             saveTailcatEndpoint: { _, _ in }
         )
 
@@ -161,14 +162,14 @@ struct TailcatInviteClientTests {
     }
 
     /// An expired invite fails with a clear message before anything is dialed.
-    @Test("@spec REMOTE-33.37: If a client redeems an expired invite, then the application shall report that the invite expired without dialing the host.")
+    @Test("@spec REMOTE-33.37: If a client redeems an invite that a person entered and that has expired, then the application shall report that the invite expired without dialing the host.")
     func expiredInviteFailsBeforeDialing() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tailcat-invite-expired-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let recorder = Recorder()
         let client = TailcatInviteClient(
             pinnedHostStore: PinnedHostStore(directory: dir),
-            enroll: { _, username, _, endpoint in recorder.recordEnroll(username: username, endpoint: endpoint) },
+            enroll: { _, username, _, endpoint, _ in recorder.recordEnroll(username: username, endpoint: endpoint) },
             saveTailcatEndpoint: { _, _ in }
         )
         await #expect(throws: TailcatInviteClientError.expired) {
@@ -192,12 +193,12 @@ struct TailcatInviteClientTests {
         let store = PinnedHostStore(directory: dir)
         let client = TailcatInviteClient(
             pinnedHostStore: store,
-            enroll: { _, _, _, _ in throw DirectSSHHostConnection.ConnectionError.authenticationRejected },
+            enroll: { _, _, _, _, _ in throw DirectSSHHostConnection.ConnectionError.authenticationRejected },
             saveTailcatEndpoint: { _, _ in }
         )
         await #expect(throws: TailcatInviteClientError.refused) {
             try await client.redeem(
-                invite: Self.invite(hostKey: Curve25519.Signing.PrivateKey()),
+                invite: Self.invite(hostKey: Curve25519.Signing.PrivateKey(), hostKind: .linux),
                 clientKey: Curve25519.Signing.PrivateKey(),
                 clientDeviceID: RemoteDeviceID(value: "iphone-device"),
                 clientDisplayName: "My iPhone",
@@ -205,6 +206,68 @@ struct TailcatInviteClientTests {
             )
         }
         #expect(TailcatInviteClientError.refused.errorDescription?.isEmpty == false)
+        #expect(try store.list().isEmpty)
+    }
+
+    private final class Seen: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _codes: [String] = [], _usernames: [String] = [], _waits: [Bool] = []
+        var codes: [String] { lock.withLock { _codes } }
+        var usernames: [String] { lock.withLock { _usernames } }
+        var waits: [Bool] { lock.withLock { _waits } }
+        func code(_ code: String) { lock.withLock { _codes.append(code) } }
+        func enroll(_ username: String, _ waits: Bool) { lock.withLock { _usernames.append(username); _waits.append(waits) } }
+    }
+
+    @Test("@spec REMOTE-34.10: When redeeming a Mac host's invite, the application shall show the verification code and wait for the host to accept, and when redeeming a runner's invite it shall do neither.",
+          arguments: [RemoteDeviceKind.mac, .linux])
+    func macInvitesShowACodeAndWait(hostKind: RemoteDeviceKind) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tailcat-invite-code-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let seen = Seen()
+        let client = TailcatInviteClient(
+            pinnedHostStore: PinnedHostStore(directory: dir),
+            enroll: { _, username, _, _, waits in seen.enroll(username, waits) },
+            saveTailcatEndpoint: { _, _ in }
+        )
+        let hostKey = Curve25519.Signing.PrivateKey(), clientKey = Curve25519.Signing.PrivateKey()
+        let invite = Self.invite(hostKey: hostKey, hostKind: hostKind)
+        try await client.redeem(invite: invite, clientKey: clientKey, clientDeviceID: RemoteDeviceID(value: "iphone-device"),
+                                clientDisplayName: "My iPhone", clientDeviceKind: .iphone,
+                                onAwaitingApproval: { seen.code($0) })
+        let username = try #require(seen.usernames.first)
+        let token = try #require(HostEnrollmentToken(username: username))
+        #expect(seen.waits == [hostKind == .mac])
+        if hostKind == .mac {
+            let nonce = try #require(token.nonce)
+            #expect(nonce.count == 16)
+            #expect(seen.codes == [PairingVerificationCode.invite(
+                hostKey: try RemoteIdentityPublicKey(rawRepresentation: hostKey.publicKey.rawRepresentation),
+                deviceKey: try RemoteIdentityPublicKey(rawRepresentation: clientKey.publicKey.rawRepresentation),
+                secret: invite.secret, nonce: nonce)])
+        } else {
+            #expect(token.nonce == nil)
+            #expect(seen.codes.isEmpty)
+        }
+    }
+
+    @Test("@spec REMOTE-34.11: If a Mac host does not accept an invite, then the application shall say the host did not accept and how to retry.",
+          arguments: [DirectSSHHostConnection.ConnectionError.authenticationRejected, .timedOut])
+    func macHostNotAccepting(_ failure: DirectSSHHostConnection.ConnectionError) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tailcat-invite-declined-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = PinnedHostStore(directory: dir)
+        let client = TailcatInviteClient(pinnedHostStore: store, enroll: { _, _, _, _, _ in throw failure },
+                                         saveTailcatEndpoint: { _, _ in })
+        await #expect(throws: TailcatInviteClientError.notAccepted) {
+            try await client.redeem(invite: Self.invite(hostKey: Curve25519.Signing.PrivateKey()),
+                                    clientKey: Curve25519.Signing.PrivateKey(),
+                                    clientDeviceID: RemoteDeviceID(value: "iphone-device"),
+                                    clientDisplayName: "My iPhone", clientDeviceKind: .iphone)
+        }
+        let message = try #require(TailcatInviteClientError.notAccepted.errorDescription)
+        #expect(message.contains("Settings → Devices"))
+        #expect(message.contains("copy a new invite"))
         #expect(try store.list().isEmpty)
     }
 }

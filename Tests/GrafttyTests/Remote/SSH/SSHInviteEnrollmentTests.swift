@@ -28,7 +28,7 @@ struct SSHInviteEnrollmentTests {
                                 calls: Calls, enrolled: TrustedPeer? = nil) throws -> NIOSSHUserAuthenticationOutcome {
         let loop = EmbeddedEventLoop()
         defer { try! loop.syncShutdownGracefully() }
-        let delegate = SSHUserAuthDelegate(store: store, enroll: { token, _ in calls.record(token); return enrolled })
+        let delegate = SSHUserAuthDelegate(store: store, enroll: { token, _ in calls.record(token); return enrolled.map { .enrolled($0) } ?? .refused })
         let promise = loop.makePromise(of: NIOSSHUserAuthenticationOutcome.self)
         delegate.requestReceived(request: .init(username: username, serviceName: "ssh-connection", request: method),
                                  responsePromise: promise)
@@ -74,5 +74,56 @@ struct SSHInviteEnrollmentTests {
                                        store: store, calls: calls)
         #expect(SSHUserAuthTestSupport.isSuccess(outcome))
         #expect(calls.tokens.isEmpty)
+    }
+}
+
+@Suite("Sign-ins waiting for approval")
+struct SSHPendingEnrollmentTests {
+    private final class Recorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _asked = 0
+        private var _cancels: [@Sendable () -> Void] = []
+        var asked: Int { lock.withLock { _asked } }
+        var cancels: [@Sendable () -> Void] { lock.withLock { _cancels } }
+        func ask() { lock.withLock { _asked += 1 } }
+        func add(_ cancel: @escaping @Sendable () -> Void) { lock.withLock { _cancels.append(cancel) } }
+    }
+
+    @Test("@spec REMOTE-34.17: While a sign-in on a connection waits for approval, the host shall refuse every other sign-in on that connection without asking anyone.")
+    func oneUndecidedSignInPerConnection() throws {
+        let loop = EmbeddedEventLoop()
+        defer { try! loop.syncShutdownGracefully() }
+        let recorder = Recorder()
+        let (never, release) = AsyncStream<Void>.makeStream()
+        let delegate = SSHUserAuthDelegate(
+            store: SSHUserAuthTestSupport.makeStore(prefix: "pending"),
+            enroll: { _, _ in
+                recorder.ask()
+                return .pending(decision: { for await _ in never {}; return nil }, cancel: {})
+            },
+            onEnrollmentPending: { recorder.add($0) })
+        let username = RunnerEnrollmentToken(secret: Data(repeating: 5, count: 32), deviceID: "phone", displayName: "Phone",
+                                             nonce: Data(repeating: 6, count: 16)).username
+        func request() -> EventLoopFuture<NIOSSHUserAuthenticationOutcome> {
+            let promise = loop.makePromise(of: NIOSSHUserAuthenticationOutcome.self)
+            let key = NIOSSHPrivateKey(ed25519Key: .init()).publicKey
+            delegate.requestReceived(request: .init(username: username, serviceName: "ssh-connection",
+                                                    request: .publicKey(.init(publicKey: key))), responsePromise: promise)
+            return promise.futureResult
+        }
+        let first = request()
+        #expect(recorder.asked == 1)
+        // A second sign-in on the same connection is refused at once and raises no request.
+        #expect(SSHUserAuthTestSupport.isFailure(try request().wait()))
+        #expect(recorder.asked == 1)
+        #expect(recorder.cancels.count == 1)
+        // The connection ending answers the waiting sign-in, once.
+        recorder.cancels.forEach { $0() }
+        #expect(SSHUserAuthTestSupport.isFailure(try first.wait()))
+        // With that one answered, the connection may ask again.
+        _ = request()
+        #expect(recorder.asked == 2)
+        recorder.cancels.forEach { $0() }
+        release.finish()
     }
 }

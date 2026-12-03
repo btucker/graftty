@@ -155,12 +155,19 @@ struct RemoteSetupLinux: AsyncParsableCommand {
         }
         let pairing = TailcatInviteClient(pinnedHostStore: PinnedHostStore(directory: PinnedHostStore.defaultDirectory))
         FileHandle.standardError.write(Data("Connecting to \(invite.identity.displayName) over Tailcat…\n".utf8))
+        let hostName = invite.identity.displayName
         do {
+            // A Mac asks a person to accept and shows a code to compare; a runner enrolls on the invite alone.
             try await pairing.enroll(invite: invite, clientKey: key, clientDeviceID: .init(value: client.deviceID),
-                                     clientDisplayName: client.displayName, clientDeviceKind: .mac)
+                                     clientDisplayName: client.displayName, clientDeviceKind: .mac,
+                                     onAwaitingApproval: { code in
+                                         let waiting = InviteApprovalWaiting(hostName: hostName, code: code)
+                                         FileHandle.standardError.write(Data("\(waiting.title)\n\(waiting.instruction) \(waiting.codeDisplay)\n".utf8))
+                                     })
         } catch TailcatInviteClientError.hostKeyMismatch { throw ValidationError(wording.mismatch) }
         catch TailcatInviteClientError.refused { throw ValidationError(wording.refused) }
         catch TailcatInviteClientError.unreachable { throw ValidationError(wording.unreachable) }
+        catch TailcatInviteClientError.notAccepted { throw ValidationError(TailcatInviteClientError.notAccepted.localizedDescription) }
         try CLIEnv.expectOk(CLIEnv.sendRequest(.addInvitedRunner(identity: invite.identity, endpoint: invite.endpoint, hostKind: invite.hostKind)),
                             for: "remote add")
     }

@@ -107,7 +107,7 @@ struct RunnerInviteRedemptionTests {
                                 secret: Data(repeating: 9, count: RunnerInviteBook.secretLength),
                                 expiresAt: Date().addingTimeInterval(600), hostKind: .mac)
         let enrolled = Saved()
-        let redemption = fixture.redemption { _, _, _, endpoint in enrolled.endpoints.append(endpoint) }
+        let redemption = fixture.redemption { _, _, _, endpoint, _ in enrolled.endpoints.append(endpoint) }
         let remote = try await redemption.redeem(
             inviteText: invite.encoded(), clientKey: .init(),
             clientDeviceID: RemoteDeviceID(value: "this-mac"), clientDisplayName: "This Mac", model: model)

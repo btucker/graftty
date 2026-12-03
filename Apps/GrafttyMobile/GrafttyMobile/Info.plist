@@ -26,6 +26,10 @@
 	<string>Protect access to your Mac's terminal sessions.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Graftty connects to your Mac on the local network to pair and attach to terminal sessions.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_graftty-pair._tcp</string>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<!-- User-opened browser URLs may use HTTP; URLSession retains ATS. -->
