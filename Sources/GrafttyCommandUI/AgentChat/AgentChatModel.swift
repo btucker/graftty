@@ -13,7 +13,7 @@ public final class AgentChatModel {
     public private(set) var isSending = false
     public var draft = "" {
         didSet {
-            if draft != oldValue {
+            if !draft.utf8.elementsEqual(oldValue.utf8) {
                 pendingSend?.draftWasEdited = true
                 notice = nil
             }
@@ -32,7 +32,8 @@ public final class AgentChatModel {
 
     /// Keep the echo across a dropped feed, even if submit is still awaiting its result.
     private struct PendingSend {
-        let submission: AgentChatSubmission
+        let binding: AgentChatBinding
+        let submissionID: String
         var draftWasEdited = false
         var sawEcho = false
     }
@@ -64,7 +65,7 @@ public final class AgentChatModel {
             unavailable = nil
             var transcript = AgentChatTranscript(snapshot: initial)
             snapshot = initial
-            if let pendingSend, pendingSend.submission.binding != initial.binding {
+            if let pendingSend, pendingSend.binding != initial.binding {
                 self.pendingSend = nil
                 if notice == Self.uncertainNotice { notice = nil }
             }
@@ -73,7 +74,8 @@ public final class AgentChatModel {
                 if Task.isCancelled { return }
                 if transcript.apply(update) {
                     snapshot = transcript.snapshot
-                    if case .item(let item) = update.event, item.kind == .user {
+                    if case .item(let item) = update.event, item.kind == .user,
+                       let id = item.submissionID, id == pendingSend?.submissionID {
                         observeUserRows(in: transcript.snapshot)
                     }
                 }
@@ -99,7 +101,7 @@ public final class AgentChatModel {
         isSending = true
         notice = nil
         let submission = AgentChatSubmission(binding: binding, submissionID: UUID().uuidString, text: text)
-        pendingSend = PendingSend(submission: submission)
+        pendingSend = PendingSend(binding: binding, submissionID: submission.submissionID)
         let result = await connection.submit(submission)
         isSending = false
         guard let pendingSend else { return } // Chat attached to a different conversation.
@@ -113,7 +115,7 @@ public final class AgentChatModel {
         case .uncertain:
             if pendingSend.sawEcho {
                 finishConfirmedSend(pendingSend)
-            } else {
+            } else if notice == nil {
                 notice = Self.uncertainNotice
             }
         case .rejected(let reason):
@@ -123,8 +125,8 @@ public final class AgentChatModel {
     }
 
     private func observeUserRows(in snapshot: AgentChatSnapshot) {
-        guard let pendingSend, pendingSend.submission.binding == snapshot.binding,
-              snapshot.items.contains(where: { $0.kind == .user && $0.submissionID == pendingSend.submission.submissionID })
+        guard let pendingSend, pendingSend.binding == snapshot.binding,
+              snapshot.items.contains(where: { $0.kind == .user && $0.submissionID == pendingSend.submissionID })
         else { return }
         if isSending {
             self.pendingSend?.sawEcho = true

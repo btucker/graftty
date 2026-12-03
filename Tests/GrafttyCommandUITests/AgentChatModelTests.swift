@@ -248,28 +248,52 @@ struct AgentChatModelTests {
         #expect(model.notice == nil)
     }
 
-    @Test(arguments: [false, true])
-    func confirmingDeliveryKeepsANewerAnswerErrorAndAnyRetypedDraft(retyped: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func confirmingDeliveryKeepsANewerAnswerErrorAndAnyRetypedDraft(retyped: Bool, answerBeforeResult: Bool) async throws {
         let host = idleHost()
         host.result = .uncertain
         host.answerAccepted = false
         let (model, task) = await attached(host)
         defer { task.cancel() }
-        model.draft = "hold"
+        let original = "hold"
+        let request = AgentChatPendingRequest(id: "question", kind: .other, summary: "Continue?", canAnswerInChat: true)
+        @MainActor @Sendable func answerRequest() async {
+            if retyped {
+                model.draft = ""
+                model.draft = original
+            }
+            await model.answer(request, .accept)
+        }
+        if answerBeforeResult { host.whileSubmitting = { await answerRequest() } }
+        model.draft = original
         await model.send()
         let submission = try #require(host.submissions.first)
-        if retyped {
-            model.draft = ""
-            model.draft = submission.text
-        }
-        await model.answer(.init(id: "question", kind: .other, summary: "Continue?", canAnswerInChat: true), .accept)
+        if !answerBeforeResult { await answerRequest() }
         let answerError = try #require(model.notice)
+        #expect(answerError.contains("already answered"))
         let echo = AgentChatItem(id: "echo", turnID: nil, kind: .user, text: submission.text,
             submissionID: submission.submissionID, isComplete: true)
         host.push.yield(.init(sequence: 1, event: .item(echo)))
         while model.snapshot?.sequence != 1 { await Task.yield() }
         #expect(model.draft == (retyped ? submission.text : ""))
         #expect(model.notice == answerError)
+    }
+
+    @Test func confirmationPreservesAUnicodeEditWithTheSameAppearance() async throws {
+        let host = idleHost()
+        host.result = .uncertain
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        model.draft = "caf\u{e9}"
+        await model.send()
+        let submission = try #require(host.submissions.first)
+        let edited = "cafe\u{301}"
+        model.draft = edited
+        let echo = AgentChatItem(id: "echo", turnID: nil, kind: .user, text: submission.text,
+            submissionID: submission.submissionID, isComplete: true)
+        host.push.yield(.init(sequence: 1, event: .item(echo)))
+        while model.snapshot?.sequence != 1 { await Task.yield() }
+        #expect(model.draft.utf8.elementsEqual(edited.utf8))
     }
 
     @Test func sendIsOfferedOnlyWhenTheSessionCanTakeATurn() async {

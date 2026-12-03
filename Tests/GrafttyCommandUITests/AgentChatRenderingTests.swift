@@ -130,7 +130,8 @@ struct AgentChatRenderingTests {
         let themes: [GhosttyThemeColors] = [
             .fallback,
             .init(backgroundRGB: .init(r: 1, g: 1, b: 1), foregroundRGB: .init(r: 0.15, g: 0.15, b: 0.15)),
-            .init(backgroundRGB: .init(r: 0.6, g: 0.6, b: 0.6), foregroundRGB: .init(r: 0.7, g: 0.7, b: 0.7))
+            .init(backgroundRGB: .init(r: 0.6, g: 0.6, b: 0.6), foregroundRGB: .init(r: 0.7, g: 0.7, b: 0.7)),
+            .init(backgroundRGB: .init(r: 0.2, g: 0.2, b: 0.2), foregroundRGB: .init(r: 0.3, g: 0.3, b: 0.3))
         ]
         let row = AgentChatPresentation.rows(Self.snapshot.items)[1]
         for theme in themes {
