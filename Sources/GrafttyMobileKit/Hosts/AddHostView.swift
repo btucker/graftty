@@ -11,6 +11,8 @@ public struct AddHostView: View {
     @State private var isRedeemingInvite = false
     @State private var errorMessage: String?
     @State private var waiting: InviteApprovalWaiting?
+    /// Set while a nearby attempt waits for the person here to confirm the code.
+    @State private var nearbyConfirmation: NearbyCodeConfirmation?
     @State private var redemption: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
 
@@ -72,11 +74,24 @@ public struct AddHostView: View {
             .overlay {
                 if let waiting {
                     VStack(spacing: 8) {
-                        ProgressView(waiting.title)
-                        Text(waiting.instruction).font(.footnote).foregroundStyle(.secondary)
+                        if nearbyConfirmation == nil {
+                            ProgressView(waiting.title)
+                        } else {
+                            Text(NearbyHostRows.confirmTitle(hostName: waiting.hostName)).font(.headline)
+                        }
+                        Text(nearbyConfirmation == nil ? waiting.instruction
+                             : NearbyHostRows.confirmInstruction(hostName: waiting.hostName))
+                            .font(.footnote).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                         Text(waiting.codeDisplay)
                             .font(.system(size: 30, weight: .semibold, design: .monospaced))
+                        if let confirmation = nearbyConfirmation {
+                            Button(NearbyHostRows.codesMatch) {
+                                nearbyConfirmation = nil
+                                confirmation.resolve(true)
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
                     }
                     .padding()
                     .background(.regularMaterial)
@@ -138,10 +153,13 @@ public struct AddHostView: View {
         UIApplication.shared.isIdleTimerDisabled = true
         let deviceName = UIDevice.current.name
         let deviceKind: RemoteDeviceKind = UIDevice.current.userInterfaceIdiom == .pad ? .ipad : .iphone
+        let confirmation = NearbyCodeConfirmation()
+        nearbyConfirmation = confirmation
         redemption = Task {
             defer {
                 isRedeemingInvite = false
                 waiting = nil
+                nearbyConfirmation = nil
                 UIApplication.shared.isIdleTimerDisabled = false
             }
             do {
@@ -155,7 +173,8 @@ public struct AddHostView: View {
                         Task { @MainActor in
                             if isRedeemingInvite { waiting = InviteApprovalWaiting(hostName: found.displayName, code: code) }
                         }
-                    })
+                    },
+                    confirm: { await confirmation.value() })
                 let pinned = paired.pinned
                 try Task.checkCancellation()
                 try onSave(Host(label: pinned.displayName, baseURL: pinned.routes.first?.baseURL ?? pinned.pairingURL,

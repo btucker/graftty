@@ -20,6 +20,8 @@ struct NearbyHostsSection: View {
     @State private var connectingName = ""
     @State private var errorMessage: String?
     @State private var attempt: Task<Void, Never>?
+    @State private var confirmation: NearbyCodeConfirmation?
+    @State private var confirmed = false
 
     var body: some View {
         Section {
@@ -73,10 +75,17 @@ struct NearbyHostsSection: View {
             ProgressView().controlSize(.small)
             VStack(alignment: .leading, spacing: 4) {
                 if let waiting {
-                    Text(waiting.title)
-                    Text(waiting.instruction).font(.caption).foregroundStyle(.secondary)
+                    Text(confirmed ? waiting.title : NearbyHostRows.confirmTitle(hostName: waiting.hostName))
+                    Text(confirmed ? waiting.instruction : NearbyHostRows.confirmInstruction(hostName: waiting.hostName))
+                        .font(.caption).foregroundStyle(.secondary)
                     Text(waiting.codeDisplay).font(.system(size: 22, weight: .semibold, design: .monospaced))
                         .textSelection(.enabled)
+                    if !confirmed {
+                        Button(NearbyHostRows.codesMatch) {
+                            confirmed = true
+                            confirmation?.resolve(true)
+                        }.controlSize(.small)
+                    }
                 } else {
                     Text("Asking \(connectingName)…")
                 }
@@ -91,8 +100,11 @@ struct NearbyHostsSection: View {
         connectingID = host.id
         connectingName = host.displayName
         errorMessage = nil
+        let confirmation = NearbyCodeConfirmation()
+        self.confirmation = confirmation
+        confirmed = false
         attempt = Task { @MainActor in
-            defer { connectingID = nil; waiting = nil }
+            defer { connectingID = nil; waiting = nil; self.confirmation = nil }
             do {
                 await model.loadSavedRemotes()
                 let pins = PinnedHostStore(directory: PinnedHostStore.defaultDirectory)
@@ -105,7 +117,8 @@ struct NearbyHostsSection: View {
                             // A late callback must not reappear after the attempt ended.
                             if connectingID == host.id { waiting = InviteApprovalWaiting(hostName: host.displayName, code: code) }
                         }
-                    })
+                    },
+                    confirm: { await confirmation.value() })
                 try Task.checkCancellation()
                 let saved = try RunnerInviteRedemption(pinnedHostStore: pins).save(
                     identity: paired.invite.identity, endpoint: paired.invite.endpoint, hostKind: .mac, model: model)

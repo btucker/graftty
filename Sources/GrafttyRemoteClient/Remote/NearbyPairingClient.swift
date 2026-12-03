@@ -32,6 +32,8 @@ public enum NearbyPairingError: Error, Equatable, LocalizedError, Sendable {
     case unavailable
     /// The Mac showed the request and nobody accepted it.
     case notAccepted
+    /// The person here did not confirm that the Mac shows the same code.
+    case notConfirmed
 
     public var errorDescription: String? {
         switch self {
@@ -45,6 +47,8 @@ public enum NearbyPairingError: Error, Equatable, LocalizedError, Sendable {
             return "That Mac is not taking nearby requests right now. Open Settings → Devices on it, click Make Visible if it is offered, then try again."
         case .notAccepted:
             return "That Mac did not accept this device. Keep Settings → Devices open on it and try again."
+        case .notConfirmed:
+            return "The code was not confirmed on this device. Nothing was saved."
         }
     }
 }
@@ -163,12 +167,21 @@ public struct NearbyPairingFlow: Sendable {
         self.client = client
     }
 
+    /// - Parameter confirm: asks the person here whether the host shows the
+    ///   code passed to `onCode`. A host can accept by itself, so its answer
+    ///   alone proves nothing to this device: without this, anything on the
+    ///   network could advertise a familiar name and be saved.
     public func pair(with host: NearbyHost, clientKey: Curve25519.Signing.PrivateKey, deviceID: RemoteDeviceID,
                      displayName: String, kind: RemoteDeviceKind,
-                     onCode: @escaping @Sendable (String) -> Void) async throws -> (invite: HostInvite, pinned: PinnedHost) {
+                     onCode: @escaping @Sendable (String) -> Void,
+                     confirm: @escaping @Sendable () async -> Bool) async throws -> (invite: HostInvite, pinned: PinnedHost) {
         let identityKey = try RemoteIdentityPublicKey(rawRepresentation: clientKey.publicKey.rawRepresentation)
         let invite = try await client.requestInvite(from: host, deviceID: deviceID, displayName: displayName, kind: kind,
                                                     identityKey: identityKey, onCode: onCode)
+        guard await confirm() else {
+            try Task.checkCancellation()
+            throw NearbyPairingError.notConfirmed
+        }
         // The host enrolls an approved invite at once. Its own code is not
         // shown: the person has already compared one, and a second would differ.
         // The invite lasts two minutes by the host's clock, and this device's

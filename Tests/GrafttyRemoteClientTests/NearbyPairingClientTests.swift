@@ -199,7 +199,7 @@ struct NearbyPairingClientTests {
                 saveTailcatEndpoint: { _, _ in }),
             client: NearbyPairingClient(transport: { _ in host.link }))
         let paired = try await flow.pair(with: host.advertised, clientKey: clientKey, deviceID: RemoteDeviceID(value: "phone-1"),
-                                         displayName: "Test Phone", kind: .iphone, onCode: { codes.note($0) })
+                                         displayName: "Test Phone", kind: .iphone, onCode: { codes.note($0) }, confirm: { true })
         #expect(paired.pinned.publicKey == host.key)
         #expect(paired.pinned.id == RemoteDeviceID(value: "mac-1"))
         #expect(try store.list().map(\.id) == [RemoteDeviceID(value: "mac-1")])
@@ -217,7 +217,7 @@ struct NearbyPairingClientTests {
             client: NearbyPairingClient(transport: { _ in FakeHost(.decline).link }))
         await #expect(throws: NearbyPairingError.declined) {
             try await refusing.pair(with: host.advertised, clientKey: clientKey, deviceID: RemoteDeviceID(value: "phone-1"),
-                                    displayName: "Test Phone", kind: .iphone, onCode: { _ in })
+                                    displayName: "Test Phone", kind: .iphone, onCode: { _ in }, confirm: { true })
         }
         #expect(try other.list().isEmpty)
     }
@@ -237,10 +237,62 @@ struct NearbyPairingClientTests {
             client: NearbyPairingClient(transport: { _ in host.link }))
         let paired = try await flow.pair(with: host.advertised, clientKey: Curve25519.Signing.PrivateKey(),
                                          deviceID: RemoteDeviceID(value: "phone-1"), displayName: "Test Phone", kind: .iphone,
-                                         onCode: { _ in })
+                                         onCode: { _ in }, confirm: { true })
         #expect(paired.pinned.id == RemoteDeviceID(value: "mac-1"))
         #expect(enrolled.seen.count == 1)
         #expect(try store.list().map(\.id) == [RemoteDeviceID(value: "mac-1")])
+    }
+
+    @Test("@spec REMOTE-35.24: When a nearby host accepts this device, the application shall redeem its invite and save that host only after a person confirms on this device that the host shows the same code.", .timeLimit(.minutes(1)))
+    func aHostThatAcceptsByItselfIsNotSavedUnconfirmed() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("nearby-confirm-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func attempt(_ name: String) -> (store: PinnedHostStore, enrolled: Codes, flow: NearbyPairingFlow, host: NearbyHost) {
+            let store = PinnedHostStore(directory: directory.appendingPathComponent(name))
+            let enrolled = Codes()
+            // Accepts at once, as a host nobody is sitting at would.
+            let host = FakeHost(.accept)
+            let flow = NearbyPairingFlow(
+                inviteClient: TailcatInviteClient(pinnedHostStore: store,
+                                                  enroll: { _, username, _, _, _ in enrolled.note(username) },
+                                                  saveTailcatEndpoint: { _, _ in }),
+                client: NearbyPairingClient(transport: { _ in host.link }))
+            return (store, enrolled, flow, host.advertised)
+        }
+        @Sendable func pair(_ a: (store: PinnedHostStore, enrolled: Codes, flow: NearbyPairingFlow, host: NearbyHost),
+                  _ confirmation: NearbyCodeConfirmation) async throws -> PinnedHost {
+            try await a.flow.pair(with: a.host, clientKey: Curve25519.Signing.PrivateKey(), deviceID: RemoteDeviceID(value: "phone-1"),
+                                  displayName: "Test Phone", kind: .iphone, onCode: { _ in },
+                                  confirm: { await confirmation.value() }).pinned
+        }
+
+        // Nobody has answered here: nothing is redeemed or saved, however long the host has been ready.
+        let waiting = attempt("waiting")
+        let answer = NearbyCodeConfirmation()
+        async let paired = pair(waiting, answer)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(waiting.enrolled.seen.isEmpty)
+        #expect(try waiting.store.list().isEmpty)
+        answer.resolve(true)
+        #expect(try await paired.id == RemoteDeviceID(value: "mac-1"))
+        #expect(waiting.enrolled.seen.count == 1)
+
+        // The codes differ.
+        let refused = attempt("refused")
+        let no = NearbyCodeConfirmation()
+        no.resolve(false)
+        await #expect(throws: NearbyPairingError.notConfirmed) { _ = try await pair(refused, no) }
+        #expect(refused.enrolled.seen.isEmpty)
+        #expect(try refused.store.list().isEmpty)
+
+        // Leaving the screen is a no.
+        let left = attempt("left")
+        let never = NearbyCodeConfirmation()
+        let leaving = Task { try await pair(left, never) }
+        try await Task.sleep(for: .milliseconds(200))
+        leaving.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await leaving.value }
+        #expect(left.enrolled.seen.isEmpty)
     }
 
     @Test(.timeLimit(.minutes(1)))

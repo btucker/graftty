@@ -139,6 +139,11 @@ public enum NearbyHostRows {
     public static let lookingHint = "To find a Mac, open Settings → Devices on it and keep it open."
     public static let alreadyAdded = "Already added"
     public static let connect = "Connect"
+    public static let codesMatch = "Codes Match"
+    public static func confirmTitle(hostName: String) -> String { "Does \(hostName) show this code?" }
+    public static func confirmInstruction(hostName: String) -> String {
+        "Open Settings → Devices on \(hostName). Confirm only if it shows this code, then click Accept there."
+    }
 
     public static func rows(found: [NearbyHost], savedDeviceIDs: Set<String>, ownDeviceID: String?) -> [Row] {
         found.filter { $0.id != ownDeviceID }.map { Row(host: $0, isAdded: savedDeviceIDs.contains($0.id)) }
