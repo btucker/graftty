@@ -779,7 +779,8 @@ struct HostBrowserProxyTests {
         try await expectPage("surviving-window", url: url, configuration: configuration)
     }
 
-    @Test(.timeLimit(.minutes(2)), arguments: ["127.0.0.1", "example.invalid"])
+    // The public-host case launches WebKit and uses MainThreadStallDeadline in expectPage.
+    @Test(.timeLimit(.minutes(10)), arguments: ["127.0.0.1", "example.invalid"])
     func backgroundWindowsDisconnectedLeaseDoesNotBlockActiveWindow(targetHost: String) async throws {
         let first = HostBrowserNetwork(), second = HostBrowserNetwork()
         defer { first.stop(); second.stop() }

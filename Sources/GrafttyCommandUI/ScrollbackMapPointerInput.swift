@@ -19,6 +19,7 @@ struct ScrollbackMapPointerInput: NSViewRepresentable {
 
     func updateNSView(_ view: ScrollbackMapPointerView, context: Context) {
         view.content.rootView = content
+        view.layoutDirection = context.environment.layoutDirection
         view.onHover = onHover
         view.onScrub = onScrub
         view.onDrag = onDrag
@@ -37,6 +38,7 @@ struct ScrollbackMapPointerInput: NSViewRepresentable {
 
 final class ScrollbackMapPointerView: NSView {
     let content: NSHostingView<AnyView>
+    var layoutDirection: LayoutDirection = .leftToRight
     var previewArea: CGRect?
     var previewRows: [String: CGRect] = [:]
     var onHoverRow: ((String) -> Void)?
@@ -116,13 +118,21 @@ final class ScrollbackMapPointerView: NSView {
         onHover?(y)
     }
 
+    /// The widest mark extends inward from the outer edge of the centered strip.
+    private var railHoverBounds: CGRect {
+        let outerInset = (bounds.width - ScrollbackMapLayout.macStripWidth) / 2
+        let width = max(bounds.width, ScrollbackMapLayout.macLensWidth + outerInset)
+        let x = layoutDirection == .leftToRight ? bounds.maxX - width : bounds.minX
+        return CGRect(x: x, y: bounds.minY, width: width, height: bounds.height)
+    }
+
     override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
 
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         if isHiddenOrHasHiddenAncestor {
             setHover(nil)
-        } else if bounds.contains(point) {
+        } else if railHoverBounds.contains(point) {
             setHover(point.y)
         } else if previewArea?.contains(point) != true {
             setHover(nil)
@@ -164,7 +174,7 @@ final class ScrollbackMapPointerView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         if dragged { onDragEnd?(point.y) } else { onClick?(point.y) }
         press = nil
-        setHover(bounds.contains(point) || previewArea?.contains(point) == true ? point.y : nil)
+        setHover(railHoverBounds.contains(point) || previewArea?.contains(point) == true ? point.y : nil)
         onScrub?(nil)
     }
 }

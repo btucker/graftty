@@ -157,7 +157,7 @@ struct ScrollbackMapPresenceTests {
 @MainActor
 @Suite("@spec CONTEXT-35: When the user hovers over, touches, or drags along the scrollback map, the application shall preview the nearest visible mark using a message of the kind shown by that mark, with human input verbatim and a sparkle next to a generated peer gist. While the user drags, the application shall center the row under the pointer or finger. When the user clicks or taps a mark, the application shall scroll its row to the top of the terminal.")
 struct ScrollbackMapScrubTests {
-    @Test("@spec CONTEXT-57.3: When the pointer enters an idle Mac scrollback rail, the application shall use the window’s pointer tracking to reveal previews. While the pointer moves from the rail into its previews, the application shall keep the previews fixed until the pointer leaves the rail and preview area and shall pass input outside the message boxes through to the terminal.", arguments: [1.0, 7.0, 13.0])
+    @Test("@spec CONTEXT-57.3: When the pointer enters the Mac scrollback gutter or the strip its expanded marks cover, the application shall use window pointer tracking to reveal previews at the pointer’s height. While the pointer moves from the rail into its previews, the application shall keep the previews fixed until the pointer leaves the rail and preview area and shall pass input outside the gutter and message boxes through to the terminal.", arguments: [1.0, 7.0, 13.0])
     func nativeTerminalAndGutterEachReceiveTheirOwnInput(x: Double) async throws {
         _ = NSApplication.shared
         let terminal = MapTerminalFixture()
@@ -257,6 +257,48 @@ struct ScrollbackMapScrubTests {
         #expect(abs(scrolled - layout.scrubTopRow(atY: dragY, viewportLength: viewport.length)) <= 1,
                 "Native event coordinates may round to the nearest pixel")
         #expect(terminal.clicks == 0)
+    }
+
+    @Test(arguments: [LayoutDirection.leftToRight, .rightToLeft])
+    func hoverReachesTheTipOfTheExpandedMarkWhileIdle(direction: LayoutDirection) async throws {
+        let terminal = MapTerminalFixture()
+        let timeline = sampleTimeline()
+        let scrollback = FakeScrollback(rows: sampleRows())
+        let model = ScrollbackMapModel(terminal: scrollback, debounce: .zero)
+        let window = try await settledWindow(showing: MapTerminalRepresentable(view: terminal)
+            .macScrollbackMapGutter(timeline: timeline, model: model, background: .black, topInset: 0)
+            .environment(\.layoutDirection, direction), size: CGSize(width: 400, height: 300))
+        defer { window.close() }
+        let host = try #require(window.contentView)
+        func trackedRail() -> ScrollbackMapPointerView? {
+            host.layoutSubtreeIfNeeded()
+            return host.trackingAreas.compactMap { $0.owner as? ScrollbackMapPointerView }.first
+        }
+        await waitUntil { trackedRail() != nil }
+        let pointer = try #require(trackedRail())
+        let y = pointer.bounds.midY
+        func motion(pointsIntoTerminal distance: CGFloat) throws -> NSEvent {
+            let x = direction == .leftToRight ? pointer.bounds.minX - distance : pointer.bounds.maxX + distance
+            let location = pointer.convert(NSPoint(x: x, y: y), to: nil)
+            return try #require(NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+        }
+
+        // The widest mark reaches 14.5 points into the terminal.
+        var hoverY: CGFloat?
+        let onHover = pointer.onHover
+        pointer.onHover = { hoverY = $0; onHover?($0) }
+        pointer.mouseMoved(with: try motion(pointsIntoTerminal: 15))
+        #expect(hoverY == nil)
+        let tip = try motion(pointsIntoTerminal: 14)
+        pointer.mouseMoved(with: tip)
+        #expect(hoverY == y)
+        await waitUntil { pointer.previewArea != nil }
+        #expect(pointer.previewArea != nil)
+        let hitPoint = try #require(host.superview).convert(tip.locationInWindow, from: nil)
+        #expect(host.hitTest(hitPoint) === terminal)
+        #expect(scrollback.scrolled.isEmpty)
     }
 
     @Test func clickingGroupedBoxAfterWheelScrubJumpsToFocusedMessage() async throws {
