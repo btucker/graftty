@@ -821,6 +821,30 @@ struct DirectSSHLoopbackTests {
         await client.close(); await server.close()
     }
 
+    @Test("@spec REMOTE-34.18: When the person cancels on the device while it waits for the host to accept, the application shall end the attempt at once and the host shall withdraw its request.", .timeLimit(.minutes(1)))
+    func cancellingTheDeviceEndsTheWaitAndWithdrawsTheRequest() async throws {
+        let f = Fixture(); defer { f.cleanup() }
+        let server = f.server()
+        let gate = EnrollmentGate()
+        await server.setInviteEnrollment { _, _ in .pending(decision: { await gate.wait() }, cancel: { gate.cancel() }) }
+        let port = try await server.start(host: "127.0.0.1", port: 0)
+        let hostKey = try RemoteIdentityPublicKey(rawRepresentation: f.hostKey.publicKey.rawRepresentation)
+        let clientKey = f.clientKey
+        let attempt = Task {
+            try await RunnerInviteEnrollment.enroll(
+                hostPublicKey: hostKey, enrollmentUsername: Self.enrollmentUsername, clientKey: clientKey,
+                authenticationTimeout: DirectSSHHostConnection.approvalAuthenticationTimeout
+            ) { try await $0.connect(host: "127.0.0.1", port: port) }
+        }
+        while !gate.started { try await Task.sleep(for: .milliseconds(10)) }
+        let cancelledAt = ContinuousClock.now
+        attempt.cancel()
+        await #expect(throws: (any Error).self) { try await attempt.value }
+        #expect(cancelledAt.duration(to: .now) < .seconds(10))
+        while !gate.cancelled { try await Task.sleep(for: .milliseconds(10)) }
+        await server.close()
+    }
+
     @Test("@spec REMOTE-34.2: While an invite sign-in waits for approval, the host shall keep that connection open for the approval window and shall keep the ordinary sign-in deadline for every other connection.", .timeLimit(.minutes(1)))
     func pendingEnrollmentOutlivesTheSignInDeadlineAndEndsAtItsOwn() async throws {
         let f = Fixture(); defer { f.cleanup() }

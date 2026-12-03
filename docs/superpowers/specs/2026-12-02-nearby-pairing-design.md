@@ -271,3 +271,28 @@ Not decided by the user; change them freely.
 - Whether the invite sign-in can report "pane not open" distinctly (an SSH auth banner
   would do it); if so, split the combined client message.
 - Spec ID numbering.
+
+## Part 1 as built
+
+Review of the implementation tightened Part 1 beyond the text above. Where
+they differ, this section and the `REMOTE-34.x` specs are current.
+
+- Accept has no keyboard shortcut and is off for one second after a request's
+  sheet appears. Only the shown request can be accepted (REMOTE-34.14).
+- The pane counts as shown only while the Devices tab is selected and its
+  view is in a window and not hidden. A lock state that cannot be read counts
+  as locked (REMOTE-34.19).
+- Only a person's own action restarts the ten-minute idle limit. A request
+  ending does not, and when a shown request ends unanswered past the limit
+  the waiting requests are refused (REMOTE-34.16).
+- An invite sign-in is refused at once while the pane is not accepting, so
+  the 150-second wait is given only to a connection whose request can be
+  shown, and only once per connection (REMOTE-34.13).
+- One sign-in per connection may wait for approval (REMOTE-34.17).
+- Once the requesting connection ends, nothing is enrolled, even if Accept is
+  clicked afterwards, and the invite stays usable (REMOTE-34.12). Cancelling
+  on the device ends its connection (REMOTE-34.18).
+- The requesting device's name is shown as one short line (REMOTE-34.15).
+- Compatibility: a client older than this change sends no nonce and is
+  refused by an updated Mac host. An updated client can still pair with an
+  older Mac host, which enrolls on the invite alone as before.

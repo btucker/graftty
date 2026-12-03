@@ -4876,6 +4876,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-34.17** While a sign-in on a connection waits for approval, the host shall refuse every other sign-in on that connection without asking anyone.
 
+**REMOTE-34.18** When the person cancels on the device while it waits for the host to accept, the application shall end the attempt at once and the host shall withdraw its request.
+
+**REMOTE-34.19** When the Devices tab is selected in a window on screen, the application shall report the pane as accepting requests, and when another tab is selected or the window closes it shall report it as not accepting.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership
