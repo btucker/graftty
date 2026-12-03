@@ -12,7 +12,7 @@ struct RemoteMacConnectionRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: remoteMac.state.mobileSystemImage)
+            Image(systemName: remoteMac.state.systemImage(for: remoteMac.kind))
                 .foregroundStyle(iconColor)
                 .frame(width: 20)
             VStack(alignment: .leading, spacing: 2) {
@@ -42,8 +42,8 @@ struct RemoteMacConnectionRow: View {
     }
 
     private var subtitle: String {
-        [viaHostLabel.map { "via \($0)" } ?? remoteMac.lastKnownHost,
-         isIntermediaryConnected ? remoteMac.state.mobileStatusText : "Mac not connected"]
+        [remoteMac.kind?.displayLabel, viaHostLabel.map { "via \($0)" } ?? remoteMac.lastKnownHost,
+         isIntermediaryConnected ? remoteMac.state.mobileStatusText : "Host not connected"]
             .compactMap { $0 }
             .joined(separator: " · ")
     }
@@ -65,17 +65,6 @@ struct RemoteMacConnectionRow: View {
 }
 
 extension RemoteMacConnectionSummary.State {
-    var mobileSystemImage: String {
-        switch self {
-        case .offline: "laptopcomputer"
-        case .discovered: "wifi"
-        case .connecting: "arrow.triangle.2.circlepath"
-        case .connected: "checkmark.circle.fill"
-        case .failed: "exclamationmark.triangle"
-        case .needsPairing: "key"
-        }
-    }
-
     var mobileStatusText: String {
         switch self {
         case .offline: "Offline"
@@ -83,7 +72,7 @@ extension RemoteMacConnectionSummary.State {
         case .connecting: "Connecting..."
         case .connected: "Connected"
         case .failed: "Connection failed"
-        case .needsPairing: "Pair again on the connected Mac"
+        case .needsPairing: "Pair again on the connected host"
         }
     }
 

@@ -4052,7 +4052,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.23** Remote resize requests shall carry the viewing window's axis extent so the owning Mac applies the same ratio change as a local worktree, while hosts shall still decode legacy requests that omit that optional extent.
 
-**REMOTE-13.24** While GrafttyMobile views a paired Mac, the application shall show each saved downstream Mac's connection state and allow an unavailable downstream Mac to reconnect from the mobile list.
+**REMOTE-13.24** While GrafttyMobile views a paired host, the application shall show each saved downstream host's connection state and allow an unavailable downstream host to reconnect from the mobile list.
 
 **REMOTE-13.25** While a mobile client follows a pane through one intermediary Mac, the application shall relay current-screen checkpoints with their source grid, live bytes, and history pages in order, and forward history and checkpoint requests to the source Mac.
 
@@ -4821,6 +4821,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-33.42** If reading a host's saved Tailcat endpoint from Keychain fails, then TailcatHostDialer.dial shall treat it as missing and fail with missingEndpoint.
 
 **REMOTE-33.43** If a paired host has no saved Tailcat endpoint, then the dial error shown to the user shall tell them to pair again with a new invite from that host.
+
+**REMOTE-33.44** When a client displays a paired host, the application shall identify Linux runners and Macs by their paired device kind, including after reload and through a relay, and use a generic host icon when the kind is unknown.
 
 ## CHROME — Dedicated Chrome tabs
 

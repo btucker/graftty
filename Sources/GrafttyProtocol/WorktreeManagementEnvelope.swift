@@ -1,9 +1,9 @@
 import Foundation
 
 /// @spec REMOTE-13.24
-/// While GrafttyMobile views a paired Mac, the application shall show each
-/// saved downstream Mac's connection state and allow an unavailable
-/// downstream Mac to reconnect from the mobile list.
+/// While GrafttyMobile views a paired host, the application shall show each
+/// saved downstream host's connection state and allow an unavailable
+/// downstream host to reconnect from the mobile list.
 public struct RemoteMacConnectionSummary: Codable, Sendable, Hashable,
     Identifiable {
     public struct ID: Codable, Sendable, Hashable {
@@ -26,11 +26,23 @@ public struct RemoteMacConnectionSummary: Codable, Sendable, Hashable,
         case connected
         case failed
         case needsPairing
+
+        public func systemImage(for kind: RemoteDeviceKind?) -> String {
+            switch self {
+            case .offline: RemoteDeviceKind.hostSymbol(kind)
+            case .discovered: "wifi"
+            case .connecting: "arrow.triangle.2.circlepath"
+            case .connected: "checkmark.circle.fill"
+            case .failed: "exclamationmark.triangle"
+            case .needsPairing: "key"
+            }
+        }
     }
 
     public let deviceID: RemoteDeviceID
     public let fingerprint: RemoteIdentityFingerprint
     public let label: String
+    public let kind: RemoteDeviceKind?
     public let lastKnownHost: String?
     public let state: State
     public let resourceObservation: HostResourceObservation?
@@ -46,11 +58,13 @@ public struct RemoteMacConnectionSummary: Codable, Sendable, Hashable,
         label: String,
         lastKnownHost: String?,
         state: State,
+        kind: RemoteDeviceKind? = nil,
         resourceObservation: HostResourceObservation? = nil
     ) {
         self.deviceID = deviceID
         self.fingerprint = fingerprint
         self.label = label
+        self.kind = kind
         self.lastKnownHost = lastKnownHost
         self.state = state
         self.resourceObservation = state == .connected ? resourceObservation : nil

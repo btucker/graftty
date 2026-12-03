@@ -175,7 +175,7 @@ struct AgentChatChannelClientTests {
             Issue.record("expected Chat to be unavailable")
             return
         }
-        #expect(reason == "Chat is not available from the Mac that runs this agent. The terminal is still available.")
+        #expect(reason == "Chat is not available from the host that runs this agent. The terminal is still available.")
         #expect(host.received.isEmpty)
 
         host.refusesSubsystem = false

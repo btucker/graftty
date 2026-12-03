@@ -222,10 +222,12 @@ struct MainWindow: View {
                         ProgressView("Starting remote worktree…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
+                        let kind = remoteMacsModel.pairedKind(for: selectedRemoteMac)
                         ContentUnavailableView(
                             selectedRemoteMac.label,
-                            systemImage: "laptopcomputer.and.arrow.down",
-                            description: Text(selectedRemoteMac.lastKnownBaseURL?.absoluteString ?? "Remote Mac selected.")
+                            systemImage: RemoteDeviceKind.hostSymbol(kind),
+                            description: Text([kind?.displayLabel ?? "Remote host", selectedRemoteMac.lastKnownBaseURL?.host]
+                                .compactMap { $0 }.joined(separator: " · "))
                         )
                     }
                 } else if let row = selectedWorktree, row.showsCreationProgress,
@@ -588,7 +590,7 @@ struct MainWindow: View {
                     return AttentionAnswer.failureMessage(for: try await remoteMacsModel.sendWorktreeManagement(identity: identity,
                         request: answer.request))
                 } catch {
-                    return "Couldn't reach that Mac to answer."
+                    return "Couldn't reach that host to answer."
                 }
             }
         }
@@ -602,7 +604,7 @@ struct MainWindow: View {
                 do {
                     return try await remoteMacsModel.sendWorktreeManagement(identity: identity,
                         request: .acknowledgeOccurrence(worktreeID: worktree.path, paneID: nil, occurrence: occurrence)).errorMessage
-                } catch { return "Couldn't reach that Mac to dismiss the notice." }
+                } catch { return "Couldn't reach that host to dismiss the notice." }
             }
         }
         return { worktree, occurrence in

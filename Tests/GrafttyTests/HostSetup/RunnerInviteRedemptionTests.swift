@@ -15,7 +15,7 @@ struct RunnerInviteRedemptionTests {
         let saved = Saved()
         var pins: PinnedHostStore { PinnedHostStore(directory: root.appendingPathComponent("pins")) }
         func model() async -> RemoteMacsModel {
-            let model = RemoteMacsModel(store: RemoteMacStore(storeURL: root.appendingPathComponent("remotes.json")))
+            let model = RemoteMacsModel(store: RemoteMacStore(storeURL: root.appendingPathComponent("remotes.json")), maintenancePins: pins)
             await model.loadSavedRemotes()
             return model
         }
@@ -29,6 +29,29 @@ struct RunnerInviteRedemptionTests {
     private static func identity(name: String = "Build Box", keyByte: UInt8 = 4) -> LinuxHostIdentity {
         LinuxHostIdentity(deviceID: "runner-id", displayName: name,
                           publicKey: Data(repeating: keyByte, count: 32).base64EncodedString(), port: 8801)
+    }
+
+    @Test("@spec REMOTE-33.44: When a client displays a paired host, the application shall identify Linux runners and Macs by their paired device kind, including after reload and through a relay, and use a generic host icon when the kind is unknown.", arguments: [RemoteDeviceKind.linux, .mac])
+    func presentsPairedHostKind(_ kind: RemoteDeviceKind) async throws {
+        let fixture = Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let model = await fixture.model()
+        let host = try fixture.redemption().save(identity: Self.identity(), endpoint: .init(address: "fixture", port: 8801),
+                                                  hostKind: kind, model: model)
+        #expect(model.pairedKind(for: host) == kind)
+        let reloaded = await fixture.model()
+        let summaries = await reloaded.remoteMacConnectionSummaries()
+        let summary = try #require(summaries.first)
+        #expect(summary.kind == kind)
+        #expect(summary.kind?.displayLabel == (kind == .linux ? "Linux runner" : "Mac"))
+        #expect(RemoteDeviceKind.hostSymbol(summary.kind) == (kind == .linux ? "server.rack" : "desktopcomputer"))
+        let bytes = try JSONEncoder().encode(summary)
+        #expect(try JSONDecoder().decode(RemoteMacConnectionSummary.self, from: bytes).kind == kind)
+        var legacy = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        legacy.removeValue(forKey: "kind")
+        let old = try JSONDecoder().decode(RemoteMacConnectionSummary.self, from: JSONSerialization.data(withJSONObject: legacy))
+        #expect(old.kind == nil)
+        #expect(RemoteDeviceKind.hostSymbol(old.kind) == "network")
     }
 
     @Test("@spec REMOTE-33.18: When the user adds a runner with an invite, the application shall pin the invite key and save the runner with the Tailcat transport and no OpenSSH destination.")

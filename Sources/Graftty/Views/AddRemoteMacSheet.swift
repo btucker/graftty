@@ -16,7 +16,7 @@ struct AddRemoteMacSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                Image(systemName: "laptopcomputer.and.arrow.down")
+                Image(systemName: "network")
                     .font(.title2)
                     .symbolRenderingMode(.hierarchical)
                 Text("Add Remote Host")

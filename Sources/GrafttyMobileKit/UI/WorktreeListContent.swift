@@ -248,7 +248,7 @@ public struct WorktreeListContent: View {
                     try await RelayedWorktreeManagementClient.send($0, using: provider)
                 }) { showErrorToast(message) }
             } catch {
-                showErrorToast("Couldn't dismiss this request on the owning Mac.")
+                showErrorToast("Couldn't dismiss this request on the owning host.")
             }
         }
     }
@@ -285,7 +285,7 @@ public struct WorktreeListContent: View {
                 do {
                     if case .error(let code, let message, _, _) = try await RelayedWorktreeManagementClient.send(request, using: provider) {
                         // A host from before explain_request can't decode it.
-                        showErrorToast(code == "malformed-request" ? "Update Graftty on this Mac to use Explain more." : message)
+                        showErrorToast(code == "malformed-request" ? "Update Graftty on the host to use Explain more." : message)
                     }
                 } catch {
                     showErrorToast("Couldn't ask the agent to explain.")
@@ -913,7 +913,7 @@ public struct WorktreeListContent: View {
             showErrorToast("This worktree is no longer available."); return false
         }
         guard let route = route(for: listed) else {
-            showErrorToast("The owning Mac is offline."); return false
+            showErrorToast("The owning host is offline."); return false
         }
         selectionIntentGeneration &+= 1
         let generation = selectionIntentGeneration
@@ -981,7 +981,7 @@ public struct WorktreeListContent: View {
             // A newer selection supersedes silently; a connection-layer
             // cancellation still reports the failure.
             guard generation == selectionIntentGeneration else { return false }
-            showErrorToast("Couldn't open this request on the owning Mac.")
+            showErrorToast("Couldn't open this request on the owning host.")
             return false
         }
     }
@@ -1348,7 +1348,7 @@ public struct WorktreeListContent: View {
                     showErrorToast(message)
                 } else {
                     showErrorToast(
-                        "The remote Mac returned an unexpected response."
+                        "The remote host returned an unexpected response."
                     )
                 }
                 return
@@ -1373,7 +1373,7 @@ public struct WorktreeListContent: View {
             return
         } catch {
             if selectionIsCurrent() {
-                showErrorToast("Couldn't reach the remote Mac.")
+                showErrorToast("Couldn't reach the remote host.")
             }
         }
     }
@@ -1430,7 +1430,7 @@ public struct WorktreeListContent: View {
                 case let .error(_, message, _, _):
                     throw CreateWorktreeClient.CreateError.serverInternal(message)
                 default:
-                    throw CreateWorktreeClient.CreateError.serverInternal("The remote Mac returned an unexpected response.")
+                    throw CreateWorktreeClient.CreateError.serverInternal("The remote host returned an unexpected response.")
                 }
                 worktreeCreation.complete(id, worktreePath: worktreePath)
                 // A pushed frame may already have delivered the ready layout
@@ -1512,7 +1512,7 @@ public struct WorktreeListContent: View {
                 ? .confirmForce(stderr: message, shortStatus: shortStatus ?? "")
                 : .toast(message)
         }
-        return .toast("The remote Mac returned an unexpected response.")
+        return .toast("The remote host returned an unexpected response.")
     }
 
     private func handleRemoteDeleteResponse(

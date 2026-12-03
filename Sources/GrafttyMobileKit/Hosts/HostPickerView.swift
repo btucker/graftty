@@ -39,9 +39,9 @@ public struct HostPickerView: View {
 
     public var body: some View {
         List {
-            Section("Paired Macs") {
+            Section("Paired Hosts") {
                 if store.hasLoaded && store.hosts.isEmpty {
-                    Text("No paired Macs yet.").foregroundStyle(.secondary)
+                    Text("No paired hosts yet.").foregroundStyle(.secondary)
                 }
                 ForEach(store.hosts) { host in
                     savedHostRow(host)
@@ -87,14 +87,14 @@ public struct HostPickerView: View {
                 Button { showingAdd = true } label: {
                     Image(systemName: "plus")
                 }
-                .accessibilityLabel("Pair a Mac")
+                .accessibilityLabel("Pair a Host")
             }
         }
         .sheet(isPresented: $showingAdd) {
             AddHostView { host in try store.add(host) }
         }
         .alert(
-            "Couldn't forget Mac",
+            "Couldn't forget host",
             isPresented: Binding(
                 get: { forgetError != nil },
                 set: { if !$0 { forgetError = nil } }
@@ -122,19 +122,22 @@ public struct HostPickerView: View {
 
     @ViewBuilder
     private func savedHostRow(_ host: Host) -> some View {
-        if !isPaired(host) {
+        let kind = coordinator?.pairedKind(for: host)
+        let paired = coordinator == nil ? host.remoteDeviceID != nil : kind != nil
+        let row = HostPickerRowLabel(host: host, kind: kind, status: paired ? status(of: host) : "Pair again to connect")
+        if !paired {
             Button { showingAdd = true } label: {
-                HostPickerRowLabel(host: host, status: "Pair again to connect")
+                row
             }
             .buttonStyle(.plain)
         } else if let onSelect {
             Button { onSelect(host) } label: {
-                HostPickerRowLabel(host: host, status: status(of: host))
+                row
             }
             .buttonStyle(.plain)
         } else {
             // Managing hosts doesn't change what the app shows.
-            HostPickerRowLabel(host: host, status: status(of: host))
+            row
         }
     }
 
@@ -151,10 +154,6 @@ public struct HostPickerView: View {
         return try await RelayedWorktreeManagementClient.send(request, using: feed.provider(for: host, wake: isConnect ? .now : .never))
     }
 
-    private func isPaired(_ host: Host) -> Bool {
-        coordinator?.isPaired(host) ?? (host.remoteDeviceID != nil)
-    }
-
     private func forget(_ host: Host) {
         Task {
             do {
@@ -169,12 +168,18 @@ public struct HostPickerView: View {
 
 private struct HostPickerRowLabel: View {
     let host: Host
+    let kind: RemoteDeviceKind?
     let status: String
 
     var body: some View {
-        VStack(alignment: .leading) {
-            Text(host.label).font(.body)
-            Text(status).font(.caption).foregroundStyle(.secondary)
+        HStack {
+            VStack(alignment: .leading) {
+                Text(host.label).font(.body)
+                Text([kind?.displayLabel, status].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Image(systemName: RemoteDeviceKind.hostSymbol(kind)).foregroundStyle(.secondary).accessibilityHidden(true)
         }
     }
 }

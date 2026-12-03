@@ -357,7 +357,7 @@ struct SidebarView: View {
 
     private var remoteManagementButton: some View {
         Button { showsRemoteManagement.toggle() } label: {
-            Image(systemName: "desktopcomputer")
+            Image(systemName: "network")
                 .frame(minWidth: 28, minHeight: 32).contentShape(Rectangle())
                 .help("View and manage remote host connections")
         }

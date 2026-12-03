@@ -81,7 +81,7 @@ public final class DownstreamHostConnections<HostID: Hashable & Sendable> {
             switch response {
             case .ok: break // Accepted; only a later host report confirms the connection.
             case .error(_, let message, _, _): error = "\(route.label): \(message)"
-            default: error = "\(route.label): The Mac returned an unexpected connection response."
+            default: error = "\(route.label): The host returned an unexpected connection response."
             }
         } catch is CancellationError {
             return
