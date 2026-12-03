@@ -15,9 +15,9 @@ enum SettingsTab: String, CaseIterable {
 
     var systemImage: String {
         switch self {
-        case .general: "gear"
+        case .general: "gearshape"
         case .devices: "laptopcomputer.and.iphone"
-        case .agents: "person.2.fill"
+        case .agents: "person.2"
         case .advanced: "gearshape.2"
         }
     }

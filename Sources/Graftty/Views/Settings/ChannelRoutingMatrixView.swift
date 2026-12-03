@@ -7,18 +7,23 @@ struct ChannelRoutingMatrixView: View {
     @Binding var prefs: TeamEventRoutingPreferences
 
     var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
             // Header
             GridRow {
-                Text("")
+                Text("Event")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
                 Text("Root agent")
-                    .font(.caption.weight(.semibold))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
                     .gridColumnAlignment(.center)
                 Text("Worktree agent")
-                    .font(.caption.weight(.semibold))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
                     .gridColumnAlignment(.center)
                 Text("Other worktree agents")
-                    .font(.caption.weight(.semibold))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
                     .gridColumnAlignment(.center)
             }
             Divider().gridCellColumns(4)
@@ -28,6 +33,7 @@ struct ChannelRoutingMatrixView: View {
             row("CI conclusion changed",   keyPath: \.ciConclusionChanged)
             row("Mergability changed",     keyPath: \.mergabilityChanged)
         }
+        .padding(.vertical, 2)
     }
 
     @ViewBuilder
@@ -37,17 +43,19 @@ struct ChannelRoutingMatrixView: View {
     ) -> some View {
         GridRow {
             Text(label)
-            cellToggle(keyPath: keyPath, recipient: .root)
-            cellToggle(keyPath: keyPath, recipient: .worktree)
-            cellToggle(keyPath: keyPath, recipient: .otherWorktrees)
+                .font(.callout)
+            cellToggle(keyPath: keyPath, recipient: .root, accessibilityLabel: "\(label) — Root agent")
+            cellToggle(keyPath: keyPath, recipient: .worktree, accessibilityLabel: "\(label) — Worktree agent")
+            cellToggle(keyPath: keyPath, recipient: .otherWorktrees, accessibilityLabel: "\(label) — Other worktree agents")
         }
     }
 
     private func cellToggle(
         keyPath: WritableKeyPath<TeamEventRoutingPreferences, RecipientSet>,
-        recipient: RecipientSet
+        recipient: RecipientSet,
+        accessibilityLabel: String
     ) -> some View {
-        Toggle("", isOn: Binding<Bool>(
+        Toggle(accessibilityLabel, isOn: Binding<Bool>(
             get: { prefs[keyPath: keyPath].contains(recipient) },
             set: { newValue in
                 if newValue { prefs[keyPath: keyPath].insert(recipient) }

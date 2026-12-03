@@ -59,19 +59,37 @@ struct PairingRequestSheet: View {
 
     var body: some View {
         let copy = Self.copy(for: request)
-        VStack(alignment: .leading, spacing: 14) {
-            Text(copy.title).font(.headline).lineLimit(2)
-            Text(copy.detail).font(.callout).foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(copy.prompt)
-                Text(copy.code)
-                    .font(.system(size: 30, weight: .semibold, design: .monospaced))
-                    .textSelection(.enabled)
-                    .accessibilityLabel("Verification code \(request.code.map(String.init).joined(separator: " "))")
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: 12) {
+                SettingsIconBadge(deviceKind: request.kind, tint: .accentColor)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(copy.title)
+                        .font(.headline)
+                        .lineLimit(2)
+                    Text(copy.detail)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
             }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(copy.prompt)
+                    .font(.callout)
+                SettingsCodeWell(padding: 14) {
+                    Text(copy.code)
+                        .font(.system(size: 30, weight: .semibold, design: .monospaced))
+                        .tracking(4)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .accessibilityLabel("Verification code \(request.code.map(String.init).joined(separator: " "))")
+                }
+            }
+
             Text("Accept only if you started this from that device. It will be able to open terminals on this Mac.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
             HStack {
                 Spacer()
                 Button("Decline", role: .cancel, action: onDecline)

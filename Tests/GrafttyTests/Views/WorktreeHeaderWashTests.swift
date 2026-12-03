@@ -13,12 +13,14 @@ struct WorktreeHeaderWashTests {
     /// top row starts with a tab header and continues with terminal content
     /// and an optional right-hand sidebar.
     private struct Fixture: View {
-        let wash: WorktreeHeaderWash?
+        var wash: WorktreeHeaderWash?
         let showsTabs: Bool
         var showsRightColumn: Bool = false
+        var rightColumnWidth: CGFloat = 240
         var width: CGFloat = 900
         var height: CGFloat = 300
         var textLeadings: [CGFloat] = []
+        var rightColumnTextFrames: [CGRect] = []
         var body: some View {
             MainWindowDetailLayout(headerWash: wash) {
                 Color.clear.frame(height: 40)
@@ -41,11 +43,19 @@ struct WorktreeHeaderWashTests {
                     }
                     .worktreeHeaderWatermarkOverflow()
                     if showsRightColumn {
-                        Color.clear
-                            .frame(width: 240)
-                            .background(alignment: .top) { WorktreeColumnWash() }
-                            .background(Color.white.opacity(0.03))
-                            .background(WorktreeHeaderWashTests.background)
+                        ZStack(alignment: .topLeading) {
+                            Color.clear
+                            ForEach(Array(rightColumnTextFrames.enumerated()), id: \.offset) { _, frame in
+                                Color.clear
+                                    .frame(width: frame.width, height: frame.height)
+                                    .worktreeHeaderWashText()
+                                    .offset(x: frame.minX, y: frame.minY)
+                            }
+                        }
+                        .frame(width: rightColumnWidth)
+                        .worktreeColumnWash()
+                        .background(Color.white.opacity(0.03))
+                        .background(WorktreeHeaderWashTests.background)
                     }
                 }
             }
@@ -55,11 +65,36 @@ struct WorktreeHeaderWashTests {
 
     private struct Pixel { let r, g, b: Double }
 
+    @Test("A drawing added to an open gallery aligns both halves of the watermark without a resize")
+    func addingDrawingToOpenGallery() throws {
+        let renderer = ImageRenderer(content: Fixture(wash: nil, showsTabs: false, showsRightColumn: true,
+                                                      rightColumnWidth: 480, width: 1200))
+        renderer.scale = 1
+        let before = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        #expect(try #require(before.colorAt(x: 798, y: 20)?.usingColorSpace(.sRGB)).redComponent < 0.35)
+
+        let image = try png { rect in
+            NSColor.white.setFill()
+            rect.fill()
+        }
+        let project = SidebarProject(id: "repo", repositoryID: "/repo", name: "Graftty", accentHex: "22cc44")
+        renderer.content.wash = WorktreeHeaderWash(identity: .project, project: project, iconData: image,
+                                                   background: Self.background, isDark: true)
+        let after = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        for y in [20, 56] {
+            #expect(try #require(after.colorAt(x: 798, y: y)?.usingColorSpace(.sRGB)).redComponent > 0.95)
+        }
+    }
+
     private func render(_ wash: WorktreeHeaderWash?, showsTabs: Bool = true, showsRightColumn: Bool = false,
+                        rightColumnWidth: CGFloat = 240,
                         width: CGFloat = 900, height: CGFloat = 300,
-                        textLeadings: [CGFloat] = []) throws -> (CGImage, (Int, Int) -> Pixel) {
+                        textLeadings: [CGFloat] = [],
+                        rightColumnTextFrames: [CGRect] = []) throws -> (CGImage, (Int, Int) -> Pixel) {
         let renderer = ImageRenderer(content: Fixture(wash: wash, showsTabs: showsTabs, showsRightColumn: showsRightColumn,
-                                                      width: width, height: height, textLeadings: textLeadings))
+                                                      rightColumnWidth: rightColumnWidth,
+                                                      width: width, height: height, textLeadings: textLeadings,
+                                                      rightColumnTextFrames: rightColumnTextFrames))
         renderer.scale = 1
         let image = try #require(renderer.cgImage)
         let rep = NSBitmapImageRep(cgImage: image)
@@ -162,7 +197,7 @@ struct WorktreeHeaderWashTests {
         #expect(withTabs(690, 180).r < 0.20, "Watermark leaked deep into terminal")
     }
 
-    @Test("@spec LAYOUT-2.265: While the selected worktree has a header wash and its right-hand column is open, the application shall continue the header's predominant-color wash down the top of that column from the colours at the header's bottom edge, fading into the column's background, and carry any overhanging lower portion of the header watermark behind the column's content.")
+    @Test("@spec LAYOUT-2.265: While the selected worktree has a header wash and its right-hand column is open, the application shall continue the header's predominant-color wash down the top of that column from the colours at the header's bottom edge, fading into the column's background, anchor the header watermark near the column's top-left edge so it moves as the column resizes, and carry any overhanging lower portion of the header watermark behind the column's content.")
     func predominantWashContinuesIntoRightSidebarOnWideWindows() throws {
         // A white-outlined coral drawing on a wide 96x64 canvas, matching real worktree drawings.
         let drawingPNG = try png(width: 96, height: 64) { rect in
@@ -204,9 +239,25 @@ struct WorktreeHeaderWashTests {
         let seamOverhang = washed(1000, 50)
         #expect(abs(seamOverhang.r - base.r) + abs(seamOverhang.g - base.g) + abs(seamOverhang.b - base.b) > 0.25,
                 "Watermark did not extend below the header into the sidebar/seam: \(seamOverhang)")
+
+        // Widening the right column from 240pt to 480pt moves the anchored watermark with the column's top-left edge.
+        let whitePNG = try png(width: 32, height: 32) { rect in
+            NSColor.white.setFill()
+            rect.fill()
+        }
+        let project = SidebarProject(id: "repo", repositoryID: "/repo", name: "Graftty", accentHex: "22cc44")
+        let iconWash = try #require(WorktreeHeaderWash(identity: .project, project: project, iconData: whitePNG,
+            background: Self.background, isDark: true))
+        let (_, narrowCol) = try render(iconWash, showsTabs: false, showsRightColumn: true, rightColumnWidth: 240, width: 1200, height: 300)
+        let (_, wideCol) = try render(iconWash, showsTabs: false, showsRightColumn: true, rightColumnWidth: 480, width: 1200, height: 300)
+        // At 480pt width, column leading edge is x=720, so anchored watermark sits around x=798 (both in header and overhang).
+        #expect(narrowCol(798, 56).r < 0.35, "Narrow column unexpectedly had watermark at x=798: \(narrowCol(798, 56))")
+        #expect(wideCol(798, 20).r > 0.95, "Header watermark did not move to expanded column's top-left: \(wideCol(798, 20))")
+        #expect(wideCol(798, 56).r > 0.95, "Column watermark overhang did not move to expanded column's top-left: \(wideCol(798, 56))")
+        #expect(wideCol(1000, 56).r < 0.35, "Old watermark position remained occupied after expanding column: \(wideCol(1000, 56))")
     }
 
-    @Test("@spec LAYOUT-2.244: While header text overlaps the header watermark, the application shall shade the watermark beneath that text, leaving the rest of the watermark and the header outside it unshaded.")
+    @Test("@spec LAYOUT-2.244: While header or right-column text overlaps the header watermark, the application shall shade the watermark beneath that text, leaving the rest of the watermark and the surface outside it unshaded.")
     func headerTextShadesTheWatermarkBeneathIt() throws {
         let project = SidebarProject(id: "repo", repositoryID: "/repo", name: "Graftty", accentHex: "22cc44")
         let whitePNG = try png(width: 32, height: 32) { rect in
@@ -226,6 +277,27 @@ struct WorktreeHeaderWashTests {
         // Text clear of the watermark adds no shading to the header.
         let p = plain(330, 58), s = shaded(330, 58)
         #expect(abs(p.r - s.r) < 0.02 && abs(p.g - s.g) < 0.02 && abs(p.b - s.b) < 0.02)
+
+        // Right-column text overlapping the overhanging watermark also shades only the watermark beneath it.
+        // At width=900, right column starts at x=660, y=40; watermark spans ~x=630...750, y=0...88.
+        let (_, colPlain) = try render(wash, showsTabs: false, showsRightColumn: true)
+        let (_, colShaded) = try render(
+            wash,
+            showsTabs: false,
+            showsRightColumn: true,
+            rightColumnTextFrames: [
+                CGRect(x: 12, y: 20, width: 140, height: 18),  // crosses overhanging white watermark (global x 672...812, y 60...78)
+                CGRect(x: 12, y: -28, width: 140, height: 18), // scrolled above column top into header band (global y 12...30) — must NOT ghost-shade header!
+                CGRect(x: 12, y: 140, width: 140, height: 18), // clear of watermark (global y 180...198)
+            ]
+        )
+        #expect(colPlain(700, 68).r > 0.95, "Expected bright overhanging watermark in right column: \(colPlain(700, 68))")
+        #expect(colShaded(700, 68).r < 0.5, "Overhanging watermark beneath right-column text was not shaded: \(colShaded(700, 68))")
+        // Upper portion of the watermark in the header stays bright even when column text scrolls into y < 0.
+        #expect(colShaded(700, 20).r > 0.95, "Header portion of watermark was unexpectedly shaded by scrolled column text: \(colShaded(700, 20))")
+        // Right-column text clear of the watermark adds no shading to the column wash.
+        let cp = colPlain(700, 188), cs = colShaded(700, 188)
+        #expect(abs(cp.r - cs.r) < 0.02 && abs(cp.g - cs.g) < 0.02 && abs(cp.b - cs.b) < 0.02)
     }
 
     @Test func oklchDominantHueRejectsBalancedOpposingHues() {

@@ -41,6 +41,7 @@ public struct AgentGalleryFinishedHeader: View {
                 Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
                     .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 Text(AgentGalleryFinished.title(count: count)).font(.system(size: 11, weight: .semibold))
+                    .worktreeHeaderWashText()
                 Spacer(minLength: 0)
             }
             .foregroundStyle(foreground.opacity(0.55))
@@ -70,6 +71,7 @@ public struct AgentGalleryEmptyTile: View {
         let shape = RoundedRectangle(cornerRadius: AgentCard.cornerRadius, style: .continuous)
         Label(Self.title(worktreePath: worktreePath), systemImage: "plus")
             .lineLimit(1).truncationMode(.middle)
+            .worktreeHeaderWashText()
             .padding(.horizontal, 8)
             .font(.system(size: 12))
             .foregroundStyle(foreground.opacity(0.6))

@@ -9,17 +9,15 @@ struct AdvancedSettingsPane: View {
             WebAccessSection()
 
             Section("Maintenance") {
-                HStack {
+                LabeledContent {
                     Button("Restart ZMX…", action: onRestartZMX)
-                    Spacer()
+                } label: {
+                    Text("Terminal session daemon")
+                    Text("Ends all running terminal sessions. Use this if panes become unresponsive or you want fresh zmx daemons.")
                 }
-
-                Text("Ends all running terminal sessions. Use this if panes become unresponsive or you want fresh zmx daemons.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .frame(minWidth: 420, minHeight: 440)
+        .settingsPaneSizing()
     }
 }
