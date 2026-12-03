@@ -344,8 +344,7 @@ struct SettingsCopyButton: View {
 
     var body: some View {
         Button {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(value, forType: .string)
+            Pasteboard.copy(value)
             didCopy = true
             resetTask?.cancel()
             resetTask = Task { @MainActor in
@@ -361,7 +360,10 @@ struct SettingsCopyButton: View {
         .buttonStyle(.borderless)
         .help(didCopy ? "Copied" : helpText)
         .accessibilityLabel(accessibilityText)
-        .onDisappear { resetTask?.cancel() }
+        .onDisappear {
+            resetTask?.cancel()
+            didCopy = false
+        }
     }
 }
 

@@ -118,14 +118,14 @@ struct SavedHostsSection: View {
         let pairedKind = model.pairedKind(for: remote)
         let canMaintain = model.maintenanceHost(for: remote) != nil
         return HStack(alignment: .center, spacing: 10) {
-            SettingsIconBadge(deviceKind: pairedKind ?? .mac)
+            SettingsIconBadge(deviceKind: pairedKind)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(remote.label)
                     .font(.body.weight(.medium))
                     .lineLimit(1)
                 HStack(spacing: 5) {
-                    Text(kind(of: remote) == .mac ? "Mac" : "Linux runner")
+                    Text(pairedKind?.displayLabel ?? "Host")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text("·")

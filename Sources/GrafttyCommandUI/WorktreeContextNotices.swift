@@ -36,7 +36,10 @@ struct WorktreeContextNotices: View {
                     }
                 }
             }
-            if let failure { Text(failure).font(.callout).foregroundStyle(secondary) }
+            if let failure {
+                Text(failure).font(.callout).foregroundStyle(secondary)
+                    .worktreeHeaderWashText()
+            }
         }
         .accessibilityIdentifier("worktree.context.notices")
     }

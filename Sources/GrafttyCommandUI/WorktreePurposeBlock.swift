@@ -178,6 +178,7 @@ public struct WorktreePurposeBlock: View {
             if !settled.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Settled decisions").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(foreground.opacity(ink(0.5)))
+                        .worktreeHeaderWashText()
                     ForEach(Array(settled.enumerated()), id: \.offset) { _, decision in
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             Text("•").foregroundStyle(foreground.opacity(ink(0.4)))
@@ -185,18 +186,20 @@ public struct WorktreePurposeBlock: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .font(.system(size: 11))
+                        .worktreeHeaderWashText()
                     }
                 }
-                .worktreeHeaderWashText()
             }
             if !shown.changes.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Purpose").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(foreground.opacity(ink(0.5)))
+                        .worktreeHeaderWashText()
                     if shown.hidden > 0 {
                         // Its own element, so VoiceOver can press it.
                         Button("\(shown.hidden) earlier") { showsAll = true }
                             .accessibilityLabel("Show \(shown.hidden) earlier purposes")
                             .buttonStyle(.plain).font(.system(size: 10.5)).foregroundStyle(foreground.opacity(ink(0.5)))
+                            .worktreeHeaderWashText()
                     }
                     ForEach(Self.rows(shown.changes), id: \.id) { row in
                         let change = row.change
@@ -207,9 +210,9 @@ public struct WorktreePurposeBlock: View {
                                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                         }
                         .accessibilityElement(children: .combine)
+                        .worktreeHeaderWashText()
                     }
                 }
-                .worktreeHeaderWashText()
             }
         }
         .padding(.top, 1)

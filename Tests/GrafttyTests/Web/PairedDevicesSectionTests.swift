@@ -22,7 +22,7 @@ struct RemoteDeviceKindDisplayLabelTests {
 
 // MARK: - SettingsFingerprintFormat
 
-@Suite("SettingsFingerprintFormat Tests")
+@Suite("@spec REMOTE-33.58: When the Mac Devices pane lists a paired device, the application shall show the first eight fingerprint characters in its row and the full fingerprint in its details.")
 struct SettingsFingerprintFormatTests {
     @Test("extracts the leading 8-character hex block for compact rows")
     func shortExtractsLeadingBlock() {

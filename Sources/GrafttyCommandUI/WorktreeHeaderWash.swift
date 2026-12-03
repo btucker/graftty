@@ -176,8 +176,6 @@ public struct WorktreeColumnWash: View {
 
     let textFrames: [CGRect]
     @Environment(\.worktreeHeaderWashBand) private var band
-    @State private var columnLeadingX: CGFloat?
-
     public init(textFrames: [CGRect] = []) {
         self.textFrames = textFrames
     }
@@ -220,15 +218,12 @@ public struct WorktreeColumnWash: View {
                             }
                         }
                         .frame(width: proxy.size.width, height: Self.depth, alignment: .topLeading)
+                        .preference(key: WorktreeColumnLeadingXKey.self, value: origin.x)
                     }
                     .frame(height: Self.depth)
                     .clipped()
                 }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(WorktreeHeaderWash.coordinateSpace)).minX } action: {
-                if band != nil { columnLeadingX = $0 }
-            }
-            .preference(key: WorktreeColumnLeadingXKey.self, value: band != nil ? columnLeadingX : nil)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -676,11 +671,9 @@ private struct WorktreeHeaderWashBandProvider: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onPreferenceChange(WorktreeHeaderTextFramesKey.self) {
-                guard band != nil else { return }
                 textFrames = $0
             }
             .onPreferenceChange(WorktreeColumnLeadingXKey.self) {
-                guard band != nil else { return }
                 columnLeadingX = $0
             }
             .coordinateSpace(name: WorktreeHeaderWash.coordinateSpace)
@@ -703,7 +696,6 @@ private struct WorktreeColumnWashModifier: ViewModifier {
             .environment(\.worktreeWashTextScope, band == nil ? .none : .column)
             .coordinateSpace(name: WorktreeColumnWash.coordinateSpace)
             .onPreferenceChange(WorktreeColumnTextFramesKey.self) {
-                guard band != nil else { return }
                 textFrames = $0
             }
             .background(alignment: .top) { WorktreeColumnWash(textFrames: textFrames) }

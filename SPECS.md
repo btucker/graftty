@@ -548,6 +548,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.314** While Graftty runs, the application shall refresh the sidebar's projects and other hosts' rows once for the whole app, so every window shares them and a window whose sidebar is collapsed still has them, and each window shall reconcile its selection only after a refresh completes.
 
+**LAYOUT-2.315** When the user switches Mac Settings tabs, the application shall size the window to the selected pane, keep its top edge in place when space allows, and scroll content that exceeds the available screen height.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Repository", the application shall present a standard macOS open panel for selecting a directory.
@@ -4883,6 +4885,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-33.56** If removing a saved host fails, then the Devices pane shall keep that host's row and show the error for that host until its removal is retried or succeeds.
 
 **REMOTE-33.57** When the user removes a saved host, the application shall disconnect it and delete its saved record, trust pin, saved Tailcat endpoint and cached snapshot.
+
+**REMOTE-33.58** When the Mac Devices pane lists a paired device, the application shall show the first eight fingerprint characters in its row and the full fingerprint in its details.
 
 ### REMOTE-34.x
 

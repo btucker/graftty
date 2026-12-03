@@ -190,12 +190,14 @@ struct PairedDevicesSection: View {
         .padding(.vertical, 3)
         .contextMenu {
             Button("Device Details…") { inspectedPeerID = peer.id }
+                .disabled(isBusy)
             Button("Copy Fingerprint") { Pasteboard.copy(peer.fingerprint.display) }
             Menu("Port Forwarding") {
                 portMenuButton(peer, title: "Ask through host", permission: .askEachTime)
                 portMenuButton(peer, title: "Allow localhost", permission: .allowedLoopback)
                 portMenuButton(peer, title: "Disabled", permission: .disabled)
             }
+            .disabled(isBusy)
             Divider()
             Button("Remove Device", role: .destructive) { remove(peer) }
                 .disabled(isBusy)

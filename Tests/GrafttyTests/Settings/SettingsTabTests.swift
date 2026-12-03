@@ -8,7 +8,10 @@ struct SettingsTabTests {
     func tabsAreInOrder() {
         #expect(SettingsTab.allCases.map(\.title) == ["General", "Devices", "Agents", "Advanced"])
     }
+}
 
+@Suite("@spec LAYOUT-2.315: When the user switches Mac Settings tabs, the application shall size the window to the selected pane, keep its top edge in place when space allows, and scroll content that exceeds the available screen height.")
+struct SettingsLayoutTests {
     @Test("Settings pane height fits content without scrolling when vertical screen space allows")
     func fitsContentWhenScreenHasRoom() {
         let fitted = SettingsLayout.fittedHeight(
