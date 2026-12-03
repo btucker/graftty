@@ -74,6 +74,13 @@ public final class WorktreeManagementChannelClient: @unchecked Sendable {
         if case .setupProject(let setup) = request {
             return try await rpc.send(request, deadline: .after(.seconds(660 + 450 * setup.agents.count)))
         }
+        if case .projectSetup(let action) = request {
+            switch action {
+            case .export, .check, .clone, .finish:
+                return try await rpc.send(request, deadline: .after(.seconds(660 + 450 * TeamHookRuntime.allCases.count)))
+            default: break
+            }
+        }
         return try await rpc.send(request)
     }
 

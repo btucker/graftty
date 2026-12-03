@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import GrafttyProtocol
 import GrafttyCommandUI
+import GrafttyRemoteClient
 import SwiftUI
 
 /// @spec REMOTE-13.10: When GrafttyMobile creates a worktree, the Add Worktree sheet shall ask for the project first, then the destination host, loading that host's branches after any confirmed project setup.
@@ -32,6 +33,7 @@ public struct AddWorktreeSheetView: View {
     }
 
     public let onSubmit: (Submission) -> Void
+    private let openSetup: (Route) async throws -> ProjectSetupSend
     private let send: (Route, WorktreeManagementRequest) async throws -> WorktreeManagementResponse
 
     @Environment(\.dismiss) private var dismiss
@@ -63,6 +65,9 @@ public struct AddWorktreeSheetView: View {
     ) {
         self.init(targets: targets, initialProjectID: initialProjectID, send: { route, request in
             try await RelayedWorktreeManagementClient.send(request, using: route.provider)
+        }, openSetup: { route in
+            guard let link = await route.provider() else { throw RelayedWorktreeManagementClient.ClientError.pairedConnectionUnavailable }
+            return try await link.openProjectSetupChannel()
         }, onSubmit: onSubmit)
     }
 
@@ -70,11 +75,13 @@ public struct AddWorktreeSheetView: View {
         targets: [Target],
         initialProjectID: String?,
         send: @escaping (Route, WorktreeManagementRequest) async throws -> WorktreeManagementResponse,
+        openSetup: ((Route) async throws -> ProjectSetupSend)? = nil,
         onSubmit: @escaping (Submission) -> Void
     ) {
         self.targets = targets
         self.initialProjectID = initialProjectID
         self.send = send
+        self.openSetup = openSetup ?? { route in { try await send(route, $0) } }
         self.onSubmit = onSubmit
         _selectedProjectID = State(initialValue: initialProjectID ?? (targets.count == 1 ? targets[0].id : nil))
     }
@@ -203,7 +210,7 @@ public struct AddWorktreeSheetView: View {
             .sheet(item: $setupRoute) { route in
                 if let target, let hostID = route.choice.setupHost {
                     RemoteProjectSetupSheet(host: route.choice.host, project: target.name, originKey: target.originKey,
-                        send: { try await send(route, .setupProject($0)) },
+                        source: copySource(for: target), open: { try await openSetup(route) },
                         ready: { repository, installed in
                             agent.selectInstalledAgent(installed)
                             let id = AddWorktreeHostChoice.checkoutID(hostID, repository.id)
@@ -216,6 +223,16 @@ public struct AddWorktreeSheetView: View {
                 }
             }
             .onDisappear { submissionTask?.cancel() }
+        }
+    }
+
+    private func copySource(for target: Target) -> RemoteProjectSetupSheet.CopySource? {
+        guard target.originKey != nil else { return nil }
+        let direct = target.routes.filter { $0.choice.path != nil && $0.host.remoteDeviceID != nil }
+        guard let source = direct.first(where: { $0.id == selectedRouteID }) ?? (direct.count == 1 ? direct.first : nil),
+              let repositoryID = source.repositoryID else { return nil }
+        return .init(name: source.choice.host, repositoryID: repositoryID) {
+            try await openSetup(source)
         }
     }
 

@@ -1030,14 +1030,27 @@ struct SidebarView: View {
         }
         guard choices.count > 1 || selectedID.isEmpty || request.loadingHostID != nil || request.hostLoadError != nil else { return nil }
         let hosts = remoteMacsModel.savedRemoteMacs
+        let localMembers = project.members.filter { $0.owner?.deviceID == owner.deviceID }
+        let sourceMember = localMembers.first(where: { $0.id == currentID }) ?? (localMembers.count == 1 ? localMembers.first : nil)
+        let source = sourceMember.flatMap { member -> RemoteProjectSetupSheet.CopySource? in
+            guard member.originKey != nil, let repo = appState.repos.first(where: { $0.path == member.repositoryID && $0.isGitTracked }) else { return nil }
+            return .init(name: "This Mac", repositoryID: repo.path) {
+                let sessions = ProjectSetupSessions()
+                return { request in
+                    guard case .projectSetup(let action) = request else { throw CancellationError() }
+                    return await sessions.handle(action, setup: .shared, repositories: [repo]) { _ in throw CancellationError() }
+                }
+            }
+        }
         return AddWorktreeHostContext(projectName: project.name, choices: AddWorktreeHostChoice.labeled(choices), selectedID: selectedID,
             onSelect: { id, draft in
                 guard let next = project.members.first(where: { $0.id == id }) else { return }
                 presentAddWorktree(member: next, project: project, draft: draft)
-            }, originKey: project.representative.originKey, setup: { id, setup in
+            }, originKey: sourceMember?.originKey ?? project.representative.originKey, copySource: source, openSetup: { id in
                 guard let host = hosts.first(where: { $0.id == id }) else { throw RemoteMacsModel.ProjectControlError.unavailable }
-                try await remoteMacsModel.connectHost(host)
-                return try await remoteMacsModel.sendWorktreeManagement(identity: RemoteMacIdentity(host), request: .setupProject(setup))
+                let identity = RemoteMacIdentity(host)
+                if remoteMacsModel.connectionState(for: identity) != .connected { try await remoteMacsModel.connectHost(host) }
+                return try await remoteMacsModel.openProjectSetupChannel(identity: identity)
             }, onSetup: { id, repository, draft in
                 guard pendingAddWorktree?.id == request.id, let host = hosts.first(where: { $0.id == id }) else { return }
                 pendingAddWorktree = AddWorktreeRequest(target: .remote(host, repository), projectID: project.id, draft: draft)

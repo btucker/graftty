@@ -255,7 +255,7 @@ struct AddWorktreeSheet: View {
         .sheet(item: $setupChoice) { choice in
             if let hostID = choice.setupHost, let hostContext {
                 RemoteProjectSetupSheet(host: choice.host, project: hostContext.projectName,
-                    originKey: hostContext.originKey, send: { try await hostContext.setup(hostID, $0) },
+                    originKey: hostContext.originKey, source: hostContext.copySource, open: { try await hostContext.openSetup(hostID) },
                     ready: { repository, installed in
                         controller.agent.selectInstalledAgent(installed)
                         hostContext.onSetup(hostID, repository, controller)

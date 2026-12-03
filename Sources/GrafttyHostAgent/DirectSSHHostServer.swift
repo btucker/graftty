@@ -15,6 +15,8 @@ import Darwin
 import Glibc
 #endif
 
+public typealias ProjectSetupMutator = @Sendable (ProjectSetupAction, ProjectSetupSessions) async -> WorktreeManagementResponse
+
 public typealias AuthenticatedSkillMutator = @Sendable (RemoteSkillTransferRequest, RemoteMacConnectionSummary.ID) async -> WorktreeManagementResponse
 
 public typealias AuthenticatedPlacementMutator = @Sendable (HostPlacementRequest, RemoteMacConnectionSummary.ID) async -> WorktreeManagementResponse
@@ -45,6 +47,7 @@ public actor DirectSSHHostServer {
         panesStateV2Subscribe: PanesStateChannelHandler.Subscribe? = nil,
         paneControlMutator: @escaping PaneControlChannelHandler.Mutator,
         worktreeManagementMutator: WorktreeManagementChannelHandler.Mutator? = nil,
+        projectSetupMutator: ProjectSetupMutator? = nil,
         authenticatedPlacementMutator: AuthenticatedPlacementMutator? = nil,
         authenticatedSkillMutator: AuthenticatedSkillMutator? = nil,
         chromeTabMutator: ChromeTabChannelHandler.Mutator? = nil,
@@ -65,7 +68,7 @@ public actor DirectSSHHostServer {
             worktreeManagementMutator: worktreeManagementMutator ?? { _ in
                 .error(code: "unavailable", message: "worktree management is unavailable", forceAllowed: false, shortStatus: nil)
             },
-            authenticatedPlacementMutator: authenticatedPlacementMutator, authenticatedSkillMutator: authenticatedSkillMutator,
+            projectSetupMutator: projectSetupMutator, authenticatedPlacementMutator: authenticatedPlacementMutator, authenticatedSkillMutator: authenticatedSkillMutator,
             chromeTabMutator: chromeTabMutator, chromeTabOnDisconnect: chromeTabOnDisconnect,
             agentChatOpener: agentChatOpener,
             ownershipStore: displayOwnershipStore,

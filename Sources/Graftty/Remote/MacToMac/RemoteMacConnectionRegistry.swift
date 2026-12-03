@@ -460,6 +460,11 @@ final class RemoteMacConnectionRegistry {
         return try await entry.sendPaneControl(request)
     }
 
+    func openProjectSetupChannel(identity: RemoteMacIdentity) async throws -> ProjectSetupSend {
+        guard let entry = entries[identity] else { throw ConnectionError.notConnected(identity) }
+        return try await entry.connection.openProjectSetupChannel()
+    }
+
     func sendWorktreeManagement(
         identity: RemoteMacIdentity,
         request: WorktreeManagementRequest
