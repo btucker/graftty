@@ -66,6 +66,7 @@ public actor WorktreePanesStore {
     private var firstSnapshotWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     private let driver: PanesStateChannelDriver
+    nonisolated var observedCloseReason: String? { driver.observedCloseReason }
 
     public init(driver: PanesStateChannelDriver) {
         self.driver = driver
@@ -86,13 +87,16 @@ public actor WorktreePanesStore {
 
     public func subscribe() async throws {
         try await driver.open()
+        if case .idle = connectionState, let reason = observedCloseReason {
+            markClosed(reason: reason)
+        }
         switch connectionState {
         case .idle:
             connectionState = .subscribed
         case .subscribed:
             break
         case .closed(let reason):
-            driver.close()
+            await driver.shutdown()
             throw SubscriptionError.closedDuringOpen(reason: reason)
         }
     }
@@ -189,6 +193,9 @@ public actor WorktreePanesStore {
 /// Protocol exposed for test substitution. `PanesStateChannelClient`
 /// conforms; tests substitute a fake driver.
 public protocol PanesStateChannelDriver: Sendable {
+    /// A driver that delivers close callbacks asynchronously records the
+    /// reason at observation so subscription setup can detect a queued close.
+    var observedCloseReason: String? { get }
     func open() async throws
     func close()
     /// Completes channel teardown before an asynchronous owner releases it.
@@ -196,6 +203,7 @@ public protocol PanesStateChannelDriver: Sendable {
 }
 
 extension PanesStateChannelDriver {
+    public var observedCloseReason: String? { nil }
     public func shutdown() async { close() }
 }
 

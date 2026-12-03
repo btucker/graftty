@@ -89,11 +89,7 @@ public enum PanesStateSubscription {
                 guard let store, await store.applySnapshotIfOpen(snapshot) else { return }
                 // Frames buffered before a close during the open still drain;
                 // the failed subscription must not hand them to the owner.
-                let failed = gate.withLockedValue { state -> Bool in
-                    if case .closedDuringOpen = state { return true }
-                    return false
-                }
-                if !failed {
+                if gate.withLockedValue({ $0.closeDuringOpen(of: store) }) == nil {
                     if let frame = await store.currentSnapshot { await onFrame(frame) }
                     await onSnapshot(snapshot)
                 }
@@ -116,7 +112,10 @@ public enum PanesStateSubscription {
             throw error
         }
         let closedDuringOpen = gate.withLockedValue { state -> String? in
-            if case .closedDuringOpen(let reason) = state { return reason }
+            if let reason = state.closeDuringOpen(of: store) {
+                state = .closedDuringOpen(reason)
+                return reason
+            }
             state = .open
             return nil
         }
@@ -130,6 +129,14 @@ public enum PanesStateSubscription {
     private enum OpenGate {
         case opening, open
         case closedDuringOpen(String)
+
+        func closeDuringOpen(of store: WorktreePanesStore) -> String? {
+            switch self {
+            case .opening: store.observedCloseReason
+            case .closedDuringOpen(let reason): reason
+            case .open: nil
+            }
+        }
     }
 
     private static func isSubsystemRejection(_ error: any Error) -> Bool {
