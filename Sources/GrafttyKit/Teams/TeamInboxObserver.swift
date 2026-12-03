@@ -31,7 +31,7 @@ public final class TeamInboxObserver: @unchecked Sendable {
     }
 
     private let messagesURL: URL
-    private let messagesPath: ContiguousArray<CChar>
+    private let messagesPath: [CChar]
     private let readMessages: () throws -> [TeamInboxMessage]?
     private let queue: DispatchQueue
     /// Backstop poll cadence. kqueue `NOTE_WRITE` events can be dropped under
@@ -68,8 +68,9 @@ public final class TeamInboxObserver: @unchecked Sendable {
     }
 
     public convenience init(rootDirectory: URL, teamID: String) {
+        // Leave room for timer coalescing within the one-second delivery budget.
         self.init(rootDirectory: rootDirectory, teamID: teamID,
-                  pollInterval: .seconds(1), pollLeeway: .milliseconds(250))
+                  pollInterval: .milliseconds(900), pollLeeway: .milliseconds(100))
     }
 
     init(
@@ -83,7 +84,7 @@ public final class TeamInboxObserver: @unchecked Sendable {
     ) {
         let inbox = TeamInbox(rootDirectory: rootDirectory)
         messagesURL = TeamInbox.messagesURLFor(rootDirectory: rootDirectory, teamID: teamID)
-        messagesPath = messagesURL.path.utf8CString
+        messagesPath = Array(messagesURL.path.utf8CString)
         self.readMessages = readMessages ?? { try inbox.messagesIfFileExists(teamID: teamID) }
         self.queue = DispatchQueue(label: "com.btucker.graftty.TeamInboxObserver", qos: .utility)
         self.pollInterval = pollInterval
@@ -187,7 +188,7 @@ public final class TeamInboxObserver: @unchecked Sendable {
         #endif
         fileFD = -1
 
-        fileFD = messagesPath.withUnsafeBufferPointer { open($0.baseAddress!, O_EVTONLY) }
+        fileFD = open(messagesPath, O_EVTONLY)
         guard fileFD >= 0 else { return }
 
         let src = DispatchSource.makeFileSystemObjectSource(
@@ -274,8 +275,7 @@ public final class TeamInboxObserver: @unchecked Sendable {
     /// not-yet-created case.
     private func currentSignature() -> FileSignature {
         var info = stat()
-        let result = messagesPath.withUnsafeBufferPointer { stat($0.baseAddress!, &info) }
-        guard result == 0 else { return .absent }
+        guard stat(messagesPath, &info) == 0 else { return .absent }
         return .present(size: Int64(info.st_size))
     }
 

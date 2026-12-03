@@ -197,6 +197,16 @@ struct CLIRunnerTests {
         #expect(homebrewIdx < usrBinIdx)
     }
 
+    @Test func explicitChildEnvironmentDoesNotChangeCachedDefaults() async throws {
+        var launch = SubprocessLaunch(executable: "/usr/bin/printenv", arguments: ["LC_ALL"], timeoutLabel: "printenv")
+        launch.environment = ["LC_ALL": "POSIX"]
+        let custom = try await Subprocess.run(launch)
+        #expect(String(decoding: custom.stdout, as: UTF8.self) == "POSIX\n")
+        launch.environment = nil
+        let standard = try await Subprocess.run(launch)
+        #expect(String(decoding: standard.stdout, as: UTF8.self) == "C\n")
+    }
+
     @Test func pathEnrichmentDoesNotDuplicate() {
         let env = CLIRunner.enrichedEnvironment(base: [
             "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin"

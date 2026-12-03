@@ -22,7 +22,8 @@ struct SubprocessLaunch: Sendable {
     var executable: String
     var arguments: [String]
     var directory: String?
-    var environment: [String: String] = CLIRunner.enrichedEnvironment()
+    /// An explicit environment replaces the cached CLI defaults.
+    var environment: [String: String]?
     /// File connected to the child's stdin; nil inherits the app's stdin.
     var standardInput: URL?
     var capture: Capture = .pipes
@@ -63,6 +64,10 @@ struct SubprocessOutput: Sendable {
 }
 
 enum Subprocess {
+    #if canImport(Darwin)
+    private static let defaultProcessEnvironment = CLIRunner.enrichedEnvironment() as NSDictionary
+    #endif
+
     /// Runs `launch` to exit. Throws `CLIError.timedOut` when the timeout
     /// stopped the child, `CancellationError` when cancellation did, and the
     /// launcher's own error (`Process.run()`, or `posix_spawn` on Linux) when
@@ -70,13 +75,19 @@ enum Subprocess {
     static func run(_ launch: SubprocessLaunch) async throws -> SubprocessOutput {
         #if os(Linux)
         let process = SubprocessProcess(waitpid: launch.waitpid)
+        process.environment = launch.environment ?? CLIRunner.enrichedEnvironment()
         #else
         let process = SubprocessProcess()
+        if let environment = launch.environment {
+            process.environment = environment
+        } else {
+            // The Swift setter bridges a new NSDictionary for every assignment.
+            process.setValue(defaultProcessEnvironment, forKey: #keyPath(Process.environment))
+        }
         #endif
         process.executableURL = URL(fileURLWithPath: launch.executable)
         process.arguments = launch.arguments
         process.currentDirectoryURL = launch.directory.map { URL(fileURLWithPath: $0) }
-        process.environment = launch.environment
 
         var openedHandles: [FileHandle] = []
         defer { for handle in openedHandles { try? handle.close() } }

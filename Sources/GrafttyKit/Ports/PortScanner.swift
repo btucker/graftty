@@ -2,7 +2,7 @@
 import Foundation
 import GrafttyProtocol
 
-/// @spec PORTS-1.1: While a pane is registered, the application shall scan its process subtree's TCP listening sockets every 2 seconds even when the Mac application is inactive.
+/// @spec PORTS-1.1: While a pane is registered and memory pressure is normal, the application shall scan its process subtree's TCP listening sockets every two seconds, including while the Mac application is inactive.
 //
 /// @spec PORTS-4.3: When a pane is dragged to another worktree, the application shall preserve its registration and binding snapshot (`PaneSlotID` is stable).
 //

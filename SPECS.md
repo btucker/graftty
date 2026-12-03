@@ -1784,7 +1784,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIVERGE-4.7** When a remote-tracking-ref change event fires (GIT-2.5), the application shall immediately refresh divergence stats for every running worktree in the affected repository, without waiting for the polling fallback.
 
-**DIVERGE-4.8** The polling ticker for divergence stats shall continue to fire while Graftty is not the frontmost application. Users frequently run their editor or Claude session in a different app while the sidebar's divergence indicator tracks their work; pausing on `resignActive` leaves those updates queued until the user clicks back into Graftty, defeating the purpose of the indicator.
+**DIVERGE-4.8** While the Mac is inactive and memory pressure is below critical, the application shall continue polling divergence stats.
 
 **DIVERGE-4.9** When a compute attempt fails transiently (the default branch was resolvable but `git rev-list`/`diff-tree`/etc. threw), the application shall preserve the worktree's last-known `WorktreeStats` rather than clearing the sidebar gutter. Only when the repo has no resolvable default branch at all (origin removed, clone converted to non-origin setup) shall the stats be wiped. Without this, the ↑N ↓M badge flickers off for the polling window whenever git is briefly unhealthy — same UX concern as `PR-7.10`.
 
@@ -2446,7 +2446,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-7.5** `PRStatusStore.refresh` and `PRStatusStore.branchDidChange` shall also apply the `PR-7.3` sentinel-branch gate, not just the background polling loop. Otherwise an on-demand refresh (sidebar selection, HEAD-change event) against a detached / bare / unknown worktree still fires two wasted `gh pr list --head <sentinel>` invocations per event — the gate belongs at the fetch entry point, not duplicated at every caller.
 
-**PR-7.6** The PR polling ticker shall continue to fire while Graftty is not the frontmost application. `gh pr list` is the only detection channel for an open→merged transition that happens on GitHub without a local `git fetch`; pausing while the app is backgrounded leaves the sidebar's PR badge stuck on "open" until the user clicks back into Graftty, even though the merge may have happened many minutes earlier. The cost (one `gh pr list` per worktree every 10–30 seconds depending on the `PR-7.1` tier) is negligible compared to the staleness it would otherwise produce.
+**PR-7.6** While the Mac is inactive and memory pressure is below critical, the application shall continue polling PR status.
 
 **PR-7.10** When a PR fetch fails (network error, rate limit, expired `gh` auth), the application shall preserve every worktree's last-known `PRInfo` cache entry for that repo rather than removing them. A transient failure is not evidence that any PR stopped existing, and dropping cached info on every failed poll makes the sidebar badge and breadcrumb PR button flicker in and out while the per-repo backoff waits to retry. The next successful fetch either confirms the cached state or updates it.
 
@@ -2464,7 +2464,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### PR-8.x
 
-**PR-8.10** The polling ticker shall keep firing `onTick` on its configured interval indefinitely, without stalling after one or more sleep / pulse cycles. `pulse()` shall cause the next tick to fire ahead of schedule, with bounded latency, rather than waiting for the full interval.
+**PR-8.10** While a ticker is eligible to poll, it shall continue firing on the cadence for the current memory pressure level and run a requested refresh without waiting for the interval to expire.
 
 **PR-8.11**
 
@@ -5332,7 +5332,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-2.10** While a registered Codex session has a live app-server and an observed active thread, the application shall include its pane in sidebar working activity even when provider hooks are absent, and shall discard polled activity when the provider no longer confirms it.
 
-**AGENT-2.11** While the Mac application is inactive, the application shall continue polling provider activity so Mobile receives current Working status.
+**AGENT-2.11** While the Mac application is inactive and memory pressure is below critical, the application shall continue polling provider activity so Mobile receives current Working status.
 
 **AGENT-2.12** When a Claude Stop hook reports a background subagent still in flight, the application shall keep the pane in Running until a later Stop reports no running subagents or a different Claude session starts in that pane.
 
@@ -6350,7 +6350,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **MEM-1.10** While a worktree is displayed in any open macOS window, the application shall keep its terminal surfaces even when the number of open worktrees exceeds the surface budget.
 
-**MEM-1.11** While macOS reports warning memory pressure, background pollers shall wait four times their normal interval. While pressure is critical, they shall pause except for lifecycle reconciliation, which shall run at sixteen times its normal interval.
+**MEM-1.11** While macOS reports warning memory pressure, background pollers shall schedule periodic ticks at four times their normal interval. While pressure is critical, they shall pause except for lifecycle reconciliation, which shall run at sixteen times its normal interval.
 
 **MEM-1.12** When macOS memory pressure returns to normal, a paused background poller shall resume on its normal cadence without an external refresh.
 
@@ -6470,7 +6470,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### PORTS-1.x
 
-**PORTS-1.1** While a pane is registered, the application shall scan its process subtree's TCP listening sockets every 2 seconds even when the Mac application is inactive.
+**PORTS-1.1** While a pane is registered and memory pressure is normal, the application shall scan its process subtree's TCP listening sockets every two seconds, including while the Mac application is inactive.
 
 **PORTS-1.3** Tick during in-flight scan is dropped (single-flight invariant)
 

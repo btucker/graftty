@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import Testing
 @testable import GrafttyKit
@@ -43,30 +42,19 @@ struct GitInitTests {
             return
         }
 
-        // Simulate "configured-user machine" via GIT_CONFIG_GLOBAL (git
-        // >= 2.32) pointing at a temp config file with [user] block, so
-        // GitInit's `git config user.email` probe sees a value and the
-        // ephemeral `-c user.email=noreply@graftty.local` override is
-        // suppressed.
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("graftty-gitinit-id-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
-        let configFile = tmpDir.appendingPathComponent(".testgitconfig")
-        try "[user]\n\tname = Test User\n\temail = test@example.com\n"
-            .write(to: configFile, atomically: true, encoding: .utf8)
-
-        setenv("GIT_CONFIG_GLOBAL", configFile.path, 1)
-        defer { unsetenv("GIT_CONFIG_GLOBAL") }
-
-        let repoDir = tmpDir.appendingPathComponent("repo")
-        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
-
-        try await GitInit.run(at: repoDir.path)
+        // Configure the test repository so parallel launches keep their own identity.
+        _ = try await GitRunner.run(args: ["init"], at: tmpDir.path)
+        _ = try await GitRunner.run(args: ["config", "user.name", "Test User"], at: tmpDir.path)
+        _ = try await GitRunner.run(args: ["config", "user.email", "test@example.com"], at: tmpDir.path)
+        try await GitInit.run(at: tmpDir.path)
 
         let author = try await GitRunner.run(
-            args: ["log", "--format=%ae", "-1"], at: repoDir.path
+            args: ["log", "--format=%ae", "-1"], at: tmpDir.path
         ).trimmingCharacters(in: .whitespacesAndNewlines)
         #expect(author == "test@example.com")
     }

@@ -14,11 +14,11 @@ import Testing
 @Suite("""
 PollingTicker liveness
 
-@spec PR-8.10: The polling ticker shall keep firing `onTick` on its configured interval indefinitely, without stalling after one or more sleep / pulse cycles. `pulse()` shall cause the next tick to fire ahead of schedule, with bounded latency, rather than waiting for the full interval.
+@spec PR-8.10: While a ticker is eligible to poll, it shall continue firing on the cadence for the current memory pressure level and run a requested refresh without waiting for the interval to expire.
 """, .serialized)
 struct PollingTickerTests {
 
-    @Test("@spec MEM-1.11: While macOS reports warning memory pressure, background pollers shall wait four times their normal interval. While pressure is critical, they shall pause except for lifecycle reconciliation, which shall run at sixteen times its normal interval.")
+    @Test("@spec MEM-1.11: While macOS reports warning memory pressure, background pollers shall schedule periodic ticks at four times their normal interval. While pressure is critical, they shall pause except for lifecycle reconciliation, which shall run at sixteen times its normal interval.")
     func pressureChangesDeadlinesRelativeToTheLastCompletedTick() {
         let pressure = MacMemoryPressure()
         let background = PollingTicker(interval: .seconds(2), pressure: pressure)
@@ -29,12 +29,15 @@ struct PollingTickerTests {
         pressure.update(.warning)
         #expect(background.delayUntilTick(after: lastTick, now: now) == .seconds(7))
         #expect(lifecycle.delayUntilTick(after: lastTick, now: now) == .seconds(7))
+        background.pulse()
+        #expect(background.delayUntilTick(after: lastTick, now: now) == .zero)
         pressure.update(.critical)
         background.pulse()
         #expect(background.delayUntilTick(after: lastTick, now: now) == nil)
         #expect(lifecycle.delayUntilTick(after: lastTick, now: now) == .seconds(31))
         pressure.update(.normal)
         #expect(lifecycle.delayUntilTick(after: lastTick, now: now) == .seconds(1))
+        #expect(background.delayUntilTick(after: lastTick, now: now) == .zero)
     }
 
     @Test("@spec MEM-1.12: When macOS memory pressure returns to normal, a paused background poller shall resume on its normal cadence without an external refresh.")
@@ -58,7 +61,7 @@ struct PollingTickerTests {
         #expect(ticks == 1)
     }
 
-    @Test("@spec AGENT-2.11: While the Mac application is inactive, the application shall continue polling provider activity so Mobile receives current Working status.")
+    @Test("@spec AGENT-2.11: While the Mac application is inactive and memory pressure is below critical, the application shall continue polling provider activity so Mobile receives current Working status.")
     func agentActivityContinuesWhileMacIsInactive() async throws {
         let ticker = PollingTicker.agentLiveness(interval: .milliseconds(20), pressure: MacMemoryPressure())
         var ticks = 0
