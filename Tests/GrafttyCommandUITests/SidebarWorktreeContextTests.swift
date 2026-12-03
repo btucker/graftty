@@ -180,6 +180,15 @@ struct SidebarWorktreeContextTests {
         #expect(navigation.nextPendingWorktree(in: [a,b], projectID: "other", after: nil) == nil)
     }
 
+    /// The selected host can stop delivering the current row, for example
+    /// when a relayed host starts answering directly.
+    @Test func pendingNavigationFallsBackToThePathWhenNoRowIsCurrent() {
+        let navigation = SidebarNavigationState(prefix: UUID().uuidString)
+        let a = worktree(unseen: stop(), path: "/a")
+        let b = worktree(unseen: stop(), path: "/b")
+        #expect(navigation.nextPendingWorktree(in: [a, b], projectID: "p", after: "/a", isCurrent: { _ in false })?.worktreeID == "/b")
+    }
+
     @Test func dismissalAndResumeDoNotHideNewReports() {
         let navigation = SidebarNavigationState(prefix: UUID().uuidString)
         let row = worktree(unseen: stop(), last: stop())

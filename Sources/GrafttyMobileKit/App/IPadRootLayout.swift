@@ -144,7 +144,8 @@ public struct IPadRootLayout: View {
                     onNewTerminal: createDrawerTerminal,
                     onNavigateHistory: navigateHistory,
                     onOpenNextPending: {
-                        Self.openNextPendingWorktree(appState: appState, liveRows: feed?.state.liveRows ?? [])
+                        Self.openNextPendingWorktree(appState: appState, liveRows: feed?.state.liveRows ?? [],
+                                                     hostID: { feed?.state.hostID(for: $0) })
                     },
                     canSelectPane: { session in
                         selectionGeneration == appState.worktreeList.selectionGeneration
@@ -320,12 +321,14 @@ public struct IPadRootLayout: View {
     /// The dot reflects every live host, so its tap searches them all. The
     /// sidebar list stays alive while hidden and opens the route.
     @discardableResult
-    static func openNextPendingWorktree(appState: MobileAppModel, liveRows: [WorktreePanes]) -> SidebarActivityItem? {
+    static func openNextPendingWorktree(appState: MobileAppModel, liveRows: [WorktreePanes],
+                                        hostID: (WorktreePanes) -> UUID?) -> SidebarActivityItem? {
         MobilePaneAttention.open(worktrees: liveRows,
             projects: SidebarProjection.projects(liveRows),
             navigation: appState.sidebarNavigation,
             session: appState.worktreeList,
-            currentWorktree: appState.selectedWorktreePath)
+            currentWorktree: appState.selectedWorktreePath,
+            isCurrent: { hostID($0) == appState.selectedHostId })
     }
 
     static func applyBackToWorktrees(appState: MobileAppModel) {

@@ -8,7 +8,7 @@ struct MobileWorktreeCreation {
         let id: UUID
         let placeholder: WorktreePanes
         let knownPaths: Set<String>
-        let generation: UInt64
+        var generation: UInt64
         var worktreePath: String?
 
         func matches(_ row: WorktreePanes) -> Bool {
@@ -77,6 +77,11 @@ struct MobileWorktreeCreation {
         }
     }
 
+    /// Moves creations that `old` would still open to `new`.
+    mutating func carry(from old: UInt64, to new: UInt64) {
+        for index in pending.indices where pending[index].generation == old { pending[index].generation = new }
+    }
+
     mutating func takeReadySelection(in snapshot: [WorktreePanes], generation: UInt64) -> WorktreePanes? {
         var selected: WorktreePanes?
         pending.removeAll { item in
@@ -106,4 +111,13 @@ public final class MobileWorktreeListSession {
     var pendingRoute: SidebarActivityItem?
 
     public init() {}
+
+    /// Cancels pending opens, as every navigation intent does, but keeps a
+    /// creation: going back from a list or browsing to a project chooses no
+    /// other worktree (IOS-9.23).
+    func supersedeOpens(keepingCreations: Bool) {
+        let old = selectionGeneration
+        selectionGeneration &+= 1
+        if keepingCreations { creation.carry(from: old, to: selectionGeneration) }
+    }
 }

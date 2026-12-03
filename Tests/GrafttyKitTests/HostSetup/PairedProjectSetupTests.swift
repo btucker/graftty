@@ -4,7 +4,7 @@ import Testing
 @testable import GrafttyKit
 
 struct PairedProjectSetupTests {
-    @Test("@spec REMOTE-13.70: When a user confirms project setup on a paired host, the host shall prepare the checkout, install only the selected missing agents, and return its registered repository for ordinary worktree creation.")
+    @Test("@spec REMOTE-13.72: When a user confirms project setup on a paired host, the host shall prepare the checkout, install only the selected missing agents, and return its registered repository for ordinary worktree creation.")
     @MainActor func setupCanBeRetried() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -25,7 +25,7 @@ struct PairedProjectSetupTests {
         #expect(installed == [.claude, .claude])
     }
 
-    @Test("@spec REMOTE-13.72: When a paired host prepares a checkout, it shall reuse the same origin across Git mirror rewrites and retries, and choose a separate checkout if another project or directory occupies the destination.", arguments: [false, true])
+    @Test("@spec REMOTE-13.74: When a paired host prepares a checkout, it shall reuse the same origin across Git mirror rewrites and retries, and choose a separate checkout if another project or directory occupies the destination.", arguments: [false, true])
     @MainActor func mirrorAndOccupiedDestination(unregisteredCheckout: Bool) async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)

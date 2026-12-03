@@ -28,7 +28,7 @@ final class AddWorktreeInteractionTests: XCTestCase {
         expectReceipt("Desk Mac | /desk/fieldnotes | docs-pass | docs-pass | new | none | default | none", in: app)
     }
 
-    /// @spec IOS-9.23: When a user chooses a paired host that lacks the project in Add Worktree, the application shall preserve the draft on cancellation and use the confirmed checkout and selected agent for creation.
+    /// @spec IOS-9.25: When a user chooses a paired host that lacks the project in Add Worktree, the application shall preserve the draft on cancellation and use the confirmed checkout and selected agent for creation.
     func testFirstWorktreeOnRunner() {
         let app = launch("--empty-runner")
         enterName("first-worktree", in: app)

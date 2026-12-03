@@ -376,15 +376,15 @@ struct FilePreviewLiveReloadTests {
         fixture.reload.stopAll()
     }
 
-    @Test("@spec PREVIEW-1.20: When a preview revision reaches an open native preview, the application shall show the new content in the same preview, keeping the selected file of its collection and the retained old snapshot until Quick Look has switched.")
+    @Test("@spec PREVIEW-1.20: When a preview revision reaches an open native preview, the application shall show the new content in the same preview, keeping the selected file of its collection and the retained old snapshot until the renderer has switched.")
     func trayKeepsSelectionAcrossRevision() throws {
         _ = NSApplication.shared
-        let files = try ["one.html", "two.html"].map { try FilePreviewFile(.init(filename: $0, bytes: Data("v1".utf8))) }
+        let files = try ["one.html", "two.csv"].map { try FilePreviewFile(.init(filename: $0, bytes: Data("v1".utf8))) }
         let preview = ImagePreviewStore.Preview(files: files)
         let tray = NativeFilePreviewTray(preview: preview, onDismiss: {}, onInteraction: { _ in })
         defer { tray.tearDown() }
         tray.nextFile()
-        let revisedFiles = try ["one.html", "two.html"].map { try FilePreviewFile(.init(filename: $0, bytes: Data("v2".utf8))) }
+        let revisedFiles = try ["one.html", "two.csv"].map { try FilePreviewFile(.init(filename: $0, bytes: Data("v2".utf8))) }
         tray.update(preview.revised(files: revisedFiles, contentRevision: 1))
         #expect(tray.selectedIndex == 1)
         #expect(tray.quickLook.previewItem?.previewItemURL == revisedFiles[1].url)

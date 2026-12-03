@@ -856,7 +856,7 @@ struct MainWindow: View {
             // the polling cadence is in a long-backoff.
             remoteBranchStore.pulse()
             prStatusStore.pulse()
-            pendingAddWorktree = AddWorktreeRequest(target: .local(repo), prefill: prefill)
+            pendingAddWorktree.open(AddWorktreeRequest(target: .local(repo), prefill: prefill))
         }
     }
 

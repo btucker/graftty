@@ -856,7 +856,7 @@ struct WindowlessBackgroundSaveTests {
 
 @MainActor
 struct ProjectAddPersistenceTests {
-    @Test("@spec REMOTE-13.75: When a paired Mac sets up a project from an existing linked worktree, the application shall return the registered main checkout and its refreshed branches.")
+    @Test("@spec REMOTE-13.77: When a paired Mac sets up a project from an existing linked worktree, the application shall return the registered main checkout and its refreshed branches.")
     func pairedSetupReturnsMainCheckoutForLinkedWorktree() async throws {
         let fixture = try HeadlessRouter()
         defer { fixture.worktreeMonitor.stopAll() }

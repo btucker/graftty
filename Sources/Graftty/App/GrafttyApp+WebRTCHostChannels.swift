@@ -252,17 +252,18 @@ extension GrafttyApp {
     /// Builds the paired-device `WorktreeManagementChannelHandler` mutator.
     /// Relayed resources forward to their owning Mac; local requests run
     /// against `appState` and the shared worktree flows.
-    private static func makeWorktreeManagementMutator(
+    static func makeWorktreeManagementMutator(
         appState appStateBinding: Binding<AppState>,
         workspaceWindows: WorkspaceWindows,
         terminalManager: TerminalManager,
-        services: AppServices,
+        services appServices: @escaping @Sendable () -> AppServices,
         worktreeManagement: WorktreeManagement,
         portScanner panesPortScanner: PortScanner,
         localWorktreeOrigin: WorktreeOrigin
     ) -> WorktreeManagementChannelHandler.Mutator {
         let worktreeManagementMutator:
             WorktreeManagementChannelHandler.Mutator = { request in
+            var services: AppServices { appServices() }
             if request.targetsRelayedResource {
                 return await services.remoteMacsModel
                     .sendRelayedWorktreeManagement(request)
@@ -565,7 +566,8 @@ extension GrafttyApp {
                 }
 
             case let .delete(worktreeID, force):
-                return await WorktreeManagementResponse(removal: worktreeManagement.delete(worktreePath: worktreeID, force: force))
+                return await WorktreeManagementResponse(removal: worktreeManagement.delete(
+                    worktreePath: worktreeID, force: force, allowPinned: false))
 
             case let .acknowledge(worktreeID, paneID):
                 return await MainActor.run {
@@ -675,7 +677,7 @@ extension GrafttyApp {
                 appState: appStateBinding,
                 workspaceWindows: workspaceWindows,
                 terminalManager: terminalManager,
-                services: services,
+                services: { services },
                 worktreeManagement: worktreeManagement,
                 portScanner: panesPortScanner,
                 localWorktreeOrigin: localWorktreeOrigin

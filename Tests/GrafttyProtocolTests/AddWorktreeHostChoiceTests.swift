@@ -28,7 +28,7 @@ struct AddWorktreeHostChoiceTests {
         #expect(AddWorktreeHostChoice.showsRow(missing))
         #expect(AddWorktreeHostChoice.defaultChoice([choice("existing")] + missing, lastUsedID: missing.first?.id)?.choice.id == "existing")
     }
-    @Test("@spec GIT-5.47: When first-time host setup finishes, Add Worktree shall keep an explicit launch choice or select an installed agent, opening a shell when none was selected.")
+    @Test("@spec GIT-5.48: When first-time host setup finishes, Add Worktree shall keep an explicit launch choice or select an installed agent, opening a shell when none was selected.")
     func launchChoiceAfterSetup() throws {
         var agent = WorktreeAgentConfiguration()
         agent.selectInstalledAgent([.claude])

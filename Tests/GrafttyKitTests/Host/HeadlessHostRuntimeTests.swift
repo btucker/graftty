@@ -427,7 +427,7 @@ struct HeadlessHostRuntimeTests {
         return (root, configuration, state)
     }
 
-    @Test("@spec REMOTE-13.71: When a user finishes setting up an empty runner and creates a worktree, the runner shall start its pane in a linked worktree of the newly registered checkout.")
+    @Test("@spec REMOTE-13.73: When a user finishes setting up an empty runner and creates a worktree, the runner shall start its pane in a linked worktree of the newly registered checkout.")
     func firstProjectOnPairedRunner() async throws {
         let (root, configuration, _) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -467,7 +467,7 @@ struct HeadlessHostRuntimeTests {
         #expect(runtime.state.repos.count == 2)
     }
 
-    @Test("@spec REMOTE-13.73: If the selected project has a known Git origin, then paired host setup shall accept an equivalent clone URL and reject a different repository before changing the host.")
+    @Test("@spec REMOTE-13.75: If the selected project has a known Git origin, then paired host setup shall accept an equivalent clone URL and reject a different repository before changing the host.")
     func setupChecksSelectedProjectOrigin() async throws {
         let (root, configuration, _) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

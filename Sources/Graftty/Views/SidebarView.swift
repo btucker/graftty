@@ -924,7 +924,7 @@ struct SidebarView: View {
     /// One sheet for every host, so choosing another host swaps the
     /// request instead of waiting for one presenter to dismiss.
     @ViewBuilder private func addWorktreeSheet(_ request: AddWorktreeRequest, merged: SidebarMergedRows) -> some View {
-        let hostContext = hostContext(request, merged: merged)
+        let hostContext = hostContext(request, merged: merged)?.presenting(request)
         switch request.target {
         case .chooseHost:
             AddWorktreeSheet(repoDisplayName: hostContext?.projectName ?? "Project",
@@ -1028,21 +1028,19 @@ struct SidebarView: View {
             choices.removeAll { $0.setupHost == host.id }
             choices.append(.init(id: selectedID, host: host.label, path: repo.id, availability: .reachable))
         }
-        guard choices.count > 1 || selectedID.isEmpty else { return nil }
+        guard choices.count > 1 || selectedID.isEmpty || request.loadingHostID != nil || request.hostLoadError != nil else { return nil }
         let hosts = remoteMacsModel.savedRemoteMacs
         return AddWorktreeHostContext(projectName: project.name, choices: AddWorktreeHostChoice.labeled(choices), selectedID: selectedID,
             onSelect: { id, draft in
                 guard let next = project.members.first(where: { $0.id == id }) else { return }
-                pendingAddWorktree = nil
                 presentAddWorktree(member: next, project: project, draft: draft)
             }, originKey: project.representative.originKey, setup: { id, setup in
                 guard let host = hosts.first(where: { $0.id == id }) else { throw RemoteMacsModel.ProjectControlError.unavailable }
                 try await remoteMacsModel.connectHost(host)
                 return try await remoteMacsModel.sendWorktreeManagement(identity: RemoteMacIdentity(host), request: .setupProject(setup))
             }, onSetup: { id, repository, draft in
-                guard let host = hosts.first(where: { $0.id == id }) else { return }
-                pendingAddWorktree.replace(request.id, with: AddWorktreeRequest(target: .remote(host, repository),
-                                                                                projectID: project.id, draft: draft))
+                guard pendingAddWorktree?.id == request.id, let host = hosts.first(where: { $0.id == id }) else { return }
+                pendingAddWorktree = AddWorktreeRequest(target: .remote(host, repository), projectID: project.id, draft: draft)
             }, onCreated: {
                 var id = currentID
                 if id == nil, case .remote(let mac, let repo) = request.target { id = AddWorktreeHostChoice.checkoutID(mac.id, repo.id) }
@@ -1065,9 +1063,10 @@ struct SidebarView: View {
         guard !remoteProjectOperationInProgress else { return }
         remoteProjectOperationInProgress = true
         navigationError = nil
-        // The host may take seconds to wake, and the person may open
-        // another sheet meanwhile; this host's sheet doesn't replace it.
+        // The host may take seconds to wake. The open sheet waits, with
+        // Create disabled, so nothing is created on the old host meanwhile.
         let replacing = pendingAddWorktree?.id
+        pendingAddWorktree.beginLoading(host: member.id)
         Task { @MainActor in
             defer { remoteProjectOperationInProgress = false }
             do {
@@ -1079,15 +1078,18 @@ struct SidebarView: View {
                 var target = member
                 target.isAvailable = true
                 let (mac, repository) = try await remoteMacsModel.addWorktreeRepository(for: target)
-                pendingAddWorktree.replace(replacing, with: AddWorktreeRequest(target: .remote(mac, repository), projectID: project.id, draft: draft))
+                let next = AddWorktreeRequest(target: .remote(mac, repository), projectID: project.id, draft: draft)
+                pendingAddWorktree.finishLoading(replacing, host: member.id, with: next)
             } catch {
-                if !setupChoices(project).isEmpty {
-                    pendingAddWorktree.replace(replacing, with: AddWorktreeRequest(target: .chooseHost(project.id),
-                                                                                   projectID: project.id, draft: draft))
-                } else if let replacing {
-                    pendingAddWorktree.dismiss(replacing)
+                if let replacing {
+                    pendingAddWorktree.failLoading(replacing, host: member.id, message: error.localizedDescription)
+                } else if !setupChoices(project).isEmpty {
+                    let picker = AddWorktreeRequest(target: .chooseHost(project.id), projectID: project.id,
+                                                    draft: draft, hostLoadError: error.localizedDescription)
+                    pendingAddWorktree.open(picker)
+                } else if pendingAddWorktree == nil {
+                    navigationError = error.localizedDescription
                 }
-                navigationError = error.localizedDescription
             }
         }
     }

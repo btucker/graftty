@@ -67,8 +67,8 @@ final class FilePreviewLifecycleChild: XCTestCase {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
         NSApp.finishLaunching()
-        var files: [FilePreviewFile]? = try ["one.html", "two.txt"].map {
-            try FilePreviewFile(.init(filename: $0, bytes: Data("<h1>Preview lifecycle</h1>".utf8)))
+        var files: [FilePreviewFile]? = try ["one.csv", "two.html"].map {
+            try FilePreviewFile(.init(filename: $0, bytes: Data("Preview lifecycle".utf8)))
         }
         let urls = try XCTUnwrap(files?.map(\.url))
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 600, height: 400),
@@ -103,7 +103,7 @@ final class FilePreviewLifecycleChild: XCTestCase {
             window.orderFront(nil)
             if scenario != .immediateRemoval { try await Task.sleep(for: .milliseconds(250)) }
             if scenario == .replacement {
-                let replacement = try FilePreviewFile(.init(filename: "replacement.html", bytes: Data("replacement".utf8)))
+                let replacement = try FilePreviewFile(.init(filename: "replacement.tsv", bytes: Data("replacement".utf8)))
                 tray?.update(.init(files: [replacement]))
                 try await Task.sleep(for: .milliseconds(250))
             }
