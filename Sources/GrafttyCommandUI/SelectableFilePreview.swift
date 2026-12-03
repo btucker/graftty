@@ -24,9 +24,22 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
         configuration.preferences.isTextInteractionEnabled = true
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        // Use an isolated world so the document can stay script-disabled.
+        let selectionStyle = WKUserScript(source: """
+            const sheet = new CSSStyleSheet();
+            sheet.replaceSync("@layer { * { -webkit-user-select: text !important; user-select: text !important } }");
+            document.adoptedStyleSheets.push(sheet);
+            for (const element of document.querySelectorAll('[style*="user-select" i]')) {
+                element.style.setProperty("user-select", "text", "important");
+            }
+            """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
+        configuration.userContentController.addUserScript(selectionStyle)
         super.init(frame: .zero, configuration: configuration)
         navigationDelegate = self
         allowsLinkPreview = false
+        #if os(macOS)
+        allowsMagnification = true
+        #endif
     }
 
     public static func displaying(_ url: URL, reusing existing: SelectableFilePreview? = nil) -> SelectableFilePreview? {

@@ -5,6 +5,7 @@ import SwiftUI
 
 struct MobilePreviewCollection: View {
     let urls: [URL]
+    let snapshot: (any Sendable)?
     let dismiss: () -> Void
     @State private var selection = 0
 
@@ -36,13 +37,26 @@ struct MobilePreviewCollection: View {
                             .pickerStyle(.menu)
                         }
                     }
-                    ToolbarItem(placement: .primaryAction) { ShareLink(item: url) }
+                    ToolbarItem(placement: .primaryAction) {
+                        ShareLink(item: SharedPreviewFile(url: url, snapshot: snapshot),
+                                  preview: SharePreview(url.lastPathComponent))
+                    }
                 }
             }
             .onChange(of: urls.count) { _, count in selection = min(selection, max(0, count - 1)) }
         } else {
             NativeImagePreview(urls: urls, dismiss: dismiss)
         }
+    }
+}
+
+/// The share provider can request the URL after a live revision replaces the displayed file.
+private struct SharedPreviewFile: Transferable {
+    let url: URL
+    let snapshot: (any Sendable)?
+
+    static var transferRepresentation: some TransferRepresentation {
+        ProxyRepresentation(exporting: \.url)
     }
 }
 #endif

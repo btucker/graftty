@@ -9,7 +9,7 @@ struct FilePreviewTextSelectionTests {
     @Test("@spec PREVIEW-1.24: When a Mac preview displays HTML or plain text, the application shall allow the user to select and copy the displayed text in the window or inline tray.", arguments: [true, false])
     func selectDisplayedText(windowed: Bool) async throws {
         _ = NSApplication.shared
-        let markup = "<p>A <b>short</b> passage.</p><script>document.body.replaceChildren()</script>"
+        let markup = "<style>p { user-select: none }</style><p>A <b>short</b> passage.</p><script>document.body.replaceChildren()</script>"
         let html = try FilePreviewFile(.init(filename: "report.html", bytes: Data(markup.utf8)))
         let plain = try FilePreviewFile(.init(filename: "notes.txt", bytes: Data("<literal> text".utf8)))
         let table = try FilePreviewFile(.init(filename: "table.csv", bytes: Data("a,b".utf8)))
@@ -22,6 +22,8 @@ struct FilePreviewTextSelectionTests {
         for expected in ["A short passage.", "<literal> text"] {
             let view = try #require(tray.subviews.compactMap { $0 as? WKWebView }.first)
             try await waitForText("document.body?.innerText.trim() ?? ''", in: view, expected: expected)
+            #expect(view.allowsMagnification)
+            try await waitForText("getComputedStyle(document.body.firstElementChild).webkitUserSelect", in: view, expected: "text")
             #expect(window.makeFirstResponder(view))
             view.selectAll(nil)
             let selectedText = "window.getSelection().toString().trim()"

@@ -334,7 +334,8 @@ struct RemoteOpenButton: View {
                                 if let launch = preview.chromeLaunch { coordinator.completeAuthenticationOffer(launch.offerID) }
                             })
         } else if let url = preview.url, preview.imageRequest != nil {
-            MobilePreviewCollection(urls: preview.files.isEmpty ? [url] : preview.files, dismiss: { if self.preview?.id == preview.id { showingPreview = false } })
+            MobilePreviewCollection(urls: preview.files.isEmpty ? [url] : preview.files, snapshot: preview.retainedFiles,
+                                    dismiss: { if self.preview?.id == preview.id { showingPreview = false } })
         } else if let url = preview.url, url.isFileURL {
             NativeFilePreview(url: url)
         } else if let url = preview.url {

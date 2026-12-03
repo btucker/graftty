@@ -63,7 +63,7 @@ struct WorktreePreviewMenu: View {
             refreshPresented()
         }
         .sheet(item: $presented, onDismiss: { refresh?.cancel() }) { item in
-            MobilePreviewCollection(urls: item.files, dismiss: { presented = nil })
+            MobilePreviewCollection(urls: item.files, snapshot: item, dismiss: { presented = nil })
         }
         .onChange(of: scope) { _, _ in cancelDownload(); presented = nil }
         .onDisappear { cancelDownload() }
@@ -140,7 +140,7 @@ struct WorktreePreviewMenu: View {
     }
 }
 
-private final class DownloadedPreview: Identifiable {
+private final class DownloadedPreview: Identifiable, Sendable {
     let id: UUID
     let files: [URL]
     let offer: RemoteOpenOffer

@@ -10,7 +10,7 @@ final class RemotePreviewHistory {
 
     /// An open Quick Look presentation also owns its entry, so eviction cannot
     /// remove snapshots that the user is still viewing or sharing.
-    final class Entry {
+    final class Entry: Sendable {
         let offer: RemoteOpenOffer
         let scope: TerminalBrowserRequest.Scope
         let files: [URL]
