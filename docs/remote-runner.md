@@ -120,6 +120,22 @@ invite. On mobile, paste it in **Pair a Host**.
    both ends of the pairing to use history transfer and interactive sign-in.
 3. Choose the branch and agent, or **Shell only**, and create the worktree.
 
+When you select **Claude** on a Linux runner, you can also use the source checkout's
+personal Claude preferences, `CLAUDE.md`, and user skills. On a previously
+configured runner, select the configuration source in **Add Worktree**. Graftty
+pins that revision to the new worktree. Its panes use the runner's own Claude
+installation, login, and session storage. The same checkout on another paired
+client can select a different revision. Graftty keeps the personal files outside
+Git in the runner's state directory. An ordinary `docker exec` shell uses the
+runner's global settings. Use a Graftty pane to run Claude with the worktree's
+configuration.
+
+The portable preferences are model, effort level, language, thinking mode,
+verbose output, turn duration, and spinner tips. The runner installs the bundled
+Graftty plugin separately. Third-party plugins, custom hooks, environment
+variables, permission rules, MCP credentials and provider logins stay with the
+source. Nested Dev Container placements use their separately provisioned profiles.
+
 A container keeps the checkout and installed agents in its persistent home.
 Later worktrees reuse the checkout. Update a container by replacing its image.
 

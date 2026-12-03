@@ -130,7 +130,7 @@ public final class PairedProjectSetup {
         return destination.path
     }
 
-    nonisolated private static func ensureAgent(_ agent: TeamHookRuntime) async throws {
+    nonisolated static func ensureAgent(_ agent: TeamHookRuntime) async throws {
         let script = LinuxHostScripts.ensureAgentCLI(provider: agent, staging: FileManager.default.temporaryDirectory.path)
         _ = try await CLIRunner(terminatesOnCancellation: true).run(command: "/bin/bash", args: ["-c", script],
                                                                    at: NSHomeDirectory(), timeout: .seconds(450))

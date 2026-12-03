@@ -32,6 +32,7 @@ public struct WorktreeMigrationSheet: View {
     private let request: Request
     @Environment(\.dismiss) private var dismiss
     @State private var trees: [ConversationWorktree] = []
+    @State private var copyRunnerClaude = false
     @State private var selected: String?
     @State private var error: String?
     @State private var git: String?
@@ -57,6 +58,10 @@ public struct WorktreeMigrationSheet: View {
                 Text("Graftty restores the saved conversations to " + request.host + ". A conversation can resume when its previous writer hands it off.")
             } else {
                 Text("Graftty copies committed Git history and stops each supported source agent before resuming its conversation on " + request.host + ". Commit any local changes you need first.")
+            }
+            if case .checkout = request.destination {
+                Toggle("On runners, prepare Claude with configuration from " + request.source.name, isOn: $copyRunnerClaude)
+                    .disabled(task != nil)
             }
             if let git { Text(git).font(.callout) }
             if !rows.isEmpty {
@@ -162,6 +167,9 @@ public struct WorktreeMigrationSheet: View {
                     throw WorktreeConversationMigration.Failure("The selected destination project changed.")
                 }
                 repo = target
+                if copyRunnerClaude {
+                    try await RemoteProjectSetupSheet.copyClaudeConfiguration(to: repo, from: request.source, origin: request.origin, destination: send)
+                }
             case .firstCheckout(let setup):
                 let response = try await ProjectHistoryCopy.run(repositoryID: request.source.repositoryID, sourceName: request.source.name, setup: setup,
                     openSource: { from }, destination: { try await send(.projectSetup($0)) })
@@ -169,6 +177,9 @@ public struct WorktreeMigrationSheet: View {
                     throw WorktreeConversationMigration.Failure("The destination did not return a checkout.")
                 }
                 repo = repos[0]
+                if setup.copyClaudeProfile == true {
+                    try await RemoteProjectSetupSheet.copyClaudeConfiguration(to: repo, from: request.source, origin: request.origin, destination: send)
+                }
             }
             try await WorktreeConversationMigration.run(tree: tree, repository: repo, source: from, destination: send,
                 gitReady: { commit, target in

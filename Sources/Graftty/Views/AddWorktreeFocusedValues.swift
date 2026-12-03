@@ -92,6 +92,7 @@ struct AddWorktreeHostContext {
     let openSetup: (RemoteDeviceID) async throws -> ProjectSetupSend
     let onSetup: (RemoteDeviceID, RemoteRepositoryInfo, AddWorktreeFormController) -> Void
     let onMigrated: (RemoteDeviceID, String) -> Void
+    var runnerClaudeSource: (name: String, copy: @MainActor () async throws -> Void)?
     /// The host whose branches are loading; the sheet waits for it.
     var loadingID: String? = nil
     /// Why the last host chosen couldn't load.

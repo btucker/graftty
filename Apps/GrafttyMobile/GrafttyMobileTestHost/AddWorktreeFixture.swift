@@ -78,8 +78,14 @@ struct AddWorktreeFixture: View {
                         return .projectSetup(.terminal(.init(bytes: Data(), exitStatus: entered ? 0 : nil)))
                     case .projectSetup(.check(let setup)) where route.host == Self.runner:
                         let expectedOrigin = arguments.contains("--migration") ? "git@fixture.invalid:fieldnotes.git" : "https://github.com/example/fieldnotes"
-                        guard setup == RemoteProjectSetup(origin: expectedOrigin, agents: [.claude], expectedOriginKey: originKey)
+                        guard setup.origin == expectedOrigin, setup.agents == [.claude], setup.expectedOriginKey == originKey, setup.copyClaudeProfile == true
                         else { throw URLError(.badURL) }
+                        return .ok
+                    case .projectSetup(.claudeProfile(.export("/desk/fieldnotes", _))) where route.host == Self.desk:
+                        return .projectSetup(.claudeProfile(transferID, .init(size: fixtureBundle.count, sha256: String(repeating: "1", count: 64))))
+                    case .projectSetup(.claudeProfile(.receive("/runner/fieldnotes", _, _))) where route.host == Self.runner:
+                        return .projectSetup(.started(transferID))
+                    case .projectSetup(.claudeProfile(.install)) where route.host == Self.runner:
                         return .ok
                     case .projectSetup(.conversations(.worktrees("/desk/fieldnotes", _))) where route.host == Self.desk:
                         return .projectSetup(.conversations(.worktrees([.init(path: "/desk/trees/trail", branch: "trail")])))
@@ -105,8 +111,10 @@ struct AddWorktreeFixture: View {
                         return .ok
                     case .projectSetup(.finish) where route.host == Self.runner:
                         setupCount += 1
-                        return .repositories([.init(id: "/runner/fieldnotes", displayName: Self.project, origin: nil,
-                                                    defaultBranchStatus: nil, branches: [])])
+                        var result = RemoteRepositoryInfo(id: "/runner/fieldnotes", displayName: Self.project, origin: nil,
+                                                    defaultBranchStatus: nil, branches: [])
+                        result.supportsRunnerClaudeProfile = true
+                        return .repositories([result])
                     default: throw URLError(.badServerResponse)
                     }
                 },

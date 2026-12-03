@@ -22,6 +22,7 @@ struct AddWorktreeSheet: View {
     let onCancel: () -> Void
     let hostContext: AddWorktreeHostContext?
 
+    @State private var useRunnerProfile = true
     @State private var migration: WorktreeMigrationSheet.Request?
     @State private var setupChoice: AddWorktreeHostChoice?
     @State private var controller: AddWorktreeFormController
@@ -195,6 +196,9 @@ struct AddWorktreeSheet: View {
 
             WorktreeAgentPicker(agent: $controller.agent)
                 .disabled(isSubmitting || isLoadingHost)
+            if controller.agent.launchAgent, controller.agent.provider == "claude", let source = hostContext?.runnerClaudeSource {
+                Toggle("Use Claude configuration from " + source.name, isOn: $useRunnerProfile).disabled(isSubmitting)
+            }
             VStack(alignment: .leading, spacing: 6) {
                 Text("What do you want to do?").foregroundStyle(.secondary)
                 WorktreePromptImages(images: $controller.agent.promptImages, isLoading: $isPreparingImages) {
@@ -299,6 +303,10 @@ struct AddWorktreeSheet: View {
                     repositoryName: repoDisplayName, branchEntries: branchEntries
                 ) else { return }
                 try Task.checkCancellation()
+                if useRunnerProfile, submission.agent.launchAgent, submission.agent.provider == "claude", let source = hostContext?.runnerClaudeSource {
+                    try await source.copy()
+                    try Task.checkCancellation()
+                }
                 if let err = await onSubmit(submission.worktree, submission.branch, submission.agent) {
                     errorMessage = err
                 }

@@ -118,7 +118,9 @@ struct SSHHostSessionConfiguration: Sendable {
                                     return .error(code: "placement-forbidden", message: "Placement requires current pairing and worktree-management permission.", forceAllowed: false, shortStatus: nil)
                                 }
                             }
-                            return await peerBox.manage(request, using: worktreeManagementMutator, placement: authenticatedPlacementMutator)
+                            return await RunnerClaudeSetup.$client.withValue(peerBox.peer?.fingerprint) {
+                                await peerBox.manage(request, using: worktreeManagementMutator, placement: authenticatedPlacementMutator)
+                            }
                         },
                         chromeTabMutator: chromeTabMutator.map { mutator -> ChromeTabChannelHandler.Mutator in
                             { @Sendable request, deviceID, viewerID in

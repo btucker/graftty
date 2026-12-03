@@ -25,7 +25,9 @@ public final class ProjectSetupSessions {
         var worktreeID: UUID?
         var expectedCommit: String?
         var installed = false
-        var size: Int? { conversation?.size ?? info?.size }
+        var profileInfo: ClaudeProfileInfo?
+        var profileRepository: UUID?
+        var size: Int? { profileInfo?.size ?? conversation?.size ?? info?.size }
         var received = 0
         var terminal: ProjectSetupTerminal?
 
@@ -83,7 +85,7 @@ public final class ProjectSetupSessions {
     }
 
     public func handle(_ action: ProjectSetupAction, setup host: PairedProjectSetup, repositories: [RepoEntry],
-                       platform: (any ControlPlatform)? = nil,
+                       platform: (any ControlPlatform)? = nil, claudeProfileRoot: URL? = nil,
                        containers: [String: PreparedDevContainer] = [:], generations: [String: UUID] = [:], admittedAt: [String: Date] = [:],
                        backupClientIdentity: (@Sendable () throws -> RemoteIdentityPublicKey)? = nil,
                        register: @MainActor (String) async throws -> RemoteRepositoryInfo) async -> WorktreeManagementResponse {
@@ -100,6 +102,8 @@ public final class ProjectSetupSessions {
                 throw LinuxHostSetupError.invalidPlan("This worktree is no longer available to this connection.")
             }
             switch action {
+            case .claudeProfile(let operation):
+                return try await claudeProfile(operation, repositories: repositories, root: claudeProfileRoot)
             case .conversations(let operation):
                 return try await conversations(operation, repositories: repositories, platform: platform, containers: containers, generations: generations, admittedAt: admittedAt, backupClientIdentity: backupClientIdentity)
             case let .export(repositoryID, key):
@@ -129,7 +133,7 @@ public final class ProjectSetupSessions {
 
             case let .read(id, offset):
                 let stage = try get(id)
-                guard stage.setup == nil, stage.branchRepository == nil, stage.expectedCommit == nil, let handle = stage.handle, let size = stage.size,
+                guard stage.setup == nil, stage.branchRepository == nil, stage.expectedCommit == nil, stage.profileRepository == nil, let handle = stage.handle, let size = stage.size,
                       (0..<size).contains(offset) else { throw invalidTransfer }
                 try handle.seek(toOffset: UInt64(offset))
                 return .projectSetup(.bytes(try handle.read(upToCount: ProjectSetupAction.chunkSize) ?? Data()))
@@ -163,7 +167,7 @@ public final class ProjectSetupSessions {
 
             case let .append(id, offset, bytes):
                 let stage = try get(id)
-                guard stage.setup != nil || stage.expectedCommit != nil || stage.branchRepository != nil, let size = stage.size, let file = stage.handle, offset == stage.received,
+                guard stage.setup != nil || stage.expectedCommit != nil || stage.branchRepository != nil || stage.profileRepository != nil, let size = stage.size, let file = stage.handle, offset == stage.received,
                       !bytes.isEmpty, bytes.count <= min(ProjectSetupAction.chunkSize, size - offset) else { throw invalidTransfer }
                 do { try file.write(contentsOf: bytes) } catch { sessions[id] = nil; throw error }
                 stage.received += bytes.count
@@ -211,6 +215,63 @@ public final class ProjectSetupSessions {
             }
         } catch {
             return .error(code: "project-setup-failed", message: LinuxHostSetupError.message(for: error), forceAllowed: false, shortStatus: nil)
+        }
+    }
+
+    private func claudeProfile(_ operation: ClaudeProfileAction, repositories: [RepoEntry], root: URL?) async throws -> WorktreeManagementResponse {
+        func registered(_ path: String, _ origin: String) async throws -> RepoEntry {
+            guard let repo = repositories.first(where: { $0.isGitTracked && $0.path == path }),
+                  try await GitRepositoryOrigin.advertised(repoPath: path)?.identityKey == origin else { throw invalidTransfer }
+            return repo
+        }
+        switch operation {
+        case let .export(path, origin):
+            let repo = try await registered(path, origin)
+            let claude = store.claude
+            let caller = peer?.fingerprint
+            let bytes = try await OffMainIO.run {
+                if let root, let selected = try RunnerClaudeProfile.selectedBytes(root: root, repository: repo.id, peer: caller) { return selected }
+                return try RunnerClaudeProfile.capture(home: FileManager.default.homeDirectoryForCurrentUser, claude: claude,
+                                                workspace: URL(fileURLWithPath: path)).encoded()
+            }
+            let (id, stage) = try start(in: FileManager.default.temporaryDirectory)
+            do {
+                try bytes.write(to: stage.bundle, options: .withoutOverwriting)
+                stage.handle = try FileHandle(forReadingFrom: stage.bundle)
+                let info = ClaudeProfileInfo(size: bytes.count, sha256: RemoteSkillSnapshot.digest(bytes))
+                stage.profileInfo = info
+                touch(id, stage)
+                return .projectSetup(.claudeProfile(id, info))
+            } catch { sessions[id] = nil; throw error }
+        case let .receive(path, origin, info):
+            guard root != nil, peer != nil else { throw RemoteSkillError("This host does not accept runner Claude profiles.") }
+            let repo = try await registered(path, origin)
+            guard (1...RunnerClaudeProfile.maximumBytes).contains(info.size), info.sha256.count == 64,
+                  info.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw invalidTransfer }
+            let (id, stage) = try start(in: FileManager.default.temporaryDirectory)
+            do {
+                try Data().write(to: stage.bundle, options: .withoutOverwriting)
+                stage.handle = try FileHandle(forWritingTo: stage.bundle)
+                stage.profileInfo = info
+                stage.profileRepository = repo.id
+                touch(id, stage)
+                return .projectSetup(.started(id))
+            } catch { sessions[id] = nil; throw error }
+        case .install(let id):
+            guard let stage = sessions.removeValue(forKey: id), let info = stage.profileInfo,
+                  let repo = stage.profileRepository, repositories.contains(where: { $0.id == repo }),
+                  stage.received == info.size, let root, let peer else { throw invalidTransfer }
+            try stage.handle?.close()
+            let file = stage.bundle
+            try await PairedProjectSetup.ensureAgent(.claude)
+            try await OffMainIO.run {
+                let bytes = try Data(contentsOf: file)
+                guard bytes.count == info.size, RemoteSkillSnapshot.digest(bytes) == info.sha256 else {
+                    throw RemoteSkillError("Claude profile digest mismatch.")
+                }
+                try RunnerClaudeProfile.decode(bytes).activate(root: root, repository: repo, peer: peer.fingerprint)
+            }
+            return .ok
         }
     }
 

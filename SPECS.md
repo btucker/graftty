@@ -4282,6 +4282,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-21.33** When a Mac without a timeout utility installs an agent, setup shall pass the login PATH to the installer and find the installed executable in the user's local bin directory.
 
+**REMOTE-21.34** When a non-root runner prepares its bundled agent plugins, the application shall create user-owned, writable snapshots without requiring ownership of the installed resources.
+
 ### REMOTE-22.x
 
 **REMOTE-22.1** When a headless host opens a worktree, the application shall start and persist its zmx pane without waiting for a visible client.
@@ -4625,6 +4627,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-28.21** If safe project-directory publication is unavailable, then the application shall reject missing project skills with an actionable prerequisite while allowing user-only skills and identical existing project skills.
 
 **REMOTE-28.22** When a no-clobber mover returns exit status one, the application shall accept a skipped publication only after verifying its preserved source and identical destination, and reject unsupported movers or incomplete moves.
+
+**REMOTE-28.23** When a paired runner prepares Claude for a project, the application shall provide the source's portable Claude preferences, instructions, and user skills to new project panes while keeping authentication and native session storage on the runner.
 
 ### REMOTE-29.x — AWS Spot evacuation
 

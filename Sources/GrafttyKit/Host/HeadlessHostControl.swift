@@ -65,7 +65,7 @@ public extension HeadlessHostRuntime {
             return (record.intent.worktreePath, environment)
         })
         return await sessions.handle(action, setup: projectSetup, repositories: repositories, platform: controlPlatform,
-                                     containers: containers, generations: Dictionary(uniqueKeysWithValues: records.map { ($0.intent.worktreePath, $0.operationID) }),
+                                     claudeProfileRoot: configuration.claudeProfileDirectory, containers: containers, generations: Dictionary(uniqueKeysWithValues: records.map { ($0.intent.worktreePath, $0.operationID) }),
                                      admittedAt: Dictionary(uniqueKeysWithValues: records.map { ($0.intent.worktreePath, $0.admittedAt) }), register: registerSetupCheckout)
     }
 

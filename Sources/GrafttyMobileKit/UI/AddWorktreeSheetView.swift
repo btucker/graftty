@@ -55,6 +55,8 @@ public struct AddWorktreeSheetView: View {
     @State private var isSubmitting: Bool = false
     @State private var isPreparingImages = false
     @State private var submissionTask: Task<Void, Never>?
+    @State private var profileSourceID: String?
+    @State private var profileError: String?
     @State private var agent = WorktreeAgentConfiguration()
     @FocusState private var focusedField: Field?
 
@@ -337,6 +339,15 @@ public struct AddWorktreeSheetView: View {
         }
         Section("Agent") {
             WorktreeAgentPicker(agent: $agent)
+            if agent.launchAgent, agent.provider == "claude", let route = selectedRoute, case .loaded(let repo) = reposState,
+               repo.supportsRunnerClaudeProfile == true, !profileSources(for: route).isEmpty {
+                Picker("Claude configuration", selection: Binding(
+                    get: { chosenProfileSource(for: route)?.id ?? "" }, set: { profileSourceID = $0 })) {
+                    Text("Use saved runner configuration").tag("")
+                    ForEach(profileSources(for: route)) { Text($0.choice.host).tag($0.id) }
+                }
+            }
+            if let profileError { Text(profileError).foregroundStyle(.red) }
         }
         Section {
             WorktreePromptImages(images: $agent.promptImages, isLoading: $isPreparingImages) {
@@ -390,8 +401,19 @@ public struct AddWorktreeSheetView: View {
         repositoryLoad = (id, state)
     }
 
+    private func profileSources(for route: Route) -> [Route] {
+        routes.filter { $0.isDirectCheckout && $0.host.remoteDeviceID != route.host.remoteDeviceID }
+    }
+
+    private func chosenProfileSource(for route: Route) -> Route? {
+        let sources = profileSources(for: route)
+        if let profileSourceID { return sources.first { $0.id == profileSourceID } }
+        return sources.count == 1 ? sources.first : nil
+    }
+
     private func submit() {
         guard canSubmit, let route = selectedRoute, case .loaded(let repository) = reposState else { return }
+        profileError = nil
         isSubmitting = true
         let configuration = agent
         let existing = branchMode == .existing
@@ -407,6 +429,12 @@ public struct AddWorktreeSheetView: View {
                     reservedNames: Set(repository.branches.map(\.name))
                 )
                 try Task.checkCancellation()
+                if configuration.launchAgent, configuration.provider == "claude", repository.supportsRunnerClaudeProfile == true,
+                   let parent = chosenProfileSource(for: route), let id = parent.repositoryID, let origin = target?.originKey {
+                    let source = RemoteProjectSetupSheet.CopySource(name: parent.choice.host, repositoryID: id) { try await openSetup(parent) }
+                    try await RemoteProjectSetupSheet.copyClaudeConfiguration(to: repository, from: source, origin: origin, destination: openSetup(route))
+                    try Task.checkCancellation()
+                }
                 let request = CreateWorktreeClient.Request(
                     repoPath: repository.id, worktreeName: names.worktree, branchName: names.branch,
                     existing: existing, agent: configuration
@@ -422,8 +450,9 @@ public struct AddWorktreeSheetView: View {
                     route: route
                 ))
                 dismiss()
+            } catch is CancellationError {
             } catch {
-                // Name resolution only throws on cancellation. No request was sent.
+                profileError = error.localizedDescription
             }
         }
     }

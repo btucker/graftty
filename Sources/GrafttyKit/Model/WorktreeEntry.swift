@@ -163,6 +163,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     public var conversationWriterHosts: [String: RemoteIdentityFingerprint]?
     public var conversationEpochs: [String: UInt64]?
     /// The signed handoff identifies the source's paired SSH client key for recurring backups.
+    public var runnerClaudeRevision: String?
     public var conversationParents: [String: RemoteIdentityFingerprint]?
     public var workspaceLayout: WorkspaceLayout<PaneSlotID>?
     /// Last title and PWD for running panes, saved at application quit.
@@ -230,7 +231,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     // everything.
     private enum CodingKeys: String, CodingKey {
         case id, path, branch, emoji, emojiSource, drawing, drawingHue, emojiChosenByUser, isPinned, pinnedRank, autoTrackEnabled, autoTrackLastAttempt, createdAt, creationProgress, state, staleSince, attention, unseenAgentStop, unreadAgentNotices, lastAgentStop, brief, history, agentProgressTimes, consumedAgentReports, paneAttention,
-             paneSessions, paneTitleMetadata, splitTree, primaryPaneSlotID, agents, conversationDestinations, conversationGrantSigners, conversationWriterHosts, conversationEpochs, conversationParents, workspaceLayout
+             paneSessions, paneTitleMetadata, splitTree, primaryPaneSlotID, agents, conversationDestinations, conversationGrantSigners, conversationWriterHosts, conversationEpochs, conversationParents, runnerClaudeRevision, workspaceLayout
         case focusedPaneSlotID = "focusedTerminalID"
     }
 
@@ -240,6 +241,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         conversationGrantSigners = try container.decodeIfPresent([String: RemoteIdentityFingerprint].self, forKey: .conversationGrantSigners)
         conversationWriterHosts = try container.decodeIfPresent([String: RemoteIdentityFingerprint].self, forKey: .conversationWriterHosts)
         conversationEpochs = try container.decodeIfPresent([String: UInt64].self, forKey: .conversationEpochs)
+        runnerClaudeRevision = try container.decodeIfPresent(String.self, forKey: .runnerClaudeRevision)
         conversationParents = try container.decodeIfPresent([String: RemoteIdentityFingerprint].self, forKey: .conversationParents)
         conversationDestinations = try container.decodeIfPresent([String: UUID].self, forKey: .conversationDestinations)
         self.agents = try container.decodeIfPresent([ManagedAgent].self, forKey: .agents) ?? []
