@@ -30,6 +30,23 @@ public final class MultiHostFeed {
     /// One stream per host, restarted only when how it dials the host changes.
     private var observations: [UUID: (dial: DialIdentity, task: Task<Void, Never>)] = [:]
 
+    /// A fetch can see a reopened pane before this feed receives it. Keep its
+    /// selection until the next report from that host, even across a host switch.
+    private struct ActivationSeed {
+        let hostID: UUID
+        let id = UUID()
+        var awaitsFrame = true
+    }
+    private var activationSeed: ActivationSeed?
+
+    struct SelectionFrame: Equatable {
+        let hostID: UUID
+        let rows: [WorktreePanes]
+        // SwiftUI may coalesce the seed and its replacement into one update.
+        // Deliver the first frame after the seed even when its rows repeat.
+        fileprivate let afterSeed: UUID?
+    }
+
     /// What a host's stream dials with. A stream keeps its `Host`, and the
     /// coordinator's failure cooldown is keyed by its address, so a moved
     /// host gets a new stream; a rename or use does not.
@@ -115,7 +132,7 @@ public final class MultiHostFeed {
         case .unavailable:
             updateState { $0.markUnavailable(host.id) }
         case let .frame(.snapshot(rows, metadata)):
-            updateState { $0.apply(rows: rows, projects: metadata?.projects ?? SidebarProjection.projects(rows), from: host.id) }
+            apply(rows, projects: metadata?.projects ?? SidebarProjection.projects(rows), from: host.id)
             saveSnapshot(of: host)
         }
     }
@@ -149,6 +166,36 @@ public final class MultiHostFeed {
     }
 
     public func host(id: UUID?) -> Host? { hosts.first { $0.id == id } }
+
+    private func apply(_ rows: [WorktreePanes], projects: [SidebarProject], from hostID: UUID) {
+        updateState { $0.apply(rows: rows, projects: projects, from: hostID) }
+        if activationSeed?.hostID == hostID, activationSeed?.awaitsFrame == true {
+            activationSeed?.awaitsFrame = false
+        }
+    }
+
+    func selectionFrame(for hostID: UUID?) -> SelectionFrame? {
+        guard let hostID, state.isLive(hostID) else { return nil }
+        let seed = activationSeed?.hostID == hostID ? activationSeed : nil
+        guard seed?.awaitsFrame != true else { return nil }
+        return SelectionFrame(hostID: hostID, rows: state.rawRows(of: hostID), afterSeed: seed?.id)
+    }
+
+    /// Use live rows when they already contain the resolved target. Otherwise
+    /// the fetch supplies the detail and navigation until the host reports again.
+    func rowsForActivation(of worktree: WorktreePanes, paneID: String?, fetched: [WorktreePanes],
+                           on hostID: UUID) -> [WorktreePanes] {
+        let rows = state.rawRows(of: hostID)
+        if let live = rows.first(where: { $0.path == worktree.path }),
+           MergedWorktreeList.isSameWorktree(live, worktree),
+           live.state == worktree.state, live.showsCreationProgress == worktree.showsCreationProgress,
+           live.layout == worktree.layout || live.layout?.leaves.contains(where: { $0.sessionName == paneID }) == true {
+            if activationSeed?.awaitsFrame == true { activationSeed = nil }
+            return rows
+        }
+        activationSeed = ActivationSeed(hostID: hostID)
+        return fetched
+    }
 
     public func host(for row: WorktreePanes) -> Host? { host(id: state.hostID(for: row)) }
 
@@ -215,7 +262,7 @@ public final class MultiHostFeed {
         for host in hosts where state.isLive(host.id) {
             if let rows = try? await coordinator.worktreePanes(for: host),
                let projects = state.snapshot(of: host.id)?.projects {
-                state.apply(rows: rows, projects: projects, from: host.id)
+                apply(rows, projects: projects, from: host.id)
             }
         }
     }

@@ -73,8 +73,13 @@ struct CompactSelectionFocusTests {
 
     @Test func compactContextLinkDoesNotRequestFocus() throws {
         let (state, host, row) = try fixture()
-        let path = try #require(RootView.applyContextWorktree(row, host: host, appState: state,
-                                                              compact: true, showsProjectRail: true))
+        let feed = MultiHostFeed(coordinator: nil)
+        feed.setHosts([host])
+        let liveRows = [row, row.with(path: "/new")]
+        feed.receive(.frame(.snapshot(liveRows)), from: host)
+        let path = try #require(RootView.applyContextWorktree((row, [row]), host: host, feed: feed,
+                                                              appState: state, compact: true, showsProjectRail: true))
+        #expect(state.latestWorktrees == liveRows)
         #expect(path.count == 2)
         #expect(state.selectedWorktreePath == row.path)
         #expect(state.focusedPaneId == "first")
@@ -83,8 +88,8 @@ struct CompactSelectionFocusTests {
 
     @Test func regularContextLinkRequestsFocus() throws {
         let (state, host, row) = try fixture()
-        #expect(RootView.applyContextWorktree(row, host: host, appState: state,
-                                              compact: false, showsProjectRail: true) == nil)
+        #expect(RootView.applyContextWorktree((row, [row]), host: host, feed: MultiHostFeed(coordinator: nil),
+                                              appState: state, compact: false, showsProjectRail: true) == nil)
         #expect(state.selectedWorktreePath == row.path)
         #expect(state.focusRequestCount == 1)
     }

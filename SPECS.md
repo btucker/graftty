@@ -3124,6 +3124,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-1.43** When the user taps the collapsed-sidebar attention dot while a worktree is selected, the application shall continue after the selected host's row, even when another host has a worktree at the same path.
 
+**IPAD-1.44** When a notification, recent pane, or context link resolves from a separate snapshot, the application shall open the resolved target and show the selected host's live rows by its next frame, even if that frame repeats.
+
 ### IPAD-2.x — Multi-Pane Detail View
 
 **IPAD-2.1** While a worktree is selected and the iPad layout is regular-width, the detail column shall render device-local tabs, splits, and a terminal drawer over the worktree's complete host session inventory.
@@ -4118,9 +4120,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.69** While another host loads its branches for an Add Worktree sheet, the application shall show that host as loading and disable the sheet's fields and Create, then present that host's sheet only if the loading sheet is still open, and if loading fails, keep the sheet with its input and show the failure in the sheet.
 
-**REMOTE-13.70** While an Add Worktree sheet is open, the application shall leave it open when the user chooses Add Worktree from the menu or presses Command-T, rather than replace it and discard its input.
-
 **REMOTE-13.70** When a paired client requests deletion of a pinned linked worktree, the host shall require the worktree to be unpinned before running Git, even for a forced deletion.
+
+**REMOTE-13.71** While an Add Worktree sheet is open, the application shall leave it open when the user chooses Add Worktree from the menu or presses Command-T, rather than replace it and discard its input.
 
 ### REMOTE-14.x — Shared project navigation
 

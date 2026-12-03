@@ -89,7 +89,7 @@ struct AddWorktreeLateHostTests {
     }
 }
 
-@Suite("@spec REMOTE-13.70: While an Add Worktree sheet is open, the application shall leave it open when the user chooses Add Worktree from the menu or presses Command-T, rather than replace it and discard its input.")
+@Suite("@spec REMOTE-13.71: While an Add Worktree sheet is open, the application shall leave it open when the user chooses Add Worktree from the menu or presses Command-T, rather than replace it and discard its input.")
 struct AddWorktreeCommandTests {
     @Test func commandLeavesAnOpenSheetAlone() {
         let remote = RepoEntry(path: "/remote", displayName: "remote", worktrees: [])
