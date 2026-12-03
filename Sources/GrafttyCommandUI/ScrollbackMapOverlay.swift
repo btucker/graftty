@@ -96,6 +96,7 @@ public struct ScrollbackMapLayout: Equatable {
     static let mobileTouchWidth: CGFloat = 44
     static let mobileCollapsedWidth: CGFloat = 8
     static let macGutterWidth: CGFloat = 14
+    static let macStripWidth: CGFloat = 9
     static let macLensWidth: CGFloat = 26
     private static let focusRadius: CGFloat = 48
     public static let stripInset = EdgeInsets(top: 6, leading: 7, bottom: 6, trailing: 7)
@@ -505,7 +506,8 @@ public struct ScrollbackMapOverlay: View {
 
     private func inputCard(layout: ScrollbackMapLayout, previewedMark: ScrollbackMap.Mark?) -> some View {
         #if os(macOS)
-        let content = strip(layout: layout, width: 9, maximumMarkWidth: ScrollbackMapLayout.macLensWidth,
+        let content = strip(layout: layout, width: ScrollbackMapLayout.macStripWidth,
+                            maximumMarkWidth: ScrollbackMapLayout.macLensWidth,
                             muted: !isActive, growsInward: true, previewedMark: previewedMark)
             .frame(width: ScrollbackMapLayout.macGutterWidth)
         return ScrollbackMapPointerInput(content: AnyView(content),
