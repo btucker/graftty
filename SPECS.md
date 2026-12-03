@@ -6350,6 +6350,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **MEM-1.10** While a worktree is displayed in any open macOS window, the application shall keep its terminal surfaces even when the number of open worktrees exceeds the surface budget.
 
+**MEM-1.11** While macOS reports warning memory pressure, background pollers shall wait four times their normal interval. While pressure is critical, they shall pause except for lifecycle reconciliation, which shall run at sixteen times its normal interval.
+
+**MEM-1.12** When macOS memory pressure returns to normal, a paused background poller shall resume on its normal cadence without an external refresh.
+
 ## PERF — PERF
 
 ### PERF-1.x

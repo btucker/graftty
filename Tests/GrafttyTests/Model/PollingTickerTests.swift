@@ -18,9 +18,49 @@ PollingTicker liveness
 """, .serialized)
 struct PollingTickerTests {
 
+    @Test("@spec MEM-1.11: While macOS reports warning memory pressure, background pollers shall wait four times their normal interval. While pressure is critical, they shall pause except for lifecycle reconciliation, which shall run at sixteen times its normal interval.")
+    func pressureChangesDeadlinesRelativeToTheLastCompletedTick() {
+        let pressure = MacMemoryPressure()
+        let background = PollingTicker(interval: .seconds(2), pressure: pressure)
+        let lifecycle = PollingTicker(interval: .seconds(2), pressure: pressure, criticalBehavior: .reconcile)
+        let lastTick = ContinuousClock.now
+        let now = lastTick.advanced(by: .seconds(1))
+
+        pressure.update(.warning)
+        #expect(background.delayUntilTick(after: lastTick, now: now) == .seconds(7))
+        #expect(lifecycle.delayUntilTick(after: lastTick, now: now) == .seconds(7))
+        pressure.update(.critical)
+        background.pulse()
+        #expect(background.delayUntilTick(after: lastTick, now: now) == nil)
+        #expect(lifecycle.delayUntilTick(after: lastTick, now: now) == .seconds(31))
+        pressure.update(.normal)
+        #expect(lifecycle.delayUntilTick(after: lastTick, now: now) == .seconds(1))
+    }
+
+    @Test("@spec MEM-1.12: When macOS memory pressure returns to normal, a paused background poller shall resume on its normal cadence without an external refresh.")
+    func recoveryWakesPausedTicker() async throws {
+        let pressure = MacMemoryPressure()
+        pressure.update(.critical)
+        let ticker = PollingTicker(interval: .seconds(3600), pressure: pressure)
+        var ticks = 0
+        ticker.start {
+            #expect(pressure.level == .normal)
+            ticks += 1
+        }
+        defer { ticker.stop() }
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(ticks == 0)
+        pressure.update(.normal)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while ticks == 0 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(ticks == 1)
+    }
+
     @Test("@spec AGENT-2.11: While the Mac application is inactive, the application shall continue polling provider activity so Mobile receives current Working status.")
     func agentActivityContinuesWhileMacIsInactive() async throws {
-        let ticker = PollingTicker.agentLiveness(interval: .milliseconds(20))
+        let ticker = PollingTicker.agentLiveness(interval: .milliseconds(20), pressure: MacMemoryPressure())
         var ticks = 0
         ticker.start { ticks += 1 }
         defer {
@@ -45,6 +85,7 @@ struct PollingTickerTests {
         let counter = TickCounter()
         let ticker = PollingTicker(
             interval: .milliseconds(40),
+            pressure: MacMemoryPressure(),
             pauseWhenInactive: { false }
         )
         ticker.start { await counter.increment() }
@@ -80,6 +121,7 @@ struct PollingTickerTests {
             // Long enough that an unpulsed second tick can't land
             // within the test window — only `pulse()` can produce one.
             interval: .seconds(5),
+            pressure: MacMemoryPressure(),
             pauseWhenInactive: { false }
         )
         ticker.start { await counter.increment() }
@@ -116,6 +158,7 @@ struct PollingTickerTests {
         let counter = TickCounter()
         let ticker = PollingTicker(
             interval: .milliseconds(50),
+            pressure: MacMemoryPressure(),
             pauseWhenInactive: { false }
         )
         ticker.start { await counter.increment() }

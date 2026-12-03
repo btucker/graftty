@@ -295,7 +295,7 @@ public final class ZmxLauncher: Sendable {
 
     func parseSessionShellPIDs(_ output: String) -> [String: Int32] {
         var result: [String: Int32] = [:]
-        for line in output.split(separator: "\n") {
+        for line in output.split(separator: Character("\n")) {
             let fields = line.split(whereSeparator: \.isWhitespace)
             guard let nameField = fields.first(where: { $0.hasPrefix("name=") }),
                   let pidField = fields.first(where: { $0.hasPrefix("pid=") }),
@@ -327,7 +327,7 @@ public final class ZmxLauncher: Sendable {
     /// empties. Each remaining line is treated as a session name.
     func parseListOutput(_ output: String) -> [String] {
         output
-            .split(separator: "\n", omittingEmptySubsequences: true)
+            .split(separator: Character("\n"), omittingEmptySubsequences: true)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
     }

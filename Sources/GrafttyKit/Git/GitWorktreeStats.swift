@@ -194,7 +194,7 @@ public enum GitWorktreeStats {
         var deletions = 0
         let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return (0, 0) }
-        for part in trimmed.split(separator: ",") {
+        for part in trimmed.split(separator: Character(",")) {
             let token = part.trimmingCharacters(in: .whitespaces)
             if token.contains("insertion"), let n = leadingInt(token) {
                 insertions = n

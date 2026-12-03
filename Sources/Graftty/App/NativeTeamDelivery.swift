@@ -121,7 +121,7 @@ final class NativeTeamDelivery {
         // agent processes can die at any time and Graftty might not be
         // frontmost when it happens.
         let lifecycleRouter = SocketRequestRouter(appState: binding, terminalManager: tm, services: services)
-        let lifecycleTicker = PollingTicker(interval: .seconds(2), pauseWhenInactive: { false })
+        let lifecycleTicker = PollingTicker(interval: .seconds(2), criticalBehavior: .reconcile, pauseWhenInactive: { false })
         self.lifecycleTicker = lifecycleTicker
         // Each pass can newly record providers that a host stop ended; restart those conversations.
         let reconcile: @MainActor () async -> Void = {
@@ -129,7 +129,6 @@ final class NativeTeamDelivery {
             await AgentControl.resumeHostStoppedConversations(platform: lifecycleRouter)
         }
         lifecycleTicker.start { await reconcile() }
-        Task { await reconcile() }
 
         let presenceTicker = PollingTicker(
             interval: .seconds(30),

@@ -59,13 +59,15 @@ public struct CLIRunner: CLIExecutor {
         try await execute(command: command, args: args, at: directory, timeout: timeout)
     }
 
+    private static let defaultEnvironment = enrichedEnvironment(base: ProcessInfo.processInfo.environment)
+
+    static func enrichedEnvironment() -> [String: String] { defaultEnvironment }
+
     /// Augmented PATH that includes common install locations. Finder-launched
     /// apps inherit a minimal PATH (/usr/bin:/bin:/usr/sbin:/sbin), which
     /// misses Homebrew-installed tools. Prepending keeps user overrides
     /// winning when the app is launched from the terminal.
-    static func enrichedEnvironment(
-        base: [String: String] = ProcessInfo.processInfo.environment
-    ) -> [String: String] {
+    static func enrichedEnvironment(base: [String: String]) -> [String: String] {
         var env = base
         let extras = [
             "/opt/homebrew/bin",
@@ -74,7 +76,7 @@ public struct CLIRunner: CLIExecutor {
             "\(NSHomeDirectory())/.bun/bin"
         ]
         let existing = env["PATH"] ?? ""
-        let existingParts = existing.split(separator: ":").map(String.init)
+        let existingParts = existing.split(separator: Character(":")).map(String.init)
         let combined = (extras + existingParts).reduce(into: [String]()) { acc, p in
             if !p.isEmpty && !acc.contains(p) { acc.append(p) }
         }

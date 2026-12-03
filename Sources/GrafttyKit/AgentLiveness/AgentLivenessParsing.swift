@@ -43,8 +43,8 @@ public enum AgentLivenessParsing {
     /// form "<pid> <command and env tokens>". The session token is space-free.
     private static func sessionNameByPID(_ psOutput: String) -> [Int: String] {
         var out: [Int: String] = [:]
-        for line in psOutput.split(separator: "\n") {
-            let tokens = line.split(separator: " ")
+        for line in psOutput.split(separator: Character("\n")) {
+            let tokens = line.split(separator: Character(" "))
             guard let first = tokens.first, let pid = Int(first) else { continue }
             for token in tokens.dropFirst() where token.hasPrefix("ZMX_SESSION=") {
                 out[pid] = String(token.dropFirst("ZMX_SESSION=".count))

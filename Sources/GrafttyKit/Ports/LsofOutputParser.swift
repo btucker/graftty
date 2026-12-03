@@ -12,7 +12,7 @@ public enum LsofOutputParser {
 
     public static func parse(_ output: String) -> [Row] {
         output
-            .split(separator: "\n", omittingEmptySubsequences: true)
+            .split(separator: Character("\n"), omittingEmptySubsequences: true)
             .compactMap { parseLine(String($0)) }
     }
 
