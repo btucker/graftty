@@ -167,7 +167,12 @@ public enum NearbyPairing {
     static func isUsableAgreementKey(_ key: Data) -> Bool {
         guard key.count == keyLength,
               let recipient = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: key) else { return false }
-        return (try? Curve25519.KeyAgreement.PrivateKey().sharedSecretFromKeyAgreement(with: recipient)) != nil
+        // CryptoKit throws for such a point. swift-crypto on Linux returns an
+        // all-zero secret instead, which anyone could derive.
+        guard let secret = try? Curve25519.KeyAgreement.PrivateKey().sharedSecretFromKeyAgreement(with: recipient) else {
+            return false
+        }
+        return secret.withUnsafeBytes { $0.contains { $0 != 0 } }
     }
 
     /// Encrypts an invite to the key-agreement key a device sent in message 1.
