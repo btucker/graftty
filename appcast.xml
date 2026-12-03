@@ -6,6 +6,22 @@
         <description>Updates for Graftty.</description>
         <language>en</language>
         <item>
+            <title>Version 0.8.4</title>
+            <sparkle:version>100.89.00</sparkle:version>
+            <sparkle:shortVersionString>0.8.4</sparkle:shortVersionString>
+            <pubDate>Thu, 03 Dec 2026 15:13:16 +0000</pubDate>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[<h2 dir="auto">What's new</h2>
+<ul dir="auto">
+<li>Set up projects on a paired runner from Add Worktree. The host picker labels Linux runners by their host type. <a href="https://github.com/btucker/graftty/pull/937" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/937/hovercard">#937</a></li>
+<li>Select text in file previews on Mac and iOS. <a href="https://github.com/btucker/graftty/pull/932" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/932/hovercard">#932</a></li>
+<li>On Mac, unpin a paired worktree before deleting it to avoid removing a pinned worktree by accident. <a href="https://github.com/btucker/graftty/pull/930" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/930/hovercard">#930</a></li>
+<li>On iPhone, worktree creation can continue after you go back. Mobile activation rows also follow the currently selected host. <a href="https://github.com/btucker/graftty/pull/931" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/931/hovercard">#931</a>, <a href="https://github.com/btucker/graftty/pull/929" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/929/hovercard">#929</a></li>
+</ul>
+<p dir="auto"><a href="https://github.com/btucker/graftty/compare/v0.8.3...v0.8.4">Full changelog</a></p>]]></description>
+            <enclosure url="https://github.com/btucker/graftty/releases/download/v0.8.4/Graftty-0.8.4.zip" length="53518815" type="application/octet-stream" sparkle:edSignature="6mQDPIIti8gPKC+S0N9h5ui/e+Xx+xwUy1+y76gESPcLJbnbfGkA7S+mVhbZlTr1QRWSOCjGw/EqpQJznFq/Bw=="/>
+        </item>
+        <item>
             <title>Version 0.8.3</title>
             <sparkle:version>100.88.00</sparkle:version>
             <sparkle:shortVersionString>0.8.3</sparkle:shortVersionString>
