@@ -7,7 +7,7 @@ import Testing
 
 @MainActor
 struct MacFollowerTerminalViewTests {
-    @Test("@spec OWN-2.15: When a Mac terminal repeats a settled leader or follower layout, the application shall preserve its viewport without reapplying scrollers, frames, or scroll position.", arguments: [nil, 40] as [UInt16?])
+    @Test("@spec OWN-2.15: When a Mac terminal repeats a settled leader or follower layout, the application shall preserve its viewport without reapplying scrollers, frames, or scroll position.", arguments: [nil, 40, 211] as [UInt16?])
     func settledLayoutAvoidsMutations(columns: UInt16?) throws {
         _ = NSApplication.shared
         let window = FollowerBackingWindow(size: CGSize(width: 800, height: 480), scale: 2)
@@ -23,13 +23,18 @@ struct MacFollowerTerminalViewTests {
         window.contentView = view
         if let columns { view.followerGrid = try DisplayGrid(cols: columns, rows: 135) }
         view.layout()
+        if columns == 40 { view.setFollowerZoomScale(1.02, around: .zero) }
         view.layoutSubtreeIfNeeded()
+        var boundsWrites = 0
+        let observation = view.scaledView.observe(\.bounds) { _, _ in boundsWrites += 1 }
+        defer { observation.invalidate() }
         scroll.writes = 0
         clip.scrolls = 0
         measurements = 0
         let origin = clip.bounds.origin
         view.layout()
         #expect(scroll.writes == 0)
+        #expect(boundsWrites == 0)
         #expect(clip.scrolls == 0)
         #expect(clip.bounds.origin == origin)
         if columns == nil { #expect(measurements == 0) }

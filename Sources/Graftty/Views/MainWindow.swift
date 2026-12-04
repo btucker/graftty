@@ -503,23 +503,24 @@ struct MainWindow: View {
                       width: defaultFrame.width, height: defaultFrame.height)
     }
 
-    private func headerProject(remote: WorktreePanes?, repo: RepoEntry?) -> SidebarProject? {
-        if let remote {
-            let id = SidebarProjection.projectID(remote)
-            return appState.sidebarNavigation?.cachedProjects.first { $0.id == id }
-                ?? SidebarProjection.projects([remote]).first
+    private func headerArtwork(for identity: WorktreeIconIdentity, remote: WorktreePanes?,
+                               local: LocalBreadcrumbCache.Selection?) -> (project: SidebarProject?, image: Data?) {
+        switch identity {
+        case .drawing:
+            if let remote { return (nil, iconStore.remoteDrawingData(for: remote)) }
+            return (nil, local.flatMap { iconStore.drawingData(for: $0.worktree) })
+        case .project:
+            if let remote {
+                let id = SidebarProjection.projectID(remote)
+                let project = appState.sidebarNavigation?.cachedProjects.first { $0.id == id }
+                    ?? SidebarProjection.projects([remote]).first
+                return (project, project.flatMap { iconStore.remoteIcons[.init($0)] })
+            }
+            guard let local else { return (nil, nil) }
+            return (iconStore.project(for: local.repo, owner: iconStore.owner), iconStore.iconData(for: local.repo))
+        case .emoji, .none:
+            return (nil, nil)
         }
-        return repo.map { iconStore.project(for: $0, owner: iconStore.owner) }
-    }
-
-    private func headerImage(for identity: WorktreeIconIdentity, remote: WorktreePanes?,
-                             project: SidebarProject?, local: LocalBreadcrumbCache.Selection?) -> Data? {
-        if case .drawing = identity {
-            if let remote { return iconStore.remoteDrawingData(for: remote) }
-            return local.flatMap { iconStore.drawingData(for: $0.worktree) }
-        }
-        if remote != nil { return project.flatMap { iconStore.remoteIcons[.init($0)] } }
-        return local.flatMap { iconStore.iconData(for: $0.repo) }
     }
 
     private var selectedRepo: RepoEntry? {
@@ -650,31 +651,23 @@ struct MainWindow: View {
 
     private var breadcrumbBar: BreadcrumbBar {
         let recent = worktreeHistory.recentTargets
-        let rows = localBreadcrumbs.rows(in: appState, selectedID: workspaceWindow.worktreeID, recent: recent,
+        let state = appState
+        let rows = localBreadcrumbs.rows(in: state, selectedID: workspaceWindow.worktreeID, recent: recent,
             defaultBranch: { remoteBranchStore.resolvedDefaultBranch(forRepoAt: $0.path, hint: $0.defaultBranchHint) },
             metadata: iconStore.localMetadata.metadata)
-        let local = rows.selection
+        let local = rows.selection(in: state)
         let worktree = local?.worktree
         let remote = selectedRemoteWorktreeSnapshot
         let mac = selectedRemoteMac
         let remoteID = selectedRemoteIdentity
-        let project = headerProject(remote: remote, repo: local?.repo)
         let identity = remote?.iconIdentity ?? local.map { $0.worktree.iconIdentity(in: $0.repo) }
             ?? .resolve(isMainCheckout: false, emoji: nil)
+        let artwork = headerArtwork(for: identity, remote: remote, local: local)
 
-        let historyItems: [BreadcrumbHistoryItem]
-        if rows.hasRemoteHistory {
-            historyItems = recent.compactMap { target in
-                switch target {
-                case .local: return rows.recent.first { $0.target == target }
-                case .remote(let identity, let path):
-                    guard let (mac, row) = remoteHistoryLocation(mac: identity, path: path) else { return nil }
-                    return BreadcrumbHistoryItem(target: target, repoName: row.repoDisplayName, worktreeName: row.displayName,
-                        branchName: row.displayBranch, remoteMacName: mac.label)
-                }
-            }
-        } else {
-            historyItems = rows.recent
+        let historyItems = rows.history.items { identity, path in
+            guard let (mac, row) = remoteHistoryLocation(mac: identity, path: path) else { return nil }
+            return BreadcrumbHistoryItem(target: .remote(identity, path), repoName: row.repoDisplayName,
+                worktreeName: row.displayName, branchName: row.displayBranch, remoteMacName: mac.label)
         }
         func available(_ target: WorktreeNavigationTarget) -> Bool {
             // Browser history can retain visits older than the recent menu.
@@ -700,14 +693,10 @@ struct MainWindow: View {
             onGoForward: { navigateWorktreeHistory(forward: true) },
             onSelectHistory: selectHistoryTarget,
             onRefreshPR: { if let path = selectedLocalWorktreePath { refreshPR(worktreePath: path) } },
-            project: project, projectIconData: headerImage(for: identity, remote: remote, project: project, local: local),
+            project: artwork.project, projectIconData: artwork.image,
             worktreeIdentity: identity,
             previewWorktreePath: remoteID.map { "remote-preview:\($0):\(remote?.path ?? "")" } ?? worktree?.path,
-            previewInlinePane: remoteID != nil ? nil : worktree.flatMap { worktree in
-                worktree.presentationPane.flatMap { slot in
-                    worktree.visiblePaneSlots.contains(slot) && !worktree.hasCompletedContent(in: slot) ? slot : nil
-                }
-            },
+            previewInlinePane: remoteID == nil ? rows.previewInlinePane : nil,
             previewWorktreeForPane: { [weak terminalManager] pane in terminalManager?.worktreePath(for: pane) },
             previewCatalogRequest: previewCatalogRequest(identity: remoteID, snapshot: remote),
             onToggleContext: worktree != nil || remote != nil ? { showsWorktreeContext.toggle() } : nil,
@@ -1751,11 +1740,36 @@ struct MainWindow: View {
 @MainActor
 final class LocalBreadcrumbCache {
     typealias Selection = (repo: RepoEntry, worktree: WorktreeEntry)
+
+    enum History {
+        case local([BreadcrumbHistoryItem])
+        case mixed([WorktreeNavigationTarget], local: [String: BreadcrumbHistoryItem])
+
+        func items(remote: (RemoteMacIdentity, String) -> BreadcrumbHistoryItem?) -> [BreadcrumbHistoryItem] {
+            switch self {
+            case .local(let items): return items
+            case .mixed(let targets, let local):
+                return targets.compactMap { target in
+                    switch target {
+                    case .local(let path): return local[path]
+                    case .remote(let identity, let path): return remote(identity, path)
+                    }
+                }
+            }
+        }
+    }
+
     struct Rows {
-        var selection: Selection?
+        fileprivate var indices: (repo: Int, worktree: Int)?
         var selectedName: String?
-        var recent: [BreadcrumbHistoryItem] = []
-        var hasRemoteHistory = false
+        var previewInlinePane: PaneSlotID?
+        var history = History.local([])
+
+        func selection(in state: AppState) -> Selection? {
+            guard let indices else { return nil }
+            let repo = state.repos[indices.repo]
+            return (repo, repo.worktrees[indices.worktree])
+        }
     }
 
     private struct Key: Equatable {
@@ -1764,41 +1778,46 @@ final class LocalBreadcrumbCache {
         let recent: [WorktreeNavigationTarget]
     }
     private var key: Key?
-    private var branches: [(repo: RepoEntry, name: String?)] = []
+    private var branches: [(repoIndex: Int, name: String?)] = []
     private var cached = Rows()
 
     func rows(in state: AppState, selectedID: UUID?, recent: [WorktreeNavigationTarget],
               defaultBranch: (RepoEntry) -> String?,
               metadata: (RepoEntry, String?) -> SidebarLocalWorktreeMetadata) -> Rows {
         let nextKey = Key(revision: state.persistenceRevision, selectedID: selectedID, recent: recent)
-        if key == nextKey, branches.allSatisfy({ defaultBranch($0.repo) == $0.name }) { return cached }
+        if key == nextKey, branches.allSatisfy({ defaultBranch(state.repos[$0.repoIndex]) == $0.name }) { return cached }
 
         var rows = Rows()
         var paths = Set<String>()
+        var hasRemoteHistory = false
+        var items: [String: BreadcrumbHistoryItem] = [:]
         for target in recent {
             switch target {
             case .local(let path): paths.insert(path)
-            case .remote: rows.hasRemoteHistory = true
+            case .remote: hasRemoteHistory = true
             }
         }
         branches.removeAll(keepingCapacity: true)
-        var items: [String: BreadcrumbHistoryItem] = [:]
-        for repo in state.repos {
-            if paths.isEmpty && (selectedID == nil || rows.selection != nil) { break }
+        for (repoIndex, repo) in state.repos.enumerated() {
+            if paths.isEmpty && (selectedID == nil || rows.indices != nil) { break }
             var labels: [UUID: String]?
-            for worktree in repo.worktrees {
+            for (worktreeIndex, worktree) in repo.worktrees.enumerated() {
                 let selected = worktree.id == selectedID
                 let visited = paths.remove(worktree.path) != nil && worktree.state.hasOnDiskWorktree
                 guard selected || visited else { continue }
                 if labels == nil {
                     let branch = defaultBranch(repo)
-                    branches.append((repo, branch))
+                    branches.append((repoIndex, branch))
                     labels = metadata(repo, branch).labels
                 }
                 let name = labels?[worktree.id]
                 if selected {
-                    rows.selection = (repo, worktree)
+                    rows.indices = (repoIndex, worktreeIndex)
                     rows.selectedName = name
+                    if let slot = worktree.presentationPane, worktree.visiblePaneSlots.contains(slot),
+                       !worktree.hasCompletedContent(in: slot) {
+                        rows.previewInlinePane = slot
+                    }
                 }
                 if visited, let name {
                     items[worktree.path] = BreadcrumbHistoryItem(target: .local(worktree.path),
@@ -1806,10 +1825,7 @@ final class LocalBreadcrumbCache {
                 }
             }
         }
-        rows.recent = recent.compactMap {
-            guard case .local(let path) = $0 else { return nil }
-            return items[path]
-        }
+        rows.history = hasRemoteHistory ? .mixed(recent, local: items) : .local(recent.compactMap { items[$0.path] })
         key = nextKey
         cached = rows
         return rows

@@ -2,13 +2,14 @@ import AppKit
 import SwiftUI
 import Testing
 import GrafttyKit
+import GrafttyProtocol
 @testable import Graftty
 
 @Suite("Breadcrumb history presentation")
 struct BreadcrumbHistoryPresentationTests {
     @MainActor
     @Test("@spec LAYOUT-1.19: When the Mac breadcrumb renders an unchanged local selection and recent history, the application shall reuse their repository labels and update them when the worktrees or default branch change.")
-    func localSelectionAndHistoryShareLabels() {
+    func localSelectionAndHistoryShareLabels() throws {
         let home = WorktreeEntry(path: "/project", branch: "topic")
         let linked = WorktreeEntry(path: "/project/.worktrees/feature", branch: "feature")
         var state = AppState(repos: [RepoEntry(path: home.path, displayName: "Project", worktrees: [home, linked])])
@@ -26,8 +27,7 @@ struct BreadcrumbHistoryPresentationTests {
             })
         }
         #expect(render().selectedName == "main")
-        #expect(render().recent.last?.worktreeName == "main")
-        #expect(render().recent.first?.worktreeName == "feature")
+        #expect(render().history.items { _, _ in nil }.map(\.worktreeName) == ["feature", "main"])
         #expect(requests == 1)
         branch = "trunk"
         #expect(render().selectedName == "trunk")
@@ -35,11 +35,18 @@ struct BreadcrumbHistoryPresentationTests {
         selection = linked.id
         #expect(render().selectedName == "feature")
         visits.reverse()
-        #expect(render().recent.map(\.path) == [home.path, linked.path])
+        #expect(render().history.items { _, _ in nil }.map(\.path) == [home.path, linked.path])
+        let mac = RemoteMacIdentity(id: .init(value: "mac"), fingerprint: try .init(rawBytes: Data(repeating: 1, count: 32)))
+        let remote = BreadcrumbHistoryItem(target: .remote(mac, home.path), repoName: "Remote project",
+            worktreeName: "remote", branchName: "topic", remoteMacName: "Mac")
+        visits.insert(remote.target, at: 1)
+        let mixed = render().history
+        #expect(mixed.items { _, _ in remote }.map(\.target) == visits)
+        #expect(mixed.items { _, _ in nil }.map(\.path) == [home.path, linked.path])
         state.repos[0].worktrees.removeLast()
         let afterRemoval = render()
         #expect(afterRemoval.selectedName == nil)
-        #expect(afterRemoval.recent.map(\.path) == [home.path])
+        #expect(afterRemoval.history.items { _, _ in nil }.map(\.path) == [home.path])
     }
 
     @MainActor
