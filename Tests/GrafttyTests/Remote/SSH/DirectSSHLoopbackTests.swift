@@ -1421,8 +1421,8 @@ extension DirectSSHLoopbackTests {
         let hostLine = try String(contentsOf: hostKey.appendingPathExtension("pub"), encoding: .utf8)
         let fingerprint = try PinnedHostKeyAuthDelegate.fingerprint(of: NIOSSHPublicKey(openSSHPublicKey: hostLine))
         let authorized = f.directory.appendingPathComponent("authorized_keys")
-        try String(openSSHPublicKey: NIOSSHPrivateKey(ed25519Key: f.clientKey).publicKey)
-            .appending("\n").write(to: authorized, atomically: true, encoding: .utf8)
+        let clientPublicKey = String(openSSHPublicKey: NIOSSHPrivateKey(ed25519Key: f.clientKey).publicKey)
+        try "from=\"127.0.0.1\" \(clientPublicKey)\n".write(to: authorized, atomically: true, encoding: .utf8)
 
         let config = f.directory.appendingPathComponent("sshd_config")
         try """
@@ -1438,11 +1438,27 @@ extension DirectSSHLoopbackTests {
         """.write(to: config, atomically: true, encoding: .utf8)
 
         for _ in 0..<(classical ? 1 : 8) {
-            // Inetd mode uses anonymous pipes. No daemon, listening port or system configuration.
-            let process = try DuplexSubprocess(command: "/usr/sbin/sshd", arguments: ["-i", "-e", "-f", config.path])
+            // macOS sshd needs the peer's IP to create its audit session after authentication.
+            // Bind port zero and pass the accepted socket to inetd-mode sshd in this process group.
+            let process = try DuplexSubprocess(command: "/usr/bin/python3", arguments: ["-c", """
+                import os, socket, sys
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+                    listener.bind(("127.0.0.1", 0))
+                    listener.listen(1)
+                    listener.settimeout(10)
+                    print(listener.getsockname()[1], flush=True)
+                    connection, _ = listener.accept()
+                with connection:
+                    os.dup2(connection.fileno(), 0)
+                    os.dup2(connection.fileno(), 1)
+                os.execv("/usr/sbin/sshd", ["/usr/sbin/sshd", "-i", "-e", "-f", sys.argv[1]])
+                """, config.path])
             let client = DirectSSHHostConnection(clientKey: f.clientKey, expectedHostFingerprint: fingerprint, username: NSUserName())
             do {
-                try await client.connect(input: process.output, output: process.input)
+                var lines = process.output.bytes.lines.makeAsyncIterator()
+                let portLine = try await lines.next()
+                let port = try #require(portLine.flatMap(Int.init), "Missing loopback port: \(process.diagnostics)")
+                try await client.connect(host: "127.0.0.1", port: port)
             } catch {
                 Issue.record(error, "sshd reported \(process.diagnostics)")
                 await process.stop()
