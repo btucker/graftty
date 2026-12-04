@@ -33,7 +33,7 @@ enum DeleteWorktreeFlow {
         prStatusStore: PRStatusStore,
         teamEventDispatcher: TeamEventDispatcher
     ) async -> Swift.Result<Outcome, FlowError> {
-        var before = appState.wrappedValue
+        var before = appState.wrappedValue.persistenceRevision
         defer { GrafttyApp.persistAppStateIfChanged(appState, from: before) }
         guard let (repoIdx, wtIdx) = appState.wrappedValue.indices(forWorktreePath: worktreePath) else {
             return .failure(.notFound)
@@ -65,7 +65,7 @@ enum DeleteWorktreeFlow {
         // would, so a windowless removal is saved and published now
         // (PERF-1.22). The new baseline makes the defer mark a restore too.
         GrafttyApp.persistAppState(appState.wrappedValue)
-        before = appState.wrappedValue
+        before = appState.wrappedValue.persistenceRevision
 
         do {
             try await GitWorktreeRemove.remove(

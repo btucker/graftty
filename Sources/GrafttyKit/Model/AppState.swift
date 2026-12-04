@@ -13,11 +13,14 @@ public struct WindowFrame: Codable, Sendable, Equatable {
 }
 
 public struct AppState: Codable, Sendable, Equatable {
-    public var repos: [RepoEntry]
-    public var selectedWorktreePath: String?
-    public var windowFrame: WindowFrame
-    public var sidebarNavigation: SidebarHostState? = nil
-    public var sidebarWidth: Double
+    /// Identifies a snapshot, including independent edits to copies of the same state.
+    /// Excluded from Codable and value equality.
+    public private(set) var persistenceRevision = UUID()
+    public var repos: [RepoEntry] { didSet { persistenceRevision = UUID() } }
+    public var selectedWorktreePath: String? { didSet { persistenceRevision = UUID() } }
+    public var windowFrame: WindowFrame { didSet { persistenceRevision = UUID() } }
+    public var sidebarNavigation: SidebarHostState? = nil { didSet { persistenceRevision = UUID() } }
+    public var sidebarWidth: Double { didSet { persistenceRevision = UUID() } }
 
     // Failed recovery is transient bookkeeping, outside the persisted value.
     private var pendingCorruptBackup: PendingCorruptBackup? = nil
@@ -51,7 +54,8 @@ public struct AppState: Codable, Sendable, Equatable {
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.repos == rhs.repos && lhs.selectedWorktreePath == rhs.selectedWorktreePath
+        if lhs.persistenceRevision == rhs.persistenceRevision { return true }
+        return lhs.repos == rhs.repos && lhs.selectedWorktreePath == rhs.selectedWorktreePath
             && lhs.windowFrame == rhs.windowFrame && lhs.sidebarNavigation == rhs.sidebarNavigation
             && lhs.sidebarWidth == rhs.sidebarWidth
     }
@@ -350,21 +354,46 @@ public struct AppState: Codable, Sendable, Equatable {
     private static let fileName = "state.json"
 
     private static func file(in directory: URL) -> JSONFileStore<AppState> {
-        JSONFileStore(
-            fileURL: directory.appendingPathComponent(fileName),
-            outputFormatting: [.prettyPrinted, .sortedKeys]
-        )
+        JSONFileStore(fileURL: directory.appendingPathComponent(fileName))
     }
 
     public func save(to directory: URL) throws {
         if let loadError { throw loadError }
         let file = Self.file(in: directory)
-        try pendingCorruptBackup?.recoverBeforeSaving(file)
-        try file.save(self)
+        try WorktreeHistoryStore.withLock(in: directory, writing: true) {
+            try pendingCorruptBackup?.recoverBeforeSaving(file)
+            let histories = WorktreeHistoryStore(in: directory)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.userInfo[WorktreeHistoryStore.key] = histories
+            try file.write(encoder.encode(self))
+            // The manifest is durable. A cleanup failure leaves unused files
+            // for the next successful save without invalidating this one.
+            do { try histories.removeSupersededFiles() }
+            catch { NSLog("[Graftty] history cleanup failed: %@", String(describing: error)) }
+        }
     }
 
     public static func load(from directory: URL) throws -> AppState {
-        try file(in: directory).load() ?? AppState()
+        let state: AppState
+        do {
+            state = try read(in: directory, readData: { try Data(contentsOf: $0) })
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return AppState()
+        }
+        if let loadError = state.loadError { throw loadError }
+        return state
+    }
+
+    private static func read(in directory: URL, readData: (URL) throws -> Data) throws -> AppState {
+        try WorktreeHistoryStore.withLock(in: directory, writing: false) {
+            let histories = WorktreeHistoryStore(in: directory)
+            let decoder = JSONDecoder()
+            decoder.userInfo[WorktreeHistoryStore.key] = histories
+            var state = try decoder.decode(AppState.self, from: readData(directory.appendingPathComponent(fileName)))
+            state.loadError = histories.readError
+            return state
+        }
     }
 
     /// Tries to load `state.json` from `directory`. On decode failure
@@ -395,7 +424,11 @@ public struct AppState: Codable, Sendable, Equatable {
         readData: (URL) throws -> Data
     ) -> AppState {
         do {
-            let state = try file(in: directory).decode(readData(directory.appendingPathComponent(fileName)))
+            let state = try read(in: directory, readData: readData)
+            if let error = state.loadError {
+                NSLog("[Graftty] failed to read worktree history; saving disabled until reload: %@", String(describing: error))
+                return state
+            }
             didLoad?(state)
             return state
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
