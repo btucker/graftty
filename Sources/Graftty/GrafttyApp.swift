@@ -145,7 +145,7 @@ struct PersistedAppState {
                 return snapshot
             }
             set {
-                guard snapshot != newValue else { return }
+                guard snapshot.persistenceRevision != newValue.persistenceRevision else { return }
                 withMutation(keyPath: \.value) { snapshot = newValue }
                 GrafttyApp.persistAppState(newValue)
             }

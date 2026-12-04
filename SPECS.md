@@ -1424,6 +1424,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERSIST-1.2** The application shall persist state to a `state.json` file containing: the ordered list of repositories and their worktrees, per-worktree split tree topology and `state` enum (`.closed`, `.running`, `.stale`), selected worktree, window frame, and sidebar width.
 
+**PERSIST-1.3** When saving state that contains inline worktree history, the application shall move the history out of state.json, preserve it across relaunch and paired snapshots, and reuse it on unrelated saves.
+
 ### PERSIST-2.x — Save Triggers
 
 **PERSIST-2.1** The application shall save state when any of the following occur: split tree changes, worktree state changes, repository added or removed, selection changes, window resize or move (debounced), app moving to background, or app quit.
@@ -1449,6 +1451,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERSIST-2.11** When a paired device reorders projects or worktrees or acknowledges attention, the application shall save the change within the save delay even while no window is open.
 
 **PERSIST-2.12** When a background source (an attention auto-clear timer or a branch change found by the filesystem monitor) changes `AppState`, the application shall save the change within the save delay even while no window is open.
+
+**PERSIST-2.13** While a state write is in flight, the application shall replace queued snapshots with the latest submitted snapshot before starting the next write.
 
 **PERSIST-2.14** When a Mac window changes its shared application state binding, the application shall schedule the current state for saving without waiting for a scene update.
 
@@ -1799,6 +1803,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **DIVERGE-4.11** If a per-repo `git fetch` dispatched by the divergence-stats polling tick remains in flight past the abandonment threshold despite its subprocess deadline, then the application shall treat the repo slot as abandoned and let a later tick dispatch a fresh fetch rather than latch the repo path for the lifetime of the session.
 
 **DIVERGE-4.12** When recurring divergence computation invokes local Git commands, the application shall enforce one end-to-end subprocess budget below the 30-second in-flight abandonment threshold so a filesystem-blocked command is terminated and fallback probes stop before a replacement can be dispatched, preventing child-process and pipe-descriptor accumulation.
+
+**DIVERGE-4.13** When polling linked worktrees together, the application shall share shallow state and upstream tips across the batch and read each worktree’s HEAD and dirty state in one status command.
+
+**DIVERGE-4.14** When a fetch or an origin-ref notification schedules a repository's worktrees together, the application shall submit their refreshes to the shared process limiter with at most four workers.
 
 ## TECH — Technology Constraints
 
@@ -5962,7 +5970,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CLI-1.8** If the Linux reaper collects a stopped subprocess while its SIGKILL escalation is checking that the child still runs, then the application shall not signal the PID the reaper released.
 
-**CLI-1.9** If another waiter already reaped a Linux subprocess so that its exit status is lost, then the application shall report the lost status as an error instead of exit status 0, or report the timeout or cancellation that stopped the child.
+**CLI-1.9** If another waiter already reaped a subprocess so that its exit status is lost, then the application shall report the lost status as an error instead of exit status 0, or report the timeout or cancellation that stopped the child.
+
+**CLI-1.10** When a running subprocess closes an output pipe, the application shall deliver its buffered output to the streaming observer before the subprocess exits.
 
 ## CONTEXT — CONTEXT
 

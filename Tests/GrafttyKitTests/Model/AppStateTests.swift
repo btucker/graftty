@@ -438,6 +438,28 @@ struct AppStateTests {
         #expect(Set(json.keys) == ["repos", "windowFrame", "sidebarWidth"])
     }
 
+    @Test func deferredBackupCannotReplaceARepairedManifest() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let manifest = dir.appendingPathComponent("state.json")
+        try Data("{".utf8).write(to: manifest)
+        try Data().write(to: dir.appendingPathComponent("state.json.corrupt.100000"))
+        let fallback = AppState.loadOrFreshBackingUpCorruption(from: dir, now: { Date(timeIntervalSince1970: 100) })
+        var row = WorktreeEntry(path: "/repo/a", branch: "a")
+        row.recordUserInput(.init(text: "Restored", at: .now))
+        let restored = AppState(repos: [.init(path: "/repo", displayName: "Repo", worktrees: [row])])
+        try restored.save(to: dir)
+        let bytes = try Data(contentsOf: manifest)
+        #expect(throws: (any Error).self) { try fallback.save(to: dir) }
+        let folder = dir.appendingPathComponent("worktree-history")
+        let sidecar = try #require(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+        try FileManager.default.removeItem(at: sidecar)
+        #expect(throws: (any Error).self) { try fallback.save(to: dir) }
+        try Data("{".utf8).write(to: sidecar)
+        #expect(throws: (any Error).self) { try fallback.save(to: dir) }
+        #expect(try Data(contentsOf: manifest) == bytes)
+    }
+
     // MARK: setFocusedTerminal — focus-preservation on worktree switch
     //
     // `TERM-2.3`: "When the user switches back to a running worktree,

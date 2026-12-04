@@ -40,10 +40,8 @@ struct SubprocessLaunch: Sendable {
     var killGrace: Duration = .seconds(2)
     /// Runs the delayed timeout and SIGKILL actions.
     var scheduler: SubprocessScheduler = .dispatch
-    #if os(Linux)
-    /// Reaps the child; tests inject a status another waiter took (CLI-1.9).
-    var waitpid: @Sendable (pid_t, UnsafeMutablePointer<Int32>, Int32) -> pid_t = { Glibc.waitpid($0, $1, $2) }
-    #endif
+    /// Tests can simulate a competing waiter taking the exit status (CLI-1.9).
+    var reap: @Sendable (pid_t, UnsafeMutablePointer<Int32>, Int32) -> pid_t = { waitpid($0, $1, $2) }
 }
 
 /// Runs a delayed stop action. Production uses GCD; tests inject a manual
@@ -64,27 +62,10 @@ struct SubprocessOutput: Sendable {
 }
 
 enum Subprocess {
-    #if canImport(Darwin)
-    private static let defaultProcessEnvironment = CLIRunner.enrichedEnvironment() as NSDictionary
-    #endif
-
-    /// Runs `launch` to exit. Throws `CLIError.timedOut` when the timeout
-    /// stopped the child, `CancellationError` when cancellation did, and the
-    /// launcher's own error (`Process.run()`, or `posix_spawn` on Linux) when
-    /// the launch itself failed.
+    /// Runs the command until exit, cancellation, or its deadline.
     static func run(_ launch: SubprocessLaunch) async throws -> SubprocessOutput {
-        #if os(Linux)
-        let process = SubprocessProcess(waitpid: launch.waitpid)
-        process.environment = launch.environment ?? CLIRunner.enrichedEnvironment()
-        #else
-        let process = SubprocessProcess()
-        if let environment = launch.environment {
-            process.environment = environment
-        } else {
-            // The Swift setter bridges a new NSDictionary for every assignment.
-            process.setValue(defaultProcessEnvironment, forKey: #keyPath(Process.environment))
-        }
-        #endif
+        let process = SpawnedSubprocess(reap: launch.reap)
+        process.environment = launch.environment
         process.executableURL = URL(fileURLWithPath: launch.executable)
         process.arguments = launch.arguments
         process.currentDirectoryURL = launch.directory.map { URL(fileURLWithPath: $0) }
@@ -109,8 +90,8 @@ enum Subprocess {
             // never interleave chunks.
             let stdout = Pipe()
             let stderr = Pipe()
-            buffers.stdout.attach(stdout.fileHandleForReading)
-            buffers.stderr.attach(stderr.fileHandleForReading)
+            buffers.stdout.attach(stdout)
+            buffers.stderr.attach(stderr)
             process.standardOutput = stdout
             process.standardError = stderr
         case .files:
@@ -251,29 +232,6 @@ enum Subprocess {
     }
 }
 
-#if os(Linux)
-/// The process `Subprocess.run(_:)` launches. swift-corelibs-foundation's
-/// `Process.run()` sizes its descriptor-closing loop by reading
-/// `/proc/self/fd`, copying a fixed 256-byte name out of each `readdir`
-/// entry. That reads past glibc's directory buffer when an entry ends at a
-/// page edge, crashing with SIGSEGV (#736; fixed upstream by
-/// swift-corelibs-foundation #5472, in no Swift release through 6.4.1).
-typealias SubprocessProcess = SpawnedSubprocess
-#else
-typealias SubprocessProcess = Process
-
-extension Process: TerminableSubprocess {
-    /// Foundation's own reaper always records the exit status.
-    func reapedStatus() throws -> Int32 { terminationStatus }
-
-    /// Foundation reaps on its own queue, so a reap between this check and
-    /// the signal is not excluded here.
-    func killIfRunning() {
-        if isRunning { _ = kill(processIdentifier, SIGKILL) }
-    }
-}
-#endif
-
 /// What `SubprocessTermination` needs from the process it stops. Tests
 /// substitute a process whose reaper runs at a chosen moment (CLI-1.8).
 protocol TerminableSubprocess: AnyObject {
@@ -287,9 +245,8 @@ protocol TerminableSubprocess: AnyObject {
 /// Stops one subprocess on timeout or cancellation: SIGTERM first, then
 /// SIGKILL if the child is still running after `killGrace` (CLI-1.3). One
 /// lock orders launch, stop, and the kill check. The process checks that its
-/// child is unreaped in the same step that signals it. On Linux that step
-/// holds the lock its reaper takes, so a late action cannot signal a PID the
-/// reaper released (CLI-1.8); Foundation's macOS reaper is not excluded.
+/// child is unreaped under the same lock as its reaper, so a late action
+/// cannot signal a PID the reaper released (CLI-1.8).
 ///
 /// Delayed actions capture this object, and it holds the `Process`, weakly.
 /// `DispatchQueue.asyncAfter` retains a scheduled closure until its deadline,
@@ -365,19 +322,11 @@ private final class PipeBuffers: Sendable {
     }
 }
 
-/// One pipe's bytes. `readabilityHandler` fires on private background queues
-/// and `terminationHandler` on another; one lock orders every read of the
-/// pipe, so a chunk read by a late callback can never land after, or be lost
-/// behind, the exit drain. Reads use the descriptor captured while the pipe
-/// was open: `FileHandle.fileDescriptor` raises an uncatchable exception once
-/// teardown has closed the handle (CLI-1.1), and no read happens after
-/// `finish`, before the `Pipe` can be released.
+/// Serializes live reads with the final drain after the child exits.
 private final class PipeStream: @unchecked Sendable {
     private let lock = NSLock()
     private var bytes = Data()
-    private var fd: Int32 = -1
-    private var handle: FileHandle?
-    private var finished = false
+    private var source: DispatchSourceRead?
 
     private let limit: Int?
     private let onOutput: (@Sendable (Data) -> Void)?
@@ -395,53 +344,48 @@ private final class PipeStream: @unchecked Sendable {
 
     var data: Data { lock.withLock { bytes } }
 
-    /// Drains `handle` while the child runs, one chunk per callback.
-    func attach(_ handle: FileHandle) {
+    func attach(_ pipe: Pipe) {
+        let fd = pipe.fileHandleForReading.fileDescriptor
+        let reader = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global(qos: .utility))
+        // libdispatch may still reference the descriptor after cancel() returns.
+        reader.setCancelHandler { withExtendedLifetime(pipe) {} }
+        reader.setEventHandler { [weak self] in self?.drainAvailable(fd: fd) }
+        source = reader
+        reader.activate()
+    }
+
+    private func drainAvailable(fd: Int32) {
         lock.withLock {
-            self.handle = handle
-            fd = handle.fileDescriptor
+            guard let source else { return }
+            // This is the pipe's only reader. The final drain removes the
+            // source under this same lock before it consumes any bytes.
+            if source.data == 0 {
+                // Linux may report hangup while the pipe still holds bytes.
+                // Deliver them even if the child closed stdout long before exit.
+                append(Subprocess.readWithoutBlocking(fd))
+                source.cancel()
+                self.source = nil
+            } else if let chunk = Subprocess.drainChunk(fd: fd, upTo: Int(source.data)) {
+                append(chunk)
+            } else {
+                source.cancel()
+                self.source = nil
+            }
         }
-        handle.readabilityHandler = { [weak self] _ in self?.drainAvailable() }
     }
 
-    private func drainAvailable() {
-        let atEOF = lock.withLock { () -> FileHandle? in
-            guard !finished else { return nil }
-            guard let chunk = Subprocess.drainChunk(fd: fd) else { return handle }
-            append(chunk)
-            return nil
-        }
-        atEOF?.readabilityHandler = nil
-    }
-
-    /// After the child exits: stop the callback and read whatever the pipe
-    /// still holds without blocking. A background child that inherited the
-    /// pipe may keep it open; its later writes are not this command's output.
     func finish() {
-        let drained = lock.withLock { () -> FileHandle? in
-            guard !finished, let handle else { return nil }
-            finished = true
-            append(Subprocess.readWithoutBlocking(fd))
-            self.handle = nil
-            return handle
+        lock.withLock {
+            guard let source else { return }
+            self.source = nil
+            append(Subprocess.readWithoutBlocking(Int32(source.handle)))
+            source.cancel()
         }
-        // Cleared outside the lock: a setter that synchronizes with the
-        // source could otherwise wait on a callback blocked on this lock.
-        drained?.readabilityHandler = nil
     }
 }
 
-#if os(Linux)
-/// The subset of `Process` that `Subprocess` uses, launched through
-/// `SpawnedProcessGroup` (#736). Like corelibs, the child starts in its own
-/// process group and inherits only its standard streams, but the descriptors
-/// are closed in the child, so the parent never scans `/proc/self/fd`. Like
-/// `Process` on macOS, it starts with default signal handling, so SIGTERM
-/// stops it (CLI-1.7).
-///
-/// Termination is reported when the child itself exits, even while a
-/// background descendant still holds an inherited descriptor (CLI-1.6).
-/// Corelibs instead waits until every holder of its launch socket closes it.
+/// Waits for the command's PID, independently of any descendants that
+/// inherited its pipes. Both platforms spawn with the same signal and fd rules.
 final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
     var executableURL: URL?
     var arguments: [String]?
@@ -462,11 +406,10 @@ final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
     /// `waitpid(2)`; tests inject one whose status another waiter took (CLI-1.9).
     private let reap: @Sendable (pid_t, UnsafeMutablePointer<Int32>, Int32) -> pid_t
 
-    init(waitpid: @escaping @Sendable (pid_t, UnsafeMutablePointer<Int32>, Int32) -> pid_t = { Glibc.waitpid($0, $1, $2) }) {
-        reap = waitpid
+    init(reap: @escaping @Sendable (pid_t, UnsafeMutablePointer<Int32>, Int32) -> pid_t = { waitpid($0, $1, $2) }) {
+        self.reap = reap
     }
 
-    var processIdentifier: Int32 { lock.withLock { pid } }
     var isRunning: Bool { lock.withLock { running } }
 
     /// The exit status as `Process.terminationStatus` reports it. Throws
@@ -480,7 +423,7 @@ final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
         guard let executableURL else { throw POSIXError(.ENOENT) }
         let spawned = try SpawnedProcessGroup.spawn(
             executable: executableURL, args: arguments ?? [],
-            env: environment ?? ProcessInfo.processInfo.environment,
+            env: environment,
             directory: currentDirectoryURL?.path, resetsSignals: true,
             standardInput: standardInput?.fileDescriptor,
             standardOutput: Self.writeDescriptor(standardOutput) ?? STDOUT_FILENO,
@@ -495,9 +438,21 @@ final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
             pid = spawned
             running = true
         }
-        // A blocking wait per child, on its own thread rather than one taken
-        // from the dispatch pool.
-        Thread { self.waitForExit() }.start()
+        #if canImport(Darwin)
+        let exit = DispatchSource.makeProcessSource(identifier: spawned, eventMask: .exit, queue: .global(qos: .utility))
+        exit.setEventHandler {
+            exit.cancel()
+            self.collectExit()
+        }
+        exit.activate()
+        #else
+        // Linux has no dispatch process source. Wait outside the dispatch pool.
+        Thread {
+            var info = siginfo_t()
+            while waitid(P_PID, id_t(spawned), &info, WEXITED | WNOWAIT) == -1, errno == EINTR {}
+            self.collectExit()
+        }.start()
+        #endif
     }
 
     /// SIGTERM, as `Process.terminate()` sends; a no-op once the child exited.
@@ -513,12 +468,8 @@ final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
         }
     }
 
-    private func waitForExit() {
-        let pid = processIdentifier
-        // Observe the exit without reaping: until `waitpid` below, the zombie
-        // keeps the PID reserved, so `terminate()` cannot signal a reused PID.
-        var info = siginfo_t()
-        while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) == -1, errno == EINTR {}
+    /// The child has exited but still owns its PID until this locked wait.
+    private func collectExit() {
         var raw: Int32 = 0
         lock.withLock {
             running = false
@@ -543,4 +494,3 @@ final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
         }
     }
 }
-#endif

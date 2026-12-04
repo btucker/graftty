@@ -40,6 +40,7 @@ final class RecordingStateWriter: @unchecked Sendable {
     private var inFlight = 0
     private var overlapped = false
 
+    var writeAttempts: Int { lock.withLock { started } }
     var written: [AppState] { lock.withLock { states } }
     /// True if a write ever began while another was still in progress.
     var sawOverlappingWrites: Bool { lock.withLock { overlapped } }
@@ -144,6 +145,7 @@ struct AppStatePersisterCoalescingTests {
 
         persister.markDirty(state(selecting: "/a"))
         timer.fire()
+        try await persister.flushNow()
         persister.markDirty(state(selecting: "/b"))
         #expect(timer.isArmed)
         timer.fire()
@@ -218,6 +220,42 @@ struct AppStatePersisterCoalescingTests {
 @Suite("@spec PERSIST-2.4: The application shall write `state.json` snapshots in the order they were taken, so a write already in flight can never land after a newer snapshot.")
 @MainActor
 struct AppStatePersisterOrderingTests {
+
+    @Test("@spec PERSIST-2.13: While a state write is in flight, the application shall replace queued snapshots with the latest submitted snapshot before starting the next write.")
+    func skipsSupersededQueuedSnapshots() async throws {
+        let writer = RecordingStateWriter()
+        let timer = ManualPersistTimer()
+        let persister = makePersister(writer, timer)
+        writer.holdNextWrite()
+        persister.markDirty(state(selecting: "/first"))
+        timer.fire()
+        await writer.waitUntilAWriteIsParked()
+        for index in 1...20 {
+            persister.markDirty(state(selecting: "/queued-\(index)"))
+            timer.fire()
+        }
+        writer.releaseHeldWrite()
+        try await persister.flushNow()
+        #expect(writer.written.map(\.selectedWorktreePath) == ["/first", "/queued-20"])
+    }
+
+    @Test func supersededTimersDoNotRetryAFailedWrite() async {
+        let writer = RecordingStateWriter()
+        let timer = ManualPersistTimer()
+        let persister = makePersister(writer, timer)
+        writer.failWrites(with: CocoaError(.fileWriteOutOfSpace))
+        writer.holdNextWrite()
+        persister.markDirty(state(selecting: "/first"))
+        timer.fire()
+        await writer.waitUntilAWriteIsParked()
+        for index in 1...20 {
+            persister.markDirty(state(selecting: "/queued-\(index)"))
+            timer.fire()
+        }
+        writer.releaseHeldWrite()
+        await #expect(throws: CocoaError(.fileWriteOutOfSpace)) { try await persister.flushNow() }
+        #expect(writer.writeAttempts == 3) // In-flight, latest, explicit retry.
+    }
 
     @Test func flushNowQueuesBehindAnInFlightTimerWrite() async throws {
         let writer = RecordingStateWriter()

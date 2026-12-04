@@ -66,11 +66,10 @@ struct SubprocessTerminationTests {
         #expect(status & 0x7F == SIGTERM)
     }
 
-    #if os(Linux)
-    @Test("@spec CLI-1.9: If another waiter already reaped a Linux subprocess so that its exit status is lost, then the application shall report the lost status as an error instead of exit status 0, or report the timeout or cancellation that stopped the child.")
+    @Test("@spec CLI-1.9: If another waiter already reaped a subprocess so that its exit status is lost, then the application shall report the lost status as an error instead of exit status 0, or report the timeout or cancellation that stopped the child.")
     func lostExitStatusIsAnError() async throws {
         var exited = SubprocessLaunch(executable: "/bin/sh", arguments: ["-c", "exit 3"], timeoutLabel: "sh")
-        exited.waitpid = Self.lostStatus
+        exited.reap = Self.lostStatus
         let exit = try await subprocessResult(Task { try await Subprocess.run(exited) })
         #expect(throws: POSIXError(.ECHILD)) { _ = try exit.get() }
 
@@ -81,7 +80,7 @@ struct SubprocessTerminationTests {
         var stopped = SubprocessLaunch(
             executable: "/bin/sh", arguments: child.arguments(),
             directory: child.root.path, timeout: .seconds(30), timeoutLabel: "sh")
-        stopped.waitpid = Self.lostStatus
+        stopped.reap = Self.lostStatus
         stopped.scheduler = scheduler.scheduler
         let run = Task { try await Subprocess.run(stopped) }
         try #require(await child.readyPID() != nil)
@@ -96,7 +95,6 @@ struct SubprocessTerminationTests {
         errno = ECHILD
         return -1
     }
-    #endif
 
     private static func sleeper() throws -> pid_t {
         // Corelibs' `FileHandle.nullDevice` has no usable descriptor.

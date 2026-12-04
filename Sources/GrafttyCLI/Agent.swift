@@ -233,7 +233,7 @@ enum AgentCLI {
     static func callerWorktree(targetFallback: String? = nil, state: AppState? = nil,
                                paneSessionName: String? = TeamRegisterPaneResolver.paneSessionName(env: ProcessInfo.processInfo.environment),
                                cwdWorktree: () throws -> String = { try WorktreeResolver.resolve() }) throws -> String {
-        let state = state ?? (try? AppState.load(from: AppState.defaultDirectory))
+        let state = state ?? (try? AppState.loadForLookup(from: AppState.defaultDirectory))
         if let session = paneSessionName, let owner = state?.repos.flatMap(\.worktrees).first(where: {
             $0.paneSlot(forSessionName: session) != nil
         }) {

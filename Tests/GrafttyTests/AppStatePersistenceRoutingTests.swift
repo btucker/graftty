@@ -359,6 +359,22 @@ struct WindowlessStatePersistenceTests {
     }
 
 
+    @Test func windowBindingKeepsTheLatestSnapshotRevision() async throws {
+        let probe = PersistenceProbe()
+        try await GrafttyApp.$appStatePersisterOverride.withValue(probe.persister) {
+            let initial = AppState()
+            let binding = PersistedAppState(initial).projectedValue
+            var replacement = initial
+            replacement.repos = initial.repos
+            #expect(replacement == initial)
+            #expect(replacement.persistenceRevision != initial.persistenceRevision)
+            binding.wrappedValue = replacement
+            #expect(binding.wrappedValue.persistenceRevision == replacement.persistenceRevision)
+            try await probe.fireArmedSave()
+            #expect(probe.written.last?.persistenceRevision == replacement.persistenceRevision)
+        }
+    }
+
     @Test func aSocketMutationWithNoViewHierarchyIsSaved() async throws {
         let probe = PersistenceProbe()
         let router = try HeadlessRouter()

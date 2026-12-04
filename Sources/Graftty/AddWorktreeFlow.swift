@@ -106,7 +106,7 @@ enum AddWorktreeFlow {
         appState: Binding<AppState>
     ) -> Swift.Result<String, FlowError> {
         let before = appState.wrappedValue
-        defer { GrafttyApp.persistAppStateIfChanged(appState, from: before) }
+        defer { GrafttyApp.persistAppStateIfChanged(appState, from: before.persistenceRevision) }
         var candidate = before
         let result = candidate.insertCreatingWorktree(
             repoPath: repoPath, worktreeName: worktreeName, branch: branch,
@@ -185,7 +185,7 @@ enum AddWorktreeFlow {
                 appState.wrappedValue.transitionCreation(at: worktreePath,
                     to: succeeded ? .ready : .failed, error: succeeded ? nil : failureMessage, operationID: operationID)
             }
-            GrafttyApp.persistAppStateIfChanged(appState, from: before)
+            GrafttyApp.persistAppStateIfChanged(appState, from: before.persistenceRevision)
         }
         // For .useExisting, the start point is the existing branch itself;
         // git takes it from argv. For .createNew, an explicit CLI base wins;

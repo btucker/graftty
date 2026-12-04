@@ -571,7 +571,7 @@ struct WorktreeRemove: ParsableCommand {
         _ target: String,
         stateDirectory: URL = AppState.defaultDirectory
     ) -> WorktreeRemoveTargetResolution {
-        guard let state = try? AppState.load(from: stateDirectory) else {
+        guard let state = try? AppState.loadForLookup(from: stateDirectory) else {
             return .unknown
         }
         if NSString(string: target).isAbsolutePath {
