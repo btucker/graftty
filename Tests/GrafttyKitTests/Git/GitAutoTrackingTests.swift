@@ -231,8 +231,9 @@ struct GitAutoTrackingTests {
         #expect(fixture.reads == 0)
     }
 
-    @Test("@spec GIT-6.8: When auto-tracking resolves an existing local default branch and its origin tracking ref, the application shall read both commit IDs with one Git command.")
-    func readsBothTipsTogether() async throws {
+    @Test("@spec GIT-6.8: When auto-tracking resolves an existing local default branch and its origin tracking ref, the application shall read both commit IDs with one Git command.",
+          arguments: [false, true])
+    func readsBothTipsTogether(remoteIsCorrupt: Bool) async throws {
         let executor = FakeCLIExecutor()
         let local = String(repeating: "a", count: 40)
         let remote = String(repeating: "b", count: 40)
@@ -240,17 +241,23 @@ struct GitAutoTrackingTests {
                       output: .init(stdout: "origin/trunk\n", stderr: "", exitCode: 0))
         executor.stub(command: "git", args: ["rev-parse", "--revs-only", "--end-of-options",
                                              "refs/heads/trunk^{commit}", "refs/remotes/origin/trunk^{commit}"],
-                      output: .init(stdout: "\(local)\n\(remote)\n", stderr: "", exitCode: 0))
+                      output: remoteIsCorrupt ? .init(stdout: "\(local)\n", stderr: "corrupt object", exitCode: 128)
+                                              : .init(stdout: "\(local)\n\(remote)\n", stderr: "", exitCode: 0))
         let snapshot = try #require(await GitAutoTracking.readSnapshot(Fixture().repo, using: executor))
         #expect(snapshot.localCommit == local)
-        #expect(snapshot.remoteCommit == remote)
+        #expect(snapshot.remoteCommit == (remoteIsCorrupt ? nil : remote))
         #expect(executor.invocations.count == 2)
     }
 
-    @Test func homePullSkipsSecondSnapshotWithNoLinkedTargets() async {
+    @Test(arguments: [false, true])
+    func homePullSkipsSecondSnapshotWithNoLinkedTargets(emptyBranch: Bool) async {
         let fixture = Fixture()
         fixture.repo.worktrees[0].autoTrackEnabled = true
-        fixture.repo.worktrees[1].autoTrackEnabled = false
+        if emptyBranch {
+            fixture.repo.worktrees[1].branch = ""
+        } else {
+            fixture.repo.worktrees[1].autoTrackEnabled = false
+        }
         await fixture.refresh(fixture.tracker())
         #expect(fixture.operations == [.pull(path: "/repo", branch: "trunk")])
         #expect(fixture.reads == 1)
@@ -273,26 +280,24 @@ struct GitAutoTrackingTests {
         #expect(localOnly.remoteCommit == nil)
     }
 
-    @Test func signalsQueuedBeforeFirstReadShareOneSnapshot() async {
+    @Test func signalsQueuedBeforeFirstReadShareOneSnapshot() async throws {
         let fixture = Fixture()
         let limiter = BackgroundProcessLimiter(capacity: 1)
-        var release: CheckedContinuation<Void, Never>?
-        @MainActor @Sendable func holdPermit() async {
-            await withCheckedContinuation { release = $0 }
-        }
-        let holder = Task { await limiter.run { await holdPermit() } }
-        while release == nil { await Task.yield() }
-
         let tracker = GitAutoTracking(readSnapshot: { _ in
             fixture.reads += 1
             return fixture.snapshot
         }, perform: { _ in true }, backgroundProcessLimiter: limiter)
-        let poll = Task { await fixture.refresh(tracker) }
-        while await limiter.waiterCountForTesting == 0 { await Task.yield() }
-        fixture.snapshot = .init(branch: "trunk", localCommit: "new-local", remoteCommit: "fetched")
-        await fixture.refresh(tracker)
-        release?.resume()
-        await holder.value
+        let poll = try await limiter.run { @MainActor in
+            let poll = Task { await fixture.refresh(tracker) }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while await limiter.waiterCountForTesting == 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(await limiter.waiterCountForTesting == 1)
+            fixture.snapshot = .init(branch: "trunk", localCommit: "new-local", remoteCommit: "fetched")
+            await fixture.refresh(tracker)
+            return poll
+        }
         await poll.value
         #expect(fixture.reads == 1)
         #expect(fixture.repo.worktrees[1].autoTrackLastAttempt?.commit == "new-local")

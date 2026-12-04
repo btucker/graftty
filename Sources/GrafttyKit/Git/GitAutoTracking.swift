@@ -119,7 +119,7 @@ public final class GitAutoTracking {
             // if a linked checkout could use the result.
             if pulled {
                 guard let latest = getRepo(), latest.id == repo.id, latest.path == repo.path,
-                      latest.worktrees.contains(where: { $0.path != latest.path && isEnabled($0, repo: latest) }),
+                      latest.worktrees.contains(where: { isMergeCandidate($0, repo: latest) }),
                       let updated = await readSnapshot(latest) else { return }
                 snapshot = updated
             }
@@ -129,8 +129,7 @@ public final class GitAutoTracking {
         for id in repo.worktrees.map(\.id) {
             guard let current = getRepo(), current.id == repo.id, current.path == repo.path,
                   let worktree = current.worktrees.first(where: { $0.id == id }),
-                  worktree.path != current.path, isEnabled(worktree, repo: current),
-                  !worktree.branch.isEmpty, worktree.branch != snapshot.branch else { continue }
+                  isMergeCandidate(worktree, repo: current), worktree.branch != snapshot.branch else { continue }
             _ = await attempt(.merge(path: worktree.path, branch: snapshot.branch), worktree: worktree,
                               snapshot: snapshot, commit: commit, recordAttempt: recordAttempt, onAttempt: onAttempt)
         }
@@ -138,6 +137,10 @@ public final class GitAutoTracking {
 
     private func isEnabled(_ worktree: WorktreeEntry, repo: RepoEntry) -> Bool {
         worktree.autoTrackEnabled && Self.menuTitle(worktree: worktree, repo: repo) != nil
+    }
+
+    private func isMergeCandidate(_ worktree: WorktreeEntry, repo: RepoEntry) -> Bool {
+        worktree.path != repo.path && !worktree.branch.isEmpty && isEnabled(worktree, repo: repo)
     }
 
     private func attempt(
@@ -176,11 +179,12 @@ public final class GitAutoTracking {
         let resolved = await GitOriginDefaultBranch.resolve(repoPath: repo.path, deadline: deadline, using: executor)
         guard let branch = resolved ?? repo.defaultBranchHint, !branch.isEmpty else { return nil }
         func commits(_ refs: [String]) async -> [String] {
-            guard let output = try? await GitRunner.run(
+            // A later corrupt object can fail the command after Git prints a valid tip.
+            guard let result = try? await GitRunner.capture(
                 args: ["rev-parse", "--revs-only", "--end-of-options"] + refs, at: repo.path,
                 timeout: deadline.remaining(), using: executor
             ) else { return [] }
-            let ids = output.split(separator: "\n")
+            let ids = result.stdout.split(separator: "\n")
             guard ids.count <= refs.count, ids.allSatisfy(GitWorktreeStats.isObjectID) else { return [] }
             return ids.map(String.init)
         }
