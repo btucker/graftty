@@ -88,7 +88,7 @@ struct RemoteSkillSnapshotTests {
         #expect(snapshot.files.filter { $0.path.hasSuffix("link.md") }.allSatisfy { $0.contents == Data("reference".utf8) })
     }
 
-    @Test("@spec REMOTE-28.24: When a Claude user skill is a link into the user's shared ~/.agents/skills store, the application shall capture it under .claude/skills while still rejecting Claude skill links to any other directory.")
+    @Test("@spec REMOTE-28.24: When a Claude user skill is a link into the user's shared ~/.agents/skills store inside the home, the application shall capture it under .claude/skills, while rejecting Claude skill links to any other directory and ignoring a store that is dangling or resolves outside the home.")
     func claudeUserSkillLinkedIntoSharedAgentsStore() throws {
         let fixture = try SkillFixture()
         defer { fixture.remove() }
@@ -109,6 +109,22 @@ struct RemoteSkillSnapshotTests {
         try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("home/.claude/skills/find-skills"))
         try FileManager.default.createSymbolicLink(at: fixture.root.appendingPathComponent("home/.claude/skills/private"),
                                                    withDestinationURL: fixture.root.appendingPathComponent("home/elsewhere/private"))
+        #expect(throws: RemoteSkillError.self) { try fixture.capture(.claude) }
+        // A store Claude cannot use must not block Claude skills that never link into it.
+        try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("home/.claude/skills/private"))
+        try fixture.write("home/.claude/skills/native/SKILL.md", "native")
+        try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("home/.agents/skills"))
+        try FileManager.default.createSymbolicLink(at: fixture.root.appendingPathComponent("home/.agents/skills"),
+                                                   withDestinationURL: fixture.root.appendingPathComponent("home/missing"))
+        #expect(try fixture.capture(.claude).files.map(\.path) == [".claude/skills/native/SKILL.md"])
+        try fixture.write("outside/skills/shared/SKILL.md", "shared")
+        try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("home/.agents/skills"))
+        try FileManager.default.createSymbolicLink(at: fixture.root.appendingPathComponent("home/.agents/skills"),
+                                                   withDestinationURL: fixture.root.appendingPathComponent("outside/skills"))
+        #expect(try fixture.capture(.claude).files.map(\.path) == [".claude/skills/native/SKILL.md"])
+        // A store outside the home is never admitted as a link target.
+        try FileManager.default.createSymbolicLink(atPath: fixture.root.appendingPathComponent("home/.claude/skills/shared").path,
+                                                   withDestinationPath: "../../.agents/skills/shared")
         #expect(throws: RemoteSkillError.self) { try fixture.capture(.claude) }
     }
 

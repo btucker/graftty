@@ -96,11 +96,12 @@ public extension RemoteSkillSnapshot {
         // The skills CLI installs each skill once in ~/.agents/skills and links
         // ~/.claude/skills/<name> to it. Codex reads that store directly, so it
         // is already a root there; for Claude it is a link target only, so a
-        // skill the user never linked into Claude is not captured.
+        // skill the user never linked into Claude is not captured. A store that
+        // is missing, dangling or outside the home is not admitted, so links
+        // into it fail the approved-root check below without blocking other skills.
         var sharedUserStore: String?
-        if runtime == .claude, (try SkillFileIO.attributesIfPresent(home.appendingPathComponent(".agents/skills"))) != nil {
-            let store = try SkillFileIO.physical(home.appendingPathComponent(".agents/skills")).path
-            guard store.hasPrefix(userHome.path + "/") else { throw RemoteSkillError("Skill root escapes its configured home or project") }
+        if runtime == .claude, let store = try? SkillFileIO.physical(home.appendingPathComponent(".agents/skills")).path,
+           store.hasPrefix(userHome.path + "/") {
             sharedUserStore = store
         }
         for (source, root) in roots {

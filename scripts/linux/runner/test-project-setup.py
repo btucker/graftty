@@ -27,7 +27,7 @@ def field(value):
 
 
 def trust_and_connect(scratch, name, port, trust_client):
-    """Enroll a fresh client key through the runner's local shell, then open its setup channel."""
+    """Enroll a fresh client key through the runner's local shell and return the ssh command for its setup channel."""
     key = scratch / name
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key))
     public_key = base64.b64decode(key.with_suffix(".pub").read_text().split()[1])
@@ -111,17 +111,26 @@ def local_runner(binary, scratch):
     changes the operator's real configuration or a running Graftty."""
     home = scratch / "source-home"
     home.mkdir()
-    runtime = Path(tempfile.mkdtemp(prefix="gsr", dir="/tmp"))  # Unix socket paths must stay short.
-    paths = ["--state-directory", str(scratch / "source-state"), "--runtime-directory", str(runtime)]
-    environment = {key: value for key, value in os.environ.items() if not key.startswith(("CLAUDE", "CODEX", "GRAFTTY"))}
+    # XDG_DATA_HOME and XDG_RUNTIME_DIR would otherwise place Linux state beside the operator's real Graftty.
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith(("CLAUDE", "CODEX", "GRAFTTY", "XDG_"))}
     environment.update(HOME=str(home), CFFIXED_USER_HOME=str(home))
-    ssh_port = free_port()
-    log = open(scratch / "source-runner.log", "wb")
-    server = subprocess.Popen([binary, "serve", *paths, "--bind-address", "127.0.0.1", "--ssh-port", str(ssh_port),
-                               "--http-port", str(free_port())], env=environment, stdout=log, stderr=subprocess.STDOUT)
+    log_path = scratch / "source-runner.log"
+    server = None
+    runtime = Path(tempfile.mkdtemp(prefix="gsr", dir="/tmp"))  # Unix socket paths must stay short.
     try:
-        wait_until_running(lambda: subprocess.run([binary, "status", *paths, "--json"], env=environment,
-                                                  capture_output=True, timeout=10))
+        paths = ["--state-directory", str(scratch / "source-state"), "--runtime-directory", str(runtime)]
+        ssh_port = free_port()
+        with open(log_path, "wb") as log:
+            server = subprocess.Popen([binary, "serve", *paths, "--bind-address", "127.0.0.1", "--ssh-port", str(ssh_port),
+                                       "--http-port", str(free_port())], env=environment, stdout=log, stderr=subprocess.STDOUT)
+
+        def status():
+            if server.poll() is not None:
+                raise RuntimeError(f"The local graftty-runner exited with status {server.returncode}")
+            return subprocess.run([binary, "status", *paths, "--json"], env=environment, capture_output=True, timeout=10)
+
+        wait_until_running(status)
         ssh = trust_and_connect(scratch, "local-source", ssh_port, lambda data: subprocess.run(
             [binary, "trust-client", *paths, "--stdin", "--json"], input=data, env=environment,
             stdout=subprocess.PIPE, check=True, timeout=60).stdout)
@@ -135,13 +144,18 @@ def local_runner(binary, scratch):
 
         with setup_channel(ssh) as request:
             yield home, shell, request
+    except Exception:
+        # The scratch directory, and this log with it, is removed on the way out.
+        if log_path.exists():
+            sys.stderr.write("Local graftty-runner log:\n" + log_path.read_text(errors="replace")[-8000:] + "\n")
+        raise
     finally:
-        server.terminate()
-        try:
-            server.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            server.kill()
-        log.close()
+        if server:
+            server.terminate()
+            try:
+                server.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                server.kill()
         shutil.rmtree(runtime, ignore_errors=True)
 
 
@@ -167,12 +181,15 @@ def copy_claude_configuration(real_home, home):
             shutil.copytree(source, target, symlinks=True)
         elif source.exists() or source.is_symlink():
             shutil.copy2(source, target, follow_symlinks=False)
-    # Absolute links into the real home must keep pointing into the copied home.
+    # Absolute links into the real home must keep pointing into the copied home,
+    # whether they spell the home as given or through its resolved path.
+    spellings = sorted({str(real_home.absolute()), str(real_home.resolve())}, key=len, reverse=True)
     for link in [path for path in home.rglob("*") if path.is_symlink()]:
         destination = os.readlink(link)
-        if destination.startswith(str(real_home) + "/"):
+        spelling = next((prefix for prefix in spellings if destination.startswith(prefix + "/")), None)
+        if spelling:
             link.unlink()
-            link.symlink_to(str(home) + destination[len(str(real_home)):])
+            link.symlink_to(str(home) + destination[len(spelling):])
 
 
 def expected_skills(home):
@@ -184,7 +201,9 @@ def expected_skills(home):
         if entry.name.startswith(".") or not manifest.is_file():
             continue
         name = entry.name
-        for line in manifest.read_text(errors="replace").splitlines()[1:]:
+        lines = manifest.read_text(errors="replace").splitlines()
+        # Only a leading frontmatter block names the skill; a body line never does.
+        for line in lines[1:] if lines and lines[0].strip() == "---" else []:
             if line.strip() == "---":
                 break
             if line.startswith("name:"):
@@ -315,6 +334,8 @@ printf '%s' "$GRAFTTY_CLAUDE_PROFILE" > /tmp/setup-profile
             raise RuntimeError("The worktree pane did not load its scoped Claude configuration")
         assert b"Claude Code" in run("docker", "exec", dest, "cat", "/tmp/setup-native-version")
         directory = run("docker", "exec", dest, "cat", "/tmp/setup-profile").decode()
+        if not real_home:
+            assert run("docker", "exec", dest, "cat", directory + "/CLAUDE.md").strip() == b"Remember the synthetic setup marker."
         init = {"type": "control_request", "request_id": "setup-check", "request": {"subtype": "initialize"}}
         stream = run("docker", "exec", "-i", "-w", worktree, dest, "env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
                      "ANTHROPIC_BASE_URL=http://127.0.0.1:1", directory + "/bin/claude", "--print", "--verbose",
@@ -339,12 +360,14 @@ if __name__ == "__main__":
                         help="with --local-source, copy this home's Claude skills, settings and CLAUDE.md into the "
                              "source's private home instead of the synthetic profile; nothing is written back")
     options = parser.parse_args()
-    if options.copy_claude_config_from and not options.local_source:
+    real_home = options.copy_claude_config_from.expanduser().absolute() if options.copy_claude_config_from else None
+    if real_home and not options.local_source:
         parser.error("--copy-claude-config-from requires --local-source")
+    if real_home and not real_home.is_dir():
+        parser.error(f"--copy-claude-config-from: {real_home} is not a directory")
 
     def timeout(*_):
         raise TimeoutError("Runner setup timed out")
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(600)
-    setup(options.image, options.local_source,
-          options.copy_claude_config_from.expanduser().resolve() if options.copy_claude_config_from else None)
+    setup(options.image, options.local_source, real_home)

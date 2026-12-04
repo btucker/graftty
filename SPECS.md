@@ -4632,7 +4632,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-28.23** When a paired runner prepares Claude for a project, the application shall provide the source's portable Claude preferences, instructions, and user skills to new project panes while keeping authentication and native session storage on the runner.
 
-**REMOTE-28.24** When a Claude user skill is a link into the user's shared ~/.agents/skills store, the application shall capture it under .claude/skills while still rejecting Claude skill links to any other directory.
+**REMOTE-28.24** When a Claude user skill is a link into the user's shared ~/.agents/skills store inside the home, the application shall capture it under .claude/skills, while rejecting Claude skill links to any other directory and ignoring a store that is dangling or resolves outside the home.
 
 ### REMOTE-29.x — AWS Spot evacuation
 
