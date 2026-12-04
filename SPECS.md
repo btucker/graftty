@@ -6480,6 +6480,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.63** When a repository leaves the Mac's state, the application shall drop its cached project icon, so icons do not accumulate over a long session.
 
+**PERF-1.64** When the recurring branch poll parses Git ref output, the application shall scan UTF-8 delimiters and preserve branch order, names, dates, upstreams, tips, and the default branch.
+
 ## PORTS — PORTS
 
 ### PORTS-1.x
