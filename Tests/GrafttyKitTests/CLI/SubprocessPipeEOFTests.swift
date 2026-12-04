@@ -26,6 +26,24 @@ struct SubprocessPipeEOFTests {
         }
     }
 
+    @Test("@spec CLI-1.10: When a running subprocess closes an output pipe, the application shall deliver its buffered output to the streaming observer before the subprocess exits.")
+    func closingOutputFlushesProgressBeforeExit() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let received = root.appendingPathComponent("received")
+        let output = try await Subprocess.run(.init(
+            executable: "/bin/sh",
+            arguments: ["-c", "printf 'progress!'; exec 1>&-; while [ ! -f received ]; do sleep 0.01; done"],
+            directory: root.path,
+            onOutput: { chunk in
+                if chunk.contains(0x21) { try? Data().write(to: received) }
+            },
+            timeout: .seconds(5), timeoutLabel: "sh"))
+        #expect(output.stdout == Data("progress!".utf8))
+        #expect(output.status == 0)
+    }
+
     /// The exit drain reads what the pipe held when the child exited. A
     /// background writer that keeps refilling the pipe must not extend it:
     /// unbounded, it captured tens of megabytes of a descendant's output and

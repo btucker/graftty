@@ -126,26 +126,76 @@ actor GitStatsRefBatch {
         let tips: [String: String]
     }
 
-    nonisolated let created = ContinuousClock.now
-    private var read: Task<Snapshot, Error>?
+    private enum Query: Hashable {
+        case pair(String, String?)
+        case branches(defaultName: String)
+    }
 
-    func snapshot(at repo: String, deadline: GitCommandDeadline, using executor: CLIExecutor?) async throws -> Snapshot {
-        if let read { return try await read.value }
-        let task = Task {
-            let shallow = try await GitRunner.run(args: ["rev-parse", "--is-shallow-repository"],
-                at: repo, timeout: try deadline.remaining(), using: executor)
-            let output = try await GitRunner.run(
-                args: ["for-each-ref", "--format=%(refname)%09%(objectname)", "refs/heads", "refs/remotes/origin"],
-                at: repo, timeout: try deadline.remaining(), using: executor)
+    nonisolated let created = ContinuousClock.now
+    private let deadline: GitCommandDeadline
+    private let branches: Set<String>
+    private var reads: [Query: Task<Snapshot, Error>] = [:]
+
+    init(branches: Set<String>, timeout: Duration = WorktreeStatsStore.localCommandTimeout()) {
+        self.branches = branches.filter { !$0.isEmpty && $0.utf8.allSatisfy { $0 < 128 } }
+        deadline = GitCommandDeadline(timeout: timeout)
+    }
+
+    func snapshot(at repo: String, defaultName: String, defaultRef: String, branch: String, branchRef: String?,
+                  using executor: CLIExecutor?) async throws -> Snapshot {
+        // Git compares ref names byte-for-byte. Swift dictionary keys and
+        // Git's macOS pattern arguments can normalize Unicode spellings.
+        if !defaultName.utf8.allSatisfy({ $0 < 128 }) || !branch.utf8.allSatisfy({ $0 < 128 }) {
+            return try await read(.pair(defaultRef, branchRef), at: repo, using: executor)
+        }
+        // One active branch needs just one probe on a cold cache.
+        let query: Query = branches.count > 1 && branches.contains(branch)
+            ? .branches(defaultName: defaultName) : .pair(defaultRef, branchRef)
+        let value = try await snapshot(for: query, at: repo, using: executor)
+        if case .branches = query, value.tips.isEmpty {
+            // CLIRunner returns an empty string for invalid UTF-8. A nested
+            // ref under a requested prefix can have a non-UTF-8 name.
+            return try await snapshot(for: .pair(defaultRef, branchRef), at: repo, using: executor)
+        }
+        return value
+    }
+
+    private func snapshot(for query: Query, at repo: String, using executor: CLIExecutor?) async throws -> Snapshot {
+        if let read = reads[query] { return try await read.value }
+        let task = Task { try await read(query, at: repo, using: executor) }
+        reads[query] = task
+        do {
+            return try await task.value
+        } catch {
+            reads.removeValue(forKey: query)
+            throw error
+        }
+    }
+
+    private func read(_ query: Query, at repo: String, using executor: CLIExecutor?) async throws -> Snapshot {
+        func git(_ args: [String]) async throws -> String {
+            try await GitRunner.run(args: args, at: repo, timeout: try deadline.remaining(), using: executor)
+        }
+        switch query {
+        case let .pair(base, pushed):
+            let refs = [base] + (pushed.map { [$0] } ?? [])
+            let output = try await git(["rev-parse", "--is-shallow-repository", "--revs-only", "--end-of-options"] + refs)
+            let lines = output.split(whereSeparator: \.isNewline)
+            return Snapshot(isShallow: lines.first != "false",
+                            tips: Dictionary(uniqueKeysWithValues: zip(refs, lines.dropFirst().map(String.init))))
+        case let .branches(name):
+            let shallow = try await git(["rev-parse", "--is-shallow-repository"])
+            let remoteRefs = branches.union([name]).sorted().map { "refs/remotes/origin/\($0)" }
+            let output = try await git(["for-each-ref", "--format=%(refname)%09%(objectname)", "refs/heads/\(name)"] + remoteRefs)
             var tips = [String: String]()
             for line in output.split(separator: "\n") {
                 let fields = line.split(separator: "\t", maxSplits: 1)
-                if fields.count == 2 { tips[String(fields[0])] = String(fields[1]) }
+                if fields.count == 2, fields[0].utf8.allSatisfy({ $0 < 128 }) {
+                    tips[String(fields[0])] = String(fields[1])
+                }
             }
             return Snapshot(isShallow: shallow.trimmingCharacters(in: .whitespacesAndNewlines) != "false", tips: tips)
         }
-        read = task
-        return try await task.value
     }
 }
 
@@ -337,7 +387,7 @@ public enum GitWorktreeStats {
         // Porcelain v2 quotes filenames containing newlines. Only non-header
         // records describe changes. Skip Git's upstream graph walk: the
         // sidebar compares a different set of refs and already caches it.
-        let status = try await git(["status", "--porcelain=v2", "--branch", "--no-ahead-behind"])
+        let status = try await git(["-c", "core.quotePath=true", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"])
         let lines = status.split(separator: "\n")
         let dirty = lines.contains { !$0.hasPrefix("# ") }
         let counts: GitCommitStatsCache.Counts

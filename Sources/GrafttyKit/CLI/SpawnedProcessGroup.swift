@@ -95,6 +95,7 @@ enum SpawnedProcessGroup {
         defer { argvCStrings.forEach { free($0) } }
 
         let environment = env.map(Environment.init) ?? defaultEnvironment
+        defer { withExtendedLifetime(environment) {} }
 
         var pid: pid_t = 0
         rc = executable.path.withCString { path in

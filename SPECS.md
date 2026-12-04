@@ -5960,6 +5960,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CLI-1.9** If another waiter already reaped a subprocess so that its exit status is lost, then the application shall report the lost status as an error instead of exit status 0, or report the timeout or cancellation that stopped the child.
 
+**CLI-1.10** When a running subprocess closes an output pipe, the application shall deliver its buffered output to the streaming observer before the subprocess exits.
+
 ## CONTEXT — CONTEXT
 
 ### CONTEXT-1.x

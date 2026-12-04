@@ -2,6 +2,7 @@ import Testing
 import Foundation
 @testable import GrafttyKit
 import GrafttyTestSupport
+import GrafttyKitTestSupport
 
 @Suite("GitWorktreeStats — parsers")
 struct GitWorktreeStatsParserTests {
@@ -86,16 +87,24 @@ struct GitWorktreeStatsParserTests {
 @Suite("GitWorktreeStats — compute (integration)", .serialized)
 struct GitWorktreeStatsComputeTests {
 
+    @MainActor
     @Test func cachedPollRefreshesDirtyLinesAndEachComparedTip() async throws {
         let (root, clone, _) = try makeClonedRepo()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = clone.appendingPathComponent("file.txt")
         try #require(try shellInRepo("git checkout -b feature", at: clone) == 0)
         try #require(try shellInRepo("git update-ref refs/remotes/origin/feature HEAD", at: clone) == 0)
-        let compute = WorktreeStatsStore.makeDefaultCompute()
+        let store = WorktreeStatsStore(fetch: { _ in })
+        let queue = ManualWorkQueue()
+        store.dispatchWork = queue.enqueue
+        let repo = RepoEntry(path: clone.path, displayName: "repo",
+                             worktrees: [.init(path: clone.path, branch: "feature", state: .running)])
+        store.seedDefaultBranchForTesting("main", forRepo: clone.path)
+        store.seedLastRepoFetchForTesting(Date(), forRepo: clone.path)
         func poll() async throws -> WorktreeStats {
-            let result = await compute(clone.path, clone.path, "feature", "main")
-            return try #require(result.stats)
+            await store.pollTickForTesting(repos: [repo])
+            await queue.runBatch()
+            return try #require(store.stats[clone.path])
         }
 
         let clean = try await poll()
@@ -113,12 +122,32 @@ struct GitWorktreeStatsComputeTests {
         #expect(!committed.hasUncommittedChanges && committed.uncommittedInsertions == 0)
 
         try #require(try shellInRepo("git update-ref refs/remotes/origin/feature HEAD", at: clone) == 0)
-        let pushed = try await poll()
+        store.refresh(worktreePath: clone.path, repoPath: clone.path, branch: "feature")
+        await queue.runBatch()
+        let pushed = try #require(store.stats[clone.path])
         #expect(pushed.ahead == 0 && pushed.insertions == 0 && pushed.branchInsertions == 2)
 
         try #require(try shellInRepo("git update-ref refs/remotes/origin/main HEAD", at: clone) == 0)
-        let merged = try await poll()
+        await store.performRepoFetchForTesting(repoPath: clone.path, worktrees: [(path: clone.path, branch: "feature")])
+        await queue.runBatch()
+        let merged = try #require(store.stats[clone.path])
         #expect(merged.isEmpty && merged.branchInsertions == 0)
+    }
+
+    @Test func nonUTF8NamesPreserveHeadAndDivergence() async throws {
+        let (root, clone, _) = try makeClonedRepo()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // The index and packed refs can contain names the host filesystem
+        // cannot represent. Only the ASCII metadata is needed here.
+        try #require(try shellInRepo(#"""
+            git config core.quotePath false &&
+            printf '%s refs/remotes/origin/topic/bad\377\n' "$(git rev-parse HEAD)" >> .git/packed-refs &&
+            git update-index --add --cacheinfo 100644 "$(git rev-parse HEAD:file.txt)" "$(printf 'bad\377')"
+            """#, at: clone) == 0)
+        let compute = WorktreeStatsStore.makeDefaultCompute(refBatch: GitStatsRefBatch(branches: ["main", "topic"]))
+        let result = await compute(clone.path, clone.path, "main", "main")
+        #expect(result.stats?.ahead == 0)
+        #expect(result.stats?.hasUncommittedChanges == true)
     }
 
     @Test func returnsZerosAtParity() async throws {
@@ -529,7 +558,7 @@ struct GitWorktreeStatsRevListTests {
     private static func stubDiffAndStatus(_ executor: FakeCLIExecutor, diffBase: String) {
         executor.stub(command: "git", args: ["diff", "--shortstat", "\(diffBase)...HEAD"],
                       output: .init(stdout: "", stderr: "", exitCode: 0))
-        executor.stub(command: "git", args: ["status", "--porcelain=v2", "--branch", "--no-ahead-behind"],
+        executor.stub(command: "git", args: ["-c", "core.quotePath=true", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"],
                       output: .init(stdout: "", stderr: "", exitCode: 0))
     }
 

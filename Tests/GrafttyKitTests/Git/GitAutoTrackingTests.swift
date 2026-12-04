@@ -154,7 +154,7 @@ struct GitAutoTrackingTests {
                 executor.stub(command: "git", args: ["diff", "--shortstat", "\(base)...\(head)"],
                               output: .init(stdout: "2 files changed, 20 insertions(+), 5 deletions(-)\n", stderr: "", exitCode: 0))
             }
-            executor.stub(command: "git", args: ["status", "--porcelain=v2", "--branch", "--no-ahead-behind"], output: .init(stdout: "# branch.oid \(head)\n", stderr: "", exitCode: 0))
+            executor.stub(command: "git", args: ["-c", "core.quotePath=true", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"], output: .init(stdout: "# branch.oid \(head)\n", stderr: "", exitCode: 0))
             let compute = WorktreeStatsStore.makeDefaultCompute(executor: executor, useLocalDefault: local,
                                                                fallbackDefaultBranch: "feature-at-add-time")
             let result = await compute("/repo/role", "/repo", branch, nil)
@@ -187,7 +187,7 @@ struct GitAutoTrackingTests {
                       output: .init(stdout: "1\t1\n", stderr: "", exitCode: 0))
         executor.stub(command: "git", args: ["diff", "--shortstat", "\(base)...\(head)"],
                       output: .init(stdout: "", stderr: "", exitCode: 0))
-        executor.stub(command: "git", args: ["status", "--porcelain=v2", "--branch", "--no-ahead-behind"], output: .init(stdout: "# branch.oid \(head)\n", stderr: "", exitCode: 0))
+        executor.stub(command: "git", args: ["-c", "core.quotePath=true", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"], output: .init(stdout: "# branch.oid \(head)\n", stderr: "", exitCode: 0))
         let compute = WorktreeStatsStore.makeDefaultCompute(executor: executor, useLocalDefault: true,
                                                            fallbackDefaultBranch: "feature")
         let beforeOrigin = await compute("/repo/role", "/repo", "role", nil)

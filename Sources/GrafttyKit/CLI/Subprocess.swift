@@ -359,7 +359,13 @@ private final class PipeStream: @unchecked Sendable {
             guard let source else { return }
             // This is the pipe's only reader. The final drain removes the
             // source under this same lock before it consumes any bytes.
-            if let chunk = Subprocess.drainChunk(fd: fd, upTo: max(1, Int(source.data))) {
+            if source.data == 0 {
+                // Linux may report hangup while the pipe still holds bytes.
+                // Deliver them even if the child closed stdout long before exit.
+                append(Subprocess.readWithoutBlocking(fd))
+                source.cancel()
+                self.source = nil
+            } else if let chunk = Subprocess.drainChunk(fd: fd, upTo: Int(source.data)) {
                 append(chunk)
             } else {
                 source.cancel()
@@ -404,7 +410,6 @@ final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
         self.reap = reap
     }
 
-    var processIdentifier: Int32 { lock.withLock { pid } }
     var isRunning: Bool { lock.withLock { running } }
 
     /// The exit status as `Process.terminationStatus` reports it. Throws

@@ -312,7 +312,8 @@ public final class WorktreeStatsStore {
             if let existing = repoRefs.object(forKey: key), existing.created.duration(to: .now) < .seconds(15) {
                 batch = existing
             } else {
-                batch = GitStatsRefBatch()
+                let active = repo.map { repo in repo.worktrees.filter { shouldPollStats(for: $0, in: repo) }.map(\.branch) } ?? []
+                batch = GitStatsRefBatch(branches: Set(active + [request.branch]))
                 repoRefs.setObject(batch, forKey: key)
             }
             let compute = Self.makeDefaultCompute(useLocalDefault: local, fallbackDefaultBranch: local ? repo?.defaultBranchHint : nil,
@@ -446,6 +447,7 @@ public final class WorktreeStatsStore {
         refBatch: GitStatsRefBatch? = nil
     ) -> ComputeFunction {
         { worktreePath, repoPath, branch, cachedDefault in
+            let batch = refBatch ?? GitStatsRefBatch(branches: [branch], timeout: timeout)
             let deadline = GitCommandDeadline(timeout: timeout)
             let resolvedName: String?
             let name: String?
@@ -469,31 +471,17 @@ public final class WorktreeStatsStore {
             let fullBranch = branchRef.map { "refs/remotes/\($0)" }
             let stats: WorktreeStats?
             do {
-                let base: String?
-                let pushed: String?
-                let isShallow: Bool
-                if let refBatch {
-                    let snapshot = try await refBatch.snapshot(at: repoPath, deadline: deadline, using: executor)
-                    base = snapshot.tips[fullDefault]
-                    pushed = fullBranch.flatMap { snapshot.tips[$0] }
-                    isShallow = snapshot.isShallow
-                } else {
-                    // A standalone computation needs only these two refs.
-                    let args = ["rev-parse", "--is-shallow-repository", "--revs-only", "--end-of-options", fullDefault]
-                        + (fullBranch.map { [$0] } ?? [])
-                    let output = try await GitRunner.run(args: args, at: repoPath, timeout: try deadline.remaining(), using: executor)
-                    let lines = output.split(whereSeparator: \.isNewline)
-                    isShallow = lines.first != "false"
-                    base = lines.dropFirst().first.map(String.init)
-                    pushed = lines.dropFirst(2).first.map(String.init)
-                }
-                guard let base, GitWorktreeStats.isObjectID(base), pushed.map(GitWorktreeStats.isObjectID) != false else {
+                let snapshot = try await batch.snapshot(at: repoPath, defaultName: name, defaultRef: fullDefault,
+                                                        branch: branch, branchRef: fullBranch, using: executor)
+                let pushed = fullBranch.flatMap { snapshot.tips[$0] }
+                guard let base = snapshot.tips[fullDefault], GitWorktreeStats.isObjectID(base),
+                      pushed.map(GitWorktreeStats.isObjectID) != false else {
                     return ComputeResult(defaultBranch: resolvedName, stats: nil)
                 }
                 stats = try await GitWorktreeStats.compute(worktreePath: worktreePath,
                     upstreamRefs: .init(defaultRef: defaultRef, branchRef: pushed == nil ? nil : branchRef),
                     deadline: deadline, using: executor, resolvedRefs: .init(defaultRef: base, branchRef: pushed),
-                    cache: isShallow ? nil : cache)
+                    cache: snapshot.isShallow ? nil : cache)
             } catch {
                 stats = nil
             }
