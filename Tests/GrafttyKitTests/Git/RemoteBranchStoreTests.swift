@@ -73,6 +73,7 @@ struct RemoteBranchStoreTests {
 
     @Test func combinedRefScanFallsBackToConventionalDefaultBranch() {
         let snapshot = RemoteBranchStore.parseCombinedRefs("""
+        refs/remotes/origin/develop\t1778434200\t\t
         refs/remotes/origin/master\t1778434200\t\t
 
         """)

@@ -27,7 +27,7 @@ public struct RemoteBranchSnapshot: Sendable, Equatable {
     /// Repository's default branch derived from origin/HEAD's symbolic-ref in
     /// the combined local-ref scan, with a main/master/develop ref fallback.
     /// `nil` when no default branch can be identified.
-    public let defaultBranch: String?
+    public fileprivate(set) var defaultBranch: String?
     /// Tip commit SHA of each local branch, keyed by local branch name.
     /// @spec PR-1.3
     public let localTips: [String: String]
@@ -336,13 +336,7 @@ public final class RemoteBranchStore {
             ))
         }
 
-        if defaultBranch == nil {
-            defaultBranch = ["main", "master", "develop"].first { candidate in
-                remoteBranches.contains { $0.name == candidate }
-            }
-        }
-
-        return RemoteBranchSnapshot(
+        var snapshot = RemoteBranchSnapshot(
             remoteBranches: remoteBranches,
             localBranches: localBranches,
             upstreams: upstreams,
@@ -350,6 +344,10 @@ public final class RemoteBranchStore {
             localTips: localTips,
             remoteTips: remoteTips
         )
+        if defaultBranch == nil {
+            snapshot.defaultBranch = ["main", "master", "develop"].first(where: snapshot.branches.contains)
+        }
+        return snapshot
     }
 
     private typealias RefField = Slice<UnsafeBufferPointer<UInt8>>
