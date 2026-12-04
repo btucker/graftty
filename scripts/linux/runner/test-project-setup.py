@@ -9,7 +9,10 @@ import signal
 import struct
 import subprocess
 import sys
+import os
 import shlex
+import shutil
+import socket
 import tempfile
 import time
 import uuid
@@ -23,77 +26,215 @@ def field(value):
     return struct.pack(">I", len(value)) + value
 
 
+def trust_and_connect(scratch, name, port, trust_client):
+    """Enroll a fresh client key through the runner's local shell and return the ssh command for its setup channel."""
+    key = scratch / name
+    run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key))
+    public_key = base64.b64decode(key.with_suffix(".pub").read_text().split()[1])
+    prefix = field(b"ssh-ed25519") + struct.pack(">I", 32)
+    assert public_key.startswith(prefix) and len(public_key) == len(prefix) + 32
+    raw = public_key[len(prefix):]
+    trust = {"deviceID": str(uuid.uuid4()), "displayName": "Setup fixture",
+             "publicKey": base64.b64encode(raw).decode()}
+    identity = json.loads(trust_client(json.dumps(trust).encode()))
+    host_key = field(b"ssh-ed25519") + field(base64.b64decode(identity["publicKey"]))
+    known = key.with_suffix(".hosts")
+    known.write_text(f"[127.0.0.1]:{port} ssh-ed25519 {base64.b64encode(host_key).decode()}\n")
+    return ["ssh", "-F", "/dev/null", "-T", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oIdentityAgent=none",
+            "-oStrictHostKeyChecking=yes", "-oUserKnownHostsFile=" + str(known), "-i", str(key), "-p", str(port),
+            "-s", "fixture@127.0.0.1", "worktree-management@graftty.dev"]
+
+
+@contextmanager
+def setup_channel(ssh):
+    with subprocess.Popen(ssh, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as transport:
+        def request(message):
+            transport.stdin.write(field(json.dumps(message).encode()))
+            transport.stdin.flush()
+            prefix = transport.stdout.read(4)
+            if len(prefix) != 4:
+                raise RuntimeError("Runner closed the setup channel")
+            size, = struct.unpack(">I", prefix)
+            assert 0 < size <= 8 * 1024 * 1024
+            reply = json.loads(transport.stdout.read(size))
+            if reply["type"] == "error":
+                raise RuntimeError(reply["message"])
+            return reply
+
+        try:
+            yield request
+        finally:
+            transport.terminate()
+
+
+def wait_until_running(status):
+    for _ in range(150):
+        result = status()
+        if result.returncode == 0 and json.loads(result.stdout)["running"]:
+            return
+        time.sleep(0.2)
+    raise RuntimeError("Runner never became ready")
+
+
 @contextmanager
 def paired_runner(image, scratch):
+    """A fresh Docker runner. Yields its name, a shell runner as the runner user, and the setup channel."""
     name = "graftty-setup-test-" + uuid.uuid4().hex
     try:
         run("docker", "run", "-d", "--name", name, "-p", "127.0.0.1::8801", image)
-        key = scratch / name
-        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key))
-        public_key = base64.b64decode(key.with_suffix(".pub").read_text().split()[1])
-        prefix = field(b"ssh-ed25519") + struct.pack(">I", 32)
-        assert public_key.startswith(prefix) and len(public_key) == len(prefix) + 32
-        raw = public_key[len(prefix):]
-        for _ in range(100):
-            status = subprocess.run(["docker", "exec", name, "graftty-runner", "status", "--json"],
-                                    capture_output=True, timeout=10)
-            if status.returncode == 0 and json.loads(status.stdout)["running"]:
-                break
-            time.sleep(0.2)
-        else:
-            raise RuntimeError("Runner never became ready")
-        trust = {"deviceID": str(uuid.uuid4()), "displayName": "Setup fixture",
-                 "publicKey": base64.b64encode(raw).decode()}
-        identity = json.loads(run("docker", "exec", "-i", name, "graftty-runner", "trust-client", "--stdin", "--json",
-                                  data=json.dumps(trust).encode()))
-        host_key = field(b"ssh-ed25519") + field(base64.b64decode(identity["publicKey"]))
+        wait_until_running(lambda: subprocess.run(["docker", "exec", name, "graftty-runner", "status", "--json"],
+                                                  capture_output=True, timeout=10))
         port = run("docker", "port", name, "8801/tcp").decode().strip().split(":")[-1]
-        known = key.with_suffix(".hosts")
-        known.write_text(f"[127.0.0.1]:{port} ssh-ed25519 {base64.b64encode(host_key).decode()}\n")
-        ssh = ["ssh", "-F", "/dev/null", "-T", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oIdentityAgent=none",
-               "-oStrictHostKeyChecking=yes", "-oUserKnownHostsFile=" + str(known), "-i", str(key), "-p", port,
-               "-s", "fixture@127.0.0.1", "worktree-management@graftty.dev"]
-        with subprocess.Popen(ssh, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as transport:
-            def request(message):
-                transport.stdin.write(field(json.dumps(message).encode()))
-                transport.stdin.flush()
-                prefix = transport.stdout.read(4)
-                if len(prefix) != 4:
-                    raise RuntimeError("Runner closed the setup channel")
-                size, = struct.unpack(">I", prefix)
-                assert 0 < size <= 8 * 1024 * 1024
-                reply = json.loads(transport.stdout.read(size))
-                if reply["type"] == "error":
-                    raise RuntimeError(reply["message"])
-                return reply
+        ssh = trust_and_connect(scratch, name, port, lambda data: run(
+            "docker", "exec", "-i", name, "graftty-runner", "trust-client", "--stdin", "--json", data=data))
 
-            try:
-                yield name, request
-            finally:
-                transport.terminate()
+        def shell(script, *args):
+            return run("docker", "exec", name, "sh", "-eu", "-c", script, "_", *args)
+
+        with setup_channel(ssh) as request:
+            yield name, shell, request
     finally:
         subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
 
 
-def setup(image):
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+@contextmanager
+def local_runner(binary, scratch):
+    """A graftty-runner on this machine as the setup source, the role "This Mac" plays in Add Worktree.
+
+    Its home, state and sockets live under the scratch directory, so it never reads or
+    changes the operator's real configuration or a running Graftty."""
+    home = scratch / "source-home"
+    home.mkdir()
+    # XDG_DATA_HOME and XDG_RUNTIME_DIR would otherwise place Linux state beside the operator's real Graftty.
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith(("CLAUDE", "CODEX", "GRAFTTY", "XDG_"))}
+    environment.update(HOME=str(home), CFFIXED_USER_HOME=str(home))
+    log_path = scratch / "source-runner.log"
+    server = None
+    runtime = Path(tempfile.mkdtemp(prefix="gsr", dir="/tmp"))  # Unix socket paths must stay short.
+    try:
+        paths = ["--state-directory", str(scratch / "source-state"), "--runtime-directory", str(runtime)]
+        ssh_port = free_port()
+        with open(log_path, "wb") as log:
+            server = subprocess.Popen([binary, "serve", *paths, "--bind-address", "127.0.0.1", "--ssh-port", str(ssh_port),
+                                       "--http-port", str(free_port())], env=environment, stdout=log, stderr=subprocess.STDOUT)
+
+        def status():
+            if server.poll() is not None:
+                raise RuntimeError(f"The local graftty-runner exited with status {server.returncode}")
+            return subprocess.run([binary, "status", *paths, "--json"], env=environment, capture_output=True, timeout=10)
+
+        wait_until_running(status)
+        ssh = trust_and_connect(scratch, "local-source", ssh_port, lambda data: subprocess.run(
+            [binary, "trust-client", *paths, "--stdin", "--json"], input=data, env=environment,
+            stdout=subprocess.PIPE, check=True, timeout=60).stdout)
+
+        def shell(script, *args):
+            if script.startswith("graftty-runner "):
+                command = [binary, *shlex.split(script)[1:], *paths]
+                return subprocess.run(command, env=environment, stdout=subprocess.PIPE, check=True, timeout=120).stdout
+            return subprocess.run(["sh", "-eu", "-c", script, "_", *args], env=environment,
+                                  stdout=subprocess.PIPE, check=True, timeout=120).stdout
+
+        with setup_channel(ssh) as request:
+            yield home, shell, request
+    except Exception:
+        # The scratch directory, and this log with it, is removed on the way out.
+        if log_path.exists():
+            sys.stderr.write("Local graftty-runner log:\n" + log_path.read_text(errors="replace")[-8000:] + "\n")
+        raise
+    finally:
+        if server:
+            server.terminate()
+            try:
+                server.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                server.kill()
+        shutil.rmtree(runtime, ignore_errors=True)
+
+
+SYNTHETIC_PROFILE = """
+mkdir -p "$HOME/.claude/skills/setup-marker" "$HOME/.agents/skills/linked-marker"
+printf '%s\\n' '{"model":"sonnet","env":{"EXCLUDED_MARKER":"synthetic-only"}}' > "$HOME/.claude/settings.json"
+printf '%s\\n' 'Remember the synthetic setup marker.' > "$HOME/.claude/CLAUDE.md"
+printf '%s\\n' '---' 'name: setup-marker' 'description: A synthetic setup check.' '---' 'Fixture.' > "$HOME/.claude/skills/setup-marker/SKILL.md"
+printf '%s\\n' '---' 'name: linked-marker' 'description: A synthetic linked skill check.' '---' 'Fixture.' > "$HOME/.agents/skills/linked-marker/SKILL.md"
+# The skills CLI installs into ~/.agents/skills and links each agent's skill directory there.
+ln -s ../../.agents/skills/linked-marker "$HOME/.claude/skills/linked-marker"
+printf '%s\\n' 'synthetic-only' > "$HOME/.claude/.credentials.json"
+"""
+
+
+def copy_claude_configuration(real_home, home):
+    """Copy only what a Claude profile export reads, keeping links exactly as the operator has them."""
+    for relative in (".claude/skills", ".agents/skills", ".claude/settings.json", ".claude/CLAUDE.md"):
+        source = real_home / relative
+        target = home / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_dir() and not source.is_symlink():
+            shutil.copytree(source, target, symlinks=True)
+        elif source.exists() or source.is_symlink():
+            shutil.copy2(source, target, follow_symlinks=False)
+    # Absolute links into the real home must keep pointing into the copied home,
+    # whether they spell the home as given or through its resolved path.
+    spellings = sorted({str(real_home.absolute()), str(real_home.resolve())}, key=len, reverse=True)
+    for link in [path for path in home.rglob("*") if path.is_symlink()]:
+        destination = os.readlink(link)
+        spelling = next((prefix for prefix in spellings if destination.startswith(prefix + "/")), None)
+        if spelling:
+            link.unlink()
+            link.symlink_to(str(home) + destination[len(spelling):])
+
+
+def expected_skills(home):
+    """Directory and command names of each user skill Claude Code itself would load."""
+    root = home / ".claude/skills"
+    skills = {}
+    for entry in sorted(root.iterdir()) if root.is_dir() else []:
+        manifest = entry / "SKILL.md"
+        if entry.name.startswith(".") or not manifest.is_file():
+            continue
+        name = entry.name
+        lines = manifest.read_text(errors="replace").splitlines()
+        # Only a leading frontmatter block names the skill; a body line never does.
+        for line in lines[1:] if lines and lines[0].strip() == "---" else []:
+            if line.strip() == "---":
+                break
+            if line.startswith("name:"):
+                name = line.split(":", 1)[1].strip().strip("\"'")
+        skills[entry.name] = name
+    return skills
+
+
+def setup(image, local_binary=None, real_home=None):
     with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
-        source, read = stack.enter_context(paired_runner(image, Path(directory)))
-        dest, write = stack.enter_context(paired_runner(image, Path(directory)))
+        scratch = Path(directory).resolve()
+        if local_binary:
+            source_home, source_shell, read = stack.enter_context(local_runner(local_binary, scratch))
+            repo = str(source_home / "projects/setup-fixture")
+        else:
+            _, source_shell, read = stack.enter_context(paired_runner(image, scratch))
+            source_home, repo = None, "/home/runner/projects/setup-fixture"
+        dest, _, write = stack.enter_context(paired_runner(image, scratch))
         assert run("docker", "exec", dest, "id", "-u").strip() == b"10001"
-        repo = "/home/runner/projects/setup-fixture"
         origin = "https://example.invalid/fixture/setup-fixture.git"
-        run("docker", "exec", source, "git", "init", "-q", "-b", "main", repo)
-        run("docker", "exec", source, "git", "-C", repo, "-c", "user.name=Fixture", "-c",
-            "user.email=fixture@example.invalid", "commit", "-q", "--allow-empty", "-m", "Synthetic setup test")
-        run("docker", "exec", source, "git", "-C", repo, "remote", "add", "origin", origin)
-        run("docker", "exec", source, "graftty-runner", "project", "add", repo, "--json")
-        run("docker", "exec", source, "sh", "-eu", "-c", """
-mkdir -p "$HOME/.claude/skills/setup-marker"
-printf '%s\n' '{"model":"sonnet","env":{"EXCLUDED_MARKER":"synthetic-only"}}' > "$HOME/.claude/settings.json"
-printf '%s\n' 'Remember the synthetic setup marker.' > "$HOME/.claude/CLAUDE.md"
-printf '%s\n' '---' 'name: setup-marker' 'description: A synthetic setup check.' '---' 'Fixture.' > "$HOME/.claude/skills/setup-marker/SKILL.md"
-printf '%s\n' 'synthetic-only' > "$HOME/.claude/.credentials.json"
-""")
+        source_shell("""git init -q -b main "$1"
+git -C "$1" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m 'Synthetic setup test'
+git -C "$1" remote add origin "$2"
+""", repo, origin)
+        source_shell("graftty-runner project add " + shlex.quote(repo) + " --json")
+        if real_home:
+            copy_claude_configuration(real_home, source_home)
+            skills = expected_skills(source_home)
+        else:
+            source_shell(SYNTHETIC_PROFILE)
+            skills = {"linked-marker": "linked-marker", "setup-marker": "setup-marker"}
 
         def action(send, verb, **args):
             return send({"type": "project_setup_action", "projectSetup": {verb: args}})
@@ -111,7 +252,9 @@ printf '%s\n' 'synthetic-only' > "$HOME/.claude/.credentials.json"
             offset += len(chunk)
         result = action(write, "finish", _0=upload)
         action(read, "close", _0=export["_0"])
-        assert result["type"] == "repositories" and result["repositories"][0]["id"] == repo
+        assert result["type"] == "repositories"
+        dest_repo = result["repositories"][0]["id"]
+        assert dest_repo == "/home/runner/projects/setup-fixture", dest_repo
         assert b"Claude Code" in run("docker", "exec", dest, "/home/runner/.local/bin/claude", "--version")
         print("Paired checkout and native Claude installation passed as UID 10001.", flush=True)
         # Capture and transfer the user profile over the same authenticated RPCs as Add Worktree.
@@ -120,7 +263,7 @@ printf '%s\n' 'synthetic-only' > "$HOME/.claude/.credentials.json"
 
         profile = profile_action(read, "export", repositoryID=repo, originKey=origin_key)["projectSetup"]["claudeProfile"]
         info = profile["_1"]
-        receive = profile_action(write, "receive", repositoryID=repo, originKey=origin_key, info=info)
+        receive = profile_action(write, "receive", repositoryID=dest_repo, originKey=origin_key, info=info)
         profile_id = receive["projectSetup"]["started"]["_0"]
         payload = bytearray()
         while len(payload) < info["size"]:
@@ -130,13 +273,18 @@ printf '%s\n' 'synthetic-only' > "$HOME/.claude/.credentials.json"
             payload.extend(chunk)
         assert hashlib.sha256(payload).hexdigest() == info["sha256"]
         captured = json.loads(payload)
-        assert json.loads(base64.b64decode(captured["settings"])) == {"model": "sonnet"}
-        assert base64.b64decode(captured["instructions"]).strip() == b"Remember the synthetic setup marker."
-        assert [item["path"] for item in captured["skills"]["files"]] == [".claude/skills/setup-marker/SKILL.md"]
+        captured_skills = {item["path"].split("/")[2] for item in captured["skills"]["files"]}
+        assert captured_skills == set(skills), (sorted(captured_skills), sorted(skills))
+        if not real_home:
+            assert json.loads(base64.b64decode(captured["settings"])) == {"model": "sonnet"}
+            assert base64.b64decode(captured["instructions"]).strip() == b"Remember the synthetic setup marker."
+            assert sorted(item["path"] for item in captured["skills"]["files"]) == [
+                ".claude/skills/linked-marker/SKILL.md", ".claude/skills/setup-marker/SKILL.md"]
+        print(f"Exported {len(skills)} Claude skills from the source and installed them on the runner.", flush=True)
         assert profile_action(write, "install", _0=profile_id)["type"] == "ok"
         action(read, "close", _0=profile["_0"])
 
-        created = write({"type": "create_with_agent", "repositoryID": repo, "worktreeName": "child",
+        created = write({"type": "create_with_agent", "repositoryID": dest_repo, "worktreeName": "child",
                          "branchName": "fixture-child", "launchDefaultAgent": True,
                          "agent": {"provider": "claude", "taskDescription": ""}})
         assert created["type"] == "created", created["type"]
@@ -171,12 +319,12 @@ exit 1
 test -n "$GRAFTTY_CLAUDE_PROFILE"
 test "$(command -v claude)" = "$GRAFTTY_CLAUDE_PROFILE/bin/claude"
 test ! -e "$HOME/.claude/.credentials.json"
-test -r "$GRAFTTY_CLAUDE_PROFILE/.claude/skills/setup-marker/SKILL.md"
-test "$(cat "$GRAFTTY_CLAUDE_PROFILE/CLAUDE.md")" = 'Remember the synthetic setup marker.'
+for skill in "$@"; do test -r "$GRAFTTY_CLAUDE_PROFILE/.claude/skills/$skill/SKILL.md"; done
 claude --version > /tmp/setup-native-version
 printf '%s' "$GRAFTTY_CLAUDE_PROFILE" > /tmp/setup-profile
 """
-        run("docker", "exec", dest, "graftty", "pane", "send", worktree + ":2", "sh -ec " + shlex.quote(probe))
+        run("docker", "exec", dest, "graftty", "pane", "send", worktree + ":2",
+            "sh -ec " + shlex.quote(probe) + " _ " + " ".join(shlex.quote(name) for name in skills))
         for _ in range(100):
             result = subprocess.run(["docker", "exec", dest, "test", "-s", "/tmp/setup-profile"])
             if result.returncode == 0:
@@ -186,6 +334,8 @@ printf '%s' "$GRAFTTY_CLAUDE_PROFILE" > /tmp/setup-profile
             raise RuntimeError("The worktree pane did not load its scoped Claude configuration")
         assert b"Claude Code" in run("docker", "exec", dest, "cat", "/tmp/setup-native-version")
         directory = run("docker", "exec", dest, "cat", "/tmp/setup-profile").decode()
+        if not real_home:
+            assert run("docker", "exec", dest, "cat", directory + "/CLAUDE.md").strip() == b"Remember the synthetic setup marker."
         init = {"type": "control_request", "request_id": "setup-check", "request": {"subtype": "initialize"}}
         stream = run("docker", "exec", "-i", "-w", worktree, dest, "env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
                      "ANTHROPIC_BASE_URL=http://127.0.0.1:1", directory + "/bin/claude", "--print", "--verbose",
@@ -194,13 +344,30 @@ printf '%s' "$GRAFTTY_CLAUDE_PROFILE" > /tmp/setup-profile
         responses = [json.loads(line) for line in stream.splitlines() if line]
         reply = next(row["response"] for row in responses if row.get("type") == "control_response")
         assert reply["subtype"] == "success"
-        assert "setup-marker" in {entry["name"] for entry in reply["response"]["commands"]}
-        print("The native Claude process discovered the copied skill in the managed worktree.", flush=True)
+        discovered = {entry["name"] for entry in reply["response"]["commands"]}
+        missing = set(skills.values()) - discovered
+        assert not missing, f"Native Claude did not load copied skills: {sorted(missing)}"
+        print(f"The native Claude process discovered all {len(skills)} copied skills in the managed worktree.", flush=True)
 
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", help="graftty-runner image for the destination, and the source unless --local-source")
+    parser.add_argument("--local-source", metavar="GRAFTTY_RUNNER",
+                        help="serve the source from this local graftty-runner binary instead of a container")
+    parser.add_argument("--copy-claude-config-from", metavar="HOME", type=Path,
+                        help="with --local-source, copy this home's Claude skills, settings and CLAUDE.md into the "
+                             "source's private home instead of the synthetic profile; nothing is written back")
+    options = parser.parse_args()
+    real_home = options.copy_claude_config_from.expanduser().absolute() if options.copy_claude_config_from else None
+    if real_home and not options.local_source:
+        parser.error("--copy-claude-config-from requires --local-source")
+    if real_home and not real_home.is_dir():
+        parser.error(f"--copy-claude-config-from: {real_home} is not a directory")
+
     def timeout(*_):
         raise TimeoutError("Runner setup timed out")
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(600)
-    setup(sys.argv[1])
+    setup(options.image, options.local_source, real_home)
