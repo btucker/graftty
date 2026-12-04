@@ -1268,6 +1268,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-6.7** While a pinned agent has auto-tracking enabled, the application shall measure its divergence against the local default branch plus its own remote branch when present, so failed merges remain visible before local default commits are pushed.
 
+**GIT-6.8** When auto-tracking resolves an existing local default branch and its origin tracking ref, the application shall read both commit IDs with one Git command.
+
 ## ATTN — Attention Notification System
 
 ### ATTN-1.x — CLI Tool
