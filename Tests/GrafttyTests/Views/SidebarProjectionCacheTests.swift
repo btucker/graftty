@@ -9,6 +9,46 @@ import GrafttyCommandUI
 struct SidebarProjectionCacheTests {
     private let owner = SidebarProjectionFixture.owner
 
+    @Test func hostReusesOrderedRowsUntilTheirInputsChange() throws {
+        let host = SidebarHostController()
+        var state = SidebarProjectionFixture.state(repositories: 1, rows: 8)
+        let entry = state.repos[0].worktrees[3]
+        let slot = try #require(entry.splitTree.allLeaves.first)
+        let session = try #require(entry.paneSessions[slot])
+        var titles: [PaneSlotID: String] = [:]
+        var liveness: [String: AgentLiveness] = [:]
+        var prs: [String: PRInfo] = [:]
+        var branches: [String: RemoteBranchSnapshot] = [:]
+        func rows() -> [WorktreePanes] {
+            host.localRows(state: state, titles: titles, liveness: liveness, prs: prs, branches: branches)
+        }
+        func check() {
+            #expect(rows() == sidebarLocalWorktrees(state: state, owner: host.owner, titles: titles, liveness: liveness,
+                prBadges: prs.mapValues { PRBadge(from: $0) },
+                defaultBranch: { branches[$0.path]?.defaultBranch ?? $0.defaultBranchHint }))
+        }
+        let first = rows()
+        state.sidebarWidth += 50
+        first.withUnsafeBufferPointer { initial in
+            rows().withUnsafeBufferPointer { repeated in
+                #expect(initial.baseAddress == repeated.baseAddress)
+            }
+        }
+        titles[slot] = "Running tests"
+        check()
+        liveness[ZmxLauncher.sessionName(for: session)] = .busy
+        check()
+        prs[entry.path] = PRInfo(number: 1, title: "Fix", url: URL(string: "https://example.com/pull/1")!,
+                                 state: .open, checks: .success, fetchedAt: Date())
+        check()
+        branches[state.repos[0].path] = RemoteBranchSnapshot(defaultBranch: "main")
+        check()
+        state.repos[0].worktrees[3].isPinned = true
+        check()
+        state.repos = []
+        check()
+    }
+
     @Test("@spec PERF-1.27: While local sidebar repository paths, worktree identities, paths, branches, pins, membership, order, and resolved default branches are unchanged, the application shall reuse folder ancestry and labels while projecting current row content and display order.")
     func liveUpdatesReuseMetadataAndMatchUncachedRows() throws {
         var state = SidebarProjectionFixture.state(repositories: 2, rows: 16)

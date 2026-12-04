@@ -69,10 +69,23 @@ public final class SidebarNavigationState {
             selectionOpeningID = nil
         }
     }
+    public var contextVersion: UUID { attention.contextVersion }
+
+    /// Keep lazily drawn rows on the same attention snapshot as their counts.
+    public func contextBuilder() -> (WorktreePanes) -> SidebarWorktreeContext {
+        let reports = attention.retainedReportIndex
+        let workspace = attention.workspace
+        let history = attention.history
+        return { row in
+            SidebarWorktreeContext(worktree: row, retained: reports.reports(for: row)) { item in
+                workspace.isDismissed(item) || (item.occurrence?.source != .agentStop
+                    && history.entries.contains { $0.id == item.id && $0.item.occurrence == item.occurrence })
+            }
+        }
+    }
+
     public func worktreeContext(_ worktree: WorktreePanes) -> SidebarWorktreeContext {
-        SidebarWorktreeContext(worktree: worktree, retained: attention.retainedReportIndex.reports(for: worktree), isViewed: { item in
-            item.occurrence?.source == .agentStop ? self.attention.workspace.isDismissed(item) : self.hasViewed(item)
-        })
+        contextBuilder()(worktree)
     }
 
     public func hasViewed(_ item: SidebarActivityItem) -> Bool {
@@ -188,7 +201,8 @@ public final class SidebarNavigationState {
 
 @Observable @MainActor
 private final class SidebarAttentionStorage {
-    var history: SidebarRecentHistory
+    private(set) var contextVersion = UUID()
+    var history: SidebarRecentHistory { didSet { contextVersion = UUID() } }
     private(set) var workspace: SidebarAttentionWorkspace
     private var retainedReports: [SidebarActivityItem] = []
     private(set) var retainedReportIndex = SidebarRetainedReportIndex()
@@ -268,6 +282,7 @@ private final class SidebarAttentionStorage {
     }
 
     private func rebuildRetainedReportIndex() {
+        contextVersion = UUID()
         retainedReportIndex = SidebarRetainedReportIndex(sources: [workspace.items, retainedReports])
     }
 }

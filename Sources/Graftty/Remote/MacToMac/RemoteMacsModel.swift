@@ -1111,6 +1111,22 @@ final class RemoteMacsModel: ObservableObject {
         return order.compactMap { best[$0] }
     }
 
+    /// The value inputs to promoted rows, raw routes and the sleeping snapshot.
+    /// Reading them shares their storage until a host changes.
+    struct SidebarInputs: Equatable {
+        let hosts: [RemoteMac]
+        let rows: [RemoteMacIdentity: [WorktreePanes]]
+        let connections: [RemoteMacIdentity: RemoteMacConnectionState]
+        let failures: [RemoteMacIdentity: String]
+        let wakeable: Set<RemoteDeviceID>
+        let snapshots: [RemoteDeviceID: HostSnapshotCache.Snapshot]
+    }
+
+    var sidebarInputs: SidebarInputs {
+        SidebarInputs(hosts: savedRemoteMacs, rows: worktreePanesByRemote, connections: connectionStates,
+                      failures: paneFeedFailures, wakeable: wakeableHostIDs, snapshots: hostSnapshots)
+    }
+
     struct SleepingSnapshot: Equatable {
         var hostIDs: Set<RemoteDeviceID> = []
         var projects: [SidebarProject] = []

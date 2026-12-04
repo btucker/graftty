@@ -732,10 +732,9 @@ struct GrafttyApp: App {
         Task { [services, terminalManager] in
             await changes.observe {
                 await host.refreshHostData(state: sidebarState, remoteMacsModel: services.remoteMacsModel) {
-                    sidebarLocalWorktrees(state: sidebarState.wrappedValue, owner: host.owner, titles: terminalManager.displayTitles,
-                        liveness: services.claudeSessionRegistry.livenessBySession, prBadges: services.prStatusStore.infos.mapValues { PRBadge(from: $0) },
-                        metadataCache: host.localMetadata, rowCache: host.localRowCache,
-                        defaultBranch: { services.remoteBranchStore.resolvedDefaultBranch(forRepoAt: $0.path, hint: $0.defaultBranchHint) })
+                    host.localRows(state: sidebarState.wrappedValue, titles: terminalManager.displayTitles,
+                        liveness: services.claudeSessionRegistry.livenessBySession, prs: services.prStatusStore.infos,
+                        branches: services.remoteBranchStore.branchesByRepo)
                 }
             }
         }

@@ -96,7 +96,7 @@ public struct SidebarMergedRows: Sendable {
     /// move out from under its popover when activity arrives.
     public func sections(for projectID: String, frozenOrder: [String]? = nil) -> (pinned: [MergedWorktreeRow], temporary: [MergedWorktreeRow]) {
         let isOnSeveralHosts = project(id: projectID)?.isOnSeveralHosts ?? false
-        var result = MergedWorktreeList.build(rows: rowsByProject[projectID] ?? [],
+        var result = MergedWorktreeList.build(uniqueRows: rowsByProject[projectID] ?? [],
             availability: { availabilityByRow[MergedWorktreeList.identity($0)] ?? .reachable },
             projectIsOnSeveralHosts: isOnSeveralHosts, localDeviceID: localDeviceID)
         if let frozenOrder {
