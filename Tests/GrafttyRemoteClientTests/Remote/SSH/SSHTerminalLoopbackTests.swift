@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 import GrafttyProtocol
 import NIOCore
+import NIOConcurrencyHelpers
 import NIOPosix
 import NIOSSH
 import Testing
@@ -909,8 +910,7 @@ struct SSHTerminalLoopbackTests {
 
     /// Opens ONE `TerminalSessionClient` session channel against a bare
     /// server-side handler (`PoisonInjectingSessionHandler`) that acks the
-    /// shell request — so `connect()` resolves exactly like a real
-    /// attach — then immediately writes a single malformed `.stdErr`
+    /// shell request, then immediately writes a single malformed `.stdErr`
     /// frame (a length prefix that overflows `StdErrControlFraming.maxFrameLength`)
     /// directly onto the wire, bypassing the coordinator entirely (the
     /// real coordinator/handler never emit malformed frames; this
@@ -922,12 +922,13 @@ struct SSHTerminalLoopbackTests {
         bytes: Data = Data([0xff, 0xff, 0xff, 0xff]),
         responseDeadline: Duration = .seconds(20)
     ) async throws {
+        let handler = PoisonInjectingSessionHandler(bytes: bytes)
         let connection = try await makeLoopbackConnection { childChannel, channelType in
             guard case .session = channelType else {
                 return childChannel.eventLoop.makeFailedFuture(LoopbackError.unexpectedChannelType)
             }
             return childChannel.eventLoop.makeCompletedFuture {
-                try childChannel.pipeline.syncOperations.addHandler(PoisonInjectingSessionHandler(bytes: bytes))
+                try childChannel.pipeline.syncOperations.addHandler(handler)
             }
         }
 
@@ -937,36 +938,30 @@ struct SSHTerminalLoopbackTests {
             sessionName: "poison-test"
         )
 
-        // Belt-and-suspenders deadline (same pattern as the other drivers
-        // above) so a regression that silently drops the poisoned frame
-        // (never closing the channel) fails fast instead of hanging past
-        // the test's own `.timeLimit`.
-        var deadlineFired = false
+        // A relay that leaves the stream open must fail the test and unblock receive().
         let deadlineTask = Task { [client] in
-            try? await Task.sleep(for: responseDeadline)
-            deadlineFired = true
+            try await Task.sleep(for: responseDeadline)
+            Issue.record("The client did not observe channel closure within \(responseDeadline)")
             client.close()
         }
-        defer { deadlineTask.cancel() }
-
-        try await client.connect()
-
-        // Check that the channel closes due to InboundRelay's poison detection,
-        // not via the deadline: if deadlineFired is true when we observe the
-        // close, it means the timeout fell back to the belt-and-suspenders close
-        // rather than reacting to the poisoned frame near-instantly.
         do {
-            _ = try await client.receive()
-            Issue.record("expected receive() to throw once the poisoned control frame closed the channel")
-        } catch TerminalSessionClient.ClientError.channelClosed {
-            #expect(
-                !deadlineFired,
-                "expected InboundRelay to close the channel promptly on poisoning, not via the test's own \(responseDeadline) belt-and-suspenders deadline"
-            )
+            try await client.connect()
+        } catch TerminalSessionClient.ClientError.channelClosed where handler.didAcknowledgeShell {
+            // The relay can close the child after the shell acknowledgement
+            // but before connect() resumes. Its receive stream must still end.
         } catch {
-            Issue.record("expected .channelClosed, got \(error)")
+            Issue.record(error)
+            client.close()
+        }
+        await #expect {
+            try await client.receive()
+        } throws: { error in
+            if case .channelClosed = error as? TerminalSessionClient.ClientError { return true }
+            return false
         }
 
+        deadlineTask.cancel()
+        _ = await deadlineTask.result
         client.close()
         await connection.close()
     }
@@ -1134,13 +1129,17 @@ private final class PoisonInjectingSessionHandler: ChannelInboundHandler, @unche
     typealias InboundIn = SSHChannelData
     typealias OutboundOut = SSHChannelData
 
-    let bytes: Data
+    private let bytes: Data
+    private let shellAcknowledged = NIOLockedValueBox(false)
+    var didAcknowledgeShell: Bool { shellAcknowledged.withLockedValue { $0 } }
+
     init(bytes: Data) { self.bytes = bytes }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         if let shellEvent = event as? SSHChannelRequestEvent.ShellRequest {
             if shellEvent.wantReply {
                 context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil)
+                shellAcknowledged.withLockedValue { $0 = true }
             }
             var buffer = context.channel.allocator.buffer(capacity: bytes.count)
             buffer.writeBytes(bytes)
