@@ -62,8 +62,10 @@ separate workflow runs so the Ubuntu build can finish while Xcode is queued.
    native frameworks in the latest successful push CI run on `main`.
 2. Once staging passes, push to `graftty-linux-xtool` to start the timed run.
    An Ubuntu job selects the staged inputs, then GitHub schedules Ubuntu and
-   Xcode independently. Both build the same Debug arm64 device project and
-   rebuild after the same one-line edit. Use the workflow creation time and
+   Xcode independently. Both build the pushed commit using its package lockfile.
+   The jobs check that the staged native dependencies and project file list
+   still match, then time a Debug arm64 device build and a one-line edit.
+   Use the workflow creation time and
    the timestamped build results to measure time to feedback. The job
    summaries report the build durations, including Swift package resolution.
 3. Remove the temporary Actions secret and the encrypted SDK artifact from
