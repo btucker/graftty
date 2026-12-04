@@ -667,18 +667,14 @@ public enum AgentControl {
     }
 
     private static func consumeExitEvents(agentID: String? = nil, platform: any ControlPlatform) async {
-        let handoff = AgentLifecycleHandoff(directory: platform.worktreeCreation.agentPromptDirectory.appendingPathComponent("lifecycle"))
-        let pending = (try? await OffMainIO.run { try handoff.pending() }) ?? []
+        let directory = platform.worktreeCreation.agentPromptDirectory.appendingPathComponent("lifecycle", isDirectory: true)
+        let handoff = AgentLifecycleHandoff(directory: directory)
+        let pending = (try? await handoff.pendingForRecovery()) ?? []
         guard !pending.isEmpty else { return }
-        // Events for unknown agents are retained and rescanned on every
-        // maintenance pass; skip them without searching every worktree each.
-        let known = Set(platform.state.repos.lazy.flatMap(\.worktrees).flatMap { $0.agents.map(\.id) })
-        for (file, event) in pending {
-            guard agentID == nil || agentID == event.agentID, known.contains(event.agentID) else { continue }
-            do {
-                guard try apply(event, platform: platform) else { continue }
-                try await OffMainIO.run { try FileManager.default.removeItem(at: file) }
-            } catch { /* The durable file remains for the next retry. */ }
+        let candidates = agentID.map { Set([$0]) }
+            ?? Set(platform.state.repos.lazy.flatMap(\.worktrees).flatMap { $0.agents.map(\.id) })
+        for (file, event) in pending where candidates.contains(event.agentID) {
+            if (try? apply(event, platform: platform)) == true { await handoff.retire(file) }
         }
     }
 

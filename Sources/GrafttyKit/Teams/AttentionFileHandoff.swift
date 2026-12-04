@@ -556,13 +556,21 @@ public struct AttentionFileHandoff: Sendable {
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
+        guard try existingDirectoryInfo() != nil else { throw AttentionFileHandoffError.unsafeDirectory }
+    }
+
+    func existingDirectoryInfo() throws -> stat? {
         var info = stat()
-        guard lstat(rootDirectory.path, &info) == 0,
-              info.st_mode & S_IFMT == S_IFDIR,
+        guard lstat(rootDirectory.path, &info) == 0 else {
+            if errno == ENOENT { return nil }
+            throw AttentionFileHandoffError.unsafeDirectory
+        }
+        guard info.st_mode & S_IFMT == S_IFDIR,
               info.st_uid == geteuid(),
               info.st_mode & 0o077 == 0 else {
             throw AttentionFileHandoffError.unsafeDirectory
         }
+        return info
     }
 }
 
