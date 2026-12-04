@@ -16,6 +16,12 @@ final class MacFollowerTerminalView: NSView {
     let scaledView = NSView()
     private let canvasFrameView = NSView()
     private let canvasShadowLayer = CALayer()
+    private struct FrameStyle: Equatable {
+        let raised: Bool
+        let pixelScale: CGFloat
+        let theme: GhosttyTheme
+    }
+    private var appliedStyle: FrameStyle?
     var theme: GhosttyTheme = .fallback { didSet { if theme != oldValue { needsLayout = true } } }
     private let document = FollowerDocumentView()
     private let metrics: () -> ghostty_surface_size_s
@@ -223,9 +229,9 @@ final class MacFollowerTerminalView: NSView {
         guard !adjusting else { return }
         adjusting = true
         defer { adjusting = false }
-        let size = metrics()
+        let size = followerGrid == nil ? nil : metrics()
         let pixelScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        guard let grid = followerGrid,
+        guard let grid = followerGrid, let size,
               let canvas = FollowerTerminalLayout.layout(
                 grid: CGSize(width: Int(grid.cols), height: Int(grid.rows)),
                 measuredGrid: CGSize(width: Int(size.columns), height: Int(size.rows)),
@@ -236,35 +242,34 @@ final class MacFollowerTerminalView: NSView {
             // Attachment grids temporarily enable scrolling even for a leader.
             // Remove those scrollers before measuring the restored viewport;
             // legacy scrollers otherwise subtract their gutters for one resize.
-            scrollView.hasVerticalScroller = false
-            scrollView.hasHorizontalScroller = false
+            setScrollers(enabled: false)
             positionFrame(canvasWidth: nil, pixelScale: pixelScale)
             let viewport = scrollView.contentSize
             removeHistory()
             presentation = nil
-            document.frame = CGRect(origin: .zero, size: viewport)
-            scaledView.frame = document.bounds
-            scaledView.bounds = CGRect(origin: .zero, size: viewport)
+            let viewportRect = CGRect(origin: .zero, size: viewport)
+            document.setFrameIfChanged(viewportRect)
+            scaledView.setFrameIfChanged(document.bounds)
+            scaledView.setBoundsIfChanged(viewportRect)
             if terminalView.followerPixelSize != nil || terminalView.frame.size != viewport {
                 terminalView.followerPixelSize = nil
-                terminalView.setFrameOrigin(.zero)
+                if terminalView.frame.origin != .zero { terminalView.setFrameOrigin(.zero) }
                 terminalView.setFrameSize(viewport)
             }
-            scrollView.contentView.scroll(to: .zero)
+            if scrollView.contentView.bounds.origin != .zero { scrollView.contentView.scroll(to: .zero) }
             return
         }
         positionFrame(canvasWidth: canvas.size.width * min(canvas.scale, 1) * followerZoomScale,
                       pixelScale: pixelScale)
         let viewport = scrollView.contentSize
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
+        setScrollers(enabled: true)
         let presentation = canvas.presentation(
             viewport: viewport, nativeRowHeight: CGFloat(size.cell_height_px) / pixelScale,
             historyRows: historyRows, zoomScale: followerZoomScale, maximumBaseScale: 1
         )
         self.presentation = presentation
         rowHeight = presentation.rowHeight
-        document.frame = CGRect(origin: .zero, size: presentation.contentSize)
+        document.setFrameIfChanged(CGRect(origin: .zero, size: presentation.contentSize))
         positionCanvas(canvas)
         let pixels = CGSize(
             width: (canvas.size.width * pixelScale).rounded(),
@@ -272,18 +277,26 @@ final class MacFollowerTerminalView: NSView {
         )
         if terminalView.followerPixelSize != pixels || terminalView.frame.size != canvas.size {
             terminalView.followerPixelSize = pixels
-            terminalView.setFrameOrigin(.zero)
+            if terminalView.frame.origin != .zero { terminalView.setFrameOrigin(.zero) }
             terminalView.setFrameSize(canvas.size)
         }
         let offset = wasAtBottom && nativeRow == historyRows
             ? document.bounds.height - viewport.height
             : CGFloat(nativeRow) * rowHeight + max(0, withinCanvas)
-        scrollView.contentView.scroll(to: CGPoint(
+        let origin = CGPoint(
             x: min(scrollView.contentView.bounds.minX, max(0, document.bounds.width - viewport.width)),
             y: min(max(0, offset), max(0, document.bounds.height - viewport.height))
-        ))
-        scrollView.reflectScrolledClipView(scrollView.contentView)
+        )
+        if scrollView.contentView.bounds.origin != origin {
+            scrollView.contentView.scroll(to: origin)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
         refreshHistory()
+    }
+
+    private func setScrollers(enabled: Bool) {
+        if scrollView.hasVerticalScroller != enabled { scrollView.hasVerticalScroller = enabled }
+        if scrollView.hasHorizontalScroller != enabled { scrollView.hasHorizontalScroller = enabled }
     }
 
     /// Frame the scroll viewport, rather than its live screen, so scrollback
@@ -295,38 +308,50 @@ final class MacFollowerTerminalView: NSView {
         // configured zero terminal padding. This inset never changes its grid.
         let inset = radius
         let raised = canvasWidth.map { $0 + inset * 2 + 48 <= bounds.width && bounds.height >= 120 } ?? false
+        let frame: CGRect
+        if raised, let canvasWidth {
+            frame = CGRect(x: bounds.midX - canvasWidth / 2 - inset, y: bounds.minY + 20,
+                           width: canvasWidth + inset * 2, height: bounds.height - 40)
+        } else {
+            frame = bounds
+        }
+        let padding = raised ? inset : 0
+        let style = FrameStyle(raised: raised, pixelScale: pixelScale, theme: theme)
+        let shadowFrameChanged = canvasShadowLayer.frame != frame
+        let styleChanged = appliedStyle != style
+        guard styleChanged || shadowFrameChanged || canvasFrameView.frame != frame
+                || scrollView.frame != canvasFrameView.bounds.insetBy(dx: padding, dy: padding) else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        if raised, let canvasWidth {
-            canvasFrameView.frame = CGRect(x: bounds.midX - canvasWidth / 2 - inset, y: bounds.minY + 20,
-                                          width: canvasWidth + inset * 2, height: bounds.height - 40)
-        } else {
-            canvasFrameView.frame = bounds
+        canvasFrameView.setFrameIfChanged(frame)
+        scrollView.setFrameIfChanged(canvasFrameView.bounds.insetBy(dx: padding, dy: padding))
+        if shadowFrameChanged { canvasShadowLayer.frame = frame }
+        // Keep the shadow outside the AppKit-managed, clipped content layer.
+        if shadowFrameChanged || appliedStyle?.raised != raised {
+            canvasShadowLayer.shadowPath = raised
+                ? CGPath(roundedRect: canvasShadowLayer.bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+                : nil
         }
+        guard styleChanged else { return }
+        appliedStyle = style
         let cornerRadius = raised ? radius : 0
+        let background = raised ? theme.backgroundNSColor.cgColor : nil
         let frameLayer = canvasFrameView.layer
         frameLayer?.masksToBounds = raised
-        frameLayer?.backgroundColor = raised ? theme.backgroundNSColor.cgColor : nil
+        frameLayer?.backgroundColor = background
         frameLayer?.cornerRadius = cornerRadius
         frameLayer?.borderWidth = raised ? border : 0
         frameLayer?.borderColor = NSColor(theme.foreground).withAlphaComponent(0.22).cgColor
-        // Keep the shadow outside the AppKit-managed, clipped content layer.
-        canvasShadowLayer.frame = canvasFrameView.frame
         canvasShadowLayer.contentsScale = pixelScale
         canvasShadowLayer.isHidden = !raised
-        canvasShadowLayer.backgroundColor = raised ? theme.backgroundNSColor.cgColor : nil
+        canvasShadowLayer.backgroundColor = background
         canvasShadowLayer.cornerRadius = cornerRadius
         canvasShadowLayer.shadowColor = NSColor.black.cgColor
         canvasShadowLayer.shadowOpacity = raised ? (theme.isDark ? 0.42 : 0.18) : 0
         canvasShadowLayer.shadowRadius = 18
         canvasShadowLayer.shadowOffset = CGSize(width: 0, height: -5)
-        canvasShadowLayer.shadowPath = raised
-            ? CGPath(roundedRect: canvasShadowLayer.bounds, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
-            : nil
-        layer?.backgroundColor = raised
-            ? NSColor(theme.core.sidebarBackground).cgColor : nil
-        scrollView.frame = canvasFrameView.bounds.insetBy(dx: raised ? inset : 0, dy: raised ? inset : 0)
+        layer?.backgroundColor = raised ? NSColor(theme.core.sidebarBackground).cgColor : nil
         scrollView.layer?.cornerRadius = 0
         scrollView.clipsToBounds = raised
         scrollView.layer?.masksToBounds = raised
@@ -348,8 +373,8 @@ final class MacFollowerTerminalView: NSView {
 
     private func positionCanvas(_ canvas: FollowerTerminalLayout.Layout) {
         guard let presentation else { return }
-        scaledView.frame = presentation.screenFrame(at: nativeRow)
-        scaledView.bounds = CGRect(origin: .zero, size: canvas.size)
+        scaledView.setFrameIfChanged(presentation.screenFrame(at: nativeRow))
+        scaledView.setBoundsIfChanged(CGRect(origin: .zero, size: canvas.size))
     }
 
     private func didScroll() {
@@ -361,7 +386,9 @@ final class MacFollowerTerminalView: NSView {
             action.withCString { _ = ghostty_surface_binding_action(surface, $0, UInt(action.utf8.count)) }
             terminalView.historyScrollNotifier?()
         }
-        if let presentation { scaledView.setFrameOrigin(presentation.screenFrame(at: nativeRow).origin) }
+        if let origin = presentation?.screenFrame(at: nativeRow).origin, scaledView.frame.origin != origin {
+            scaledView.setFrameOrigin(origin)
+        }
         refreshHistory()
     }
 
@@ -409,7 +436,7 @@ final class MacFollowerTerminalView: NSView {
     }
 
     private func removeHistory() {
-        guard !retiringHistory else { return }
+        guard !retiringHistory, historyCellSize != nil || historyView != nil else { return }
         retiringHistory = true
         defer { retiringHistory = false }
         let writer = historyWriter
@@ -455,9 +482,10 @@ final class MacFollowerTerminalView: NSView {
         let pixelHeight = CGFloat(text.offset_len) * CGFloat(size.cell_height_px) + padding
         let nativeSize = CGSize(width: scaledView.bounds.width, height: (pixelHeight + 0.5) / pixelScale)
         let height = nativeSize.height * scale
-        historyScaledView.frame = CGRect(x: scaledView.frame.minX, y: scaledView.frame.minY - height,
-                                         width: scaledView.frame.width, height: height)
-        historyScaledView.bounds = CGRect(origin: .zero, size: nativeSize)
+        let frame = CGRect(x: scaledView.frame.minX, y: scaledView.frame.minY - height,
+                           width: scaledView.frame.width, height: height)
+        historyScaledView.setFrameIfChanged(frame)
+        historyScaledView.setBoundsIfChanged(CGRect(origin: .zero, size: nativeSize))
         if historyView == nil {
             let view = FollowerHistoryContentView(frame: CGRect(origin: .zero, size: nativeSize))
             view.wantsLayer = true
@@ -467,7 +495,7 @@ final class MacFollowerTerminalView: NSView {
             historyWriter = FollowerHistoryWriter(surface: surface)
         }
         guard let historySurface else { return }
-        historyView?.frame = CGRect(origin: .zero, size: nativeSize)
+        historyView?.setFrameIfChanged(CGRect(origin: .zero, size: nativeSize))
         ghostty_surface_set_size(historySurface, size.width_px, UInt32(pixelHeight.rounded()))
         guard ghostty_surface_grid_matches(historySurface, grid.cols, UInt16(text.offset_len)) else { return }
         let historyGrid = CGSize(width: Int(grid.cols), height: Int(text.offset_len))
@@ -485,4 +513,14 @@ final class MacFollowerTerminalView: NSView {
 
 private final class FollowerHistoryContentView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private extension NSView {
+    func setFrameIfChanged(_ rect: CGRect) {
+        if frame != rect { frame = rect }
+    }
+
+    func setBoundsIfChanged(_ rect: CGRect) {
+        if bounds != rect { bounds = rect }
+    }
 }
