@@ -12,9 +12,11 @@ private final class FakeScrollback: TerminalScrollback {
     var reads = 0
     var scrolled: [Int] = []
     var firstRowReads = 0
+    var evictOnRead = false
     init(rows: [String]) { self.rows = rows }
     func firstRowText() -> String? {
         firstRowReads += 1
+        if evictOnRead { rows[0] = "oldest row \(firstRowReads)" }
         return ready ? rows.first : nil
     }
     func scrollbackRows(limit: Int) -> ScrollbackRows? {
@@ -1134,6 +1136,30 @@ struct ScrollbackMapRebuildTests {
         terminal.rows = Array(rows.dropFirst(30)) + (0..<30).map { "⏺ later step \($0)" }
         try? await Task.sleep(for: .milliseconds(150))
         #expect(terminal.firstRowReads == checks, "A hidden pane stops checking")
+        #expect(terminal.reads == 2)
+    }
+
+    @Test("@spec CONTEXT-38.1: While output keeps evicting rows during the scrollback map's debounce interval, the application shall defer eviction-triggered captures until the oldest row settles.")
+    func streamingEvictionsWaitForAQuietOldestRow() async throws {
+        let terminal = FakeScrollback(rows: sampleRows())
+        let model = ScrollbackMapModel(terminal: terminal, debounce: .milliseconds(10),
+                                       evictionCheckInterval: .milliseconds(30))
+        model.update(timeline: sampleTimeline())
+        model.setVisible(true)
+        defer { model.setVisible(false) }
+        await waitUntil { model.map != nil }
+        try #require(terminal.reads == 1)
+
+        terminal.evictOnRead = true
+        let initialChecks = terminal.firstRowReads
+        await waitUntil { terminal.firstRowReads >= initialChecks + 6 }
+        #expect(terminal.firstRowReads >= initialChecks + 6)
+        #expect(terminal.reads == 1)
+
+        terminal.evictOnRead = false
+        terminal.rows.swapAt(40, 50)
+        await waitUntil { model.map?.marks.first?.row == 50 }
+        #expect(model.map?.marks.first?.row == 50)
         #expect(terminal.reads == 2)
     }
 

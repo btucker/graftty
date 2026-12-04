@@ -825,7 +825,7 @@ public final class ScrollbackMapModel: ObservableObject {
     }
 
     /// Each change restarts the wait, so streaming output scans once it settles.
-    private func scheduleRebuild() {
+    private func scheduleRebuild(ifOldestRowIs expectedRow: String? = nil) {
         pending?.cancel()
         pending = nil
         guard isVisible, !messages.isEmpty || recovery != nil, terminal != nil else { return }
@@ -834,18 +834,24 @@ public final class ScrollbackMapModel: ObservableObject {
             try? await Task.sleep(for: debounce)
             guard !Task.isCancelled, let self, let terminal = self.terminal else { return }
             let firstRow = terminal.firstRowText()
+            if let expectedRow, firstRow != expectedRow {
+                // Still evicting at a fixed size. The next poll can retry with one row.
+                self.pending = nil
+                return
+            }
             let decode = terminal.captureScrollback(limit: ScrollbackMap.readLimit)
             let messages = self.messages, recovery = self.recovery, capturedEntries = self.capturedEntries
             let worker = Task.detached(priority: .userInitiated) { () -> (ScrollbackMap?, [String: ScrollbackMapEntry]) in
                 guard !Task.isCancelled, let snapshot = decode(), !Task.isCancelled else { return (nil, [:]) }
-                let captured = ScrollbackMap.locate(messages, in: snapshot)
+                var scan = ScrollbackMap.Scan(snapshot)
+                let captured = scan.locate(messages)
                 guard let recovery, !Task.isCancelled else { return (captured, capturedEntries) }
                 let timeline = recovery.load?()
                 let saved = timeline.map(ScrollbackMap.messages(in:)) ?? []
                 var entries = capturedEntries.merging(timeline.map(ScrollbackMapEntry.entries(in:)) ?? [:]) { captured, _ in captured }
-                let base = captured.marks.isEmpty ? ScrollbackMap.locate(saved, in: snapshot) : captured
-                let savedInputs = ScrollbackMap.codexInputMarks(saved, in: snapshot)
-                let capturedInputs = ScrollbackMap.codexInputMarks(messages, in: snapshot)
+                let base = captured.marks.isEmpty ? scan.locate(saved) : captured
+                let savedInputs = scan.codexInputMarks(saved)
+                let capturedInputs = scan.codexInputMarks(messages)
                 let savedIDs = Set(savedInputs.map(\.eventID))
                 let confirmed = savedInputs + capturedInputs.filter { !savedIDs.contains($0.eventID) }
                 let confirmedTexts = Set(confirmed.compactMap { entries[$0.eventID]?.text })
@@ -890,7 +896,11 @@ public final class ScrollbackMapModel: ObservableObject {
                 // A pending scan records the row itself; hiding the pane cancels this loop.
                 guard self.pending == nil, let terminal = self.terminal else { continue }
                 let first = terminal.firstRowText()
-                if first != self.scannedFirstRow || (self.map == nil && first != nil) { self.scheduleRebuild() }
+                if self.map == nil && first != nil {
+                    self.scheduleRebuild()
+                } else if first != self.scannedFirstRow {
+                    self.scheduleRebuild(ifOldestRowIs: first)
+                }
             }
         }
     }

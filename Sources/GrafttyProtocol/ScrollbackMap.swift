@@ -62,6 +62,51 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
     /// Shorter needles are not distinctive, so they must fill a whole row.
     static let distinctiveLength = 12
 
+    /// Live and saved timelines can search the same capture. Build each index on its first use.
+    package struct Scan {
+        private let snapshot: ScrollbackRows
+        private lazy var index = RowIndex(snapshot.rows)
+        private lazy var prompts = ScrollbackMap.codexPrompts(in: snapshot)
+
+        package init(_ snapshot: ScrollbackRows) { self.snapshot = snapshot }
+
+        package mutating func locate(_ messages: [Message]) -> ScrollbackMap {
+            guard !messages.isEmpty else { return ScrollbackMap(totalRows: snapshot.totalRows, marks: []) }
+            return ScrollbackMap.locate(messages, index: index, firstRow: snapshot.firstRow, totalRows: snapshot.totalRows)
+        }
+
+        package mutating func codexInputMarks(_ messages: [Message]) -> [Mark] {
+            guard messages.contains(where: { $0.kind == .input }) else { return [] }
+            return ScrollbackMap.codexInputMarks(messages, prompts: prompts)
+        }
+    }
+
+    private struct RowIndex {
+        var text: [UInt8] = []
+        /// Includes the end offset so even an empty final row has a range.
+        var starts: [Int] = [0]
+
+        init(_ rows: [String]) {
+            text.reserveCapacity(rows.reduce(0) { $0 + $1.utf8.count })
+            starts.reserveCapacity(rows.count + 1)
+            for row in rows {
+                appendCanonical(row, to: &text)
+                starts.append(text.count)
+            }
+        }
+
+        func lastRow(_ needle: [UInt8], before limit: Int) -> Int? {
+            if needle.count < distinctiveLength {
+                return (0..<limit).last { row in
+                    starts[row + 1] - starts[row] == needle.count &&
+                    text[starts[row]..<starts[row + 1]].elementsEqual(needle)
+                }
+            }
+            return lastMatch(of: needle, in: text, before: starts[limit])
+                .map { row(containing: $0, rowStarts: starts) }
+        }
+    }
+
     /// Locates `messages` in `rows`, where `rows[0]` is absolute row `firstRow`.
     ///
     /// Searching backward from the newest message picks each message's latest
@@ -69,20 +114,10 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
     /// transcript, so this lands every message in the newest complete copy, and the
     /// rows stay in chronological order.
     public static func locate(_ messages: [Message], rows: [String], firstRow: Int = 0, totalRows: Int? = nil) -> ScrollbackMap {
-        var text: [UInt8] = []
-        var rowStarts: [Int] = []
-        var canonicalRows: [[UInt8]] = []
-        for row in rows {
-            let canonical = Array(canonicalize(row).utf8)
-            rowStarts.append(text.count)
-            canonicalRows.append(canonical)
-            text += canonical
-        }
-        func lastRow(_ needle: [UInt8], before limit: Int) -> Int? {
-            if needle.count < distinctiveLength { return (0..<limit).last { canonicalRows[$0] == needle } }
-            return lastMatch(of: needle, in: text, before: limit < rowStarts.count ? rowStarts[limit] : text.count)
-                .map { row(containing: $0, rowStarts: rowStarts) }
-        }
+        locate(messages, in: ScrollbackRows(rows: rows, firstRow: firstRow, totalRows: totalRows ?? firstRow + rows.count))
+    }
+
+    private static func locate(_ messages: [Message], index rowIndex: RowIndex, firstRow: Int, totalRows: Int) -> ScrollbackMap {
         let needles = messages.map { needle(for: $0.text) }
         // The latest occurrence of a repeated message belongs to its latest sending. An
         // earlier sending is found below, before the rows located after it.
@@ -90,13 +125,13 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
         var latestRows = [Int?](repeating: nil, count: needles.count)
         for index in needles.indices.reversed() {
             guard let needle = needles[index], claimed.insert(needle).inserted else { continue }
-            latestRows[index] = lastRow(needle, before: rows.count)
+            latestRows[index] = rowIndex.lastRow(needle, before: rowIndex.starts.count - 1)
         }
         // A message whose words occur only out of order, as another agent's can, must not
         // bound the search for older ones: the longest in-order run of latest rows anchors it.
         let anchors = anchorRows(latestRows)
         var marks: [Mark] = []
-        var limit = rows.count  // Rows at or after this index belong to later messages.
+        var limit = rowIndex.starts.count - 1  // Rows at or after this index belong to later messages.
         for index in messages.indices.reversed() {
             guard let needle = needles[index] else { continue }
             let found: Int
@@ -104,13 +139,13 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
                 found = anchor
             } else {
                 let floor = anchors[..<index].last { $0 != nil } ?? nil
-                guard let row = lastRow(needle, before: limit), row > floor ?? -1 else { continue }
+                guard let row = rowIndex.lastRow(needle, before: limit), row > floor ?? -1 else { continue }
                 found = row
             }
             marks.append(Mark(row: firstRow + found, kind: messages[index].kind, eventID: messages[index].eventID))
             limit = found
         }
-        return ScrollbackMap(totalRows: totalRows ?? firstRow + rows.count, marks: marks)
+        return ScrollbackMap(totalRows: totalRows, marks: marks)
     }
 
     /// Keeps each row on the longest strictly increasing run and clears the rest.
@@ -134,10 +169,17 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
     /// Codex echoes submitted prompts after a chevron. Replies can quote the same words
     /// later, so match the beginning of a prompt independently of the reply timeline.
     public static func codexInputMarks(_ messages: [Message], in snapshot: ScrollbackRows) -> [Mark] {
-        let inputs = messages.filter { $0.kind == .input }
-        guard !inputs.isEmpty else { return [] }
+        var scan = Scan(snapshot)
+        return scan.codexInputMarks(messages)
+    }
+
+    private typealias Prompt = (row: Int, first: [UInt8], prefix: [UInt8])
+
+    private static func codexPrompts(in snapshot: ScrollbackRows) -> [Prompt] {
         let rows = snapshot.rows
-        let prompts = rows.indices.compactMap { index -> (Int, [UInt8], [UInt8])? in
+        return rows.indices.compactMap { index -> Prompt? in
+            guard let byte = rows[index].utf8.first(where: { !isASCIIWhitespace($0) }),
+                  byte == 0x3E || byte >= 0x80 else { return nil }
             let line = rows[index].drop(while: \.isWhitespace)
             guard let glyph = line.first, ["›", "❯", ">"].contains(glyph),
                   line.dropFirst().first?.isWhitespace == true else { return nil }
@@ -153,14 +195,17 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
             }
             return (snapshot.firstRow + index, Array(first.utf8), Array(prefix.utf8))
         }
+    }
+
+    private static func codexInputMarks(_ messages: [Message], prompts: [Prompt]) -> [Mark] {
         var limit = prompts.endIndex
         var marks: [Mark] = []
-        for message in inputs.reversed() {
+        for message in messages.reversed() where message.kind == .input {
             guard let needle = needle(for: message.text),
                   let index = prompts[..<limit].lastIndex(where: { _, first, prefix in
                       needle.count < distinctiveLength ? first == needle : prefix.starts(with: needle)
                   }) else { continue }
-            marks.append(Mark(row: prompts[index].0, kind: .input, eventID: message.eventID))
+            marks.append(Mark(row: prompts[index].row, kind: .input, eventID: message.eventID))
             limit = index
         }
         return marks.reversed()
@@ -208,10 +253,28 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
     /// Strips prompt and border glyphs at either end, then removes all whitespace so
     /// soft wraps, word wraps, and indentation compare equal.
     static func canonicalize(_ row: String) -> String {
+        var bytes: [UInt8] = []
+        appendCanonical(row, to: &bytes)
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private static func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || (0x09...0x0D).contains(byte)
+    }
+
+    private static func appendCanonical(_ row: String, to bytes: inout [UInt8]) {
         var characters = Substring(row)
         while let first = characters.first, first.isWhitespace || leadingGlyphs.contains(first) { characters.removeFirst() }
         while let last = characters.last, last.isWhitespace || trailingGlyphs.contains(last) { characters.removeLast() }
-        return String(characters.filter { !$0.isWhitespace })
+        // Most rows, including rows with a Unicode prompt or border, now have an ASCII body.
+        let copied = characters.withUTF8 { body in
+            guard body.allSatisfy({ $0 < 0x80 }) else { return false }
+            for byte in body where !isASCIIWhitespace(byte) { bytes.append(byte) }
+            return true
+        }
+        if !copied {
+            for character in characters where !character.isWhitespace { bytes.append(contentsOf: character.utf8) }
+        }
     }
 
     /// The last row starting at or before `offset`. Empty rows share the next row's
@@ -254,6 +317,7 @@ extension ScrollbackMap {
     public static let readLimit = 20_000
 
     public static func locate(_ messages: [Message], in snapshot: ScrollbackRows) -> ScrollbackMap {
-        locate(messages, rows: snapshot.rows, firstRow: snapshot.firstRow, totalRows: snapshot.totalRows)
+        var scan = Scan(snapshot)
+        return scan.locate(messages)
     }
 }
