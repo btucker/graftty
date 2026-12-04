@@ -32,6 +32,8 @@ public struct RemoteBranchSnapshot: Sendable, Equatable {
     /// @spec PR-1.3
     public let localTips: [String: String]
     public let remoteTips: [String: String]
+    /// Membership index shared by branch lookups and scan callbacks.
+    public let branches: Set<String>
 
     public init(
         remoteBranches: [BranchRef] = [],
@@ -47,20 +49,24 @@ public struct RemoteBranchSnapshot: Sendable, Equatable {
         self.defaultBranch = defaultBranch
         self.localTips = localTips
         self.remoteTips = remoteTips
+        self.branches = Set(remoteBranches.lazy.map(\.name))
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        // The name index is derived entirely from remoteBranches.
+        lhs.remoteBranches == rhs.remoteBranches
+            && lhs.localBranches == rhs.localBranches
+            && lhs.upstreams == rhs.upstreams
+            && lhs.defaultBranch == rhs.defaultBranch
+            && lhs.localTips == rhs.localTips
+            && lhs.remoteTips == rhs.remoteTips
     }
 
     /// Newly observed branches and branches whose object IDs changed during a ref scan.
     public func changedRemoteBranches(since previous: Self?) -> Set<String> {
-        let oldNames = previous?.branches ?? []
-        return Set(remoteBranches.compactMap { branch in
-            guard !oldNames.contains(branch.name) || remoteTips[branch.name] != previous?.remoteTips[branch.name] else { return nil }
-            return branch.name
-        })
+        guard let previous else { return branches }
+        return branches.filter { !previous.branches.contains($0) || remoteTips[$0] != previous.remoteTips[$0] }
     }
-
-    /// Back-compat: callers that previously read `branches: Set<String>`
-    /// (e.g. `hasRemote`) now read the derived set.
-    public var branches: Set<String> { Set(remoteBranches.map(\.name)) }
 }
 
 @MainActor
@@ -245,11 +251,11 @@ public final class RemoteBranchStore {
         }
         guard scheduler.isCurrent(repoPath, generation: refreshGeneration) else { return }
         let oldSnapshot = branchesByRepo[repoPath]
-        let oldBranches = oldSnapshot?.branches ?? []
         guard oldSnapshot != snapshot else { return }
         branchesByRepo[repoPath] = snapshot
-        if oldBranches != snapshot.branches {
-            onChange?(repoPath, oldBranches, snapshot.branches)
+        let oldBranches = oldSnapshot?.branches ?? []
+        if let onChange, oldBranches != snapshot.branches {
+            onChange(repoPath, oldBranches, snapshot.branches)
         }
         onSnapshotChange?(repoPath, oldSnapshot, snapshot)
     }
@@ -278,7 +284,7 @@ public final class RemoteBranchStore {
 
     nonisolated static func isEligibleLocalBranch(_ branch: String) -> Bool {
         if branch.hasPrefix("(") && branch.hasSuffix(")") { return false }
-        return !branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return branch.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
     }
 
     /// Parses the single `for-each-ref` result used by `defaultList`.
@@ -296,57 +302,43 @@ public final class RemoteBranchStore {
         var remoteTips: [String: String] = [:]
         var defaultBranch: String?
 
-        for raw in output.split(whereSeparator: \.isNewline) {
-            let parts = raw.split(separator: "\t", omittingEmptySubsequences: false)
-            guard parts.count >= 4 else { continue }
-            let refName = String(parts[0])
-            let dateString = String(parts[1])
-
-            if refName.hasPrefix(localPrefix) {
-                let localName = String(refName.dropFirst(localPrefix.count))
-                guard isEligibleLocalBranch(localName) else { continue }
+        forEachRefRow(in: output) { parts in
+            if let localName = branchName(parts[0], under: localPrefix) {
+                guard isEligibleLocalBranch(localName) else { return }
                 localBranches.append(BranchRef(
                     name: localName,
-                    lastCommitDate: parseCommitDate(dateString, refName: localName)
+                    lastCommitDate: parseCommitDate(parts[1], refName: localName)
                 ))
                 if parts.count >= 5, !parts[4].isEmpty {
-                    localTips[localName] = String(parts[4])
+                    localTips[localName] = String(decoding: parts[4], as: UTF8.self)
                 }
 
-                let upstreamRef = String(parts[2])
-                if upstreamRef.hasPrefix(remotePrefix) {
-                    let remoteName = String(upstreamRef.dropFirst(remotePrefix.count))
-                    if !remoteName.isEmpty, remoteName != "HEAD" {
-                        upstreams[localName] = remoteName
-                    }
+                if let remoteName = branchName(parts[2], under: remotePrefix),
+                   !remoteName.isEmpty, remoteName != "HEAD" {
+                    upstreams[localName] = remoteName
                 }
-                continue
+                return
             }
 
-            guard refName.hasPrefix(remotePrefix) else { continue }
-            let remoteName = String(refName.dropFirst(remotePrefix.count))
+            guard let remoteName = branchName(parts[0], under: remotePrefix), !remoteName.isEmpty else { return }
             if remoteName == "HEAD" {
-                let symbolicRef = String(parts[3])
-                if symbolicRef.hasPrefix(remotePrefix) {
-                    let name = String(symbolicRef.dropFirst(remotePrefix.count))
-                    if !name.isEmpty, name != "HEAD" {
-                        defaultBranch = name
-                    }
+                if let name = branchName(parts[3], under: remotePrefix), !name.isEmpty, name != "HEAD" {
+                    defaultBranch = name
                 }
-                continue
+                return
             }
-            guard !remoteName.isEmpty else { continue }
-            if parts.count >= 5, !parts[4].isEmpty { remoteTips[remoteName] = String(parts[4]) }
+            if parts.count >= 5, !parts[4].isEmpty {
+                remoteTips[remoteName] = String(decoding: parts[4], as: UTF8.self)
+            }
             remoteBranches.append(BranchRef(
                 name: remoteName,
-                lastCommitDate: parseCommitDate(dateString, refName: remoteName)
+                lastCommitDate: parseCommitDate(parts[1], refName: remoteName)
             ))
         }
 
         if defaultBranch == nil {
-            let remoteNames = Set(remoteBranches.map(\.name))
-            defaultBranch = ["main", "master", "develop"].first {
-                remoteNames.contains($0)
+            defaultBranch = ["main", "master", "develop"].first { candidate in
+                remoteBranches.contains { $0.name == candidate }
             }
         }
 
@@ -360,10 +352,55 @@ public final class RemoteBranchStore {
         )
     }
 
+    private typealias RefField = Slice<UnsafeBufferPointer<UInt8>>
+
+    nonisolated private static func branchName(_ field: RefField, under prefix: String) -> String? {
+        guard field.starts(with: prefix.utf8) else { return nil }
+        let name = field.dropFirst(prefix.utf8.count)
+        // A leading combining mark can join the prefix's slash. Preserve
+        // String.hasPrefix's character boundary for non-ASCII initials.
+        if let first = name.first, first >= 0x80, !String(decoding: field, as: UTF8.self).hasPrefix(prefix) {
+            return nil
+        }
+        return String(decoding: name, as: UTF8.self)
+    }
+
+    nonisolated private static func forEachRefRow(in output: String, _ visit: ([RefField]) -> Void) {
+        var output = output
+        output.withUTF8 { bytes in
+            var fields: [RefField] = []
+            fields.reserveCapacity(5)
+            var start = 0
+            var index = 0
+            while index <= bytes.count {
+                // A synthetic LF flushes an unterminated final row.
+                let byte = index == bytes.count ? 0x0A : bytes[index]
+                let length: Int
+                switch byte {
+                case 0x09, 0x0A...0x0D: length = 1 // TAB, LF, VT, FF, CR
+                // Also match Character.isNewline's NEL, line and paragraph separators.
+                case 0xC2 where bytes[index + 1] == 0x85: length = 2
+                case 0xE2 where bytes[index + 1] == 0x80 && (0xA8...0xA9).contains(bytes[index + 2]): length = 3
+                default:
+                    index += 1
+                    continue
+                }
+                if fields.count < 5 { fields.append(bytes[start..<index]) }
+                if byte != 0x09 {
+                    if fields.count >= 4 { visit(fields) }
+                    fields.removeAll(keepingCapacity: true)
+                }
+                index += length
+                start = index
+            }
+        }
+    }
+
     nonisolated private static func parseCommitDate(
-        _ dateString: String,
+        _ field: RefField,
         refName: String
     ) -> Date {
+        let dateString = String(decoding: field, as: UTF8.self)
         if let seconds = Int64(dateString) {
             return Date(timeIntervalSince1970: TimeInterval(seconds))
         }
