@@ -43,6 +43,17 @@ public final class WorktreeStatsStore {
     @ObservationIgnored
     private var pendingRefresh: [String: RefreshRequest] = [:]
 
+    /// Fetch completion and origin-ref notifications both enqueue a burst in
+    /// one main-actor turn. Close each batch to new requests when work starts
+    /// so a later event can still supersede a hung generation.
+    @ObservationIgnored
+    private var queuedByRepo: [String: RefreshBatch] = [:]
+
+    private final class RefreshBatch {
+        var jobs: [(path: String, generation: Int)] = []
+        var next = 0
+    }
+
     private struct RefreshRequest {
         let repoPath: String
         let branch: String
@@ -63,6 +74,11 @@ public final class WorktreeStatsStore {
     /// whole workspace ahead of remote-ref, PR, or event-driven stats work.
     @ObservationIgnored
     private let fetchScheduler: RepoPollScheduler
+
+    /// Paths awaiting a successful fetch. A clear removes its path and a
+    /// checkout updates its branch even while the fetch is waiting for Git.
+    @ObservationIgnored
+    private var fetchTargets: [String: [String: String]] = [:]
 
     @ObservationIgnored
     private var ticker: PollingTickerLike?
@@ -206,11 +222,11 @@ public final class WorktreeStatsStore {
         worktrees: [(path: String, branch: String)] = [],
         fetchGeneration: Int? = nil
     ) async {
-        await performRepoFetch(
-            repoPath: repoPath,
-            worktrees: worktrees,
-            fetchGeneration: fetchGeneration ?? fetchScheduler.generation(repoPath)
-        )
+        let generation = fetchGeneration ?? fetchScheduler.claim(repoPath)
+        if fetchScheduler.isCurrent(repoPath, generation: generation) {
+            fetchTargets[repoPath] = Dictionary(worktrees.map { ($0.path, $0.branch) }, uniquingKeysWith: { _, last in last })
+        }
+        await performRepoFetch(repoPath: repoPath, fetchGeneration: generation)
     }
 
     /// Seed the repo's cached default-branch so
@@ -279,16 +295,32 @@ public final class WorktreeStatsStore {
         // we fall through and dispatch a new Task; claiming a new
         // generation ensures the stuck Task's late `apply` is dropped if
         // it ever returns.
+        if fetchTargets[repoPath]?[worktreePath] != nil {
+            fetchTargets[repoPath]?[worktreePath] = branch
+        }
         pendingRefresh[worktreePath] = RefreshRequest(repoPath: repoPath, branch: branch)
         guard !statsScheduler.isLive(worktreePath) else { return }
-        let generation = statsScheduler.claim(worktreePath)
+        let batch = queuedByRepo[repoPath] ?? RefreshBatch()
+        queuedByRepo[repoPath] = batch
+        batch.jobs.append((worktreePath, statsScheduler.claim(worktreePath)))
+        guard batch.jobs.count <= statsScheduler.batchSize else { return }
         dispatchWork {
-            guard let completed = await self.statsScheduler.run(worktreePath, generation: generation, {
-                await self.computePending(worktreePath: worktreePath, generation: generation)
-            }), let completed else { return }
-            self.apply(worktreePath: worktreePath, repoPath: completed.repo, result: completed.result,
-                       fetchGeneration: generation)
+            if self.queuedByRepo[repoPath] === batch { self.queuedByRepo.removeValue(forKey: repoPath) }
+            while batch.next < batch.jobs.count {
+                let job = batch.jobs[batch.next]
+                batch.next += 1
+                await self.runRefresh(worktreePath: job.path, generation: job.generation)
+            }
         }
+    }
+
+    private func runRefresh(worktreePath: String, generation: Int) async {
+        guard statsScheduler.isCurrent(worktreePath, generation: generation) else { return }
+        guard let completed = await statsScheduler.run(worktreePath, generation: generation, {
+            await self.computePending(worktreePath: worktreePath, generation: generation)
+        }), let completed else { return }
+        apply(worktreePath: worktreePath, repoPath: completed.repo, result: completed.result,
+              fetchGeneration: generation)
     }
 
     /// Origin-ref notifications and fetch completion can arrive while a compute
@@ -325,6 +357,9 @@ public final class WorktreeStatsStore {
 
     public func clear(worktreePath: String) {
         stats.removeValue(forKey: worktreePath)
+        for repo in fetchTargets.keys {
+            fetchTargets[repo]?.removeValue(forKey: worktreePath)
+        }
         pendingRefresh.removeValue(forKey: worktreePath)
         // Release the in-flight gate so a subsequent `refresh` isn't
         // silently suppressed while the prior Task drains, and supersede
@@ -650,9 +685,8 @@ public final class WorktreeStatsStore {
     private func dispatchRepoFetch(repo: RepoEntry) {
         let fetchGeneration = fetchScheduler.claim(repo.path)
         let repoPath = repo.path
-        let worktrees = repo.worktrees
-            .filter { shouldPollStats(for: $0, in: repo) }
-            .map { (path: $0.path, branch: $0.branch) }
+        let eligible = repo.worktrees.filter { shouldPollStats(for: $0, in: repo) }
+        fetchTargets[repoPath] = Dictionary(eligible.map { ($0.path, $0.branch) }, uniquingKeysWith: { _, last in last })
         let fetchScheduler = self.fetchScheduler
 
         dispatchWork {
@@ -661,7 +695,6 @@ public final class WorktreeStatsStore {
             await fetchScheduler.run(repoPath, generation: fetchGeneration) { [weak self] in
                 await self?.performRepoFetch(
                     repoPath: repoPath,
-                    worktrees: worktrees,
                     fetchGeneration: fetchGeneration
                 )
             }
@@ -672,17 +705,15 @@ public final class WorktreeStatsStore {
         worktree.state == .running || (worktree.autoTrackEnabled && GitAutoTracking.menuTitle(worktree: worktree, repo: repo) != nil)
     }
 
-    func performRepoFetch(
-        repoPath: String,
-        worktrees: [(path: String, branch: String)],
-        fetchGeneration: Int
-    ) async {
+    private func performRepoFetch(repoPath: String, fetchGeneration: Int) async {
         // Release the slot only if it's still the one this Task claimed:
         // if this fetch hung past the abandonment threshold and a later
         // tick superseded it, the stale Task declines to clear the live
         // slot. Same intent as `apply`'s generation guard (DIVERGE-4.5).
         defer {
-            fetchScheduler.release(repoPath, generation: fetchGeneration)
+            if fetchScheduler.release(repoPath, generation: fetchGeneration) {
+                fetchTargets.removeValue(forKey: repoPath)
+            }
         }
 
         let defaultBranchResult: String?
@@ -694,6 +725,7 @@ public final class WorktreeStatsStore {
                 timeout: Self.localCommandTimeout()
             )
         }
+        guard fetchScheduler.isCurrent(repoPath, generation: fetchGeneration) else { return }
         self.defaultBranchByRepo[repoPath] = defaultBranchResult
         guard defaultBranchResult != nil else {
             fetchScheduler.recordSuccess(repoPath)
@@ -702,18 +734,21 @@ public final class WorktreeStatsStore {
 
         do {
             try await fetch(repoPath)
+            guard fetchScheduler.isCurrent(repoPath, generation: fetchGeneration) else { return }
             fetchScheduler.recordSuccess(repoPath)
         } catch {
-            fetchScheduler.recordFailure(repoPath)
+            if fetchScheduler.isCurrent(repoPath, generation: fetchGeneration) {
+                fetchScheduler.recordFailure(repoPath)
+            }
             return
         }
 
         refreshAutoTracking(repoPath: repoPath)
 
-        // Recompute stats for each active worktree on this repo after fetch succeeds.
         repoRefs.removeObject(forKey: repoPath as NSString)
-        for wt in worktrees {
-            enqueueRefresh(worktreePath: wt.path, repoPath: repoPath, branch: wt.branch)
+        let targets = fetchTargets.removeValue(forKey: repoPath) ?? [:]
+        for (path, branch) in targets {
+            enqueueRefresh(worktreePath: path, repoPath: repoPath, branch: branch)
         }
     }
 }
