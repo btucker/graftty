@@ -33,6 +33,7 @@ public struct RemoteProjectSetupSheet: View {
     @State private var transferProgress: (sent: Int, total: Int)?
     @State private var migration: WorktreeMigrationSheet.Request?
     @State private var error: String?
+    @State private var skippedSkills = SkippedSkillsNotice()
     @FocusState private var terminalFocused: Bool
 
     public init(host: String, project: String, originKey: String?, source: CopySource?,
@@ -92,6 +93,7 @@ public struct RemoteProjectSetupSheet: View {
                     .accessibilityIdentifier("project-setup-terminal")
             }
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+            SkippedSkillsNoticeView(skippedSkills)
             HStack {
                 if job != nil {
                     if let progress = transferProgress, progress.sent < progress.total {
@@ -151,15 +153,15 @@ public struct RemoteProjectSetupSheet: View {
         return result
     }
 
+    /// Returns the Claude skills the source left out, for the caller to show before continuing.
     @MainActor public static func copyClaudeConfiguration(to repository: RemoteRepositoryInfo, from source: CopySource,
-                                                    origin: String, destination: @escaping ProjectSetupSend) async throws {
+                                                    origin: String, destination: @escaping ProjectSetupSend) async throws -> [ClaudeProfileSkippedSkill] {
         guard let supported = repository.supportsRunnerClaudeProfile else {
             throw WorktreeConversationMigration.Failure("Update the runner to copy Claude configuration, or turn the option off and retry.")
         }
-        if supported {
-            try await RunnerClaudeSetup.copy(repositoryID: source.repositoryID, destinationID: repository.id,
-                origin: origin, source: source.open(), destination: destination)
-        }
+        guard supported else { return [] }
+        return try await RunnerClaudeSetup.copy(repositoryID: source.repositoryID, destinationID: repository.id,
+            origin: origin, source: source.open(), destination: destination)
     }
 
     @MainActor private func submit() async {
@@ -181,7 +183,8 @@ public struct RemoteProjectSetupSheet: View {
             switch response {
             case .repositories(let repositories) where repositories.count == 1:
                 if setup.copyClaudeProfile == true, let source, let originKey {
-                    try await Self.copyClaudeConfiguration(to: repositories[0], from: source, origin: originKey, destination: send)
+                    await skippedSkills.acknowledge(try await Self.copyClaudeConfiguration(to: repositories[0], from: source, origin: originKey, destination: send))
+                    try Task.checkCancellation()
                 }
                 dismiss()
                 ready(repositories[0], agents)

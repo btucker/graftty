@@ -1063,7 +1063,7 @@ struct SidebarView: View {
             guard originKey != nil else { return nil }
             return .init(name: checkout.label, repositoryID: checkout.repository, open: { try await open(checkout.host) })
         }
-        let runnerSource: (name: String, copy: @MainActor () async throws -> Void)?
+        let runnerSource: (name: String, copy: @MainActor () async throws -> [ClaudeProfileSkippedSkill])?
         if case .remote(let runner, let repo) = request.target, repo.supportsRunnerClaudeProfile == true,
            let local = checkouts.first(where: { $0.host == owner.deviceID }), let originKey {
             let parent = RemoteProjectSetupSheet.CopySource(name: local.label, repositoryID: local.repository) { try await open(local.host) }

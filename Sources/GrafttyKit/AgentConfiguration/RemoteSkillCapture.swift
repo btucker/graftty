@@ -27,9 +27,12 @@ public extension RemoteSkillSnapshot {
 
     /// Captures explicit native skill roots, never recursively copies an agent home.
     /// Custom runtime homes are source roots only; output uses portable native layouts.
+    /// Without `skip`, any skill that cannot be copied fails the capture. With it, that
+    /// whole skill is left out and reported by directory name with a path-free reason.
     static func capture(runtime: TeamHookRuntime, home: URL, workspace: URL,
                         environment: [String: String] = ProcessInfo.processInfo.environment,
-                        limits: Limits = .init(), userOnly: Bool = false) throws -> Self {
+                        limits: Limits = .init(), userOnly: Bool = false,
+                        skip: ((_ name: String, _ reason: String) -> Void)? = nil) throws -> Self {
         guard limits.maxFiles >= 0, limits.maxFiles <= 4096, limits.maxFileBytes >= 0,
               limits.maxFileBytes <= 4 * 1024 * 1024, limits.maxTotalBytes >= 0,
               limits.maxTotalBytes <= 16 * 1024 * 1024 else { throw RemoteSkillError("Invalid skill capture limits") }
@@ -109,14 +112,14 @@ public extension RemoteSkillSnapshot {
             if source.scope == .user, let sharedUserStore { approvedRoots.append(sharedUserStore) }
             let children = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).sorted { $0.lastPathComponent < $1.lastPathComponent }
             guard children.count <= limits.maxFiles else { throw RemoteSkillError("Too many skill directory entries") }
-            for child in children where !child.lastPathComponent.hasPrefix(".") {
+            func captureSkill(_ child: URL) throws {
                 let skill = try SkillFileIO.physical(child)
                 guard approvedRoots.contains(where: { skill.path.hasPrefix($0 + "/") }) else {
                     throw RemoteSkillError("Skill link escapes approved skill roots: \(child.lastPathComponent)")
                 }
                 let attributes = try fm.attributesOfItem(atPath: skill.path)
-                guard attributes[.type] as? FileAttributeType == .typeDirectory else { continue }
-                guard try SkillFileIO.attributesIfPresent(skill.appendingPathComponent("SKILL.md")) != nil else { continue }
+                guard attributes[.type] as? FileAttributeType == .typeDirectory else { return }
+                guard try SkillFileIO.attributesIfPresent(skill.appendingPathComponent("SKILL.md")) != nil else { return }
                 let descriptor = try SkillFileIO.openDirectory(skill)
                 defer { GrafttyPOSIX.close(descriptor) }
                 func visit(_ directory: URL, relative: String, ancestors: Set<String>, depth: Int) throws {
@@ -152,10 +155,32 @@ public extension RemoteSkillSnapshot {
                 }
                 try visit(skill, relative: "", ancestors: [], depth: 0)
             }
+            for child in children where !child.lastPathComponent.hasPrefix(".") {
+                let (fileCount, byteCount, nodeCount) = (files.count, total, nodes)
+                do {
+                    try captureSkill(child)
+                    // The final check sees the whole destination path, including the skill's name;
+                    // apply it to this skill alone so one skill cannot fail the others.
+                    try Self(runtime: runtime, files: Array(files[fileCount...])).validate(limits: limits)
+                } catch {
+                    guard let skip else { throw error }
+                    // Never ship part of a skill.
+                    files.removeSubrange(fileCount...); total = byteCount; nodes = nodeCount
+                    skip(child.lastPathComponent, Self.skipReason(error))
+                }
+            }
         }
         let snapshot = Self(runtime: runtime, files: files)
         try snapshot.validate(limits: limits)
         return snapshot
+    }
+}
+
+extension RemoteSkillSnapshot {
+    /// Capture messages end in a path or skill-relative name after ": "; keep only the fixed phrase.
+    static func skipReason(_ error: Error) -> String {
+        guard let error = error as? RemoteSkillError else { return "Skill files could not be read" }
+        return error.description.components(separatedBy: ": ").first ?? error.description
     }
 }
 

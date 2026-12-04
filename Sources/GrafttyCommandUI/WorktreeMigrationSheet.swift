@@ -35,6 +35,7 @@ public struct WorktreeMigrationSheet: View {
     @State private var copyRunnerClaude = false
     @State private var selected: String?
     @State private var error: String?
+    @State private var skippedSkills = SkippedSkillsNotice()
     @State private var git: String?
     @State private var rows: [NativeConversation] = []
     @State private var states: [String: WorktreeConversationMigration.State] = [:]
@@ -90,6 +91,7 @@ public struct WorktreeMigrationSheet: View {
                 }.frame(maxHeight: 280)
             }
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+            SkippedSkillsNoticeView(skippedSkills)
             HStack {
                 if task != nil { ProgressView().controlSize(.small) }
                 Spacer()
@@ -168,7 +170,9 @@ public struct WorktreeMigrationSheet: View {
                 }
                 repo = target
                 if copyRunnerClaude {
-                    try await RemoteProjectSetupSheet.copyClaudeConfiguration(to: repo, from: request.source, origin: request.origin, destination: send)
+                    await skippedSkills.acknowledge(try await RemoteProjectSetupSheet.copyClaudeConfiguration(
+                        to: repo, from: request.source, origin: request.origin, destination: send))
+                    try Task.checkCancellation()
                 }
             case .firstCheckout(let setup):
                 let response = try await ProjectHistoryCopy.run(repositoryID: request.source.repositoryID, sourceName: request.source.name, setup: setup,
@@ -178,7 +182,9 @@ public struct WorktreeMigrationSheet: View {
                 }
                 repo = repos[0]
                 if setup.copyClaudeProfile == true {
-                    try await RemoteProjectSetupSheet.copyClaudeConfiguration(to: repo, from: request.source, origin: request.origin, destination: send)
+                    await skippedSkills.acknowledge(try await RemoteProjectSetupSheet.copyClaudeConfiguration(
+                        to: repo, from: request.source, origin: request.origin, destination: send))
+                    try Task.checkCancellation()
                 }
             }
             try await WorktreeConversationMigration.run(tree: tree, repository: repo, source: from, destination: send,

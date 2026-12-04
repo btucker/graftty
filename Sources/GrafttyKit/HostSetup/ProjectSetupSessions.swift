@@ -229,16 +229,17 @@ public final class ProjectSetupSessions {
             let repo = try await registered(path, origin)
             let claude = store.claude
             let caller = peer?.fingerprint
-            let bytes = try await OffMainIO.run {
-                if let root, let selected = try RunnerClaudeProfile.selectedBytes(root: root, repository: repo.id, peer: caller) { return selected }
-                return try RunnerClaudeProfile.capture(home: FileManager.default.homeDirectoryForCurrentUser, claude: claude,
-                                                workspace: URL(fileURLWithPath: path)).encoded()
+            let (bytes, skipped) = try await OffMainIO.run { () throws -> (Data, [ClaudeProfileSkippedSkill]?) in
+                if let root, let selected = try RunnerClaudeProfile.selectedBytes(root: root, repository: repo.id, peer: caller) { return (selected, nil) }
+                let captured = try RunnerClaudeProfile.capture(home: FileManager.default.homeDirectoryForCurrentUser, claude: claude,
+                                                               workspace: URL(fileURLWithPath: path))
+                return (try captured.profile.encoded(), captured.skipped.isEmpty ? nil : captured.skipped)
             }
             let (id, stage) = try start(in: FileManager.default.temporaryDirectory)
             do {
                 try bytes.write(to: stage.bundle, options: .withoutOverwriting)
                 stage.handle = try FileHandle(forReadingFrom: stage.bundle)
-                let info = ClaudeProfileInfo(size: bytes.count, sha256: RemoteSkillSnapshot.digest(bytes))
+                let info = ClaudeProfileInfo(size: bytes.count, sha256: RemoteSkillSnapshot.digest(bytes), skipped: skipped)
                 stage.profileInfo = info
                 touch(id, stage)
                 return .projectSetup(.claudeProfile(id, info))

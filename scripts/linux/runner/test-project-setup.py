@@ -167,6 +167,10 @@ printf '%s\\n' '---' 'name: setup-marker' 'description: A synthetic setup check.
 printf '%s\\n' '---' 'name: linked-marker' 'description: A synthetic linked skill check.' '---' 'Fixture.' > "$HOME/.agents/skills/linked-marker/SKILL.md"
 # The skills CLI installs into ~/.agents/skills and links each agent's skill directory there.
 ln -s ../../.agents/skills/linked-marker "$HOME/.claude/skills/linked-marker"
+# A skill that cannot be copied is skipped and listed; the rest still reach the runner.
+mkdir -p "$HOME/.claude/skills/credential-marker"
+printf '%s\\n' '---' 'name: credential-marker' 'description: Never copied.' '---' 'Fixture.' > "$HOME/.claude/skills/credential-marker/SKILL.md"
+printf '%s\\n' 'synthetic-only' > "$HOME/.claude/skills/credential-marker/.env"
 printf '%s\\n' 'synthetic-only' > "$HOME/.claude/.credentials.json"
 """
 
@@ -263,6 +267,15 @@ git -C "$1" remote add origin "$2"
 
         profile = profile_action(read, "export", repositoryID=repo, originKey=origin_key)["projectSetup"]["claudeProfile"]
         info = profile["_1"]
+        skipped = {entry["name"]: entry["reason"] for entry in info.get("skipped", [])}
+        for name, reason in sorted(skipped.items()):
+            print(f"Skipped Claude skill {name}: {reason}", flush=True)
+        if real_home:
+            skills = {directory: name for directory, name in skills.items() if directory not in skipped}
+        else:
+            assert sorted(skipped) == ["credential-marker"], skipped
+        # Like the client, send the runner only the size and digest.
+        info = {"size": info["size"], "sha256": info["sha256"]}
         receive = profile_action(write, "receive", repositoryID=dest_repo, originKey=origin_key, info=info)
         profile_id = receive["projectSetup"]["started"]["_0"]
         payload = bytearray()
@@ -319,6 +332,7 @@ exit 1
 test -n "$GRAFTTY_CLAUDE_PROFILE"
 test "$(command -v claude)" = "$GRAFTTY_CLAUDE_PROFILE/bin/claude"
 test ! -e "$HOME/.claude/.credentials.json"
+test ! -e "$GRAFTTY_CLAUDE_PROFILE/.claude/skills/credential-marker"
 for skill in "$@"; do test -r "$GRAFTTY_CLAUDE_PROFILE/.claude/skills/$skill/SKILL.md"; done
 claude --version > /tmp/setup-native-version
 printf '%s' "$GRAFTTY_CLAUDE_PROFILE" > /tmp/setup-profile

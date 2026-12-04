@@ -10,19 +10,22 @@ struct RunnerClaudeProfile: Codable, Equatable, Sendable {
     static let maximumBytes = RemoteSkillSnapshot.maximumEncodedBytes + 1024 * 1024
     private static let textLimit = 256 * 1024
 
-    static func capture(home: URL, claude: URL, workspace: URL) throws -> Self {
+    /// Skills that cannot be copied are left out and listed; settings and instructions problems still fail.
+    static func capture(home: URL, claude: URL, workspace: URL) throws -> (profile: Self, skipped: [ClaudeProfileSkippedSkill]) {
         func read(_ name: String) throws -> Data? {
             guard try SkillFileIO.attributesIfPresent(claude.appendingPathComponent(name)) != nil else { return nil }
             let fd = try SkillFileIO.openDirectory(SkillFileIO.physical(claude))
             defer { GrafttyPOSIX.close(fd) }
             return try SkillFileIO.read(directory: fd, path: name, maximum: textLimit).bytes
         }
+        var skipped: [ClaudeProfileSkippedSkill] = []
         let skills = try RemoteSkillSnapshot.capture(runtime: .claude, home: home, workspace: workspace,
-            environment: ["CLAUDE_CONFIG_DIR": claude.path], userOnly: true)
+            environment: ["CLAUDE_CONFIG_DIR": claude.path], userOnly: true,
+            skip: { skipped.append(ClaudeProfileSkippedSkill(name: $0, reason: $1)) })
         let profile = try Self(settings: portableSettings(read("settings.json") ?? Data("{}".utf8), receiving: false),
                                instructions: read("CLAUDE.md"), skills: skills)
         try profile.validate()
-        return profile
+        return (profile, skipped)
     }
 
     private static func portableSettings(_ bytes: Data, receiving: Bool) throws -> Data {
