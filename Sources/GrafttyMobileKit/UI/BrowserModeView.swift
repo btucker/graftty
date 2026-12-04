@@ -240,7 +240,8 @@ struct SafariModalPresenter: UIViewControllerRepresentable {
             let safari = SFSafariViewController(url: url)
             safari.delegate = self
             safari.dismissButtonStyle = .done
-            safari.modalPresentationStyle = .fullScreen
+            // The presenting browser must keep observing scene and transport readiness while Safari is open.
+            safari.modalPresentationStyle = .overFullScreen
             self.safari = safari
             present(safari, animated: true)
             Task { @MainActor [weak self, weak safari] in

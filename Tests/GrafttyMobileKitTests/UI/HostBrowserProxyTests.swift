@@ -356,11 +356,23 @@ struct HostBrowserProxyTests {
         let previous = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
         window.frame = scene.coordinateSpace.bounds
-        let host = UIHostingController(rootView: BrowserLifecycleFixture(state: state, local: local))
-        window.rootViewController = host
+        let root = UIHostingController(rootView: Color.clear.sheet(isPresented: .constant(true)) {
+            BrowserLifecycleFixture(state: state, local: local)
+        })
+        window.rootViewController = root
         window.makeKeyAndVisible()
-        defer { local.stop(); window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
-        try await waitForBrowserState("Initial pane readiness must reach the Local controller") { local.allowed }
+        defer {
+            local.stop()
+            root.dismiss(animated: false)
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        try await waitForBrowserState("The browser sheet must appear with the initial pane ready") {
+            guard let sheet = root.presentedViewController else { return false }
+            return local.allowed && sheet.view.window != nil && !sheet.isBeingPresented
+        }
+        let host = try #require(root.presentedViewController)
         let url = URL(string: loopback ? "http://127.0.0.1:32186/" : "https://example.com")!
         local.open(url: url, hostID: UUID(), makeTunnel: {
             let generation = state.generation
@@ -372,7 +384,8 @@ struct HostBrowserProxyTests {
             })
         }, authenticate: { .init(url: $0, callbackHost: "localhost") }, isPaneOwner: { state.owner })
         try await waitForBrowserState("Safari must finish presenting") {
-            host.presentedViewController is SFSafariViewController
+            guard let safari = host.presentedViewController as? SFSafariViewController else { return false }
+            return !safari.isBeingPresented
         }
         let safari = try #require(host.presentedViewController as? SFSafariViewController)
         state.active = false; state.ready = false; state.owner = false
