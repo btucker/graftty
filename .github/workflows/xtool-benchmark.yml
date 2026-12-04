@@ -1,0 +1,146 @@
+name: xtool compile benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [graftty-linux-xtool]
+
+permissions:
+  actions: read
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  inputs:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      run: ${{ steps.source.outputs.run }}
+      runners: ${{ steps.runners.outputs.labels }}
+    steps:
+      - name: Select the source that produced the native frameworks
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" \
+            --jq '.workflow_runs[0] | if .id then "run=\(.id)\nsha=\(.head_sha)" else error("No successful main CI run") end' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+      - name: Generate the shared device project
+        run: |
+          brew install xcodegen
+          xcodegen generate --spec Prototypes/Xtool/project.yml
+          cd Prototypes/Xtool
+          lockdir=GrafttyMobile.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+          mkdir -p "$lockdir"
+          cp ../../Package.resolved "$lockdir/Package.resolved"
+          tar -czf "$RUNNER_TEMP/project.tar.gz" GrafttyMobile.xcodeproj
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xtool-project
+          path: ${{ runner.temp }}/project.tar.gz
+          retention-days: 1
+      - name: Select benchmark runners
+        id: runners
+        env:
+          SDK_KEY: ${{ secrets.XTOOL_BENCHMARK_SDK_KEY }}
+        run: |
+          if [[ -n "$SDK_KEY" ]]; then
+            echo 'labels=["xcode-27","ubuntu-24.04"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'labels=["xcode-27"]' >> "$GITHUB_OUTPUT"
+            echo 'Xcode control only. Hosted Linux requires XTOOL_BENCHMARK_SDK_KEY.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Prepare an encrypted Linux SDK from this Xcode installation
+        if: contains(steps.runners.outputs.labels, 'ubuntu-24.04')
+        env:
+          SDK_KEY: ${{ secrets.XTOOL_BENCHMARK_SDK_KEY }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o xtool.zip https://github.com/xtool-org/xtool/releases/download/2.0.0-beta.2/xtool.app.zip
+          echo '93e780e4b4f96ba6d48b365bdfe9ae501f111f5dbb751a0d34b9e1317f5428db  xtool.zip' | shasum -a 256 -c -
+          ditto -x -k xtool.zip .
+          xtool.app/Contents/Resources/bin/xtool sdk build "$(xcode-select -p)/../.." "$RUNNER_TEMP/sdk" --arch x86_64
+          command -v gpg || brew install gnupg
+          COPYFILE_DISABLE=1 tar -czf - -C sdk darwin.xtoolsdk | gpg --batch --pinentry-mode loopback \
+            --passphrase-fd 3 --compress-algo none --symmetric --cipher-algo AES256 -o sdk.tar.gz.gpg 3<<< "$SDK_KEY"
+      - uses: actions/upload-artifact@v4
+        if: contains(steps.runners.outputs.labels, 'ubuntu-24.04')
+        with:
+          name: encrypted-xtool-sdk
+          path: ${{ runner.temp }}/sdk.tar.gz.gpg
+          retention-days: 1
+          compression-level: 0
+
+  benchmark:
+    needs: inputs
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(needs.inputs.outputs.runners) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    env:
+      PROJECT: Prototypes/Xtool/GrafttyMobile.xcodeproj
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.inputs.outputs.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-deps
+          run-id: ${{ needs.inputs.outputs.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/native
+      - uses: actions/download-artifact@v4
+        with:
+          name: xtool-project
+          path: ${{ runner.temp }}/project
+      - name: Install the shared build inputs
+        run: |
+          mkdir -p .deps
+          tar -xf "$RUNNER_TEMP/native/native-deps.tar" -C .deps
+          tar -xf "$RUNNER_TEMP/project/project.tar.gz" -C Prototypes/Xtool
+          echo "Building $(git rev-parse HEAD) with native-deps from run ${{ needs.inputs.outputs.run }}." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/download-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: encrypted-xtool-sdk
+          path: ${{ runner.temp }}
+      - name: Install Linux toolchain
+        if: runner.os == 'Linux'
+        env:
+          SDK_KEY: ${{ secrets.XTOOL_BENCHMARK_SDK_KEY }}
+        run: |
+          gpg --batch --pinentry-mode loopback --passphrase-fd 3 --decrypt "$RUNNER_TEMP/sdk.tar.gz.gpg" 3<<< "$SDK_KEY" \
+            | tar -xz -C "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xtool" https://github.com/xtool-org/xtool/releases/download/2.0.0-beta.2/xtool-x86_64.AppImage
+          echo "512fce299d48b0c59e7bd32787a07ecd018d61a529ed17757b9019d709a667fd  $RUNNER_TEMP/xtool" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/xtool"
+          docker build --build-arg SWIFT_IMAGE="$(cat scripts/linux/SWIFT_IMAGE)" -t graftty-xtool Prototypes/Xtool
+      - name: Time the initial build and a one-file rebuild
+        run: |
+          build() {
+            if [[ "$RUNNER_OS" == Linux ]]; then
+              Prototypes/Xtool/build-ios.sh "$RUNNER_TEMP/darwin.xtoolsdk" "$RUNNER_TEMP/xtool"
+            else
+              xcodebuild -project "$PROJECT" -scheme GrafttyMobile -configuration Debug \
+                -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+                -onlyUsePackageVersionsFromResolvedFile -skipPackagePluginValidation ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+              file "$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphoneos/GrafttyMobile.app/GrafttyMobile" | grep -F arm64
+            fi
+          }
+          for phase in initial edit; do
+            if [[ "$phase" == edit ]]; then
+              echo 'private let grafttyBenchmarkEdit = 1' >> Apps/GrafttyMobile/GrafttyMobile/GrafttyMobileApp.swift
+            fi
+            start=$SECONDS
+            build
+            echo "$phase build on $RUNNER_OS took $((SECONDS - start)) seconds." >> "$GITHUB_STEP_SUMMARY"
+          done

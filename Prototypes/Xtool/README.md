@@ -29,8 +29,11 @@ tests. See the [GrafttyMobile build instructions](../../Apps/GrafttyMobile/READM
    [xtool release](https://github.com/xtool-org/xtool/releases/tag/2.0.0-beta.2)
 
    ```sh
-   xtool sdk build /Applications/Xcode.app /tmp/darwin.xtoolsdk --arch x86_64
+   xtool sdk build /Applications/Xcode.app /tmp/xtool-sdk --arch x86_64
    ```
+
+   Copy the generated `/tmp/xtool-sdk/darwin.xtoolsdk` directory. When using
+   the downloaded Mac app directly, its CLI is `xtool.app/Contents/Resources/bin/xtool`.
 
 ## Build on the VM
 
@@ -46,6 +49,27 @@ Prototypes/Xtool/build-ios.sh "$HOME/darwin.xtoolsdk" "$HOME/xtool"
 Expect `Mach-O 64-bit arm64 executable` for the executable in
 `Prototypes/Xtool/xtool/GrafttyMobile.app`. The compile check needs no Apple
 signing credentials.
+
+## Compare GitHub Actions build times
+
+The [compile benchmark](../../.github/workflows/xtool-benchmark.yml) runs on
+pushes to the experiment branch `graftty-linux-xtool` or by manual dispatch.
+It takes the commit and native frameworks from the latest successful push CI
+run on `main`. Both runners build the same Debug arm64 device project, then
+rebuild after the same one-line edit to the app entry point. Each job summary
+records both durations. The initial duration includes Swift package resolution.
+The Actions timeline also shows runner setup and artifact transfers.
+
+The hosted Xcode control can run on its own. Setting the Actions secret
+`XTOOL_BENCHMARK_SDK_KEY` to a random high-entropy passphrase also enables
+Ubuntu 24.04 x86_64. In that mode the workflow prepares an SDK from the
+hosted Xcode installation and transfers it to Ubuntu as a GPG-encrypted
+artifact with one-day retention. Keep the passphrase private.
+
+The required iOS job builds test bundles, embeds the Watch app and runs
+simulator tests. To estimate an end-to-end saving, compare that job's finish
+time with the last independent CI job in the same run. When macOS finishes
+later, speeding up the iOS build alone saves no time waiting for CI.
 
 ## Run portable Swift tests
 
