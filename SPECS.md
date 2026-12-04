@@ -4650,6 +4650,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-28.24** When a Claude user skill is a link into the user's shared ~/.agents/skills store inside the home, the application shall capture it under .claude/skills, while rejecting Claude skill links to any other directory and ignoring a store that is dangling or resolves outside the home.
 
+**REMOTE-28.25** If a Claude user skill cannot be copied to a runner, then the application shall leave that whole skill out of the profile and list its name with a short reason that names no source path, while copying every other skill.
+
+**REMOTE-28.26** When copying a Claude profile to a runner, the application shall return the source's list of skipped skills to the client and send the runner only the profile size and digest.
+
 ### REMOTE-29.x — AWS Spot evacuation
 
 **REMOTE-29.1** When configuring AWS compute, the application shall support Spot instances in the initial AWS provider implementation.

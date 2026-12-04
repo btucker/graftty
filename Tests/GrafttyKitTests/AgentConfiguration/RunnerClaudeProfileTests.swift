@@ -17,7 +17,7 @@ struct RunnerClaudeProfileTests {
         try Data(#"{"model":"sonnet","effortLevel":"high","env":{"TOKEN":"private-env"},"hooks":{},"permissions":{}}"#.utf8)
             .write(to: claude.appendingPathComponent("settings.json"))
         try Data("private-auth".utf8).write(to: claude.appendingPathComponent(".credentials.json"))
-        let profile = try RunnerClaudeProfile.capture(home: root, claude: claude, workspace: root)
+        let profile = try RunnerClaudeProfile.capture(home: root, claude: claude, workspace: root).profile
         let json = try #require(JSONSerialization.jsonObject(with: profile.settings) as? [String: String])
         #expect(json == ["model": "sonnet", "effortLevel": "high"])
         #expect(profile.instructions == Data("fixture instructions".utf8))
@@ -45,5 +45,40 @@ struct RunnerClaudeProfileTests {
         try fm.removeItem(at: claude.appendingPathComponent("CLAUDE.md"))
         try fm.linkItem(at: claude.appendingPathComponent(".credentials.json"), to: claude.appendingPathComponent("CLAUDE.md"))
         #expect(throws: (any Error).self) { try RunnerClaudeProfile.capture(home: root, claude: claude, workspace: root) }
+    }
+
+    @Test("@spec REMOTE-28.25: If a Claude user skill cannot be copied to a runner, then the application shall leave that whole skill out of the profile and list its name with a short reason that names no source path, while copying every other skill.")
+    func unportableSkillsAreSkippedAndListed() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let claude = root.appendingPathComponent(".claude")
+        let skills = claude.appendingPathComponent("skills")
+        func skill(_ name: String, _ files: [String: String]) throws {
+            for (path, contents) in files {
+                let url = skills.appendingPathComponent(name).appendingPathComponent(path)
+                try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(contents.utf8).write(to: url)
+            }
+        }
+        try skill("good", ["SKILL.md": "good"])
+        // Files are visited in name order, so the bad file follows a captured one.
+        try skill("credential", ["SKILL.md": "credential", "z/.env": "secret"])
+        try skill("escaping", ["SKILL.md": "escaping"])
+        try Data("private".utf8).write(to: root.appendingPathComponent("private.txt"))
+        try fm.createSymbolicLink(at: skills.appendingPathComponent("escaping/z-link"), withDestinationURL: root.appendingPathComponent("private.txt"))
+        try fm.createDirectory(at: root.appendingPathComponent("elsewhere/outside"), withIntermediateDirectories: true)
+        try Data("outside".utf8).write(to: root.appendingPathComponent("elsewhere/outside/SKILL.md"))
+        try fm.createSymbolicLink(at: skills.appendingPathComponent("outside"), withDestinationURL: root.appendingPathComponent("elsewhere/outside"))
+        try fm.createSymbolicLink(at: skills.appendingPathComponent("dangling"), withDestinationURL: root.appendingPathComponent("missing"))
+
+        let (profile, skipped) = try RunnerClaudeProfile.capture(home: root, claude: claude, workspace: root)
+        #expect(profile.skills.files.map(\.path) == [".claude/skills/good/SKILL.md"])
+        #expect(skipped.map(\.name) == ["credential", "dangling", "escaping", "outside"])
+        #expect(skipped.allSatisfy { !$0.reason.isEmpty && !$0.reason.contains(root.path) && !$0.reason.contains("/private") })
+        // Other exports stay strict.
+        #expect(throws: RemoteSkillError.self) {
+            try RemoteSkillSnapshot.capture(runtime: .claude, home: root, workspace: root, environment: ["CLAUDE_CONFIG_DIR": claude.path])
+        }
     }
 }

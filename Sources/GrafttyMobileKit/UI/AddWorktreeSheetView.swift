@@ -57,6 +57,7 @@ public struct AddWorktreeSheetView: View {
     @State private var submissionTask: Task<Void, Never>?
     @State private var profileSourceID: String?
     @State private var profileError: String?
+    @State private var skippedSkills = SkippedSkillsNotice()
     @State private var agent = WorktreeAgentConfiguration()
     @FocusState private var focusedField: Field?
 
@@ -348,6 +349,7 @@ public struct AddWorktreeSheetView: View {
                 }
             }
             if let profileError { Text(profileError).foregroundStyle(.red) }
+            SkippedSkillsNoticeView(skippedSkills)
         }
         Section {
             WorktreePromptImages(images: $agent.promptImages, isLoading: $isPreparingImages) {
@@ -432,7 +434,8 @@ public struct AddWorktreeSheetView: View {
                 if configuration.launchAgent, configuration.provider == "claude", repository.supportsRunnerClaudeProfile == true,
                    let parent = chosenProfileSource(for: route), let id = parent.repositoryID, let origin = target?.originKey {
                     let source = RemoteProjectSetupSheet.CopySource(name: parent.choice.host, repositoryID: id) { try await openSetup(parent) }
-                    try await RemoteProjectSetupSheet.copyClaudeConfiguration(to: repository, from: source, origin: origin, destination: openSetup(route))
+                    await skippedSkills.acknowledge(try await RemoteProjectSetupSheet.copyClaudeConfiguration(
+                        to: repository, from: source, origin: origin, destination: openSetup(route)))
                     try Task.checkCancellation()
                 }
                 let request = CreateWorktreeClient.Request(

@@ -1,0 +1,34 @@
+import Foundation
+import Testing
+@testable import GrafttyProtocol
+
+@MainActor
+struct RunnerClaudeSetupTests {
+    @Test("@spec REMOTE-28.26: When copying a Claude profile to a runner, the application shall return the source's list of skipped skills to the client and send the runner only the profile size and digest.")
+    func copyReturnsSkippedSkillsWithoutForwardingThem() async throws {
+        let skipped = [ClaudeProfileSkippedSkill(name: "broken", reason: "Skill link escapes approved skill roots")]
+        let bytes = Data("profile".utf8)
+        let exportID = UUID(), uploadID = UUID()
+        var received: [WorktreeManagementRequest] = []
+        let source: ProjectSetupSend = { request in
+            switch request {
+            case .projectSetup(.claudeProfile(.export)):
+                return .projectSetup(.claudeProfile(exportID, ClaudeProfileInfo(size: bytes.count, sha256: "digest", skipped: skipped)))
+            case .projectSetup(.read(_, let offset)): return .projectSetup(.bytes(bytes.subdata(in: offset..<bytes.count)))
+            default: return .ok
+            }
+        }
+        let destination: ProjectSetupSend = { request in
+            received.append(request)
+            if case .projectSetup(.claudeProfile(.receive)) = request { return .projectSetup(.started(uploadID)) }
+            return .ok
+        }
+        let result = try await RunnerClaudeSetup.copy(repositoryID: "source", destinationID: "dest", origin: "origin",
+                                                      source: source, destination: destination)
+        #expect(result == skipped)
+        #expect(received.first == .projectSetup(.claudeProfile(.receive(repositoryID: "dest", originKey: "origin",
+            info: ClaudeProfileInfo(size: bytes.count, sha256: "digest")))))
+        let encoded = try JSONEncoder().encode(ClaudeProfileInfo(size: 1, sha256: "digest"))
+        #expect(!String(decoding: encoded, as: UTF8.self).contains("skipped"))
+    }
+}

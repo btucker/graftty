@@ -23,6 +23,7 @@ struct AddWorktreeSheet: View {
     let hostContext: AddWorktreeHostContext?
 
     @State private var useRunnerProfile = true
+    @State private var skippedSkills = SkippedSkillsNotice()
     @State private var migration: WorktreeMigrationSheet.Request?
     @State private var setupChoice: AddWorktreeHostChoice?
     @State private var controller: AddWorktreeFormController
@@ -238,6 +239,8 @@ struct AddWorktreeSheet: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
             }
 
+            SkippedSkillsNoticeView(skippedSkills)
+
             if let errorMessage {
                 Text(errorMessage)
                     .font(.callout)
@@ -304,7 +307,7 @@ struct AddWorktreeSheet: View {
                 ) else { return }
                 try Task.checkCancellation()
                 if useRunnerProfile, submission.agent.launchAgent, submission.agent.provider == "claude", let source = hostContext?.runnerClaudeSource {
-                    try await source.copy()
+                    await skippedSkills.acknowledge(try await source.copy())
                     try Task.checkCancellation()
                 }
                 if let err = await onSubmit(submission.worktree, submission.branch, submission.agent) {
