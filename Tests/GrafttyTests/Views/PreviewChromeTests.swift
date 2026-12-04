@@ -19,8 +19,10 @@ struct PreviewChromeTests {
         #expect(tray.worktreePicker.itemTitles == ["/a/topic", "/b/topic", "other"])
         var selected: String?
         nav.onSelectWorktree = { selected = $0 }
-        tray.needsLayout = false
+        tray.frame = NSRect(x: 0, y: 0, width: 900, height: 400)
+        tray.layoutSubtreeIfNeeded()
         tray.header.needsDisplay = false
+        try #require(!tray.needsLayout)
         tray.onPopOut = {}
         tray.configure(theme: .fallback, navigation: nav)
         #expect(!tray.needsLayout)
@@ -32,6 +34,7 @@ struct PreviewChromeTests {
         tray.onPopOut = nil
         #expect(tray.popOut.isHidden && tray.needsLayout)
     }
+
     @Test("@spec PREVIEW-1.12: While a Mac preview window is open, the application shall use one path bar for worktree, files and history, and disallow automatic system tabs.")
     func windowHasOneBarAndNoTabs() throws {
         _ = NSApplication.shared
