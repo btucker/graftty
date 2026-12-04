@@ -52,19 +52,22 @@ signing credentials.
 
 ## Compare GitHub Actions build times
 
-The [compile benchmark](../../.github/workflows/xtool-benchmark.yml) runs on
-pushes to the experiment branch `graftty-linux-xtool` or by manual dispatch.
-It takes the commit and native frameworks from the latest successful push CI
-run on `main`. Both runners build the same Debug arm64 device project, then
-rebuild after the same one-line edit to the app entry point. Each job summary
-records both durations. The initial duration includes Swift package resolution.
-The Actions timeline also shows runner setup and artifact transfers.
+The [compile benchmark](../../.github/workflows/xtool-benchmark.yml) uses two
+separate workflow runs so the Ubuntu build can finish while Xcode is queued.
 
-The hosted Xcode control can run on its own. Setting the Actions secret
-`XTOOL_BENCHMARK_SDK_KEY` to a random high-entropy passphrase also enables
-Ubuntu 24.04 x86_64. In that mode the workflow prepares an SDK from the
-hosted Xcode installation and transfers it to Ubuntu as a GPG-encrypted
-artifact with one-day retention. Keep the passphrase private.
+1. Set the Actions secret `XTOOL_BENCHMARK_SDK_KEY` to a temporary random
+   high-entropy passphrase. Push the workflow to `graftty-linux-xtool-inputs`.
+   This stages the generated project and a GPG-encrypted SDK from hosted Xcode
+   with one-day artifact retention. It records the commit that produced the
+   native frameworks in the latest successful push CI run on `main`.
+2. Once staging passes, push to `graftty-linux-xtool` to start the timed run.
+   An Ubuntu job selects the staged inputs, then GitHub schedules Ubuntu and
+   Xcode independently. Both build the same Debug arm64 device project and
+   rebuild after the same one-line edit. Use the workflow creation time and
+   the timestamped build results to measure time to feedback. The job
+   summaries report the build durations, including Swift package resolution.
+3. Remove the temporary Actions secret and the encrypted SDK artifact from
+   the staging run when the comparison finishes.
 
 The required iOS job builds test bundles, embeds the Watch app and runs
 simulator tests. To estimate an end-to-end saving, compare that job's finish
