@@ -231,6 +231,73 @@ struct GitAutoTrackingTests {
         #expect(fixture.reads == 0)
     }
 
+    @Test("@spec GIT-6.8: When auto-tracking resolves an existing local default branch and its origin tracking ref, the application shall read both commit IDs with one Git command.")
+    func readsBothTipsTogether() async throws {
+        let executor = FakeCLIExecutor()
+        let local = String(repeating: "a", count: 40)
+        let remote = String(repeating: "b", count: 40)
+        executor.stub(command: "git", args: ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+                      output: .init(stdout: "origin/trunk\n", stderr: "", exitCode: 0))
+        executor.stub(command: "git", args: ["rev-parse", "--revs-only", "--end-of-options",
+                                             "refs/heads/trunk^{commit}", "refs/remotes/origin/trunk^{commit}"],
+                      output: .init(stdout: "\(local)\n\(remote)\n", stderr: "", exitCode: 0))
+        let snapshot = try #require(await GitAutoTracking.readSnapshot(Fixture().repo, using: executor))
+        #expect(snapshot.localCommit == local)
+        #expect(snapshot.remoteCommit == remote)
+        #expect(executor.invocations.count == 2)
+    }
+
+    @Test func homePullSkipsSecondSnapshotWithNoLinkedTargets() async {
+        let fixture = Fixture()
+        fixture.repo.worktrees[0].autoTrackEnabled = true
+        fixture.repo.worktrees[1].autoTrackEnabled = false
+        await fixture.refresh(fixture.tracker())
+        #expect(fixture.operations == [.pull(path: "/repo", branch: "trunk")])
+        #expect(fixture.reads == 1)
+    }
+
+    @Test func snapshotPreservesEachTipWhenTheOtherIsMissing() async throws {
+        let (root, clone, _) = try makeClonedRepo()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repo = RepoEntry(path: clone.path, displayName: "Repo", defaultBranchHint: "main")
+        let executor = CLIRunner()
+        let initial = try #require(await GitAutoTracking.readSnapshot(repo, using: executor))
+        let commit = try #require(initial.localCommit)
+        try #require(try shellInRepo("git branch -m role", at: clone) == 0)
+        let remoteOnly = try #require(await GitAutoTracking.readSnapshot(repo, using: executor))
+        #expect(remoteOnly.localCommit == nil)
+        #expect(remoteOnly.remoteCommit == commit)
+        try #require(try shellInRepo("git branch -m main && git update-ref -d refs/remotes/origin/main", at: clone) == 0)
+        let localOnly = try #require(await GitAutoTracking.readSnapshot(repo, using: executor))
+        #expect(localOnly.localCommit == commit)
+        #expect(localOnly.remoteCommit == nil)
+    }
+
+    @Test func signalsQueuedBeforeFirstReadShareOneSnapshot() async {
+        let fixture = Fixture()
+        let limiter = BackgroundProcessLimiter(capacity: 1)
+        var release: CheckedContinuation<Void, Never>?
+        @MainActor @Sendable func holdPermit() async {
+            await withCheckedContinuation { release = $0 }
+        }
+        let holder = Task { await limiter.run { await holdPermit() } }
+        while release == nil { await Task.yield() }
+
+        let tracker = GitAutoTracking(readSnapshot: { _ in
+            fixture.reads += 1
+            return fixture.snapshot
+        }, perform: { _ in true }, backgroundProcessLimiter: limiter)
+        let poll = Task { await fixture.refresh(tracker) }
+        while await limiter.waiterCountForTesting == 0 { await Task.yield() }
+        fixture.snapshot = .init(branch: "trunk", localCommit: "new-local", remoteCommit: "fetched")
+        await fixture.refresh(tracker)
+        release?.resume()
+        await holder.value
+        await poll.value
+        #expect(fixture.reads == 1)
+        #expect(fixture.repo.worktrees[1].autoTrackLastAttempt?.commit == "new-local")
+    }
+
     @Test func pullUsesOriginDefaultAndRefusesOtherCheckoutBranches() async throws {
         let executor = FakeCLIExecutor()
         executor.stub(command: "git", args: ["branch", "--show-current"],

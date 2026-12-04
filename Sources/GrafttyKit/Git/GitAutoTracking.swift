@@ -90,8 +90,9 @@ public final class GitAutoTracking {
         }
         defer { inFlight.remove(repoPath) }
         repeat {
-            pending.remove(repoPath)
-            await backgroundProcessLimiter.run {
+            await backgroundProcessLimiter.run { @MainActor in
+                // This read covers signals received while waiting for a permit.
+                self.pending.remove(repoPath)
                 await self.refreshOnce(getRepo: getRepo, recordAttempt: recordAttempt, onAttempt: onAttempt)
             }
         } while pending.contains(repoPath)
@@ -114,10 +115,12 @@ public final class GitAutoTracking {
            isEnabled(home, repo: current), let commit = snapshot.remoteCommit {
             let pulled = await attempt(.pull(path: home.path, branch: snapshot.branch), worktree: home,
                                        snapshot: snapshot, commit: commit, recordAttempt: recordAttempt, onAttempt: onAttempt)
-            // Pull may advance the local default branch. Read it again even on
-            // failure, then fan out the actual local state to the linked agents.
+            // Even a failed pull can move the local branch. Read it again
+            // if a linked checkout could use the result.
             if pulled {
-                guard let updated = await readSnapshot(current) else { return }
+                guard let latest = getRepo(), latest.id == repo.id, latest.path == repo.path,
+                      latest.worktrees.contains(where: { $0.path != latest.path && isEnabled($0, repo: latest) }),
+                      let updated = await readSnapshot(latest) else { return }
                 snapshot = updated
             }
         }
@@ -172,17 +175,21 @@ public final class GitAutoTracking {
         let deadline = GitCommandDeadline(timeout: .seconds(20))
         let resolved = await GitOriginDefaultBranch.resolve(repoPath: repo.path, deadline: deadline, using: executor)
         guard let branch = resolved ?? repo.defaultBranchHint, !branch.isEmpty else { return nil }
-        func commit(_ ref: String) async -> String? {
+        func commits(_ refs: [String]) async -> [String] {
             guard let output = try? await GitRunner.run(
-                args: ["rev-parse", "--verify", "\(ref)^{commit}"], at: repo.path,
+                args: ["rev-parse", "--revs-only", "--end-of-options"] + refs, at: repo.path,
                 timeout: deadline.remaining(), using: executor
-            ) else { return nil }
-            let value = output.trimmingCharacters(in: .whitespacesAndNewlines)
-            return value.isEmpty ? nil : value
+            ) else { return [] }
+            let ids = output.split(separator: "\n")
+            guard ids.count <= refs.count, ids.allSatisfy(GitWorktreeStats.isObjectID) else { return [] }
+            return ids.map(String.init)
         }
-        let local = await commit("refs/heads/\(branch)")
-        let remote = await commit("refs/remotes/origin/\(branch)")
-        return Snapshot(branch: branch, localCommit: local, remoteCommit: remote)
+        let remoteRef = "refs/remotes/origin/\(branch)^{commit}"
+        let tips = await commits(["refs/heads/\(branch)^{commit}", remoteRef])
+        // --revs-only stops at the first missing ref. If the local branch
+        // is absent, the remote may still be a valid pull target.
+        let remote = tips.isEmpty ? await commits([remoteRef]).first : tips.dropFirst().first
+        return Snapshot(branch: branch, localCommit: tips.first, remoteCommit: remote)
     }
 
     public nonisolated static let defaultPerform: Perform = { operation in
