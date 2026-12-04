@@ -127,20 +127,26 @@ final class TerminalManager: ObservableObject {
     /// entry invalidates the result for that slot without cancelling its siblings.
     private struct SurfaceRestore {
         let id: UUID
-        let task: Task<Void, Never>
+        let task: Task<Bool, Never>
         var visible: Bool?
         var startInBackground = false
     }
 
     private var surfaceRestores: [PaneSlotID: SurfaceRestore] = [:]
 
-    func pendingSurfaceRestore(for slot: PaneSlotID) -> Task<Void, Never>? {
+    func pendingSurfaceRestore(for slot: PaneSlotID) -> Task<Bool, Never>? {
         surfaceRestores[slot]?.task
     }
 
-    func waitForSurfaceRestores(in tree: SplitTree) async {
-        for task in Set(tree.allLeaves.compactMap(pendingSurfaceRestore(for:))) {
-            await task.value
+    /// Eviction can replace an in-flight restore while a caller waits.
+    @discardableResult
+    func waitForSurfaceRestores(in tree: SplitTree) async -> Bool {
+        let slots = tree.allLeaves
+        var completed = true
+        while true {
+            let tasks = Set(slots.compactMap { pendingSurfaceRestore(for: $0) })
+            guard !tasks.isEmpty else { return completed }
+            for task in tasks where !(await task.value) { completed = false }
         }
     }
 
@@ -709,11 +715,13 @@ final class TerminalManager: ObservableObject {
         let task = Task { @MainActor in
             let live = try? await launcher.liveSessionNames()
             let current = leaves.filter { surfaceRestores[$0]?.id == id }
+            var completed = zmxLauncher === launcher && current.count == leaves.count
             if zmxLauncher === launcher, !current.isEmpty {
                 create(current, liveSessions: live)
                 for slot in current {
                     if surfaceRestores[slot]?.startInBackground == true,
-                       let handle = surfaces[slot], !handle.startForBackgroundLaunch() {
+                       surfaces[slot]?.startForBackgroundLaunch() != true {
+                        completed = false
                         NSLog("[Graftty] failed to start a background pane for %@", worktreePath)
                     }
                     if let visible = surfaceRestores[slot]?.visible { setVisible(visible, for: slot) }
@@ -726,6 +734,7 @@ final class TerminalManager: ObservableObject {
                 surfaceBudget.scheduleTrim()
             }
             for slot in current where surfaceRestores[slot]?.id == id { surfaceRestores[slot] = nil }
+            return completed
         }
         for slot in leaves { surfaceRestores[slot] = SurfaceRestore(id: id, task: task) }
     }
@@ -1260,7 +1269,7 @@ final class TerminalManager: ObservableObject {
     ) {
         if let pending = pendingSurfaceRestore(for: terminalID) {
             Task {
-                await pending.value
+                _ = await pending.value
                 guard surfaces[terminalID] != nil else { return }
                 promoteToFirstResponder(terminalID, when: shouldFocus, onFocused: onFocused)
             }
@@ -1401,13 +1410,13 @@ final class TerminalManager: ObservableObject {
               let sessionID = paneSessionIDs[terminalID],
               let path = paneWorktreePaths[terminalID] ?? surfaces[terminalID]?.worktreePath else { return false }
         if let pending = pendingSurfaceRestore(for: terminalID) {
-            await pending.value
+            _ = await pending.value
             return surfaces[terminalID] != nil
         }
         evictSurface(terminalID: terminalID, forRetry: true)
         createSurfaces(for: SplitTree(root: .leaf(terminalID)), paneSessions: [terminalID: sessionID], worktreePath: path)
         if let pending = pendingSurfaceRestore(for: terminalID) {
-            await pending.value
+            _ = await pending.value
         } else if focusedTerminalID == terminalID, surfaces[terminalID] != nil {
             setFocus(terminalID)
         }
@@ -1560,10 +1569,11 @@ final class TerminalManager: ObservableObject {
         forSessionName sessionName: String,
         defaults: UserDefaults = .standard
     ) async throws -> ZmxSpawnConfiguration? {
-        guard let id = paneSlotIDsBySessionName[sessionName], let sessionID = paneSessionIDs[id] else { return nil }
+        guard let id = paneSlotIDsBySessionName[sessionName], let sessionID = paneSessionIDs[id],
+              paneWorktreePaths[id] != nil else { return nil }
         // The first remote attach can create the daemon. It needs the same
         // decision about replaying a pending startup command as the Mac pane.
-        while let restore = pendingSurfaceRestore(for: id) { await restore.value }
+        while let restore = pendingSurfaceRestore(for: id) { _ = await restore.value }
         guard paneSessionIDs[id] == sessionID, paneSlotIDsBySessionName[sessionName] == id,
               let path = paneWorktreePaths[id] else { throw CancellationError() }
         return resolveZmxSpawnConfiguration(

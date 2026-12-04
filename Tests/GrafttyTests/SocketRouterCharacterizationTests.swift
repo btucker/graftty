@@ -249,10 +249,13 @@ struct SocketRouterCharacterizationTests {
         defer { probe.remove() }
         fixture.terminalManager.zmxLauncher = probe.launcher
         let router = fixture.router(for: Self.fixture().box)
-        let query = Task { try await router.agentSessionNames() }
-        try await probe.waitUntilStarted()
-        try await OffMainIO.run { try probe.unblock() }
-        #expect(try await query.value == ["live"])
+        let inbox = Task.detached {
+            try await probe.waitUntilStarted()
+            try await OffMainIO.run { try probe.unblock() }
+        }
+        let names = try await router.agentSessionNames()
+        try await inbox.value
+        #expect(names == ["live"])
     }
 
     @Test func routesParentMCPRequestsToAppOwnedService() async throws {

@@ -519,8 +519,8 @@ extension GrafttyApp {
                     )
                     if let opening = appStateBinding.wrappedValue.worktree(forPath: worktreeID),
                        opening.splitTree.allLeaves.contains(where: { terminalManager.pendingSurfaceRestore(for: $0) != nil }) {
-                        await terminalManager.waitForSurfaceRestores(in: opening.splitTree)
-                        guard let current = appStateBinding.wrappedValue.worktree(forPath: worktreeID),
+                        guard await terminalManager.waitForSurfaceRestores(in: opening.splitTree),
+                              let current = appStateBinding.wrappedValue.worktree(forPath: worktreeID),
                               current.id == opening.id, current.state == .running,
                               opening.paneSessions.contains(where: { current.paneSessions[$0.key] == $0.value }) else {
                             return .error(code: "unavailable", message: "worktree changed while opening",

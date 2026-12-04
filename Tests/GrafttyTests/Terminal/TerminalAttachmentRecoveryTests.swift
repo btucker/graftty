@@ -27,10 +27,10 @@ struct TerminalAttachmentRecoveryTests {
 
         manager.createSurfaces(for: tree, paneSessions: sessions, worktreePath: probe.directory.path)
         manager.createSurfaces(for: tree, paneSessions: sessions, worktreePath: probe.directory.path)
-        try await probe.waitUntilStarted()
         #expect(manager.handle(for: live) == nil)
         #expect(manager.handle(for: missing) == nil)
         manager.setVisible(false, for: live)
+        let batch = try #require(manager.pendingSurfaceRestore(for: removed))
         let removal = Task { @MainActor in
             manager.discardPaneSessionMetadata(for: removed)
             try probe.unblock()
@@ -41,7 +41,7 @@ struct TerminalAttachmentRecoveryTests {
             Issue.record("A remote attach to a removed pane should stop before spawning zmx")
         } catch is CancellationError {}
         try await removal.value
-        await manager.waitForSurfaceRestores(in: tree)
+        #expect(!(await batch.value), "An interrupted batch cannot acknowledge a background open")
         #expect(manager.handle(for: live)?.isVisible == false)
         #expect(manager.handle(for: missing) != nil)
         #expect(manager.handle(for: removed) == nil)
@@ -67,7 +67,7 @@ struct TerminalAttachmentRecoveryTests {
         manager.createSurfaces(for: SplitTree(root: .leaf(slot)), paneSessions: [slot: PaneSessionID()],
                                worktreePath: probe.directory.path)
         try FileManager.default.removeItem(at: probe.launcher.executable)
-        if let restore = manager.pendingSurfaceRestore(for: slot) { await restore.value }
+        if let restore = manager.pendingSurfaceRestore(for: slot) { _ = await restore.value }
         #expect(manager.handle(for: slot) != nil)
         #expect(manager.wasRehydrated(slot))
     }

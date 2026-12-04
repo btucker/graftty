@@ -355,7 +355,7 @@ enum AddWorktreeFlow {
                 inheritedWindowSize: terminalManager.initialWindowSizeForNewSession(inheritingFrom: startupSourcePane)
             )
             if let restore = terminalManager.pendingSurfaceRestore(for: firstLeaf) {
-                await restore.value
+                _ = await restore.value
             }
             guard let (repoIdx, wtIdx) = appState.wrappedValue.indices(forWorktreePath: worktreePath),
                   creationIsCurrent() else {
