@@ -5960,6 +5960,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.202** While the Work details disclosure is enabled in agent Chat, the application shall render its label with at least 4.5:1 contrast against the viewer's theme background.
 
+**AGENT-6.203** When checking for provider exits, the host shall leave an absent lifecycle directory absent and reuse unchanged directory listings and decoded events across drains.
+
 ## CLI — CLI
 
 ### CLI-1.x
