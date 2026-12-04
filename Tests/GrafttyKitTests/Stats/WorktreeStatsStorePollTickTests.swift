@@ -31,6 +31,54 @@ struct WorktreeStatsStorePollTickTests {
     }
 
     @MainActor
+    @Test("@spec DIVERGE-4.14: When a fetch or an origin-ref notification schedules a repository's worktrees together, the application shall submit their refreshes to the shared process limiter with at most four workers.", arguments: [false, true])
+    func fetchCompletionBoundsQueuedWorkers(originEventFirst: Bool) async throws {
+        let compute = RecordingCompute()
+        let store = WorktreeStatsStore(compute: compute.function, fetch: { _ in })
+        let queue = ManualWorkQueue()
+        store.dispatchWork = queue.enqueue
+        store.seedDefaultBranchForTesting("main", forRepo: "/repo")
+        let worktrees = (0..<12).map { (path: "/repo/wt-\($0)", branch: "branch-\($0)") }
+        if originEventFirst {
+            for wt in worktrees { store.refresh(worktreePath: wt.path, repoPath: "/repo", branch: wt.branch) }
+        }
+        await store.performRepoFetchForTesting(repoPath: "/repo", worktrees: worktrees)
+        #expect(queue.count == 4)
+        store.clear(worktreePath: worktrees[11].path)
+        await queue.runBatch()
+        #expect(compute.calledPaths == Set(worktrees.prefix(11).map(\.path)))
+        #expect(compute.totalCallCount == 11)
+    }
+
+    @MainActor
+    @Test func fetchCompletionHonorsClearAndCheckoutDuringFetch() async {
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let store = WorktreeStatsStore(compute: { _, _, branch, _ in
+            .init(defaultBranch: "main", stats: .init(ahead: 0, behind: 0, insertions: 0, deletions: 0,
+                                                       upstreamRefs: .init(defaultRef: "origin/main", branchRef: branch)))
+        }, fetch: { _ in
+            started.continuation.finish()
+            for await _ in release.stream {}
+        })
+        let queue = ManualWorkQueue()
+        store.dispatchWork = queue.enqueue
+        store.seedDefaultBranchForTesting("main", forRepo: "/repo")
+        let fetching = Task {
+            await store.performRepoFetchForTesting(repoPath: "/repo", worktrees: [("/one", "old"), ("/two", "gone")])
+        }
+        for await _ in started.stream {}
+        store.clear(worktreePath: "/two")
+        store.refresh(worktreePath: "/one", repoPath: "/repo", branch: "new")
+        await queue.runBatch()
+        release.continuation.finish()
+        await fetching.value
+        await queue.runBatch()
+        #expect(store.stats["/two"] == nil)
+        #expect(store.stats["/one"]?.upstreamRefs?.branchRef == "new")
+    }
+
+    @MainActor
     @Test func pollTickRefreshesSingleRunningWorktreeOnEveryTick() async throws {
         let compute = RecordingCompute()
         let store = WorktreeStatsStore(compute: compute.function, fetch: { _ in }, now: { Self.now })

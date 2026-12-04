@@ -10,7 +10,7 @@ enum SpawnedProcessGroup {
     /// `resetsSignals` starts the child with no blocked signals and default
     /// dispositions instead of the launching thread's: dispatch worker
     /// threads block SIGTERM, which the child would otherwise inherit.
-    static func spawn(executable: URL, args: [String], env: [String: String], directory: String? = nil,
+    static func spawn(executable: URL, args: [String], env: [String: String]?, directory: String? = nil,
                       resetsSignals: Bool = false, standardInput: Int32? = nil, standardOutput: Int32,
                       standardError: Int32?, closeDescriptors: [Int32]) throws -> pid_t {
         #if os(Linux)
@@ -94,15 +94,13 @@ enum SpawnedProcessGroup {
         var argvPointers: [UnsafeMutablePointer<CChar>?] = argvCStrings + [nil]
         defer { argvCStrings.forEach { free($0) } }
 
-        let envStrings = env.map { "\($0)=\($1)" }
-        let envCStrings = envStrings.map { strdup($0) }
-        var envPointers: [UnsafeMutablePointer<CChar>?] = envCStrings + [nil]
-        defer { envCStrings.forEach { free($0) } }
+        let environment = env.map(Environment.init) ?? defaultEnvironment
+        defer { withExtendedLifetime(environment) {} }
 
         var pid: pid_t = 0
         rc = executable.path.withCString { path in
             argvPointers.withUnsafeMutableBufferPointer { argvBuffer in
-                envPointers.withUnsafeMutableBufferPointer { envBuffer in
+                environment.pointers.withUnsafeBufferPointer { envBuffer in
                     posix_spawn(
                         &pid,
                         path,
@@ -117,6 +115,18 @@ enum SpawnedProcessGroup {
         guard rc == 0 else { throw posixError(rc) }
 
         return pid
+    }
+
+    /// The common CLI environment is immutable, including its C strings.
+    /// Concurrent spawns borrow the same null-terminated vector.
+    private static let defaultEnvironment = Environment(CLIRunner.enrichedEnvironment())
+
+    private final class Environment: @unchecked Sendable {
+        let pointers: [UnsafeMutablePointer<CChar>?]
+        init(_ values: [String: String]) {
+            pointers = values.map { strdup("\($0)=\($1)") } + [nil]
+        }
+        deinit { pointers.forEach { free($0) } }
     }
 
     private static func posixError(_ code: Int32) -> POSIXError {
