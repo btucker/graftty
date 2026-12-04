@@ -131,6 +131,43 @@ struct ZmxPaneInputSubprocessWriter: ZmxPaneInputWriter {
     }
 }
 
+/// Bind once at launch so passing the binding to a window or command doesn't
+/// read state in the scene graph. Only consumers of the value observe it.
+@MainActor
+@propertyWrapper
+struct PersistedAppState {
+    @MainActor @Observable fileprivate final class Storage {
+        @ObservationIgnored private var snapshot: AppState
+
+        var value: AppState {
+            get {
+                access(keyPath: \.value)
+                return snapshot
+            }
+            set {
+                guard snapshot.persistenceRevision != newValue.persistenceRevision else { return }
+                withMutation(keyPath: \.value) { snapshot = newValue }
+                GrafttyApp.persistAppState(newValue)
+            }
+        }
+
+        init(_ value: AppState) { snapshot = value }
+    }
+
+    private let storage: Storage
+    let projectedValue: Binding<AppState>
+    var wrappedValue: AppState {
+        get { storage.value }
+        nonmutating set { storage.value = newValue }
+    }
+
+    init(_ state: AppState) {
+        let storage = Storage(state)
+        self.storage = storage
+        projectedValue = Bindable(storage).value
+    }
+}
+
 @main
 struct GrafttyApp: App {
     // Keep this in menu order: the first host action for a chord wins.
@@ -142,19 +179,35 @@ struct GrafttyApp: App {
         + GhosttyCommandRegistry.macZoomActions
         + GhosttyCommandRegistry.macSettingsActions
 
-    @State var appState: AppState
-    @State var workspaceWindows = WorkspaceWindows()
-    @State private var sidebarAttention = SidebarNavigationState(prefix: "sidebar.mac")
-    @StateObject var terminalManager: TerminalManager
-    @StateObject private var webController: WebServerController
+    @PersistedAppState var appState: AppState
+    let workspaceWindows = WorkspaceWindows()
+    private let sidebarAttention = SidebarNavigationState(prefix: "sidebar.mac")
+    let terminalManager: TerminalManager
+    private let webController: WebServerController
     @NSApplicationDelegateAdaptor(WebAccessTerminationDelegate.self)
     private var webTerminationDelegate
-    @StateObject private var updaterController: UpdaterController
+    private let updaterController: UpdaterController
     let services: AppServices
+    private let worktreeManagement: WorktreeManagement
+    private let localSetupChannel: OpenProjectSetupChannel
+    private let agentWorkspaceRequest: @MainActor (AgentControlRequest) async -> ResponseMessage
+    private let localAttentionAnswer: @MainActor (AttentionAnswer) async -> WorktreeManagementResponse
+    @StateObject private var menuShortcuts: MenuShortcuts
+
+    @MainActor private final class MenuShortcuts: ObservableObject {
+        @Published var byAction: [GhosttyAction: KeyboardShortcut] = [:]
+
+        init(_ manager: TerminalManager) {
+            manager.$keybindBridge
+                .map { NavigationCommandShortcutPolicy.hostShortcutWinners(commands: GrafttyApp.macHostShortcutCommands, bridge: $0) }
+                .removeDuplicates()
+                .assign(to: &$byAction)
+        }
+    }
     /// Observable proxy for per-pane port bindings. Mutated by the
     /// `PortScanner` `onChange` callback; injected into the SwiftUI
     /// environment so `SidebarView` can render port chips on each row.
-    @StateObject private var portBindingsModel = PortBindingsModel()
+    private let portBindingsModel = PortBindingsModel()
 
     /// Polls `lsof` against each registered pane's process subtree to
     /// detect listening sockets. Wired into `TerminalManager` so pane
@@ -211,30 +264,62 @@ struct GrafttyApp: App {
         let loaded = AppState.loadOrFreshBackingUpCorruption(from: AppState.defaultDirectory, didLoad: {
             WorktreeAgentLaunchCommand.pruneUnreferencedImages(state: $0)
         })
-        _appState = State(initialValue: loaded)
+        let persisted = PersistedAppState(loaded)
+        _appState = persisted
         launchContexts = Task.detached(priority: .userInitiated) {
             loaded.publishContextSnapshots(initializing: true)
         }
 
         let socketPath = AppState.defaultDirectory.appendingPathComponent("graftty.sock").path
         let terminalManager = TerminalManager(socketPath: socketPath)
-        _terminalManager = StateObject(wrappedValue: terminalManager)
+        self.terminalManager = terminalManager
+        _menuShortcuts = StateObject(wrappedValue: MenuShortcuts(terminalManager))
         let appServices = AppServices(socketPath: socketPath)
         services = appServices
+        let binding = persisted.projectedValue
+        worktreeManagement = WorktreeManagement(appState: binding, terminalManager: terminalManager, services: appServices)
+        localSetupChannel = {
+            let sessions = ProjectSetupSessions(signingKey: try HostIdentityStore(directory: HostIdentityStore.defaultDirectory)
+                .loadOrGenerateAndPersist())
+            let router = SocketRequestRouter(appState: binding, terminalManager: terminalManager, services: appServices)
+            return { request in
+                switch request {
+                case .projectSetup(let action):
+                    return await sessions.handle(action, setup: .shared, repositories: router.state.repos, platform: router,
+                                                 backupClientIdentity: AppServices.conversationBackupClientKey,
+                                                 register: router.registerPairedProject)
+                case .listRepositories:
+                    return .repositories(router.worktreeManagement.repositories(includingBranches: true))
+                case .create(let repository, let name, let branch, .local, false, _):
+                    return await WorktreeManagementResponse(creation: router.worktreeManagement.create(
+                        repoPath: repository, worktreeName: name, branch: .useExisting(name: branch, source: .local),
+                        entryPoint: .pairedClient, launchAgent: false))
+                default:
+                    throw WorktreeConversationMigration.Failure("This request is unavailable during local project setup.")
+                }
+            }
+        }
+        agentWorkspaceRequest = { request in
+            let router = SocketRequestRouter(appState: binding, terminalManager: terminalManager, services: appServices)
+            return await router.handleRequest(.agent(request)) ?? .error("Agent operation returned no response")
+        }
+        localAttentionAnswer = { answer in
+            let router = SocketRequestRouter(appState: binding, terminalManager: terminalManager, services: appServices)
+            return await AttentionAnswerDelivery.deliver(worktreeID: answer.worktree.path, paneID: answer.paneID,
+                occurrence: answer.occurrence, text: answer.text, platform: router)
+        }
 
         // Web access server. It uses the same `ZmxPaths` as `startup()` so its
         // child `zmx attach` invocations hit the same ZMX_DIR as panes spawned
-        // from the app UI. Building it here (rather than in AppServices) keeps
-        // the controller's lifetime tied to the SwiftUI App via @StateObject,
-        // which is what Settings scene re-entry expects.
+        // from the app UI. Every Settings window uses the same controller.
         let webController = WebServerController(
             settings: WebAccessSettings.shared,
             zmxExecutable: ZmxPaths.executable,
             zmxDir: ZmxPaths.directory,
             displayOwnershipStore: appServices.displayOwnershipStore
         )
-        _webController = StateObject(wrappedValue: webController)
-        _updaterController = StateObject(wrappedValue: UpdaterController())
+        self.webController = webController
+        self.updaterController = UpdaterController()
         webTerminationDelegate.shutdown = { [weak webController] in
             await webController?.shutdown()
         }
@@ -261,7 +346,7 @@ struct GrafttyApp: App {
             MainWindow(
                 appState: $appState,
                 terminalManager: terminalManager,
-                worktreeManagement: WorktreeManagement(appState: $appState, terminalManager: terminalManager, services: services),
+                worktreeManagement: worktreeManagement,
                 workspaceWindows: workspaceWindows,
                 sidebarAttention: sidebarAttention,
                 statsStore: services.statsStore,
@@ -272,38 +357,10 @@ struct GrafttyApp: App {
                 teamEventDispatcher: services.teamEventDispatcher,
                 remoteMacsModel: services.remoteMacsModel
             )
-                .environment(\.localSetupChannel, {
-                    let sessions = ProjectSetupSessions(signingKey: try HostIdentityStore(directory: HostIdentityStore.defaultDirectory)
-                        .loadOrGenerateAndPersist())
-                    let router = SocketRequestRouter(appState: $appState, terminalManager: terminalManager, services: services)
-                    let worktrees = WorktreeManagement(appState: $appState, terminalManager: terminalManager, services: services)
-                    return { request in
-                        switch request {
-                        case .projectSetup(let action):
-                            return await sessions.handle(action, setup: .shared, repositories: router.state.repos, platform: router,
-                                                         backupClientIdentity: AppServices.conversationBackupClientKey,
-                                                         register: router.registerPairedProject)
-                        case .listRepositories:
-                            return .repositories(worktrees.repositories(includingBranches: true))
-                        case .create(let repository, let name, let branch, .local, false, _):
-                            return await WorktreeManagementResponse(creation: worktrees.create(
-                                repoPath: repository, worktreeName: name, branch: .useExisting(name: branch, source: .local),
-                                entryPoint: .pairedClient, launchAgent: false))
-                        default:
-                            throw WorktreeConversationMigration.Failure("This request is unavailable during local project setup.")
-                        }
-                    }
-                })
-                .environment(\.agentWorkspaceRequest, { request in
-                    let router = SocketRequestRouter(appState: $appState, terminalManager: terminalManager, services: services)
-                    return await router.handleRequest(.agent(request)) ?? .error("Agent operation returned no response")
-                })
+                .environment(\.localSetupChannel, localSetupChannel)
+                .environment(\.agentWorkspaceRequest, agentWorkspaceRequest)
                 .environment(\.agentChatService, services.agentChatService)
-                .environment(\.localAttentionAnswer, { answer in
-                    let router = SocketRequestRouter(appState: $appState, terminalManager: terminalManager, services: services)
-                    return await AttentionAnswerDelivery.deliver(worktreeID: answer.worktree.path, paneID: answer.paneID,
-                        occurrence: answer.occurrence, text: answer.text, platform: router)
-                })
+                .environment(\.localAttentionAnswer, localAttentionAnswer)
                 .environmentObject(webController)
                 .environmentObject(updaterController)
                 .environmentObject(portBindingsModel)
@@ -315,9 +372,6 @@ struct GrafttyApp: App {
                 .onOpenURL { url in
                     handleDeepLink(url)
                 }
-        }
-        .onChange(of: appState.persistenceRevision) {
-            Self.persistAppState(appState)
         }
         // Hide the macOS title bar so the breadcrumb row sits directly
         // under the traffic lights — Andy wanted a terminal-multiplexer
@@ -333,10 +387,7 @@ struct GrafttyApp: App {
         // pixel values is silently a no-op.
         .defaultSize(width: 1400, height: 900)
         .commands {
-            let hostShortcutsByAction = NavigationCommandShortcutPolicy.hostShortcutWinners(
-                commands: Self.macHostShortcutCommands,
-                bridge: terminalManager.keybindBridge
-            )
+            let hostShortcutsByAction = menuShortcuts.byAction
 
             CommandGroup(after: .newItem) {
                 // "Add Repository..." keeps its hardcoded Cmd+Shift+O —
@@ -400,12 +451,7 @@ struct GrafttyApp: App {
             }
 
             CommandGroup(after: .toolbar) {
-                ForEach(GhosttyCommandRegistry.macZoomActions, id: \.action) { command in
-                    bridgedButton(command, shortcutsByAction: hostShortcutsByAction) {
-                        handleGhosttyCommand(command)
-                    }
-                    .disabled(paneCommandTargetID == nil)
-                }
+                ZoomButtons(app: self, shortcuts: hostShortcutsByAction)
             }
 
             // TEAM-7.1: *Window → Team Activity Log* opens the activity
@@ -418,15 +464,7 @@ struct GrafttyApp: App {
             }
 
             CommandGroup(after: .appInfo) {
-                Button("Check for Updates...") {
-                    updaterController.checkForUpdatesWithUI()
-                }
-                .disabled(!updaterController.canCheckForUpdates)
-
-                Toggle("Automatically Check for Updates", isOn: Binding(
-                    get: { updaterController.automaticallyChecksForUpdates },
-                    set: { updaterController.automaticallyChecksForUpdates = $0 }
-                ))
+                UpdateButtons(updaterController: updaterController)
 
                 Divider()
 
@@ -480,6 +518,50 @@ struct GrafttyApp: App {
                     .foregroundStyle(.secondary)
                     .padding()
                     .frame(minWidth: 480, minHeight: 360)
+            }
+        }
+    }
+
+    private struct ZoomButtons: View {
+        let app: GrafttyApp
+        let shortcuts: [GhosttyAction: KeyboardShortcut]
+        var body: some View {
+            ForEach(GhosttyCommandRegistry.macZoomActions, id: \.action) { command in
+                app.bridgedButton(command, shortcutsByAction: shortcuts) {
+                    app.handleGhosttyCommand(command)
+                }
+                .disabled(app.paneCommandTargetID == nil)
+            }
+        }
+    }
+
+    private struct UpdateButtons: View {
+        let updaterController: UpdaterController
+        @State private var canCheck: Bool
+        @State private var automaticChecks: Bool
+
+        init(updaterController: UpdaterController) {
+            self.updaterController = updaterController
+            _canCheck = State(initialValue: updaterController.canCheckForUpdates)
+            _automaticChecks = State(initialValue: updaterController.automaticallyChecksForUpdates)
+        }
+
+        var body: some View {
+            Group {
+                Button("Check for Updates...") { updaterController.checkForUpdatesWithUI() }
+                    .disabled(!canCheck)
+                Toggle("Automatically Check for Updates", isOn: Binding(
+                    get: { automaticChecks },
+                    set: {
+                        updaterController.automaticallyChecksForUpdates = $0
+                        automaticChecks = updaterController.automaticallyChecksForUpdates
+                    }
+                ))
+            }
+            // Sparkle can change availability between visits to the app menu.
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+                canCheck = updaterController.canCheckForUpdates
+                automaticChecks = updaterController.automaticallyChecksForUpdates
             }
         }
     }
@@ -627,8 +709,7 @@ struct GrafttyApp: App {
         }
 
         // PERF-1.18: every input folded into sidebar and panes-state
-        // snapshots. AppState publishes on each persister mark, from
-        // the scene’s persistence revision observer or a windowless mutator (PERF-1.22).
+        // snapshots. AppState publishes on each persister mark (PERF-1.22).
         let changes = services.appStateChanges
         changes.publish(onMarkDirtyOf: Self.appStatePersister)
         changes.publish(on: terminalManager.paneTitleInvalidations.$generation.dropFirst())
@@ -735,9 +816,7 @@ struct GrafttyApp: App {
         )
 
         // Wire the AppState provider for the team PR-merged dispatch hook
-        // (TEAM-5.4). @State is only accessible once SwiftUI's body has
-        // run, so we capture a Binding here rather than in
-        // AppServices.init().
+        // (TEAM-5.4).
         let channelAppStateBinding = $appState
         services.appStateProvider = { channelAppStateBinding.wrappedValue }
 
@@ -1271,7 +1350,7 @@ struct GrafttyApp: App {
         ) { _ in
             MainActor.assumeIsolated {
                 // PERSIST-2.1: save process-lifetime mutations even when the
-                // main window (and its `.onChange` observer) is closed.
+                // main window is closed.
                 stateBinding.wrappedValue.capturePaneTitleMetadata(tm.paneTitleMetadata)
                 tm.autoSleep.shutdown()
                 try? Self.persistAppStateSynchronously(stateBinding.wrappedValue)

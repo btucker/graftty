@@ -388,7 +388,6 @@ struct SidebarView: View {
         let selectedMergedID = merged.selectedProjectID(for: navigation.selectedProjectID)
         // Read native chrome height before expanding underneath it.
         GeometryReader { titleBarGeometry in
-        GeometryReader { _ in
         VStack(spacing: 0) {
         Color.clear
             .frame(height: max(titleBarGeometry.safeAreaInsets.top, 40))
@@ -452,10 +451,10 @@ struct SidebarView: View {
             }.frame(minWidth: 220, maxWidth: .infinity)
         }
         }
-        }
         // Reserve the native toolbar hit region above the search field.
         // Its compact variant extends to 40 points even with a smaller inset.
         .ignoresSafeArea(.container, edges: .top)
+        .preference(key: SidebarWidthKey.self, value: titleBarGeometry.size.width)
         }
         // The app refreshes host data once per state change; this window's
         // part follows each refresh, so it sees other hosts' projects.
@@ -503,7 +502,6 @@ struct SidebarView: View {
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             handleDrop(providers)
         }
-        .publishSidebarWidth()
         .sheet(item: $pendingAddWorktree) { addWorktreeSheet($0, merged: merged) }
     }
 

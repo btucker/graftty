@@ -1,5 +1,3 @@
-import Foundation
-
 /// Shared label rule for sidebar-adjacent worktree surfaces (row
 /// label + right-click "Move to <name>" menu items).
 ///
@@ -65,17 +63,27 @@ public enum SidebarWorktreeLabel {
         forPath worktreePath: String,
         inRepoAtPath repoPath: String
     ) -> String? {
-        guard !worktreePath.isEmpty, !repoPath.isEmpty else { return nil }
-        let rootComponents = URL(fileURLWithPath: repoPath)
-            .appendingPathComponent(".worktrees", isDirectory: true)
-            .standardizedFileURL
-            .pathComponents
-        let worktreeComponents = URL(fileURLWithPath: worktreePath)
-            .standardizedFileURL
-            .pathComponents
-        guard worktreeComponents.count > rootComponents.count,
-              worktreeComponents.prefix(rootComponents.count).elementsEqual(rootComponents)
-        else { return nil }
-        return worktreeComponents.dropFirst(rootComponents.count).joined(separator: "/")
+        guard !worktreePath.isEmpty, !repoPath.isEmpty,
+              (worktreePath.unicodeScalars.first == "/") == (repoPath.unicodeScalars.first == "/") else { return nil }
+        let repo = normalizedComponents(repoPath)
+        let path = normalizedComponents(worktreePath)
+        guard path.count > repo.count + 1, path.starts(with: repo),
+              path[repo.count] == ".worktrees" else { return nil }
+        return path.dropFirst(repo.count + 1).joined(separator: "/")
+    }
+
+    private static func normalizedComponents(_ path: String) -> [Substring] {
+        var result: [Substring] = []
+        let absolute = path.unicodeScalars.first == "/"
+        for scalars in path.unicodeScalars.split(separator: "/") {
+            let component = Substring(scalars)
+            switch component {
+            case ".": continue
+            case ".." where result.last != nil && result.last != "..": result.removeLast()
+            case ".." where absolute: continue
+            default: result.append(component)
+            }
+        }
+        return result
     }
 }

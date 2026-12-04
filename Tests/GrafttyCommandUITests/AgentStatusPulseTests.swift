@@ -169,9 +169,26 @@ struct AgentStatusPulseTests {
         #expect(shapeHost.fittingSize.width < 100 && shapeHost.fittingSize.height < 100)
     }
 
+    @Test("@spec PERF-1.65: When SwiftUI updates a native status pulse with the same rendered content, the application shall retain the hosted root and apply the next content change.")
+    func repeatedNativeUpdateKeepsHostedRoot() {
+        func snapshot(_ color: Color, _ size: CGFloat) -> PulseContent<WorkingStatusDot> {
+            let dot = WorkingStatusDot(color: color, size: size)
+            return PulseContent(dot, dot: dot)
+        }
+        let view = AgentStatusPulseView(content: snapshot(.blue, 7))
+        // A redundant root assignment would overwrite this sentinel.
+        view.host.rootView = WorkingStatusDot(color: .red, size: 11)
+        view.update(content: snapshot(.blue, 7), minOpacity: 0.5, period: 2)
+        #expect(view.host.rootView.size == 11)
+        view.update(content: snapshot(.green, 7), minOpacity: 0.5, period: 2)
+        #expect(view.host.rootView.color == .green)
+        view.update(content: snapshot(.green, 13), minOpacity: 0.5, period: 2)
+        #expect(view.host.rootView.size == 13)
+    }
+
     @Test("Updating pulse parameters restarts the layer animation with the new opacity and period")
     func pulseViewUpdatesAnimationParameters() throws {
-        let view = AgentStatusPulseView(content: EmptyView(), minOpacity: 0.35, period: 1.6)
+        let view = AgentStatusPulseView(content: PulseContent(EmptyView()), minOpacity: 0.35, period: 1.6)
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 40, height: 40),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -182,7 +199,7 @@ struct AgentStatusPulseTests {
         #expect(initial.toValue as? Float == 0.35)
         #expect(abs(initial.duration - 0.8) < 0.001)
 
-        view.update(content: EmptyView(), minOpacity: 0.5, period: 2.4)
+        view.update(content: PulseContent(EmptyView()), minOpacity: 0.5, period: 2.4)
         let updated = try #require(view.layer?.animation(forKey: "agentStatusPulse") as? CABasicAnimation)
         #expect(updated.toValue as? Float == 0.5)
         #expect(abs(updated.duration - 1.2) < 0.001)

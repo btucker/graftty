@@ -317,6 +317,63 @@ struct AgentLaunchPersistenceTests {
 @Suite("@spec PERSIST-2.7: While no window is open, when a control-socket request changes `AppState`, the application shall still save the change within the save delay.")
 @MainActor
 struct WindowlessStatePersistenceTests {
+    @Test("@spec PERSIST-2.14: When a Mac window changes its shared application state binding, the application shall schedule the current state for saving without waiting for a scene update.")
+    func windowBindingSchedulesPersistence() async throws {
+        let probe = PersistenceProbe()
+        try await GrafttyApp.$appStatePersisterOverride.withValue(probe.persister) {
+            let state = PersistedAppState(AppState())
+            final class Reads { var widths: [Double] = [] }
+            struct MenuValue: View {
+                let state: PersistedAppState
+                let reads: Reads
+                var body: some View {
+                    let width = state.wrappedValue.sidebarWidth
+                    let _ = reads.widths.append(width)
+                    Text(String(width))
+                }
+            }
+
+            _ = NSApplication.shared
+            let reads = Reads()
+            let host = NSHostingView(rootView: MenuValue(state: state, reads: reads))
+            let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 150, height: 40),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderBack(nil)
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded()
+            #expect(reads.widths.last == state.wrappedValue.sidebarWidth)
+            let binding = state.projectedValue
+            binding.wrappedValue.sidebarWidth = 456
+            let deadline = ContinuousClock.now + .seconds(2)
+            while reads.widths.last != 456, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+                host.layoutSubtreeIfNeeded()
+            }
+            #expect(reads.widths.last == 456)
+            #expect(state.wrappedValue.sidebarWidth == 456)
+            try await probe.fireArmedSave()
+            #expect(probe.written.last == binding.wrappedValue)
+        }
+    }
+
+
+    @Test func windowBindingKeepsTheLatestSnapshotRevision() async throws {
+        let probe = PersistenceProbe()
+        try await GrafttyApp.$appStatePersisterOverride.withValue(probe.persister) {
+            let initial = AppState()
+            let binding = PersistedAppState(initial).projectedValue
+            var replacement = initial
+            replacement.repos = initial.repos
+            #expect(replacement == initial)
+            #expect(replacement.persistenceRevision != initial.persistenceRevision)
+            binding.wrappedValue = replacement
+            #expect(binding.wrappedValue.persistenceRevision == replacement.persistenceRevision)
+            try await probe.fireArmedSave()
+            #expect(probe.written.last?.persistenceRevision == replacement.persistenceRevision)
+        }
+    }
 
     @Test func aSocketMutationWithNoViewHierarchyIsSaved() async throws {
         let probe = PersistenceProbe()
