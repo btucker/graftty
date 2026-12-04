@@ -70,6 +70,28 @@ struct WorktreeActivitySectionsTests {
         #expect(builds == 2)
     }
 
+    @Test func replacementWithEqualInputsPaysForOneDeepComparison() {
+        final class Counter { var comparisons = 0 }
+        struct Input: Equatable {
+            let number: Int
+            let counter: Counter
+            static func == (lhs: Self, rhs: Self) -> Bool {
+                lhs.counter.comparisons += 1
+                return lhs.number == rhs.number
+            }
+        }
+        let counter = Counter()
+        let first = (0..<32).map { Input(number: $0, counter: counter) }
+        let replacement = (0..<32).map { Input(number: $0, counter: counter) }
+        let cache = SidebarProjectionCache<[Input], Int>()
+        #expect(cache.value(for: first) { 1 } == 1)
+        #expect(cache.value(for: replacement) { 2 } == 1)
+        #expect(counter.comparisons == replacement.count)
+        counter.comparisons = 0
+        #expect(cache.value(for: replacement) { 3 } == 1)
+        #expect(counter.comparisons == 0)
+    }
+
     @Test func sharedAttentionInvalidatesTheProjectionAndPreservesEarlierSnapshots() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

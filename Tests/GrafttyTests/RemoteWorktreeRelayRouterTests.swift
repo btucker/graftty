@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyCommandUI
 import GrafttyProtocol
 import GrafttyRemoteClient
 import Testing
@@ -8,6 +9,47 @@ import Testing
 @Suite("Remote worktree one-hop relay")
 @MainActor
 struct RemoteWorktreeRelayRouterTests {
+    @Test(arguments: [true, false])
+    func sidebarSharesPromotedContextsWhenPaneAttentionHasAStableID(stablePane: Bool) throws {
+        let remote = try makeRemoteMac()
+        let router = RemoteWorktreeRelayRouter()
+        let raw = worktree(path: "/repo/feature", repositoryID: "/repo",
+            layout: .leaf(sessionName: "pane", title: "Build", attentionText: "Review?", isBusy: false,
+                          attentionSource: .userNotify, attentionTimestamp: Date(timeIntervalSince1970: 10)),
+            origin: .init(deviceID: remote.id, deviceLabel: remote.label, relayDepth: 0))
+            .with(sidebar: .init(id: "wt", projectID: "p", paneIDs: stablePane ? ["pane": "slot"] : nil))
+        var sources: [String: WorktreePanes] = [:]
+        let promoted = router.promotedWorktrees(snapshots: [RemoteMacIdentity(remote): [raw]], remoteMacs: [remote]) {
+            sources[$1.path] = $0
+        }
+        let routes = SidebarPromotedRows(promoted: promoted, sources: sources)
+        let alias = try #require(promoted.first)
+        #expect(routes.reportRow(for: raw) == alias)
+        #expect(routes.placementRow(for: raw) == (stablePane ? alias : raw))
+        var stale = raw
+        stale.displayName = "Earlier snapshot"
+        #expect(routes.placementRow(for: stale) == stale)
+
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let navigation = SidebarNavigationState(prefix: "relay", defaults: defaults)
+        navigation.dismissRequest(in: navigation.worktreeContext(alias))
+        let merged = SidebarMergedRows.make(projects: [], localRows: [], remoteRows: [raw],
+                                            localDeviceID: nil, availability: { _ in .reachable })
+        var builds = 0
+        let list = SidebarListProjection(merged: merged, live: promoted, placementRow: routes.placementRow) {
+            builds += 1
+            return navigation.worktreeContext($0)
+        }
+        #expect(list.waiting.isEmpty)
+        let expected = merged.sections(for: "p")
+        #expect(list.sections(projectID: "p") == WorktreeActivitySections.make(pinned: expected.pinned, temporary: expected.temporary,
+            context: navigation.worktreeContext, holding: nil, pullsWaitingPins: false))
+        #expect(list.context(for: routes.reportRow(for: raw)) == navigation.worktreeContext(alias))
+        #expect(builds == (stablePane ? 1 : 2))
+    }
+
     @Test("@spec REMOTE-13.67: When a Mac relays a worktree to a paired viewer, the application shall map live and retained agent session names to the same aliases as pane inventory so agents remain identifiable.")
     func relayedAgentsMatchPaneInventory() throws {
         let remote = try makeRemoteMac()

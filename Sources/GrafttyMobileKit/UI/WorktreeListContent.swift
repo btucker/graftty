@@ -184,17 +184,27 @@ public struct WorktreeListContent: View {
         let attention: UUID
     }
 
-    @State private var projectionCache = SidebarProjectionCache<ProjectionInputs, SidebarListProjection>()
+    @MainActor
+    private final class MobileProjection {
+        let list: SidebarListProjection
+        lazy var workingAgents = WorktreeListContent.workingAgents(in: list)
+        lazy var workingCounts = list.merged.rekeyed(Dictionary(grouping: workingAgents, by: \.item.projectID).mapValues(\.count))
 
-    private var projection: SidebarListProjection {
+        init(list: SidebarListProjection) { self.list = list }
+    }
+
+    @State private var projectionCache = SidebarProjectionCache<ProjectionInputs, MobileProjection>()
+
+    private var mobileProjection: MobileProjection {
         let inputs = ProjectionInputs(feed: feed.state, creation: worktreeCreation, attention: navigation.contextVersion)
         return projectionCache.value(for: inputs) {
             let rows = inputs.creation.isEmpty ? nil : inputs.creation.rows(in: inputs.feed.rows)
-            return SidebarListProjection(merged: inputs.feed.merged(localDeviceID: nil, rows: rows),
-                                         live: inputs.feed.liveRows, context: navigation.contextBuilder())
+            return MobileProjection(list: SidebarListProjection(merged: inputs.feed.merged(localDeviceID: nil, rows: rows),
+                                         live: inputs.feed.liveRows, context: navigation.contextBuilder()))
         }
     }
 
+    private var projection: SidebarListProjection { mobileProjection.list }
     private var merged: SidebarMergedRows { projection.merged }
 
     /// A compact destination can name one host's project, from a context link
@@ -329,7 +339,7 @@ public struct WorktreeListContent: View {
         .onChange(of: isHoldingRows) { _, holding in
             rowHold = holding ? projection.sections().hold : nil
             heldWorkingAgents = holding && isPhone && !isSidebar && showsProjectRail && destinationProjectID(in: merged) == nil
-                ? workingAgents(in: projection) : nil
+                ? mobileProjection.workingAgents : nil
         }
         .onChange(of: navigation.query) { _, _ in closeReport() }
         .onChange(of: navigation.selectedProjectID) { _, _ in closeReport() }
@@ -517,7 +527,8 @@ public struct WorktreeListContent: View {
 
     @ViewBuilder
     private func navigationContent() -> some View {
-        let projection = projection
+        let mobile = mobileProjection
+        let projection = mobile.list
         let merged = projection.merged
         let projects = merged.projects.map(\.representative)
         let working = projection.working
@@ -545,9 +556,9 @@ public struct WorktreeListContent: View {
                     .frame(minWidth: 220, maxWidth: .infinity)
             }
         } else {
-            let runningAgents = isPhone ? (heldWorkingAgents ?? workingAgents(in: projection)) : []
+            let runningAgents = isPhone ? (heldWorkingAgents ?? mobile.workingAgents) : []
             let projectWorking = isPhone
-                ? merged.rekeyed(Dictionary(grouping: runningAgents, by: \.item.projectID).mapValues(\.count))
+                ? (heldWorkingAgents.map { merged.rekeyed(Dictionary(grouping: $0, by: \.item.projectID).mapValues(\.count)) } ?? mobile.workingCounts)
                 : working
             List {
                 pendingCreationRows()
@@ -634,7 +645,7 @@ public struct WorktreeListContent: View {
             .listRowSeparator(.hidden)
     }
 
-    private func workingAgents(in projection: SidebarListProjection) -> [WorkingAgent] {
+    private static func workingAgents(in projection: SidebarListProjection) -> [WorkingAgent] {
         projection.live.filter { $0.state == .running }.flatMap { worktree -> [WorkingAgent] in
             let items = SidebarProjection.activity([worktree]).filter(\.isBusy)
             guard !items.isEmpty else { return [] }
@@ -939,7 +950,8 @@ public struct WorktreeListContent: View {
                     List {
                         if searching {
                             ForEach(merged.projects) { project in
-                                let rows = merged.flattenedRows(for: project.id).filter { projection.context(for: $0.row).matches(query: navigation.query) }
+                                let ordered = projection.orderedRows(for: project.id)
+                                let rows = (ordered.pinned + ordered.temporary).filter { projection.context(for: $0.row).matches(query: navigation.query) }
                                 if !rows.isEmpty {
                                     Section {
                                         ForEach(rows) { row in worktreeRow(row, projection: projection) }

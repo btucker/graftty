@@ -107,17 +107,42 @@ struct SidebarView: View {
         let attention: UUID
     }
 
+    private struct SearchInputs: Equatable {
+        let query: String
+        let repos: [RepoEntry]
+    }
+
+    private struct SearchRow: Identifiable {
+        let entry: WorktreeEntry
+        let row: WorktreePanes
+        var id: UUID { entry.id }
+    }
+
+    @MainActor
     private struct Projection {
+        private let search = SidebarProjectionCache<SearchInputs, [UUID: [SearchRow]]>()
         let list: SidebarListProjection
         let localByProject: [String: [WorktreePanes]]
-        let promoted: [String: WorktreePanes]
+        let routes: SidebarPromotedRows
 
-        static func remoteKey(_ row: WorktreePanes) -> String {
-            (row.sidebar?.id ?? row.path) + "\u{0}" + SidebarProjection.projectID(row)
+        func searchResults(query: String, repos: [RepoEntry], owner: RemoteDeviceID) -> [UUID: [SearchRow]] {
+            search.value(for: SearchInputs(query: query, repos: repos)) {
+                var results: [UUID: [SearchRow]] = [:]
+                for repo in repos {
+                    let project = "\(owner.value):\(repo.id.uuidString)"
+                    let entries = Dictionary(uniqueKeysWithValues: repo.worktrees.map { (project + ":" + $0.id.uuidString, $0) })
+                    results[repo.id] = localByProject[project]?.compactMap { row in
+                        guard let id = row.sidebar?.id, let entry = entries[id],
+                              list.context(for: row).matches(query: query) else { return nil }
+                        return SearchRow(entry: entry, row: row)
+                    }
+                }
+                return results
+            }
         }
 
-        @MainActor func remoteContext(for row: WorktreePanes) -> SidebarWorktreeContext {
-            list.context(for: promoted[Self.remoteKey(row)] ?? row)
+        func remoteContext(for row: WorktreePanes) -> SidebarWorktreeContext {
+            list.context(for: routes.reportRow(for: row))
         }
     }
 
@@ -127,12 +152,17 @@ struct SidebarView: View {
         let inputs = ProjectionInputs(local: localWorktrees, projects: projects,
                                       remote: remoteMacsModel.sidebarInputs, attention: navigation.contextVersion)
         return projectionCache.value(for: inputs) {
-            let promoted = remoteMacsModel.promotedWorktreesForRelay(includeRelayed: true).filter { $0.origin?.deviceID != owner.deviceID }
+            var sources: [String: WorktreePanes] = [:]
+            let promoted = remoteMacsModel.promotedWorktreesForRelay(includeRelayed: true) { raw, alias in
+                sources[alias.path] = raw
+            }.filter { $0.origin?.deviceID != owner.deviceID }
+            let routes = SidebarPromotedRows(promoted: promoted, sources: sources)
             let live = inputs.local + promoted
             let list = SidebarListProjection(merged: makeMerged(local: inputs.local), live: live,
-                activityItems: SidebarProjection.activity(live).filter(\.isBusy), context: navigation.contextBuilder())
+                activityItems: SidebarProjection.activity(live).filter(\.isBusy), placementRow: routes.placementRow,
+                context: navigation.contextBuilder())
             return Projection(list: list, localByProject: Dictionary(grouping: inputs.local, by: SidebarProjection.projectID),
-                promoted: Dictionary(promoted.map { (Projection.remoteKey($0), $0) }, uniquingKeysWith: { first, _ in first }))
+                routes: routes)
         }
     }
 
@@ -529,13 +559,20 @@ struct SidebarView: View {
             }
         } else {
             remoteSection(projection: projection, projectFilter: nil, query: navigation.query)
+            let results = projection.searchResults(query: navigation.query, repos: appState.repos, owner: owner.deviceID)
             ForEach(appState.repos) { repo in
-                let rows = projection.localByProject[localProjectID(repo)] ?? []
-                ForEach(rows.filter { projection.list.context(for: $0).matches(query: navigation.query) }, id: \.path) { row in
-                    if let worktree = repo.worktrees.first(where: { $0.path == row.path }) {
-                        worktreeBlock(worktree, repo: repo, displayName: "\(repo.displayName) / \(row.displayName)",
-                                      context: projection.list.context(for: row))
-                    }
+                ForEach(results[repo.id] ?? []) { match in
+                    let name = "\(repo.displayName) / \(match.row.displayName)"
+                    worktreeBlock(match.entry, repo: repo, displayName: name, context: projection.list.context(for: match.row),
+                        reportContext: {
+                            // Reports opened from search carry the qualified name in recent history.
+                            var metadata = match.row.sidebar
+                            metadata?.folders = []
+                            metadata?.folderIDs = nil
+                            var row = match.row.with(sidebar: metadata)
+                            row.displayName = name
+                            return projection.list.context(for: row)
+                        })
                 }
             }
         }
@@ -1162,7 +1199,8 @@ struct SidebarView: View {
         displayName: String,
         hostLabel: String? = nil,
         scrollID: String? = nil,
-        context: SidebarWorktreeContext
+        context: SidebarWorktreeContext,
+        reportContext: (() -> SidebarWorktreeContext)? = nil
     ) -> some View {
         let isActive = selectedLocalWorktreePath == worktree.path && selectedRemoteIdentity == nil
         let status = SidebarRowStatus.resolve(context: context, worktree: context.worktree, isCached: false)
@@ -1199,14 +1237,14 @@ struct SidebarView: View {
             theme: theme, appState: $appState,
             reorderingEnabled: navigation.query.isEmpty,
             onSelect: { onSelect(worktree.path) },
-            menu: { anchor in buildWorktreeMenu(worktree, repo: repo, context: context, window: anchor.window) },
+            menu: { anchor in buildWorktreeMenu(worktree, repo: repo, context: reportContext?() ?? context, window: anchor.window) },
             onDrop: { drop, placement in
                 handleRowDrop(drop, target: worktree.path, targetHost: owner.deviceID, after: placement == .after)
             },
             scrollID: scrollID,
             logos: AgentLogo.logos(in: context, isCached: false),
             agentPreview: { logo in
-                AnyView(AgentCardPreview(context: context, logo: logo, foreground: theme.foreground, background: theme.background))
+                AnyView(AgentCardPreview(context: reportContext?() ?? context, logo: logo, foreground: theme.foreground, background: theme.background))
             },
             onSelectAgent: { onSelectAgent(.init(remoteMac: nil, worktreePath: worktree.path, agentID: $0)) }
         ) {
@@ -1222,7 +1260,7 @@ struct SidebarView: View {
             headingView
         } status: {
             let target = SidebarWorktreeStatusTarget(status: status, secondary: theme.sidebarSecondaryText) {
-                Task { _ = await openReport(context) }
+                Task { _ = await openReport(reportContext?() ?? context) }
             }
             // An empty stack would still occupy a slot in the block, so only a
             // divergence brings one.

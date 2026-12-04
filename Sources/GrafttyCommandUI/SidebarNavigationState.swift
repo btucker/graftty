@@ -145,7 +145,8 @@ public final class SidebarNavigationState {
     public func reconcile(worktrees: [WorktreePanes], projects: [SidebarProject], authoritativeProjectIDs: Set<String>? = nil) {
         let availableProjectIDs = Set(projects.filter(\.isAvailable).map(\.id))
             .intersection(authoritativeProjectIDs ?? Set(projects.map(\.id)))
-        attention.retainReports(worktrees.map { worktreeContext($0).item }, worktrees: worktrees,
+        let context = contextBuilder()
+        attention.retainReports(worktrees.map { context($0).item }, worktrees: worktrees,
                       authoritativeProjectIDs: availableProjectIDs)
         var cards = attention.workspace
         cards.reconcile(worktrees: worktrees, availableProjectIDs: availableProjectIDs)

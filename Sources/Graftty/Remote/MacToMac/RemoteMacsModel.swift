@@ -1463,11 +1463,12 @@ final class RemoteMacsModel: ObservableObject {
         worktreePanesByRemote.filter { paneFeedFailures[$0.key] == nil }
     }
 
-    func promotedWorktreesForRelay(includeRelayed: Bool = false, deduplicate: Bool = true) -> [WorktreePanes] {
+    func promotedWorktreesForRelay(includeRelayed: Bool = false, deduplicate: Bool = true,
+                                  recordSource: ((WorktreePanes, WorktreePanes) -> Void)? = nil) -> [WorktreePanes] {
         let rows = relayRouter.promotedWorktrees(
             snapshots: healthyWorktreeSnapshots,
             remoteMacs: savedRemoteMacs,
-            includeRelayed: includeRelayed
+            includeRelayed: includeRelayed, recordSource: recordSource
         )
         return includeRelayed && deduplicate ? MergedWorktreeList.deduplicated(rows) : rows
     }
