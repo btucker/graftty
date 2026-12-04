@@ -1105,7 +1105,7 @@ struct MainWindow: View {
                         for leafID in splitTree.allLeaves {
                             appState.repos[repoIdx].worktrees[wtIdx].ensurePaneSession(for: leafID)
                         }
-                        _ = terminalManager.createSurfaces(
+                        terminalManager.createSurfaces(
                             for: splitTree,
                             paneSessions: appState.repos[repoIdx].worktrees[wtIdx].paneSessions,
                             worktreePath: path

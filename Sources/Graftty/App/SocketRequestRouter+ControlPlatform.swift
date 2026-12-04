@@ -124,12 +124,12 @@ extension SocketRequestRouter: ControlPlatform {
 
     func agentSessionNames() async throws -> Set<String> {
         guard let launcher = terminalManager.zmxLauncher, launcher.isAvailable else { throw AgentControlError.unavailable }
-        return try await OffMainIO.run { try launcher.listSessions() }
+        return try await launcher.liveSessionNames()
     }
 
     func agentSessionIsAlive(worktree path: String, slot: PaneSlotID) async throws -> Bool {
         guard let session = state.worktree(forPath: path)?.paneSessions[slot], let launcher = terminalManager.zmxLauncher else { return false }
-        return try await OffMainIO.run { try launcher.listSessions().contains(ZmxLauncher.sessionName(for: session)) }
+        return try await launcher.liveSessionNames().contains(ZmxLauncher.sessionName(for: session))
     }
 
     func closeAgentSession(worktree path: String, slot: PaneSlotID) async throws {
@@ -139,14 +139,14 @@ extension SocketRequestRouter: ControlPlatform {
             throw AgentControlError.unavailable
         }
         let name = ZmxLauncher.sessionName(for: session)
-        let history = try await OffMainIO.run {
+        let history = try await ZmxRunner.offload {
             guard try launcher.listSessions().contains(name) else { return nil as String? }
             return try ZmxHistorySubprocessReader(launcher: launcher).history(sessionName: name) as String?
         }
         if let history {
             try await AgentControl.archiveTranscript(history, path: path, slot: slot, session: session, platform: self)
         }
-        try await OffMainIO.run {
+        try await ZmxRunner.offload {
             if try launcher.listSessions().contains(name) {
                 let result = try ZmxRunner.captureAll(executable: launcher.executable, args: ["kill", "--force", name],
                     env: launcher.subprocessEnv(from: ProcessInfo.processInfo.environment), timeout: 2)

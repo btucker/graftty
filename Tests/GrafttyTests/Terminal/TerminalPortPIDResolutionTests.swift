@@ -6,57 +6,11 @@ import Testing
 @MainActor
 @Suite("Port-scan PID resolution")
 struct TerminalPortPIDResolutionTests {
-    private struct Fixture {
-        let directory: URL
-        let listing: URL
-        let started: URL
-        let release: URL
-        let calls: URL
-        let launcher: ZmxLauncher
-
-        init(blocked: Bool = false) throws {
-            directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            listing = directory.appendingPathComponent("listing")
-            started = directory.appendingPathComponent("started")
-            release = directory.appendingPathComponent("release")
-            calls = directory.appendingPathComponent("calls")
-            let executable = directory.appendingPathComponent("zmx")
-            let wait = blocked ? "while [ ! -f '\(release.path)' ]; do /bin/sleep 0.01; done\n" : ""
-            try """
-            #!/bin/sh
-            [ "$1" = list ] || exit 0
-            printf x >> '\(calls.path)'
-            /bin/cat '\(listing.path)' > '\(directory.path)/snapshot'
-            : > '\(started.path)'
-            \(wait)/bin/cat '\(directory.path)/snapshot'
-            """.write(to: executable, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
-            launcher = ZmxLauncher(executable: executable, zmxDir: directory)
-        }
-
-        func setListing(_ sessions: [PaneSessionID: Int32]) throws {
-            try sessions.map { "name=\(ZmxLauncher.sessionName(for: $0.key))\tpid=\($0.value)\n" }
-                .joined().write(to: listing, atomically: true, encoding: .utf8)
-        }
-
-        func waitUntilStarted() async throws {
-            let deadline = ContinuousClock.now + .seconds(3)
-            while !FileManager.default.fileExists(atPath: started.path), ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(1))
-            }
-            try #require(FileManager.default.fileExists(atPath: started.path))
-        }
-
-        func unblock() throws { try Data().write(to: release) }
-        func remove() { try? FileManager.default.removeItem(at: directory) }
-    }
-
     enum Change: Sendable, CaseIterable { case remap, recreate, restoreState, launcher, reset }
 
     @Test("@spec PORTS-4.9: If a pane lifecycle, launcher, or query changes during port PID resolution, then the application shall discard the late result before updating the PID cache or port registration.", arguments: Change.allCases)
     func lateResultsAreDiscarded(change: Change) async throws {
-        let fixture = try Fixture(blocked: true)
+        let fixture = try ZmxListFixture(blocked: true)
         defer { fixture.remove() }
         let manager = TerminalManager(socketPath: "/tmp/graftty-port-late-test.sock")
         manager.zmxLauncher = fixture.launcher
@@ -89,7 +43,7 @@ struct TerminalPortPIDResolutionTests {
 
     @Test("@spec PORTS-4.10: When one port PID consumer cancels, the application shall discard that consumer's result without cancelling the shared live-session query needed by other panes.")
     func consumerCancellationPreservesSharedQuery() async throws {
-        let fixture = try Fixture(blocked: true)
+        let fixture = try ZmxListFixture(blocked: true)
         defer { fixture.remove() }
         let manager = TerminalManager(socketPath: "/tmp/graftty-port-cancel-test.sock")
         manager.zmxLauncher = fixture.launcher
@@ -116,7 +70,7 @@ struct TerminalPortPIDResolutionTests {
         struct Walker: ProcessTreeWalking {
             func descendants(of root: pid_t) -> [pid_t] { [root] }
         }
-        let fixture = try Fixture(blocked: true)
+        let fixture = try ZmxListFixture(blocked: true)
         defer { fixture.remove() }
         let manager = TerminalManager(socketPath: "/tmp/graftty-port-pending-test.sock")
         manager.zmxLauncher = fixture.launcher
@@ -144,7 +98,7 @@ struct TerminalPortPIDResolutionTests {
     }
 
     @Test func sessionRemappingInvalidatesCachedPIDButSameSessionRetainsIt() async throws {
-        let fixture = try Fixture()
+        let fixture = try ZmxListFixture()
         defer { fixture.remove() }
         let manager = TerminalManager(socketPath: "/tmp/graftty-port-cache-test.sock")
         manager.zmxLauncher = fixture.launcher
@@ -161,7 +115,7 @@ struct TerminalPortPIDResolutionTests {
 
     @Test(arguments: [false, true])
     func replacementObservationInvalidatesAnObsoleteLiveSnapshot(shellReady: Bool) async throws {
-        let fixture = try Fixture(blocked: true)
+        let fixture = try ZmxListFixture(blocked: true)
         defer { fixture.remove() }
         try fixture.unblock()
         let manager = TerminalManager(socketPath: "/tmp/graftty-port-obsolete-race-test.sock")
@@ -192,7 +146,7 @@ struct TerminalPortPIDResolutionTests {
     }
 
     @Test func missingSessionRejectsObsoletePIDUntilReplacementAppears() async throws {
-        let fixture = try Fixture()
+        let fixture = try ZmxListFixture()
         defer { fixture.remove() }
         let manager = TerminalManager(socketPath: "/tmp/graftty-port-obsolete-test.sock")
         manager.zmxLauncher = fixture.launcher

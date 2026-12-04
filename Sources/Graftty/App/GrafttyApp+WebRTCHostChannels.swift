@@ -512,13 +512,21 @@ extension GrafttyApp {
                 return await WorktreeManagementResponse(defaultBranchPull: worktreeManagement.pullDefaultBranch(repoPath: repositoryID))
 
             case .open(let worktreeID):
-                return await MainActor.run {
+                return await Task { @MainActor in
                     let result = PaneCommands.startWorktree(
-                        path: worktreeID,
-                        appState: appStateBinding,
-                        terminalManager: terminalManager,
+                        path: worktreeID, appState: appStateBinding, terminalManager: terminalManager,
                         startSurfacesInBackground: true
                     )
+                    if let opening = appStateBinding.wrappedValue.worktree(forPath: worktreeID),
+                       opening.splitTree.allLeaves.contains(where: { terminalManager.pendingSurfaceRestore(for: $0) != nil }) {
+                        guard await terminalManager.waitForSurfaceRestores(in: opening.splitTree),
+                              let current = appStateBinding.wrappedValue.worktree(forPath: worktreeID),
+                              current.id == opening.id, current.state == .running,
+                              opening.paneSessions.contains(where: { current.paneSessions[$0.key] == $0.value }) else {
+                            return .error(code: "unavailable", message: "worktree changed while opening",
+                                          forceAllowed: false, shortStatus: nil)
+                        }
+                    }
                     let worktree = appStateBinding.wrappedValue.worktree(forPath: worktreeID)
                     let displayedWindow = worktree.flatMap { workspaceWindows.windowShowing($0.id)?.window }
                     let targetIsVisible = !NSApp.isHidden && displayedWindow?.isVisible == true
@@ -565,7 +573,7 @@ extension GrafttyApp {
                             shortStatus: nil
                         )
                     }
-                }
+                }.value
 
             case let .delete(worktreeID, force):
                 return await WorktreeManagementResponse(removal: worktreeManagement.delete(
@@ -721,7 +729,7 @@ extension GrafttyApp {
                     alias: sessionName, initialGrid: initialGrid
                 )
             }
-            let launch = await Self.remoteLaunch(forSessionName: sessionName, terminalManager: terminalManager)
+            let launch = try await Self.remoteLaunch(forSessionName: sessionName, terminalManager: terminalManager)
             let engine = ZmxAttachEngine(config: ZmxAttachEngine.Config(
                 zmxExecutable: zmxExe,
                 zmxDir: zmxDir,
@@ -739,7 +747,7 @@ extension GrafttyApp {
             if sessionName.hasPrefix("relay-pane-") {
                 return try await remoteMacsModel.openRelayedPagedTerminal(alias: sessionName, initialGrid: initialGrid)
             }
-            let launch = await Self.remoteLaunch(forSessionName: sessionName, terminalManager: terminalManager)
+            let launch = try await Self.remoteLaunch(forSessionName: sessionName, terminalManager: terminalManager)
             // Paging attaches only to existing daemons. A newly
             // created mobile pane must first spawn its shell.
             var bootstrap: ZmxAttachEngine?
@@ -839,8 +847,9 @@ extension GrafttyApp {
     private static func remoteLaunch(
         forSessionName sessionName: String,
         terminalManager: TerminalManager
-    ) -> (workingDirectory: URL?, spawnConfiguration: ZmxSpawnConfiguration?) {
-        (terminalManager.worktreePath(forSessionName: sessionName).map { URL(fileURLWithPath: $0, isDirectory: true) },
-         terminalManager.remoteSpawnConfiguration(forSessionName: sessionName))
+    ) async throws -> (workingDirectory: URL?, spawnConfiguration: ZmxSpawnConfiguration?) {
+        let configuration = try await terminalManager.remoteSpawnConfiguration(forSessionName: sessionName)
+        let directory = terminalManager.worktreePath(forSessionName: sessionName).map { URL(fileURLWithPath: $0, isDirectory: true) }
+        return (directory, configuration)
     }
 }

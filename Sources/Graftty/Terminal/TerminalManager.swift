@@ -123,9 +123,31 @@ final class TerminalManager: ObservableObject {
     private var stagedLaunchCleanups: [PaneSlotID: () -> Void] = [:]
     private var initialInputDeliveryResults: [PaneSlotID: Bool] = [:]
 
-    private enum ZmxSessionSnapshot {
-        case live(Set<String>)
-        case unavailable
+    /// One probe serves every missing leaf in a restore request. Dropping a slot's
+    /// entry invalidates the result for that slot without cancelling its siblings.
+    private struct SurfaceRestore {
+        let id: UUID
+        let task: Task<Bool, Never>
+        var visible: Bool?
+        var startInBackground = false
+    }
+
+    private var surfaceRestores: [PaneSlotID: SurfaceRestore] = [:]
+
+    func pendingSurfaceRestore(for slot: PaneSlotID) -> Task<Bool, Never>? {
+        surfaceRestores[slot]?.task
+    }
+
+    /// Eviction can replace an in-flight restore while a caller waits.
+    @discardableResult
+    func waitForSurfaceRestores(in tree: SplitTree) async -> Bool {
+        let slots = tree.allLeaves
+        var completed = true
+        while true {
+            let tasks = Set(slots.compactMap { pendingSurfaceRestore(for: $0) })
+            guard !tasks.isEmpty else { return completed }
+            for task in tasks where !(await task.value) { completed = false }
+        }
     }
 
     /// Cached grid size for a pane whose surface was evicted by the LRU
@@ -654,8 +676,8 @@ final class TerminalManager: ObservableObject {
     }
 
     /// Create surfaces for every leaf in the given split tree that does not yet
-    /// have a surface. Returns the subset that was newly created.
-    @discardableResult
+    /// have a surface. Fresh panes and confirmed launch snapshots can be used immediately.
+    /// A rehydrated pane waits for its daemon check before any launch input is configured.
     func createSurfaces(
         for splitTree: SplitTree,
         paneSessions: [PaneSlotID: PaneSessionID],
@@ -663,83 +685,58 @@ final class TerminalManager: ObservableObject {
         extraInitialInput: String? = nil,
         confirmedLiveSessions: Set<String>? = nil,
         inheritedWindowSize: PtyProcess.WindowSize? = nil
-    ) -> [PaneSlotID: SurfaceHandle] {
-        guard wakeWorktree(worktreePath) else { return [:] }
-        recordPaneSessions(
-            for: splitTree,
-            paneSessions: paneSessions,
-            worktreePath: worktreePath
-        )
-        guard let app = ghosttyApp?.app else { return [:] }
-
-        var zmxSessionSnapshot: ZmxSessionSnapshot? = confirmedLiveSessions.map(ZmxSessionSnapshot.live)
-        func liveSessionsIfNeeded(for terminalID: PaneSlotID) -> ZmxSessionSnapshot? {
-            guard rehydratedSurfaces.contains(terminalID),
-                  let launcher = zmxLauncher else { return nil }
-            if zmxSessionSnapshot == nil {
-                zmxSessionSnapshot = (try? launcher.listSessions())
-                    .map(ZmxSessionSnapshot.live) ?? .unavailable
-            }
-            return zmxSessionSnapshot
+    ) {
+        guard wakeWorktree(worktreePath) else { return }
+        recordPaneSessions(for: splitTree, paneSessions: paneSessions, worktreePath: worktreePath)
+        guard ghosttyApp?.app != nil else { return }
+        let leaves = splitTree.allLeaves.filter {
+            surfaces[$0] == nil && surfaceRestores[$0] == nil && paneSessions[$0] != nil
         }
 
-        var created: [PaneSlotID: SurfaceHandle] = [:]
-        var pendingInitialInput = extraInitialInput
-        for terminalID in splitTree.allLeaves where surfaces[terminalID] == nil {
-            guard let paneSessionID = paneSessions[terminalID] else { continue }
-            guard canAllocatePTY(for: terminalID) else { continue }
-            guard clearRehydratedIfDaemonGone(
-                terminalID,
-                paneSessionID: paneSessionID,
-                sessionSnapshot: liveSessionsIfNeeded(for: terminalID)
-            ) else { continue }
-            let zmxSpawnConfiguration = resolveZmxSpawnConfiguration(
-                for: terminalID,
-                paneSessionID: paneSessionID,
-                worktreePath: worktreePath,
-                initialCommand: pendingInitialInput?.trimmingCharacters(in: .newlines)
-            )
-            let displayClientID = zmxSpawnConfiguration.map { _ in Self.makeMacDisplayClientID() }
-            let initialInput = pendingInitialInput
-            let waitsForShellReady = Self.shouldWaitForShellReady(
-                extraInitialInput: initialInput,
-                configuration: zmxSpawnConfiguration
-            )
-            if initialInput != nil {
-                explicitInitialInputSurfaces.insert(terminalID)
+        func create(_ slots: [PaneSlotID], liveSessions: Set<String>?) {
+            var input = extraInitialInput
+            for slot in slots {
+                guard surfaces[slot] == nil, let session = paneSessions[slot], paneSessionIDs[slot] == session, canAllocatePTY(for: slot),
+                      clearRehydratedIfDaemonGone(slot, paneSessionID: session, liveSessions: liveSessions),
+                      allocateSurface(terminalID: slot, paneSessionID: session, worktreePath: worktreePath,
+                                      extraInitialInput: input, inheritedWindowSize: inheritedWindowSize) != nil
+                else { continue }
+                input = nil
             }
-            // TERM-5.5: SurfaceHandle.init is failable now — ghostty_surface_new
-            // can return null under libghostty resource exhaustion. Skip the
-            // leaf rather than crash the app; the pane renders the Color.black
-            // + ProgressView fallback until it's re-created.
-            guard let handle = SurfaceHandle(
-                terminalID: terminalID,
-                app: app,
-                worktreePath: worktreePath,
-                socketPath: socketPath,
-                zmxSpawnConfiguration: zmxSpawnConfiguration,
-                extraInitialInput: waitsForShellReady || zmxSpawnConfiguration?.runsInitialCommand == true ? nil : initialInput,
-                terminalManager: self,
-                remoteAttachmentRegistry: remoteAttachmentRegistry,
-                displayOwnershipStore: displayOwnershipStore,
-                displayClientID: displayClientID,
-                initialGridSize: consumeCachedGridSize(for: terminalID),
-                inheritedWindowSize: rehydratedSurfaces.contains(terminalID) ? nil
-                    : inheritedWindowSize ?? initialWindowSizeForNewSession(inheritingFrom: focusedTerminalID)
-            ) else {
-                explicitInitialInputSurfaces.remove(terminalID)
-                continue
-            }
-            if waitsForShellReady, zmxSpawnConfiguration?.runsInitialCommand != true, let initialInput {
-                queueInitialInputUntilShellReady(initialInput, for: terminalID)
-            }
-            pendingInitialInput = nil
-            didCreateSurface(for: terminalID)
-            surfaces[terminalID] = handle
-            created[terminalID] = handle
-            registerForPortScan(terminalID)
         }
-        return created
+
+        guard confirmedLiveSessions == nil, let launcher = zmxLauncher,
+              leaves.contains(where: rehydratedSurfaces.contains) else {
+            create(leaves, liveSessions: confirmedLiveSessions)
+            return
+        }
+
+        let id = UUID()
+        let task = Task { @MainActor in
+            let live = try? await launcher.liveSessionNames()
+            let current = leaves.filter { surfaceRestores[$0]?.id == id }
+            var completed = zmxLauncher === launcher && current.count == leaves.count
+            if zmxLauncher === launcher, !current.isEmpty {
+                create(current, liveSessions: live)
+                for slot in current {
+                    if surfaceRestores[slot]?.startInBackground == true,
+                       surfaces[slot]?.startForBackgroundLaunch() != true {
+                        completed = false
+                        NSLog("[Graftty] failed to start a background pane for %@", worktreePath)
+                    }
+                    if let visible = surfaceRestores[slot]?.visible { setVisible(visible, for: slot) }
+                }
+                if let focusedTerminalID, current.contains(focusedTerminalID),
+                   surfaceRestores[focusedTerminalID]?.visible != false {
+                    surfaces[focusedTerminalID]?.setFocus(true)
+                }
+                objectWillChange.send()
+                surfaceBudget.scheduleTrim()
+            }
+            for slot in current where surfaceRestores[slot]?.id == id { surfaceRestores[slot] = nil }
+            return completed
+        }
+        for slot in leaves { surfaceRestores[slot] = SurfaceRestore(id: id, task: task) }
     }
 
     /// The controlling client's grid takes precedence over a host follower's viewport.
@@ -772,15 +769,19 @@ final class TerminalManager: ObservableObject {
             worktreePath: worktreePath,
             hostOwned: hostManagedBackend == nil
         )
+        if let existing = surfaces[terminalID] { return existing }
+        guard hostManagedBackend != nil || canAllocatePTY(for: terminalID) else { return nil }
+        return allocateSurface(terminalID: terminalID, paneSessionID: paneSessionID, worktreePath: worktreePath,
+                               extraInitialInput: extraInitialInput, hostManagedBackend: hostManagedBackend,
+                               sourceID: sourceID)
+    }
+
+    private func allocateSurface(
+        terminalID: PaneSlotID, paneSessionID: PaneSessionID, worktreePath: String,
+        extraInitialInput: String?, hostManagedBackend: SurfaceHandleZmxBackend? = nil,
+        sourceID: PaneSlotID? = nil, inheritedWindowSize: PtyProcess.WindowSize? = nil
+    ) -> SurfaceHandle? {
         guard let app = ghosttyApp?.app else { return nil }
-        if let existing = surfaces[terminalID] {
-            return existing
-        }
-
-        guard hostManagedBackend != nil || canAllocatePTY(for: terminalID)
-        else { return nil }
-        guard clearRehydratedIfDaemonGone(terminalID, paneSessionID: paneSessionID, sessionSnapshot: nil) else { return nil }
-
         let isDirectHostManagedSurface = hostManagedBackend != nil
         let surfaceWorktreePath = isDirectHostManagedSurface
             ? FileManager.default.homeDirectoryForCurrentUser.path
@@ -818,7 +819,7 @@ final class TerminalManager: ObservableObject {
             hostManagedBackend: hostManagedBackend,
             initialGridSize: consumeCachedGridSize(for: terminalID),
             inheritedWindowSize: isDirectHostManagedSurface || rehydratedSurfaces.contains(terminalID) ? nil
-                : initialWindowSizeForNewSession(inheritingFrom: sourceID ?? focusedTerminalID)
+                : inheritedWindowSize ?? initialWindowSizeForNewSession(inheritingFrom: sourceID ?? focusedTerminalID)
         ) else {
             explicitInitialInputSurfaces.remove(terminalID)
             return nil
@@ -876,53 +877,42 @@ final class TerminalManager: ObservableObject {
     /// zmx daemon is gone, the imminent `zmx attach` will create a fresh
     /// daemon. Drop the old pane name and treat the pane as fresh so the
     /// queued launch command runs.
-    /// `sessionSnapshot` lets callers batch one `zmx list` across many
-    /// leaves; pass `nil` to fall back to a per-call check.
+    /// A failed probe leaves the rehydration marker in place.
     private func clearRehydratedIfDaemonGone(
         _ terminalID: PaneSlotID,
         paneSessionID: PaneSessionID,
-        sessionSnapshot: ZmxSessionSnapshot?
+        liveSessions: Set<String>?
     ) -> Bool {
-        guard rehydratedSurfaces.contains(terminalID),
+        guard rehydratedSurfaces.contains(terminalID), let liveSessions,
               let launcher = zmxLauncher else { return true }
         let name = launcher.sessionName(for: paneSessionID)
-        let missing: Bool
-        switch sessionSnapshot {
-        case .live(let sessions):
-            missing = !sessions.contains(name)
-        case .unavailable:
-            missing = false
-        case nil:
-            missing = launcher.isSessionMissing(name)
+        guard !liveSessions.contains(name) else { return true }
+        do { try managedSessionMissing?(terminalID) }
+        catch {
+            NSLog("[Graftty] Could not retain interrupted session: %@", error.localizedDescription)
+            return false
         }
-        if missing {
-            do { try managedSessionMissing?(terminalID) }
-            catch {
-                NSLog("[Graftty] Could not retain interrupted session: %@", error.localizedDescription)
-                return false
-            }
-            if let receipt = shellStartupReceipts[terminalID],
-               FileManager.default.fileExists(atPath: receipt.path) {
-                shellStartupCommands.removeValue(forKey: terminalID)
-                shellStartupReceipts.removeValue(forKey: terminalID)
-                try? FileManager.default.removeItem(at: receipt)
-                explicitInitialInputSurfaces.remove(terminalID)
-            }
-            // Prefer the newest spawn in the log over a possibly older cache.
-            if let previousPID = ZmxPIDLookup.shellPID(
-                logFile: launcher.logFile(forSession: name), sessionName: name
-            ) ?? cachedShellPIDs[terminalID] {
-                obsoleteShellPIDs[terminalID] = previousPID
-            }
-            cachedShellPIDs[terminalID] = nil
-            shellReadyFired.remove(terminalID)
-            clearRehydrated(terminalID)
-            registerForPortScan(terminalID, resetting: true)
-            titles.removeValue(forKey: terminalID)
-            pwds.removeValue(forKey: terminalID)
-            if renderedTitles.removeValue(forKey: terminalID) != nil {
-                paneTitleInvalidations.schedule()
-            }
+        if let receipt = shellStartupReceipts[terminalID],
+           FileManager.default.fileExists(atPath: receipt.path) {
+            shellStartupCommands.removeValue(forKey: terminalID)
+            shellStartupReceipts.removeValue(forKey: terminalID)
+            try? FileManager.default.removeItem(at: receipt)
+            explicitInitialInputSurfaces.remove(terminalID)
+        }
+        // Prefer the newest spawn in the log over a possibly older cache.
+        if let previousPID = ZmxPIDLookup.shellPID(
+            logFile: launcher.logFile(forSession: name), sessionName: name
+        ) ?? cachedShellPIDs[terminalID] {
+            obsoleteShellPIDs[terminalID] = previousPID
+        }
+        cachedShellPIDs[terminalID] = nil
+        shellReadyFired.remove(terminalID)
+        clearRehydrated(terminalID)
+        registerForPortScan(terminalID, resetting: true)
+        titles.removeValue(forKey: terminalID)
+        pwds.removeValue(forKey: terminalID)
+        if renderedTitles.removeValue(forKey: terminalID) != nil {
+            paneTitleInvalidations.schedule()
         }
         return true
     }
@@ -1056,6 +1046,10 @@ final class TerminalManager: ObservableObject {
     ) -> Bool {
         var allStarted = true
         for terminalID in splitTree.allLeaves {
+            if surfaceRestores[terminalID] != nil {
+                surfaceRestores[terminalID]?.startInBackground = true
+                continue
+            }
             guard let handle = surfaces[terminalID] else { continue }
             if !handle.startForBackgroundLaunch() {
                 allStarted = false
@@ -1174,7 +1168,10 @@ final class TerminalManager: ObservableObject {
     /// clean full frame.
     func setVisible(_ visible: Bool, for terminalID: PaneSlotID) {
         if visible && !wakePane(terminalID) { return }
-        guard let handle = surfaces[terminalID] else { return }
+        guard let handle = surfaces[terminalID] else {
+            surfaceRestores[terminalID]?.visible = visible
+            return
+        }
         handle.setVisible(visible)
         if handle.isVisible == true {
             handle.resyncVisibleGrid()
@@ -1270,6 +1267,14 @@ final class TerminalManager: ObservableObject {
         when shouldFocus: (() -> Bool)? = nil,
         onFocused: (() -> Void)? = nil
     ) {
+        if let pending = pendingSurfaceRestore(for: terminalID) {
+            Task {
+                _ = await pending.value
+                guard surfaces[terminalID] != nil else { return }
+                promoteToFirstResponder(terminalID, when: shouldFocus, onFocused: onFocused)
+            }
+            return
+        }
         attemptPromoteToFirstResponder(
             terminalID,
             when: shouldFocus,
@@ -1400,21 +1405,22 @@ final class TerminalManager: ObservableObject {
     }
 
     @discardableResult
-    func retryAttachment(for terminalID: PaneSlotID) -> Bool {
+    func retryAttachment(for terminalID: PaneSlotID) async -> Bool {
         guard attachmentFailures[terminalID] != nil,
               let sessionID = paneSessionIDs[terminalID],
               let path = paneWorktreePaths[terminalID] ?? surfaces[terminalID]?.worktreePath else { return false }
-        let wasFocused = focusedTerminalID == terminalID
-        evictSurface(terminalID: terminalID, forRetry: true)
-        guard createSurface(terminalID: terminalID, paneSessionID: sessionID,
-                            worktreePath: path) != nil else {
-            attachmentFailures[terminalID] = "Could not recreate the terminal view. Retry to try again."
-            return false
+        if let pending = pendingSurfaceRestore(for: terminalID) {
+            _ = await pending.value
+            return surfaces[terminalID] != nil
         }
-        attachmentFailures[terminalID] = nil
-        objectWillChange.send()
-        if wasFocused { setFocus(terminalID) }
-        return true
+        evictSurface(terminalID: terminalID, forRetry: true)
+        createSurfaces(for: SplitTree(root: .leaf(terminalID)), paneSessions: [terminalID: sessionID], worktreePath: path)
+        if let pending = pendingSurfaceRestore(for: terminalID) {
+            _ = await pending.value
+        } else if focusedTerminalID == terminalID, surfaces[terminalID] != nil {
+            setFocus(terminalID)
+        }
+        return paneSessionIDs[terminalID] == sessionID && surfaces[terminalID] != nil
     }
 
     /// Soft destroy. Releases the libghostty surface (freeing scrollback
@@ -1425,6 +1431,7 @@ final class TerminalManager: ObservableObject {
     /// pane→session map, and the `shellReadyFired` / `firstPaneMarkers`
     /// labels, and does NOT call `killZmxSession` or fire `paneClosed`.
     func evictSurface(terminalID: PaneSlotID, forRetry: Bool = false) {
+        surfaceRestores[terminalID] = nil
         if let handle = surfaces.removeValue(forKey: terminalID) {
             let size = GridSize(handle.queryGridSize())
             if size.cols > 0 && size.rows > 0 {
@@ -1561,12 +1568,14 @@ final class TerminalManager: ObservableObject {
     func remoteSpawnConfiguration(
         forSessionName sessionName: String,
         defaults: UserDefaults = .standard
-    ) -> ZmxSpawnConfiguration? {
-        guard let paneUUID = paneID(forSessionName: sessionName) else { return nil }
-        let id = PaneSlotID(id: paneUUID)
-        guard
-              let sessionID = paneSessionIDs[id],
-              let path = paneWorktreePaths[id] else { return nil }
+    ) async throws -> ZmxSpawnConfiguration? {
+        guard let id = paneSlotIDsBySessionName[sessionName], let sessionID = paneSessionIDs[id],
+              paneWorktreePaths[id] != nil else { return nil }
+        // The first remote attach can create the daemon. It needs the same
+        // decision about replaying a pending startup command as the Mac pane.
+        while let restore = pendingSurfaceRestore(for: id) { _ = await restore.value }
+        guard paneSessionIDs[id] == sessionID, paneSlotIDsBySessionName[sessionName] == id,
+              let path = paneWorktreePaths[id] else { throw CancellationError() }
         return resolveZmxSpawnConfiguration(
             for: id, paneSessionID: sessionID, worktreePath: path, defaults: defaults
         )
@@ -1590,6 +1599,9 @@ final class TerminalManager: ObservableObject {
         worktreePath: String? = nil,
         hostOwned: Bool = true
     ) {
+        if paneWorktreePaths[terminalID] != worktreePath || !hostOwned {
+            surfaceRestores[terminalID] = nil
+        }
         let previousSession = paneSessionIDs[terminalID]
         if previousSession != paneSessionID {
             forgetPaneSession(for: terminalID)
@@ -1655,6 +1667,7 @@ final class TerminalManager: ObservableObject {
     }
 
     private func forgetPaneSession(for terminalID: PaneSlotID) {
+        surfaceRestores[terminalID] = nil
         portScanPaneGenerations[terminalID] = nil
         portScanSessionQuery = nil
         remoteViewerPaneSlots.remove(terminalID)
@@ -1751,7 +1764,7 @@ final class TerminalManager: ObservableObject {
             let oldRows = handle.followerScrollbar.total
             handle.updateFollowerScrollbar(scrollbar)
             if handle.isVisible == false, scrollbar.total / 1024 > oldRows / 1024 {
-                surfaceBudget.hiddenHistoryDidGrow()
+                surfaceBudget.scheduleTrim()
             }
         case .setTitle(let title):
             guard let terminalID else { return }

@@ -5,8 +5,8 @@ import Foundation
 ///
 /// # Lifetime
 /// Created once at app startup with the resolved executable URL. The
-/// public surface is small and synchronous; use `kill` from a background
-/// queue if calling from the UI thread (see TerminalManager).
+/// UI and control requests use `liveSessionNames()` for asynchronous probes.
+/// Run synchronous subprocess operations such as `kill` on a background queue.
 public final class ZmxLauncher: Sendable {
     public enum SendError: Swift.Error, Equatable, LocalizedError {
         case unavailable
@@ -271,6 +271,10 @@ public final class ZmxLauncher: Sendable {
     /// returns an empty set on parse failure or unavailability.
     public func listSessions() throws -> Set<String> {
         guard isAvailable else { return [] }
+        return try querySessionNames()
+    }
+
+    private func querySessionNames() throws -> Set<String> {
         let output = try ZmxRunner.run(
             executable: executable,
             args: ["list", "--short"],
@@ -278,6 +282,11 @@ public final class ZmxLauncher: Sendable {
             timeout: 2.0
         )
         return Set(parseListOutput(output))
+    }
+
+    /// A fresh listing for callers on the main actor or serving control requests.
+    public func liveSessionNames() async throws -> Set<String> {
+        try await ZmxRunner.offload { try self.querySessionNames() }
     }
 
     /// Live shell PIDs from `zmx list`. Current daemons expose the shell
@@ -313,10 +322,8 @@ public final class ZmxLauncher: Sendable {
     /// toward not fabricating a session-loss event, since spurious
     /// restarts are visible to the user and missed restarts are not.
     ///
-    /// Use at the two moments Graftty touches zmx for a specific pane:
-    /// before creating a surface for a rehydrated pane (cold-start
-    /// daemon-loss detection), and inside the close-surface handler
-    /// (mid-flight daemon-loss detection).
+    /// The legacy attach client's exit callback uses this on a background
+    /// queue to distinguish a lost attachment from a completed shell.
     public func isSessionMissing(_ sessionName: String) -> Bool {
         guard isAvailable else { return false }
         guard let sessions = try? listSessions() else { return false }

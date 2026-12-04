@@ -347,14 +347,21 @@ enum AddWorktreeFlow {
                 terminalManager.registerForPortScan(pane)
             }
         } else {
-            let createdSurfaces = terminalManager.createSurfaces(
+            terminalManager.createSurfaces(
                 for: splitTree,
                 paneSessions: appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].paneSessions,
                 worktreePath: worktreePath,
                 extraInitialInput: initialCommand.map { $0 + "\r" },
                 inheritedWindowSize: terminalManager.initialWindowSizeForNewSession(inheritingFrom: startupSourcePane)
             )
-            guard let firstHandle = createdSurfaces[firstLeaf] ?? terminalManager.handle(for: firstLeaf) else {
+            if let restore = terminalManager.pendingSurfaceRestore(for: firstLeaf) {
+                _ = await restore.value
+            }
+            guard let (repoIdx, wtIdx) = appState.wrappedValue.indices(forWorktreePath: worktreePath),
+                  creationIsCurrent() else {
+                return .failure(.discoveryFailed("creation row was replaced during terminal startup"))
+            }
+            guard let firstHandle = terminalManager.handle(for: firstLeaf) else {
                 detachStartupSurfaces(in: splitTree, terminalManager: terminalManager)
                 appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].state = .closed
                 return .failure(.discoveryFailed("failed to create terminal surface"))

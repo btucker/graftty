@@ -533,10 +533,21 @@ struct GrafttyApp: App {
                 )
             }
         ) else { return }
-        let path = appState.selectedWorktreePath
-        let worktree = path.flatMap { appState.worktree(forPath: $0) }
+        guard let path = appState.selectedWorktreePath, let worktree = appState.worktree(forPath: path) else { return }
+        if worktree.splitTree.allLeaves.contains(where: { terminalManager.pendingSurfaceRestore(for: $0) != nil }) {
+            Task { @MainActor in
+                await terminalManager.waitForSurfaceRestores(in: worktree.splitTree)
+                guard appState.selectedWorktreePath == path, let current = appState.worktree(forPath: path),
+                      current.id == worktree.id else { return }
+                activateDeepLink(to: current)
+            }
+        } else {
+            activateDeepLink(to: worktree)
+        }
+    }
+
+    private func activateDeepLink(to worktree: WorktreeEntry) {
         NSApp.activate(ignoringOtherApps: true)
-        guard let worktree else { return }
         workspaceWindows.windowShowing(worktree.id)?.bringForward()
         // Window activation mirrors that window's selection into AppState.
         appState.selectedWorktreePath = worktree.path
@@ -1113,9 +1124,7 @@ struct GrafttyApp: App {
         // attach wins the race to create a new zmx daemon, its cwd becomes
         // the daemon's shell cwd, so resolve the pane back to its worktree.
         webController.setSessionSpawnProvider { [terminalManager = tm] sessionName in
-            await MainActor.run {
-                terminalManager.remoteSpawnConfiguration(forSessionName: sessionName)
-            }
+            try await terminalManager.remoteSpawnConfiguration(forSessionName: sessionName)
         }
         webController.setSessionWorktreeProvider { sessionName in
             await MainActor.run { worktreeManagement.worktreePath(forSessionName: sessionName) }

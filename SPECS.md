@@ -1926,6 +1926,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ZMX-7.5** When the application prepares a persisted running multi-pane worktree for restoration, it shall mark every leaf as rehydrated and its remembered primary leaf as the sole first-pane-eligible pane, independent of the retained focus, so later missing-session recovery can recreate missing shells without touching surviving sessions.
 
+**ZMX-7.6** When a worktree needs rehydrated terminal surfaces, the Mac shall probe zmx once for the batch without blocking the main thread and recover only panes whose sessions are confirmed missing.
+
+**ZMX-7.7** While a control request waits for the zmx session list, the host shall continue serving team inbox file I/O.
+
 ### ZMX-8.x — Manual Restart
 
 **ZMX-8.1** The Settings → Advanced pane shall expose a "Restart ZMX…" button that, after user confirmation, tears down every running pane across every worktree — invoking the same `destroySurface` / `zmx kill --force` path as per-worktree Stop (`TERM-1.2` / `ZMX-4.3`) — and then marks each affected worktree `.closed` via `prepareForStop` (`STATE-2.11`), preserving each worktree's `splitTree`, `focusedPaneSlotID`, and `primaryPaneSlotID` so re-opening recreates the same layout and startup ownership at the same leaf IDs under freshly-spawned zmx daemons. The confirmation alert (`NSAlert` with `.warning` style) shall name the destructive consequence explicitly — how many sessions across how many worktrees will end, with a "Any unsaved work in those sessions will be lost" warning (pluralization per `ZmxRestartConfirmation.informativeText`) — and shall offer "Restart ZMX" and "Cancel" buttons with Cancel as the default dismissal. If no worktrees are running at click time, the alert shall state that the action will have no effect rather than silently no-op.

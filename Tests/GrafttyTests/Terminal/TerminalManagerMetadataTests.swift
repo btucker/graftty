@@ -383,7 +383,7 @@ struct TerminalManagerMetadataTests {
     }
 
     @Test("@spec GIT-5.24: When a local or paired client opens an ordinary terminal, the application shall start a shell without executing a legacy default command or launching the default agent.")
-    func ordinaryTerminalDoesNotLaunchLegacyCommand() throws {
+    func ordinaryTerminalDoesNotLaunchLegacyCommand() async throws {
         let defaults = try #require(UserDefaults(suiteName: "graftty-startup-\(UUID().uuidString)"))
         defaults.set("printf mobile", forKey: "defaultCommand")
         defaults.set(true, forKey: "defaultCommandFirstPaneOnly")
@@ -401,24 +401,24 @@ struct TerminalManagerMetadataTests {
         let macConfiguration = try #require(manager.resolveZmxSpawnConfiguration(
             for: primary, paneSessionID: firstSession, worktreePath: "/tmp", defaults: defaults
         ))
-        let configuration = try #require(manager.remoteSpawnConfiguration(
+        let configuration = try #require(await manager.remoteSpawnConfiguration(
             forSessionName: ZmxLauncher.sessionName(for: firstSession), defaults: defaults
         ))
         #expect(configuration.env["GRAFTTY_INITIAL_COMMAND"] == nil)
         #expect(macConfiguration.env["GRAFTTY_INITIAL_COMMAND"] == configuration.env["GRAFTTY_INITIAL_COMMAND"])
-        #expect(manager.remoteSpawnConfiguration(
+        #expect(try await manager.remoteSpawnConfiguration(
             forSessionName: ZmxLauncher.sessionName(for: secondSession), defaults: defaults
         )?.runsInitialCommand == false)
         #expect(!manager.consumeExplicitInitialInputMarker(primary))
         manager.markRehydrated(secondary)
         defaults.set(false, forKey: "defaultCommandFirstPaneOnly")
-        #expect(manager.remoteSpawnConfiguration(
+        #expect(try await manager.remoteSpawnConfiguration(
             forSessionName: ZmxLauncher.sessionName(for: secondSession), defaults: defaults
         )?.runsInitialCommand == false)
     }
 
     @Test("A consumed agent prompt loader is not replayed by a later remote attachment")
-    func remoteAttachmentDoesNotReplayConsumedLoader() throws {
+    func remoteAttachmentDoesNotReplayConsumedLoader() async throws {
         let manager = TerminalManager(socketPath: "/tmp/graftty-test.sock")
         manager.zmxLauncher = ZmxLauncher(executable: URL(fileURLWithPath: "/usr/bin/true"), zmxDir: URL(fileURLWithPath: "/tmp/zmx-test"))
         let pane = PaneSlotID()
@@ -430,7 +430,7 @@ struct TerminalManagerMetadataTests {
         let receipt = try #require(first.startupReceipt)
         defer { try? FileManager.default.removeItem(at: receipt) }
         try Data().write(to: receipt)
-        #expect(manager.remoteSpawnConfiguration(
+        #expect(try await manager.remoteSpawnConfiguration(
             forSessionName: ZmxLauncher.sessionName(for: session)
         )?.runsInitialCommand == false)
     }

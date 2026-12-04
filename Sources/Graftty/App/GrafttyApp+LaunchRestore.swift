@@ -70,7 +70,7 @@ extension GrafttyApp {
                 }
             }
             if let launcher = terminalManager.zmxLauncher {
-                let liveSessions = try? await OffMainIO.run { try launcher.listSessions() }
+                let liveSessions = try? await launcher.liveSessionNames()
                 let recoveredPaths = Self.recoverRetainedWorktrees(appState: binding,
                     terminalManager: terminalManager, liveSessions: liveSessions)
                 for path in recoveredPaths {
@@ -160,7 +160,7 @@ extension GrafttyApp {
                 )
                 let wt = appState.repos[repoIdx].worktrees[wtIdx]
                 guard wt.path == selectedPath else { continue }
-                _ = terminalManager.createSurfaces(
+                terminalManager.createSurfaces(
                     for: wt.splitTree,
                     paneSessions: wt.paneSessions,
                     worktreePath: wt.path
