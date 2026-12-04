@@ -5,7 +5,7 @@ import GrafttyProtocol
 
 @MainActor
 struct SidebarLocalWorktreeIdentityTests {
-    @Test("@spec PERF-1.64: When the Mac projects the selected local worktree after the sidebar, the application shall reuse the sidebar's metadata and row caches.")
+    @Test("@spec PERF-1.66: When the Mac projects the selected local worktree after the sidebar, the application shall reuse the sidebar's metadata and row caches.")
     func selectedRowReusesSidebarProjection() throws {
         let worktree = WorktreeEntry(path: "/repo/.worktrees/topic", branch: "topic")
         let state = AppState(repos: [.init(path: "/repo", displayName: "Repo", worktrees: [worktree])])

@@ -1450,7 +1450,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERSIST-2.12** When a background source (an attention auto-clear timer or a branch change found by the filesystem monitor) changes `AppState`, the application shall save the change within the save delay even while no window is open.
 
-**PERSIST-2.13** When a Mac window changes its shared application state binding, the application shall schedule the current state for saving without waiting for a scene update.
+**PERSIST-2.14** When a Mac window changes its shared application state binding, the application shall schedule the current state for saving without waiting for a scene update.
 
 ### PERSIST-3.x — Restore on Launch
 
@@ -6486,9 +6486,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.63** When a repository leaves the Mac's state, the application shall drop its cached project icon, so icons do not accumulate over a long session.
 
-**PERF-1.64** When the Mac projects the selected local worktree after the sidebar, the application shall reuse the sidebar's metadata and row caches.
-
 **PERF-1.65** When SwiftUI updates a native status pulse with the same rendered content, the application shall retain the hosted root and apply the next content change.
+
+**PERF-1.66** When the Mac projects the selected local worktree after the sidebar, the application shall reuse the sidebar's metadata and row caches.
 
 ## PORTS — PORTS
 
