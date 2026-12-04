@@ -12,13 +12,27 @@ struct WorktreeStatsStoreLocalGitTimeoutTests {
     @Test("@spec PERF-1.44: While the HEAD and upstream commit IDs stay fixed, recurring Git polls shall reuse committed counts for up to one minute and still read working-tree status.")
     func reusesCommittedStatsOnly() async throws {
         let executor = TimeoutRecordingCLIExecutor()
-        let compute = WorktreeStatsStore.makeDefaultCompute(executor: executor)
+        let compute = WorktreeStatsStore.makeDefaultCompute(executor: executor, refBatch: GitStatsRefBatch())
         let result = await compute("/worktree", "/repo", "feature", "main")
         #expect(result.stats != nil)
         let before = executor.recordedInvocations.count
         _ = await compute("/worktree", "/repo", "feature", "main")
         let repeated = executor.recordedInvocations.dropFirst(before).map { $0.args.first }
-        #expect(repeated == ["rev-parse", "status"])
+        #expect(repeated == ["status"])
+    }
+
+    @Test("@spec DIVERGE-4.13: When polling linked worktrees together, the application shall share shallow state and upstream tips across the batch and read each worktree’s HEAD and dirty state in one status command.")
+    func linkedPollsShareRepositoryReads() async {
+        let executor = TimeoutRecordingCLIExecutor()
+        let compute = WorktreeStatsStore.makeDefaultCompute(executor: executor, refBatch: GitStatsRefBatch())
+        async let first = compute("/one", "/repo", "feature", "main")
+        async let second = compute("/two", "/repo", "other", "main")
+        let results = await [first, second]
+        #expect(results.allSatisfy { $0.stats != nil })
+        let commands = executor.recordedInvocations.map { $0.args.first }
+        #expect(commands.filter { $0 == "for-each-ref" }.count == 1)
+        #expect(commands.filter { $0 == "rev-parse" }.count == 1)
+        #expect(commands.filter { $0 == "status" }.count == 2)
     }
 
     @Test func committedCountsRevalidateAfterTheCacheWindow() async {
@@ -222,7 +236,11 @@ private final class TimeoutRecordingCLIExecutor: CLIExecutor, @unchecked Sendabl
     private func output(for args: [String]) -> CLIOutput {
         let stdout: String
         switch args.first {
-        case "rev-parse": stdout = "false\n" + String(repeating: String(repeating: "a", count: 40) + "\n", count: 3)
+        case "rev-parse":
+            stdout = args.count == 2 ? "false\n" : "false\n" + String(repeating: String(repeating: "b", count: 40) + "\n", count: 2)
+        case "for-each-ref":
+            stdout = ["main", "feature", "other"].map { "refs/remotes/origin/\($0)\t" + String(repeating: "b", count: 40) }.joined(separator: "\n")
+        case "status": stdout = "# branch.oid " + String(repeating: "a", count: 40) + "\n# branch.head feature\n"
         case "rev-list": stdout = "0\n"
         default: stdout = ""
         }

@@ -119,6 +119,36 @@ final class GitCommitStatsCache: @unchecked Sendable {
     }
 }
 
+/// One repository's immutable ref snapshot, shared by worktrees refreshing together.
+actor GitStatsRefBatch {
+    struct Snapshot: Sendable {
+        let isShallow: Bool
+        let tips: [String: String]
+    }
+
+    nonisolated let created = ContinuousClock.now
+    private var read: Task<Snapshot, Error>?
+
+    func snapshot(at repo: String, deadline: GitCommandDeadline, using executor: CLIExecutor?) async throws -> Snapshot {
+        if let read { return try await read.value }
+        let task = Task {
+            let shallow = try await GitRunner.run(args: ["rev-parse", "--is-shallow-repository"],
+                at: repo, timeout: try deadline.remaining(), using: executor)
+            let output = try await GitRunner.run(
+                args: ["for-each-ref", "--format=%(refname)%09%(objectname)", "refs/heads", "refs/remotes/origin"],
+                at: repo, timeout: try deadline.remaining(), using: executor)
+            var tips = [String: String]()
+            for line in output.split(separator: "\n") {
+                let fields = line.split(separator: "\t", maxSplits: 1)
+                if fields.count == 2 { tips[String(fields[0])] = String(fields[1]) }
+            }
+            return Snapshot(isShallow: shallow.trimmingCharacters(in: .whitespacesAndNewlines) != "false", tips: tips)
+        }
+        read = task
+        return try await task.value
+    }
+}
+
 public enum GitWorktreeStats {
 
     /// Picks the upstream refs a worktree's divergence is measured
@@ -205,6 +235,10 @@ public enum GitWorktreeStats {
         return (insertions: insertions, deletions: deletions)
     }
 
+    static func isObjectID<S: StringProtocol>(_ id: S) -> Bool {
+        (id.utf8.count == 40 || id.utf8.count == 64) && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
     private static func leadingInt(_ s: String) -> Int? {
         var digits = ""
         for ch in s {
@@ -213,11 +247,7 @@ public enum GitWorktreeStats {
         return Int(digits)
     }
 
-    /// Computes divergence stats for a worktree vs. the union of its
-    /// upstream refs. Runs three local git commands in sequence (four when
-    /// there are two upstream refs); each is awaited so callers yield
-    /// rather than block. Throws if git fails
-    /// to launch or exits non-zero.
+    /// Computes divergence stats for a worktree vs. the union of its upstream refs.
     ///
     /// Semantics:
     /// - `behind` = commits reachable from any upstream ref but not
@@ -248,7 +278,7 @@ public enum GitWorktreeStats {
         upstreamRefs: UpstreamRefs,
         deadline: GitCommandDeadline?,
         using executor: CLIExecutor? = nil,
-        comparison: GitCommitStatsCache.Comparison? = nil,
+        resolvedRefs: UpstreamRefs? = nil,
         cache: GitCommitStatsCache? = nil
     ) async throws -> WorktreeStats {
         func git(_ args: [String]) async throws -> String {
@@ -304,8 +334,18 @@ public enum GitWorktreeStats {
             return .init(ahead: ahead, behind: behind, diff: diff, branchDiff: branchDiff)
         }
 
+        // Porcelain v2 quotes filenames containing newlines. Only non-header
+        // records describe changes. Skip Git's upstream graph walk: the
+        // sidebar compares a different set of refs and already caches it.
+        let status = try await git(["status", "--porcelain=v2", "--branch", "--no-ahead-behind"])
+        let lines = status.split(separator: "\n")
+        let dirty = lines.contains { !$0.hasPrefix("# ") }
         let counts: GitCommitStatsCache.Counts
-        if let comparison {
+        if let resolvedRefs {
+            let prefix = "# branch.oid "
+            guard let line = lines.first(where: { $0.hasPrefix(prefix) }),
+                  isObjectID(line.dropFirst(prefix.count)) else { throw GitWorktreeStatsError.unresolvedHEAD }
+            let comparison = GitCommitStatsCache.Comparison(head: String(line.dropFirst(prefix.count)), refs: resolvedRefs)
             if let cached = cache?.counts(at: worktreePath, for: comparison) {
                 counts = cached
             } else {
@@ -318,8 +358,6 @@ public enum GitWorktreeStats {
             counts = try await committed(head: "HEAD", refs: upstreamRefs)
         }
 
-        let statusOutput = try await git(["status", "--porcelain"])
-        let dirty = !statusOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let uncommitted: (insertions: Int, deletions: Int)
         if dirty {
             uncommitted = (try? parseShortStat(await git(["diff", "--shortstat", "HEAD"]))) ?? (0, 0)
@@ -345,4 +383,5 @@ public enum GitWorktreeStats {
 public enum GitWorktreeStatsError: Swift.Error, Equatable {
     case gitFailed(CLIError)
     case unparseableRevList(String)
+    case unresolvedHEAD
 }

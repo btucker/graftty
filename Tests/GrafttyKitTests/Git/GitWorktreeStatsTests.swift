@@ -529,7 +529,7 @@ struct GitWorktreeStatsRevListTests {
     private static func stubDiffAndStatus(_ executor: FakeCLIExecutor, diffBase: String) {
         executor.stub(command: "git", args: ["diff", "--shortstat", "\(diffBase)...HEAD"],
                       output: .init(stdout: "", stderr: "", exitCode: 0))
-        executor.stub(command: "git", args: ["status", "--porcelain"],
+        executor.stub(command: "git", args: ["status", "--porcelain=v2", "--branch", "--no-ahead-behind"],
                       output: .init(stdout: "", stderr: "", exitCode: 0))
     }
 

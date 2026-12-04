@@ -135,10 +135,10 @@ struct GitAutoTrackingTests {
             let base = String(repeating: "b", count: 40)
             let pushed = String(repeating: "c", count: 40)
             let defaultRef = local ? "refs/heads/main" : "refs/remotes/origin/main"
-            let args = ["rev-parse", "--is-shallow-repository", "--revs-only", "--end-of-options", "HEAD", defaultRef, "refs/remotes/origin/\(branch)"]
-            let ids = [head, base] + (hasOwnRemote ? [pushed] : [])
+            let args = ["rev-parse", "--is-shallow-repository", "--revs-only", "--end-of-options", defaultRef, "refs/remotes/origin/\(branch)"]
+            let ids = [base] + (hasOwnRemote ? [pushed] : [])
             executor.stub(command: "git", args: args, output: .init(stdout: "false\n" + ids.joined(separator: "\n"), stderr: "", exitCode: 0))
-            let refs = Array(ids.dropFirst())
+            let refs = ids
             if hasOwnRemote {
                 for args in [["rev-list", "--count"] + refs + ["^\(head)"], ["rev-list", "--count", head] + refs.map { "^\($0)" }] {
                     executor.stub(command: "git", args: args, output: .init(stdout: "1\n", stderr: "", exitCode: 0))
@@ -154,7 +154,7 @@ struct GitAutoTrackingTests {
                 executor.stub(command: "git", args: ["diff", "--shortstat", "\(base)...\(head)"],
                               output: .init(stdout: "2 files changed, 20 insertions(+), 5 deletions(-)\n", stderr: "", exitCode: 0))
             }
-            executor.stub(command: "git", args: ["status", "--porcelain"], output: .init(stdout: "", stderr: "", exitCode: 0))
+            executor.stub(command: "git", args: ["status", "--porcelain=v2", "--branch", "--no-ahead-behind"], output: .init(stdout: "# branch.oid \(head)\n", stderr: "", exitCode: 0))
             let compute = WorktreeStatsStore.makeDefaultCompute(executor: executor, useLocalDefault: local,
                                                                fallbackDefaultBranch: "feature-at-add-time")
             let result = await compute("/repo/role", "/repo", branch, nil)
@@ -180,14 +180,14 @@ struct GitAutoTrackingTests {
         let head = String(repeating: "a", count: 40)
         let base = String(repeating: "b", count: 40)
         for name in ["feature", "main"] {
-            executor.stub(command: "git", args: ["rev-parse", "--is-shallow-repository", "--revs-only", "--end-of-options", "HEAD", "refs/heads/\(name)", "refs/remotes/origin/role"],
-                          output: .init(stdout: "false\n\(head)\n\(base)\n", stderr: "", exitCode: 0))
+            executor.stub(command: "git", args: ["rev-parse", "--is-shallow-repository", "--revs-only", "--end-of-options", "refs/heads/\(name)", "refs/remotes/origin/role"],
+                          output: .init(stdout: "false\n\(base)\n", stderr: "", exitCode: 0))
         }
         executor.stub(command: "git", args: ["rev-list", "--left-right", "--count", "\(head)...\(base)"],
                       output: .init(stdout: "1\t1\n", stderr: "", exitCode: 0))
         executor.stub(command: "git", args: ["diff", "--shortstat", "\(base)...\(head)"],
                       output: .init(stdout: "", stderr: "", exitCode: 0))
-        executor.stub(command: "git", args: ["status", "--porcelain"], output: .init(stdout: "", stderr: "", exitCode: 0))
+        executor.stub(command: "git", args: ["status", "--porcelain=v2", "--branch", "--no-ahead-behind"], output: .init(stdout: "# branch.oid \(head)\n", stderr: "", exitCode: 0))
         let compute = WorktreeStatsStore.makeDefaultCompute(executor: executor, useLocalDefault: true,
                                                            fallbackDefaultBranch: "feature")
         let beforeOrigin = await compute("/repo/role", "/repo", "role", nil)

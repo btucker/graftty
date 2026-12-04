@@ -85,16 +85,18 @@ public final class WorktreeStatsStore {
         case notDue
     }
 
-    /// The compute function invoked off-main to resolve the default
-    /// branch and divergence stats. Injected so tests can supply a
-    /// controllable stub (yielding at a chosen point, returning canned
-    /// output) per instance. In production this defaults to
-    /// `Self.defaultCompute` which uses the real GitRunner.
+    /// Explicit refreshes and successful fetches discard the repo snapshot.
+    /// Expiry also picks up external ref changes when a watcher misses one.
     @ObservationIgnored
-    private let compute: ComputeFunction
+    private let repoRefs = NSCache<NSString, GitStatsRefBatch>()
+    @ObservationIgnored
+    private let committedStats = GitCommitStatsCache()
 
     @ObservationIgnored
-    private let computeLocalDefault: LocalComputeFunction
+    private let compute: ComputeFunction?
+
+    @ObservationIgnored
+    private let computeLocalDefault: LocalComputeFunction?
 
     @ObservationIgnored
     public let autoTracking: GitAutoTracking
@@ -156,13 +158,14 @@ public final class WorktreeStatsStore {
     }
 
     public init(
-        compute: @escaping ComputeFunction = WorktreeStatsStore.defaultCompute,
+        compute: ComputeFunction? = nil,
         fetch: @escaping FetchFunction = WorktreeStatsStore.defaultFetch,
         backgroundProcessLimiter: BackgroundProcessLimiter = BackgroundProcessLimiter(capacity: 4),
         autoTracking: GitAutoTracking? = nil,
-        computeLocalDefault: @escaping LocalComputeFunction = WorktreeStatsStore.defaultLocalCompute,
+        computeLocalDefault: LocalComputeFunction? = nil,
         now: @escaping () -> Date = Date.init
     ) {
+        repoRefs.countLimit = 128
         self.compute = compute
         self.fetch = fetch
         // The shared limiter bounds how many five-subprocess divergence
@@ -262,6 +265,11 @@ public final class WorktreeStatsStore {
     }
 
     public func refresh(worktreePath: String, repoPath: String, branch: String) {
+        repoRefs.removeObject(forKey: repoPath as NSString)
+        enqueueRefresh(worktreePath: worktreePath, repoPath: repoPath, branch: branch)
+    }
+
+    private func enqueueRefresh(worktreePath: String, repoPath: String, branch: String) {
         // Defer to an in-flight refresh only while its Task is plausibly
         // still running. A normal compute completes in milliseconds, so
         // anything older than the abandonment threshold is assumed
@@ -293,9 +301,22 @@ public final class WorktreeStatsStore {
         let worktree = repo?.worktrees.first(where: { $0.path == worktreePath })
         let cached = defaultBranchByRepo[request.repoPath] ?? nil
         let result: ComputeResult
-        if worktreePath != request.repoPath, worktree?.isPinned == true, worktree?.autoTrackEnabled == true {
+        let local = worktreePath != request.repoPath && worktree?.isPinned == true && worktree?.autoTrackEnabled == true
+        if local, let computeLocalDefault {
             result = await computeLocalDefault(worktreePath, request.repoPath, request.branch, cached, repo?.defaultBranchHint)
+        } else if !local, let compute {
+            result = await compute(worktreePath, request.repoPath, request.branch, cached)
         } else {
+            let key = request.repoPath as NSString
+            let batch: GitStatsRefBatch
+            if let existing = repoRefs.object(forKey: key), existing.created.duration(to: .now) < .seconds(15) {
+                batch = existing
+            } else {
+                batch = GitStatsRefBatch()
+                repoRefs.setObject(batch, forKey: key)
+            }
+            let compute = Self.makeDefaultCompute(useLocalDefault: local, fallbackDefaultBranch: local ? repo?.defaultBranchHint : nil,
+                                                  cache: committedStats, refBatch: batch)
             result = await compute(worktreePath, request.repoPath, request.branch, cached)
         }
         return (request.repoPath, result)
@@ -421,7 +442,8 @@ public final class WorktreeStatsStore {
         timeout: Duration = localCommandTimeout(),
         useLocalDefault: Bool = false,
         fallbackDefaultBranch: String? = nil,
-        cache: GitCommitStatsCache = GitCommitStatsCache()
+        cache: GitCommitStatsCache = GitCommitStatsCache(),
+        refBatch: GitStatsRefBatch? = nil
     ) -> ComputeFunction {
         { worktreePath, repoPath, branch, cachedDefault in
             let deadline = GitCommandDeadline(timeout: timeout)
@@ -443,30 +465,38 @@ public final class WorktreeStatsStore {
             }
             let defaultRef = useLocalDefault ? "refs/heads/\(name)" : "origin/\(name)"
             let branchRef = !branch.isEmpty && (branch != name || useLocalDefault) ? "origin/\(branch)" : nil
-            // rev-parse emits the resolved prefix. The optional pushed ref comes
-            // last, so a missing required HEAD or base cannot be mistaken for it.
-            var args = ["rev-parse", "--is-shallow-repository", "--revs-only", "--end-of-options", "HEAD",
-                        useLocalDefault ? defaultRef : "refs/remotes/\(defaultRef)"]
-            if let branchRef { args.append("refs/remotes/\(branchRef)") }
-            guard let resolved = try? await GitRunner.run(args: args, at: worktreePath,
-                    timeout: try deadline.remaining(), using: executor) else {
-                return ComputeResult(defaultBranch: resolvedName, stats: nil)
+            let fullDefault = useLocalDefault ? defaultRef : "refs/remotes/\(defaultRef)"
+            let fullBranch = branchRef.map { "refs/remotes/\($0)" }
+            let stats: WorktreeStats?
+            do {
+                let base: String?
+                let pushed: String?
+                let isShallow: Bool
+                if let refBatch {
+                    let snapshot = try await refBatch.snapshot(at: repoPath, deadline: deadline, using: executor)
+                    base = snapshot.tips[fullDefault]
+                    pushed = fullBranch.flatMap { snapshot.tips[$0] }
+                    isShallow = snapshot.isShallow
+                } else {
+                    // A standalone computation needs only these two refs.
+                    let args = ["rev-parse", "--is-shallow-repository", "--revs-only", "--end-of-options", fullDefault]
+                        + (fullBranch.map { [$0] } ?? [])
+                    let output = try await GitRunner.run(args: args, at: repoPath, timeout: try deadline.remaining(), using: executor)
+                    let lines = output.split(whereSeparator: \.isNewline)
+                    isShallow = lines.first != "false"
+                    base = lines.dropFirst().first.map(String.init)
+                    pushed = lines.dropFirst(2).first.map(String.init)
+                }
+                guard let base, GitWorktreeStats.isObjectID(base), pushed.map(GitWorktreeStats.isObjectID) != false else {
+                    return ComputeResult(defaultBranch: resolvedName, stats: nil)
+                }
+                stats = try await GitWorktreeStats.compute(worktreePath: worktreePath,
+                    upstreamRefs: .init(defaultRef: defaultRef, branchRef: pushed == nil ? nil : branchRef),
+                    deadline: deadline, using: executor, resolvedRefs: .init(defaultRef: base, branchRef: pushed),
+                    cache: isShallow ? nil : cache)
+            } catch {
+                stats = nil
             }
-            let lines = resolved.split(whereSeparator: \.isNewline)
-            let ids = lines.dropFirst().map(String.init)
-            guard (2...3).contains(ids.count), ids.allSatisfy({ id in
-                (id.count == 40 || id.count == 64) && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
-            }) else { return ComputeResult(defaultBranch: resolvedName, stats: nil) }
-            let refs = UpstreamRefs(defaultRef: defaultRef, branchRef: ids.count == 3 ? branchRef : nil)
-            let comparison = GitCommitStatsCache.Comparison(head: ids[0],
-                refs: .init(defaultRef: ids[1], branchRef: ids.count == 3 ? ids[2] : nil))
-            // Deepening a shallow repository changes reachability even with identical tips.
-            let stats = try? await GitWorktreeStats.compute(
-                worktreePath: worktreePath,
-                upstreamRefs: refs,
-                deadline: deadline,
-                using: executor, comparison: comparison, cache: lines.first == "false" ? cache : nil
-            )
             // A display hint may support local-only stats, but must not
             // become an authoritative cache entry for later origin scans.
             return ComputeResult(defaultBranch: resolvedName, stats: stats)
@@ -505,7 +535,7 @@ public final class WorktreeStatsStore {
         // means compute threw — preserve the last-known ↑N ↓M.
 
         if let pending {
-            refresh(
+            enqueueRefresh(
                 worktreePath: worktreePath,
                 repoPath: pending.repoPath,
                 branch: pending.branch
@@ -581,7 +611,7 @@ public final class WorktreeStatsStore {
             path: \.worktreePath
         )
         for candidate in statsBatch {
-            refresh(
+            enqueueRefresh(
                 worktreePath: candidate.worktreePath,
                 repoPath: candidate.repoPath,
                 branch: candidate.branch
@@ -693,8 +723,9 @@ public final class WorktreeStatsStore {
         refreshAutoTracking(repoPath: repoPath)
 
         // Recompute stats for each active worktree on this repo after fetch succeeds.
+        repoRefs.removeObject(forKey: repoPath as NSString)
         for wt in worktrees {
-            self.refresh(worktreePath: wt.path, repoPath: repoPath, branch: wt.branch)
+            enqueueRefresh(worktreePath: wt.path, repoPath: repoPath, branch: wt.branch)
         }
     }
 }
