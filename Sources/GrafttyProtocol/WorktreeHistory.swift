@@ -154,48 +154,63 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
         forgeSawNoPullRequest = try values.decodeIfPresent(Bool.self, forKey: .forgeSawNoPullRequest)
     }
 
-    public mutating func record(_ response: AgentResponse) {
-        guard !response.text.isEmpty else { return }
+    @discardableResult
+    public mutating func record(_ response: AgentResponse) -> Bool {
+        guard !response.text.isEmpty else { return false }
         if let index = responses.firstIndex(where: { $0.id == response.id }) {
             // Completion also freezes the final text and session metadata against
             // stale partial deliveries, including handoffs from older app versions.
-            if responses[index].isFinal == true, response.isFinal != true { return }
+            if responses[index].isFinal == true, response.isFinal != true { return false }
+            guard responses[index] != response else { return false }
             responses[index] = response
         } else {
+            if responses.count == 128, responses.allSatisfy({ $0.timestamp > response.timestamp }) { return false }
             responses.append(response)
         }
         responses.sort { $0.timestamp < $1.timestamp }
         if responses.count > 128 { responses.removeFirst(responses.count - 128) }
+        return true
     }
 
-    public mutating func expectLaunchPrompt(_ prompt: String, runtime: String) {
-        launchPromptDigest = UserInput.digest(prompt)
+    @discardableResult
+    public mutating func expectLaunchPrompt(_ prompt: String, runtime: String) -> Bool {
+        let digest = UserInput.digest(prompt)
+        guard launchPromptDigest != digest || launchRuntime != runtime || consumedLaunchInputID != nil else { return false }
+        launchPromptDigest = digest
         launchRuntime = runtime
         consumedLaunchInputID = nil
+        return true
     }
 
-    public mutating func cancelExpectedLaunch() {
+    @discardableResult
+    public mutating func cancelExpectedLaunch() -> Bool {
+        guard launchPromptDigest != nil || launchRuntime != nil else { return false }
         launchPromptDigest = nil
         launchRuntime = nil
+        return true
     }
 
-    public mutating func record(_ input: UserInput) {
-        guard input.id != consumedLaunchInputID, !inputs.contains(where: { $0.id == input.id }) else { return }
-        if let expected = launchPromptDigest, input.runtime == launchRuntime {
+    @discardableResult
+    public mutating func record(_ input: UserInput) -> Bool {
+        guard input.id != consumedLaunchInputID, !inputs.contains(where: { $0.id == input.id }) else { return false }
+        let consumesLaunch = launchPromptDigest != nil && input.runtime == launchRuntime
+        if let expected = launchPromptDigest, consumesLaunch {
             // Consume only the first prompt for the launched runtime. Later
             // human repetitions of the same task are genuine involvement.
             launchPromptDigest = nil
             launchRuntime = nil
             if input.promptDigest == expected {
                 consumedLaunchInputID = input.id
-                return
+                return true
             }
         }
+        if inputs.count == 128, inputs.allSatisfy({ $0.timestamp > input.timestamp }) { return consumesLaunch }
         inputs.append(input)
         inputs.sort { $0.timestamp < $1.timestamp }
         // Match the bounded checkpoint model without letting prompt text grow
         // every persisted state and paired-device snapshot indefinitely.
         if inputs.count > 128 { inputs.removeFirst(inputs.count - 128) }
+        return true
     }
 }
 

@@ -154,7 +154,7 @@ struct Status: AsyncParsableCommand {
             default: throw ValidationError("unexpected host response")
             }
         } else {
-            let state = try AppState.load(from: config.stateDirectory)
+            let state = try AppState.loadForLookup(from: config.stateDirectory)
             try printJSON(HostStatus(running: false, configuration: config, repositoryCount: state.repos.count,
                 paneCount: state.repos.flatMap(\.worktrees).reduce(0) { $0 + $1.splitTree.leafCount }))
         }

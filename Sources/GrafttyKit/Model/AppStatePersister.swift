@@ -30,12 +30,7 @@ public final class AppStatePersister {
     private let write: Write
     private let schedule: Schedule
     private let queue = DispatchQueue(label: "com.graftty.app-state-persister", qos: .utility)
-    private let failedWrite = FailedWrite()
-    private var pending: AppState?
-    /// Last snapshot handed to the queue. Skips the redundant write when a
-    /// window's `.onChange` re-marks a state a caller already flushed; if that
-    /// write failed, the skipping pass retries it from `failedWrite`.
-    private var lastEnqueued: AppState?
+    private let snapshots = Snapshots()
     private var cancelTimer: (@MainActor () -> Void)?
 
     /// @spec PERSIST-2.8
@@ -72,15 +67,15 @@ public final class AppStatePersister {
 
     /// Record `state` as the newest unsaved snapshot.
     public func markDirty(_ state: AppState) {
-        pending = state
+        snapshots.replace(with: state)
         onMarkDirty?()
         guard cancelTimer == nil else { return }
         cancelTimer = schedule(delay) { [weak self] in
             guard let self else { return }
             self.cancelTimer = nil
-            let state = self.takePending()
-            self.queue.async { [write, failedWrite] in
-                try? Self.perform(state, write: write, failedWrite: failedWrite)
+            guard snapshots.claimTimerWrite() else { return }
+            self.queue.async { [write, snapshots] in
+                try? snapshots.persistLatest(using: write, retryFailed: false)
             }
         }
     }
@@ -95,10 +90,10 @@ public final class AppStatePersister {
     /// still waits for the in-flight write and retries it if it failed, so a
     /// successful return always means the newest marked state is on disk.
     public func flushNow() async throws {
-        let state = takePendingCancellingTimer()
+        cancelScheduledSave()
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            queue.async { [write, failedWrite] in
-                continuation.resume(with: Result { try Self.perform(state, write: write, failedWrite: failedWrite) })
+            queue.async { [write, snapshots] in
+                continuation.resume(with: Result { try snapshots.persistLatest(using: write) })
             }
         }
     }
@@ -111,49 +106,58 @@ public final class AppStatePersister {
     /// Blocks the caller. Reserved for `applicationWillTerminate` and the
     /// rare request paths that must not suspend before replying.
     public func flushSynchronously() throws {
-        let state = takePendingCancellingTimer()
-        try queue.sync { [write, failedWrite] in
-            try Self.perform(state, write: write, failedWrite: failedWrite)
+        cancelScheduledSave()
+        try queue.sync { [write, snapshots] in
+            try snapshots.persistLatest(using: write)
         }
     }
 
-    private func takePendingCancellingTimer() -> AppState? {
+    private func cancelScheduledSave() {
         cancelTimer?()
         cancelTimer = nil
-        return takePending()
+    }
+}
+
+/// Queue jobs carry no snapshot. Even a job submitted before a burst takes
+/// the latest value when the serial writer is ready for it.
+private final class Snapshots: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: AppState?
+    private var timerWriteQueued = false
+    // Only the serial writer accesses these two snapshots.
+    private var failed: AppState?
+    private var saved: AppState?
+
+    func replace(with state: AppState) {
+        lock.withLock { pending = state }
     }
 
-    private func takePending() -> AppState? {
-        guard let state = pending else { return nil }
-        pending = nil
-        guard state != lastEnqueued else { return nil }
-        lastEnqueued = state
-        return state
+    func claimTimerWrite() -> Bool {
+        lock.withLock {
+            guard pending != nil, !timerWriteQueued else { return false }
+            timerWriteQueued = true
+            return true
+        }
     }
 
-    /// Runs on `queue`. Writes `state`, or, when a pass has no newer
-    /// snapshot, retries the last failed one. The failed snapshot is always
-    /// the newest one attempted, so a retry can never land an older state.
-    private nonisolated static func perform(
-        _ state: AppState?,
-        write: Write,
-        failedWrite: FailedWrite
-    ) throws {
-        guard let target = state ?? failedWrite.state else { return }
+    func persistLatest(using write: AppStatePersister.Write, retryFailed: Bool = true) throws {
+        let newest = lock.withLock {
+            if !retryFailed { timerWriteQueued = false }
+            defer { pending = nil }
+            return pending
+        }
+        guard let target = newest ?? (retryFailed ? failed : nil) else { return }
+        // A failed publication can throw after rename. Force the next write
+        // even if the model was changed back to the last successful value.
+        if failed == nil, let saved, target.canReuseSave(of: saved) { return }
         do {
             try write(target)
-            failedWrite.state = nil
+            saved = target
+            failed = nil
         } catch {
-            failedWrite.state = target
-            // A full disk, read-only `$HOME` or permissions clash would
-            // otherwise silently stop persistence. STATE-6.2 / PERSIST-2.2.
+            failed = target
             NSLog("[Graftty] AppState.save failed: %@", String(describing: error))
             throw error
         }
     }
-}
-
-/// The newest snapshot whose write failed. Confined to the persister queue.
-private final class FailedWrite: @unchecked Sendable {
-    var state: AppState?
 }

@@ -33,7 +33,7 @@ enum WorktreeResolver {
         path: String,
         stateDirectory: URL = AppState.defaultDirectory
     ) -> Bool {
-        guard let state = try? AppState.load(from: stateDirectory) else {
+        guard let state = try? AppState.loadForLookup(from: stateDirectory) else {
             return false
         }
         return state.worktree(forPath: path) != nil

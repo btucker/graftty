@@ -42,13 +42,13 @@ extension GrafttyApp {
         try await persister.flushNow()
     }
 
-    /// Schedules a save when `appState` no longer equals `before`. Mutators
+    /// Schedules a save when the model has a new revision. Mutators
     /// reachable with no window open (socket, paired devices, terminal
     /// callbacks, timers) capture `before` and call this from a `defer`,
     /// because the window's `.onChange` does not exist then (#604).
-    static func persistAppStateIfChanged(_ appState: Binding<AppState>, from before: AppState) {
+    static func persistAppStateIfChanged(_ appState: Binding<AppState>, from revision: UUID) {
         let after = appState.wrappedValue
-        if after != before { persistAppState(after) }
+        if after.persistenceRevision != revision { persistAppState(after) }
     }
 
     /// Runs `body` and schedules a save if it changed `appState`. For
@@ -56,7 +56,7 @@ extension GrafttyApp {
     /// (#604).
     @discardableResult
     static func persistingChanges<T>(to appState: Binding<AppState>, _ body: () -> T) -> T {
-        let before = appState.wrappedValue
+        let before = appState.wrappedValue.persistenceRevision
         defer { persistAppStateIfChanged(appState, from: before) }
         return body()
     }

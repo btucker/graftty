@@ -9,7 +9,7 @@ struct WorktreeKeepAwake: ParsableCommand {
     func run() throws {
         let path = try CLIEnv.resolveWorktree()
         guard let session = ProcessInfo.processInfo.environment["ZMX_SESSION"],
-              let worktree = try AppState.load(from: AppState.defaultDirectory).worktree(forPath: path),
+              let worktree = try AppState.loadForLookup(from: AppState.defaultDirectory).worktree(forPath: path),
               worktree.paneSlot(forSessionName: session) != nil else {
             throw ValidationError("Run this command inside the task's Graftty pane.")
         }

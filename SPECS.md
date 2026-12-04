@@ -1422,6 +1422,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERSIST-1.2** The application shall persist state to a `state.json` file containing: the ordered list of repositories and their worktrees, per-worktree split tree topology and `state` enum (`.closed`, `.running`, `.stale`), selected worktree, window frame, and sidebar width.
 
+**PERSIST-1.3** When saving state that contains inline worktree history, the application shall move the history out of state.json, preserve it across relaunch and paired snapshots, and reuse it on unrelated saves.
+
 ### PERSIST-2.x — Save Triggers
 
 **PERSIST-2.1** The application shall save state when any of the following occur: split tree changes, worktree state changes, repository added or removed, selection changes, window resize or move (debounced), app moving to background, or app quit.
@@ -1447,6 +1449,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERSIST-2.11** When a paired device reorders projects or worktrees or acknowledges attention, the application shall save the change within the save delay even while no window is open.
 
 **PERSIST-2.12** When a background source (an attention auto-clear timer or a branch change found by the filesystem monitor) changes `AppState`, the application shall save the change within the save delay even while no window is open.
+
+**PERSIST-2.13** While a state write is in flight, the application shall replace queued snapshots with the latest submitted snapshot before starting the next write.
 
 ### PERSIST-3.x — Restore on Launch
 

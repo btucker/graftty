@@ -19,7 +19,7 @@ public enum TeamPresenceResolution {
     }
 
     public static func resolveTeamAndWorktree(worktreePath: String) -> Resolved? {
-        guard let state = try? AppState.load(from: AppState.defaultDirectory) else {
+        guard let state = try? AppState.loadForLookup(from: AppState.defaultDirectory) else {
             return nil
         }
         return resolveTeamAndWorktree(state: state, worktreePath: worktreePath)

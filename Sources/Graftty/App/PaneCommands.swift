@@ -30,7 +30,7 @@ enum PaneCommands {
         initialAgent: ManagedAgent? = nil,
         inheritingGridFrom sourceID: PaneSlotID? = nil
     ) -> WorktreeStartResult {
-        let before = appState.wrappedValue
+        let before = appState.wrappedValue.persistenceRevision
         defer { GrafttyApp.persistAppStateIfChanged(appState, from: before) }
         for repoIdx in appState.wrappedValue.repos.indices {
             for wtIdx in appState.wrappedValue.repos[repoIdx].worktrees.indices
@@ -118,7 +118,7 @@ enum PaneCommands {
         reservedSession: PaneSessionID? = nil,
         inheritingGridFrom sourceID: PaneSlotID? = nil
     ) -> PaneSlotID? {
-        let before = appState.wrappedValue
+        let before = appState.wrappedValue.persistenceRevision
         defer { GrafttyApp.persistAppStateIfChanged(appState, from: before) }
         for repoIdx in appState.wrappedValue.repos.indices {
             for wtIdx in appState.wrappedValue.repos[repoIdx].worktrees.indices {
@@ -200,7 +200,7 @@ enum PaneCommands {
         clearAfter: TimeInterval,
         source: AttentionSource
     ) {
-        let before = appState.wrappedValue
+        let before = appState.wrappedValue.persistenceRevision
         defer { GrafttyApp.persistAppStateIfChanged(appState, from: before) }
         // Pin a single Date so the stored attention AND the closure
         // share the same generation token (same shape as the
@@ -237,7 +237,7 @@ enum PaneCommands {
         terminalID: PaneSlotID,
         newPWD: String
     ) {
-        let before = appState.wrappedValue
+        let before = appState.wrappedValue.persistenceRevision
         defer { GrafttyApp.persistAppStateIfChanged(appState, from: before) }
         // Find the currently-hosting worktree (by scanning splitTrees) so
         // we can compare against the target worktree and short-circuit if
@@ -409,7 +409,7 @@ enum PaneCommands {
         from terminalID: PaneSlotID,
         direction: NavigationDirection
     ) {
-        let before = appState.wrappedValue
+        let before = appState.wrappedValue.persistenceRevision
         defer { GrafttyApp.persistAppStateIfChanged(appState, from: before) }
         for repoIdx in appState.wrappedValue.repos.indices {
             for wtIdx in appState.wrappedValue.repos[repoIdx].worktrees.indices {
@@ -449,7 +449,7 @@ enum PaneCommands {
         from terminalID: PaneSlotID,
         forward: Bool
     ) {
-        let before = appState.wrappedValue
+        let before = appState.wrappedValue.persistenceRevision
         defer { GrafttyApp.persistAppStateIfChanged(appState, from: before) }
         for repoIdx in appState.wrappedValue.repos.indices {
             for wtIdx in appState.wrappedValue.repos[repoIdx].worktrees.indices {
@@ -477,7 +477,7 @@ enum PaneCommands {
     }
 
     static func toggleZoom(appState: Binding<AppState>, on terminalID: PaneSlotID) {
-        let before = appState.wrappedValue
+        let before = appState.wrappedValue.persistenceRevision
         defer { GrafttyApp.persistAppStateIfChanged(appState, from: before) }
         appState.wrappedValue.mutateWorktree(containing: terminalID) { wt in
             guard (wt.workspaceLayout?.visibleSplitTree ?? wt.splitTree).containsLeaf(terminalID) else {
@@ -493,7 +493,7 @@ enum PaneCommands {
         around terminalID: PaneSlotID,
         preserveZoom: Bool = false
     ) {
-        let before = appState.wrappedValue
+        let before = appState.wrappedValue.persistenceRevision
         defer { GrafttyApp.persistAppStateIfChanged(appState, from: before) }
         appState.wrappedValue.mutateWorktree(containing: terminalID) { wt in
             let zoomed = wt.splitTree.zoomed
@@ -514,7 +514,7 @@ enum PaneCommands {
         ancestorBounds: CGRect? = nil,
         preserveZoom: Bool = false
     ) -> Bool {
-        let before = appState.wrappedValue
+        let before = appState.wrappedValue.persistenceRevision
         defer { GrafttyApp.persistAppStateIfChanged(appState, from: before) }
         // MVP: use the key window's content-area bounds as a proxy for the
         // ancestor split bounds. Accurate for single-split layouts; for nested
@@ -567,7 +567,7 @@ enum PaneCommands {
     @discardableResult
     static func dismissCompletedTab(appState: Binding<AppState>, terminalManager: TerminalManager,
                                     targetID: PaneSlotID) -> Bool {
-        let before = appState.wrappedValue
+        let before = appState.wrappedValue.persistenceRevision
         for ri in appState.wrappedValue.repos.indices {
             for wi in appState.wrappedValue.repos[ri].worktrees.indices {
                 guard appState.wrappedValue.repos[ri].worktrees[wi].dismissCompletedTab(targetID) else { continue }
@@ -598,7 +598,7 @@ enum PaneCommands {
     static func removeEndedPane(appState: Binding<AppState>, terminalManager: TerminalManager,
                                 targetID: PaneSlotID, userInitiated: Bool = true,
                                 activateReplacement: Bool = true) {
-        let before = appState.wrappedValue
+        let before = appState.wrappedValue.persistenceRevision
         defer { GrafttyApp.persistAppStateIfChanged(appState, from: before) }
         for repoIdx in appState.wrappedValue.repos.indices {
             for wtIdx in appState.wrappedValue.repos[repoIdx].worktrees.indices {

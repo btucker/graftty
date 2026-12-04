@@ -131,7 +131,16 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     /// first subsequent progress event can retire that viewed occurrence.
     public private(set) var lastAgentStop: SidebarAgentStop?
     public private(set) var brief: WorktreeBrief?
-    public private(set) var history: WorktreeHistory?
+    private var historySnapshot: WorktreeHistorySnapshot?
+    public var history: WorktreeHistory? { historySnapshot?.value }
+
+    @discardableResult
+    private mutating func updateHistory(_ change: (inout WorktreeHistory) -> Bool) -> Bool {
+        var updated = history ?? WorktreeHistory()
+        guard change(&updated) else { return false }
+        historySnapshot = WorktreeHistorySnapshot(updated)
+        return true
+    }
     /// Recent provider progress timestamps let viewed stopped cards retire
     /// even after acknowledging them cleared `unseenAgentStop`.
     public var agentProgressTimes: [String: Double]
@@ -204,8 +213,8 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         self.emoji = nil
         self.emojiSource = nil
         self.createdAt = createdAt
-        self.history = creationOrigin.map { WorktreeHistory(origin: $0) }
-            ?? createdAt.map { WorktreeHistory(origin: .init(date: $0, source: .unknown)) }
+        let origin = creationOrigin ?? createdAt.map { .init(date: $0, source: .unknown) }
+        self.historySnapshot = origin.map { WorktreeHistorySnapshot(WorktreeHistory(origin: $0)) }
         self.creationProgress = nil
         self.state = state
         self.staleSince = state == .stale ? (staleSince ?? Date()) : nil
@@ -230,7 +239,8 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     // upgrades rather than failing to decode and silently losing
     // everything.
     private enum CodingKeys: String, CodingKey {
-        case id, path, branch, emoji, emojiSource, drawing, drawingHue, emojiChosenByUser, isPinned, pinnedRank, autoTrackEnabled, autoTrackLastAttempt, createdAt, creationProgress, state, staleSince, attention, unseenAgentStop, unreadAgentNotices, lastAgentStop, brief, history, agentProgressTimes, consumedAgentReports, paneAttention,
+        case historySnapshot = "history"
+        case id, path, branch, emoji, emojiSource, drawing, drawingHue, emojiChosenByUser, isPinned, pinnedRank, autoTrackEnabled, autoTrackLastAttempt, createdAt, creationProgress, state, staleSince, attention, unseenAgentStop, unreadAgentNotices, lastAgentStop, brief, agentProgressTimes, consumedAgentReports, paneAttention,
              paneSessions, paneTitleMetadata, splitTree, primaryPaneSlotID, agents, conversationDestinations, conversationGrantSigners, conversationWriterHosts, conversationEpochs, conversationParents, runnerClaudeRevision, workspaceLayout
         case focusedPaneSlotID = "focusedTerminalID"
     }
@@ -258,8 +268,8 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         self.autoTrackEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoTrackEnabled) ?? false
         self.autoTrackLastAttempt = try container.decodeIfPresent(GitAutoTracking.Target.self, forKey: .autoTrackLastAttempt)
         self.createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt)
-        self.history = try container.decodeIfPresent(WorktreeHistory.self, forKey: .history)
-            ?? createdAt.map { WorktreeHistory(origin: .init(date: $0, source: .unknown)) }
+        self.historySnapshot = try container.decodeIfPresent(WorktreeHistorySnapshot.self, forKey: .historySnapshot)
+            ?? createdAt.map { WorktreeHistorySnapshot(WorktreeHistory(origin: .init(date: $0, source: .unknown))) }
         self.creationProgress = try container.decodeIfPresent(WorktreeCreationProgress.self, forKey: .creationProgress)
         self.creationProgress?.interruptAfterRestart()
         self.state = try container.decode(WorktreeState.self, forKey: .state)
@@ -339,36 +349,30 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     }
 
     public mutating func expectLaunchPrompt(_ prompt: String, runtime: TeamHookRuntime) {
-        if history == nil { history = WorktreeHistory() }
-        history?.expectLaunchPrompt(prompt, runtime: runtime.rawValue)
+        updateHistory { $0.expectLaunchPrompt(prompt, runtime: runtime.rawValue) }
     }
 
     public mutating func cancelExpectedLaunch() {
-        history?.cancelExpectedLaunch()
+        updateHistory { $0.cancelExpectedLaunch() }
     }
 
     public mutating func recordUserInput(_ input: WorktreeHistory.UserInput) {
-        if history == nil { history = WorktreeHistory() }
-        history?.record(input)
+        updateHistory { $0.record(input) }
     }
 
     /// Records what a pull request poll saw; true when the history changed (CONTEXT-91).
     @discardableResult
     public mutating func observeForge(_ info: PRInfo?, at date: Date) -> Bool {
-        var updated = history ?? WorktreeHistory()
         let observation = info.map {
             ForgeObservation(number: $0.number, title: $0.title,
                              state: $0.state == .merged ? .merged : $0.state == .closed ? .closed : .open,
                              headSHA: $0.headSHA, checks: $0.checks == .none ? nil : $0.checks.rawValue)
         }
-        guard updated.observeForge(observation, at: date) else { return false }
-        history = updated
-        return true
+        return updateHistory { $0.observeForge(observation, at: date) }
     }
 
     public mutating func recordAgentResponse(_ response: WorktreeHistory.AgentResponse) {
-        if history == nil { history = WorktreeHistory() }
-        history?.record(response)
+        updateHistory { $0.record(response) }
     }
 
     /// Single setter for attention: pane-scoped when `pane` is non-nil,

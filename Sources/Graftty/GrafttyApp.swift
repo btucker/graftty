@@ -316,8 +316,8 @@ struct GrafttyApp: App {
                     handleDeepLink(url)
                 }
         }
-        .onChange(of: appState) { _, newState in
-            Self.persistAppState(newState)
+        .onChange(of: appState.persistenceRevision) {
+            Self.persistAppState(appState)
         }
         // Hide the macOS title bar so the breadcrumb row sits directly
         // under the traffic lights — Andy wanted a terminal-multiplexer
@@ -617,7 +617,7 @@ struct GrafttyApp: App {
 
         // PERF-1.18: every input folded into sidebar and panes-state
         // snapshots. AppState publishes on each persister mark, from
-        // `.onChange(of: appState)` or a windowless mutator (PERF-1.22).
+        // the scene’s persistence revision observer or a windowless mutator (PERF-1.22).
         let changes = services.appStateChanges
         changes.publish(onMarkDirtyOf: Self.appStatePersister)
         changes.publish(on: terminalManager.paneTitleInvalidations.$generation.dropFirst())
