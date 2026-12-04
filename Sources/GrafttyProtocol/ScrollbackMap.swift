@@ -121,11 +121,12 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
         let needles = messages.map { needle(for: $0.text) }
         // The latest occurrence of a repeated message belongs to its latest sending. An
         // earlier sending is found below, before the rows located after it.
-        var claimed: Set<[UInt8]> = []
+        var present: [[UInt8]: Bool] = [:]
         var latestRows = [Int?](repeating: nil, count: needles.count)
         for index in needles.indices.reversed() {
-            guard let needle = needles[index], claimed.insert(needle).inserted else { continue }
+            guard let needle = needles[index], present[needle] == nil else { continue }
             latestRows[index] = rowIndex.lastRow(needle, before: rowIndex.starts.count - 1)
+            present[needle] = latestRows[index] != nil
         }
         // A message whose words occur only out of order, as another agent's can, must not
         // bound the search for older ones: the longest in-order run of latest rows anchors it.
@@ -133,7 +134,7 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
         var marks: [Mark] = []
         var limit = rowIndex.starts.count - 1  // Rows at or after this index belong to later messages.
         for index in messages.indices.reversed() {
-            guard let needle = needles[index] else { continue }
+            guard let needle = needles[index], present[needle] == true else { continue }
             let found: Int
             if let anchor = anchors[index] {
                 found = anchor

@@ -773,8 +773,11 @@ public final class ScrollbackMapModel: ObservableObject {
     private var isVisible: Bool { !visibleHosts.isEmpty }
     private var pending: Task<Void, Never>?
     private var evictionCheck: Task<Void, Never>?
-    /// The oldest row when the current map was scanned.
-    private var scannedFirstRow: String?
+    private enum OldestRow: Equatable {
+        case unknown
+        case sampled(String?)
+    }
+    private var scannedFirstRow = OldestRow.unknown
     private let debounce: Duration
     private let evictionCheckInterval: Duration
 
@@ -825,7 +828,7 @@ public final class ScrollbackMapModel: ObservableObject {
     }
 
     /// Each change restarts the wait, so streaming output scans once it settles.
-    private func scheduleRebuild(ifOldestRowIs expectedRow: String? = nil) {
+    private func scheduleRebuild(ifOldestRowIs expectedRow: OldestRow = .unknown) {
         pending?.cancel()
         pending = nil
         guard isVisible, !messages.isEmpty || recovery != nil, terminal != nil else { return }
@@ -834,8 +837,9 @@ public final class ScrollbackMapModel: ObservableObject {
             try? await Task.sleep(for: debounce)
             guard !Task.isCancelled, let self, let terminal = self.terminal else { return }
             let firstRow = terminal.firstRowText()
-            if let expectedRow, firstRow != expectedRow {
-                // Still evicting at a fixed size. The next poll can retry with one row.
+            if case .sampled(let expected) = expectedRow, firstRow != expected {
+                // Eviction moved the marks, even if the next oldest row has the original text.
+                self.scannedFirstRow = .unknown
                 self.pending = nil
                 return
             }
@@ -879,7 +883,7 @@ public final class ScrollbackMapModel: ObservableObject {
             scrollbackLog.debug("Scan found \(userCount) user marks among \(map?.marks.count ?? 0) total.")
             self.entries = entries
             self.map = map
-            self.scannedFirstRow = firstRow
+            self.scannedFirstRow = .sampled(firstRow)
             self.pending = nil
             self.startEvictionCheck()
         }
@@ -896,10 +900,8 @@ public final class ScrollbackMapModel: ObservableObject {
                 // A pending scan records the row itself; hiding the pane cancels this loop.
                 guard self.pending == nil, let terminal = self.terminal else { continue }
                 let first = terminal.firstRowText()
-                if self.map == nil && first != nil {
-                    self.scheduleRebuild()
-                } else if first != self.scannedFirstRow {
-                    self.scheduleRebuild(ifOldestRowIs: first)
+                if .sampled(first) != self.scannedFirstRow || (self.map == nil && first != nil) {
+                    self.scheduleRebuild(ifOldestRowIs: .sampled(first))
                 }
             }
         }
