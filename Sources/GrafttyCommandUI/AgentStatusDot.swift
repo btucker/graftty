@@ -23,13 +23,19 @@ public struct AgentStatusDot: View {
         case .asking?:
             Circle().fill(Self.asking).frame(width: size, height: size)
         case .working?:
-            AgentStatusPulse(reduceMotion: reduceMotion, dotSize: size) {
-                Circle().fill(Self.working(isDark: colorScheme == .dark)).frame(width: size, height: size)
-            }
+            AgentStatusPulse(reduceMotion: reduceMotion, dot: WorkingStatusDot(
+                color: Self.working(isDark: colorScheme == .dark), size: size
+            ))
         case nil:
             EmptyView()
         }
     }
+}
+
+struct WorkingStatusDot: View, Equatable {
+    let color: Color
+    let size: CGFloat
+    var body: some View { Circle().fill(color).frame(width: size, height: size) }
 }
 
 /// @spec PERF-1.29
@@ -52,11 +58,11 @@ public struct AgentStatusPulse<Content: View>: View {
     let period: CFTimeInterval
     let content: Content
 
-    fileprivate var dotSize: CGFloat?
+    private var dot: WorkingStatusDot?
 
-    fileprivate init(reduceMotion: Bool, dotSize: CGFloat, @ViewBuilder content: () -> Content) {
-        self.init(reduceMotion: reduceMotion, content: content)
-        self.dotSize = dotSize
+    fileprivate init(reduceMotion: Bool, dot: WorkingStatusDot) where Content == WorkingStatusDot {
+        self.init(reduceMotion: reduceMotion) { dot }
+        self.dot = dot
     }
 
     public init(reduceMotion: Bool, minOpacity: Float = 0.35, period: CFTimeInterval = 1.6,
@@ -74,8 +80,7 @@ public struct AgentStatusPulse<Content: View>: View {
             AgentStatusPulseLayer(
                 content: PulseContent(content
                     .environment(\.colorScheme, colorScheme)
-                    .environment(\.dynamicTypeSize, dynamicTypeSize)),
-                dotSize: dotSize,
+                    .environment(\.dynamicTypeSize, dynamicTypeSize), dot: dot),
                 minOpacity: minOpacity,
                 period: period
             )
@@ -117,7 +122,16 @@ public struct AgentStatusPulse<Content: View>: View {
 /// environment. Native updates can arrive several times for that same root.
 final class PulseContent<Content: View> {
     let view: Content
-    init(_ view: Content) { self.view = view }
+    let dot: WorkingStatusDot?
+
+    init(_ view: Content, dot: WorkingStatusDot? = nil) {
+        self.view = view
+        self.dot = dot
+    }
+
+    func matches(_ other: PulseContent) -> Bool {
+        self === other || (dot != nil && dot == other.dot)
+    }
 }
 
 #if os(macOS)
@@ -150,7 +164,7 @@ final class AgentStatusPulseView<Content: View>: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func update(content: PulseContent<Content>, minOpacity: Float, period: CFTimeInterval) {
-        if self.content !== content {
+        if !self.content.matches(content) {
             self.content = content
             host.rootView = content.view
         }
@@ -170,7 +184,6 @@ final class AgentStatusPulseView<Content: View>: NSView {
 
 private struct AgentStatusPulseLayer<Content: View>: NSViewRepresentable {
     let content: PulseContent<Content>
-    let dotSize: CGFloat?
     let minOpacity: Float
     let period: CFTimeInterval
 
@@ -183,7 +196,7 @@ private struct AgentStatusPulseLayer<Content: View>: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: AgentStatusPulseView<Content>, context: Context) -> CGSize? {
-        if let dotSize { return CGSize(width: dotSize, height: dotSize) }
+        if let dot = content.dot { return CGSize(width: dot.size, height: dot.size) }
         if let width = proposal.width, let height = proposal.height {
             return nsView.host.sizeThatFits(in: CGSize(width: width, height: height))
         }
@@ -222,7 +235,7 @@ final class AgentStatusPulseView<Content: View>: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func update(content: PulseContent<Content>, minOpacity: Float, period: CFTimeInterval) {
-        if self.content !== content {
+        if !self.content.matches(content) {
             self.content = content
             host.rootView = content.view
         }
@@ -242,7 +255,6 @@ final class AgentStatusPulseView<Content: View>: UIView {
 
 private struct AgentStatusPulseLayer<Content: View>: UIViewRepresentable {
     let content: PulseContent<Content>
-    let dotSize: CGFloat?
     let minOpacity: Float
     let period: CFTimeInterval
 
@@ -255,7 +267,7 @@ private struct AgentStatusPulseLayer<Content: View>: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: AgentStatusPulseView<Content>, context: Context) -> CGSize? {
-        if let dotSize { return CGSize(width: dotSize, height: dotSize) }
+        if let dot = content.dot { return CGSize(width: dot.size, height: dot.size) }
         if proposal.width == nil && proposal.height == nil {
             let intrinsic = uiView.host.view.intrinsicContentSize
             if intrinsic.width >= 0, intrinsic.height >= 0 { return intrinsic }

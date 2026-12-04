@@ -64,7 +64,7 @@ public enum SidebarWorktreeLabel {
         inRepoAtPath repoPath: String
     ) -> String? {
         guard !worktreePath.isEmpty, !repoPath.isEmpty,
-              (worktreePath.utf8.first == 47) == (repoPath.utf8.first == 47) else { return nil }
+              (worktreePath.unicodeScalars.first == "/") == (repoPath.unicodeScalars.first == "/") else { return nil }
         let repo = normalizedComponents(repoPath)
         let path = normalizedComponents(worktreePath)
         guard path.count > repo.count + 1, path.starts(with: repo),
@@ -74,7 +74,7 @@ public enum SidebarWorktreeLabel {
 
     private static func normalizedComponents(_ path: String) -> [Substring] {
         var result: [Substring] = []
-        let absolute = path.utf8.first == 47
+        let absolute = path.unicodeScalars.first == "/"
         for scalars in path.unicodeScalars.split(separator: "/") {
             let component = Substring(scalars)
             switch component {

@@ -136,23 +136,36 @@ struct ZmxPaneInputSubprocessWriter: ZmxPaneInputWriter {
 @MainActor
 @propertyWrapper
 struct PersistedAppState {
-    @MainActor @Observable private final class Storage {
+    @MainActor @Observable fileprivate final class Storage {
+        @ObservationIgnored private var snapshot: AppState
+
         var value: AppState {
-            didSet {
-                if oldValue != value { GrafttyApp.persistAppState(value) }
+            get {
+                access(keyPath: \.value)
+                return snapshot
+            }
+            set {
+                guard snapshot != newValue else { return }
+                withMutation(keyPath: \.value) { snapshot = newValue }
+                GrafttyApp.persistAppState(newValue)
             }
         }
 
-        init(_ value: AppState) { self.value = value }
+        init(_ value: AppState) { snapshot = value }
     }
 
+    private let storage: Storage
     let projectedValue: Binding<AppState>
     var wrappedValue: AppState {
-        get { projectedValue.wrappedValue }
-        nonmutating set { projectedValue.wrappedValue = newValue }
+        get { storage.value }
+        nonmutating set { storage.value = newValue }
     }
 
-    init(_ state: AppState) { projectedValue = Bindable(Storage(state)).value }
+    init(_ state: AppState) {
+        let storage = Storage(state)
+        self.storage = storage
+        projectedValue = Bindable(storage).value
+    }
 }
 
 @main
@@ -523,17 +536,33 @@ struct GrafttyApp: App {
     }
 
     private struct UpdateButtons: View {
-        @ObservedObject var updaterController: UpdaterController
-        var body: some View {
-            Button("Check for Updates...") {
-                updaterController.checkForUpdatesWithUI()
-            }
-            .disabled(!updaterController.canCheckForUpdates)
+        let updaterController: UpdaterController
+        @State private var canCheck: Bool
+        @State private var automaticChecks: Bool
 
-            Toggle("Automatically Check for Updates", isOn: Binding(
-                get: { updaterController.automaticallyChecksForUpdates },
-                set: { updaterController.automaticallyChecksForUpdates = $0 }
-            ))
+        init(updaterController: UpdaterController) {
+            self.updaterController = updaterController
+            _canCheck = State(initialValue: updaterController.canCheckForUpdates)
+            _automaticChecks = State(initialValue: updaterController.automaticallyChecksForUpdates)
+        }
+
+        var body: some View {
+            Group {
+                Button("Check for Updates...") { updaterController.checkForUpdatesWithUI() }
+                    .disabled(!canCheck)
+                Toggle("Automatically Check for Updates", isOn: Binding(
+                    get: { automaticChecks },
+                    set: {
+                        updaterController.automaticallyChecksForUpdates = $0
+                        automaticChecks = updaterController.automaticallyChecksForUpdates
+                    }
+                ))
+            }
+            // Sparkle can change availability between visits to the app menu.
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+                canCheck = updaterController.canCheckForUpdates
+                automaticChecks = updaterController.automaticallyChecksForUpdates
+            }
         }
     }
 
@@ -669,8 +698,7 @@ struct GrafttyApp: App {
         }
 
         // PERF-1.18: every input folded into sidebar and panes-state
-        // snapshots. AppState publishes on each persister mark, from
-        // `.onChange(of: appState)` or a windowless mutator (PERF-1.22).
+        // snapshots. AppState publishes on each persister mark (PERF-1.22).
         let changes = services.appStateChanges
         changes.publish(onMarkDirtyOf: Self.appStatePersister)
         changes.publish(on: terminalManager.paneTitleInvalidations.$generation.dropFirst())
@@ -777,9 +805,7 @@ struct GrafttyApp: App {
         )
 
         // Wire the AppState provider for the team PR-merged dispatch hook
-        // (TEAM-5.4). @State is only accessible once SwiftUI's body has
-        // run, so we capture a Binding here rather than in
-        // AppServices.init().
+        // (TEAM-5.4).
         let channelAppStateBinding = $appState
         services.appStateProvider = { channelAppStateBinding.wrappedValue }
 
@@ -1315,7 +1341,7 @@ struct GrafttyApp: App {
         ) { _ in
             MainActor.assumeIsolated {
                 // PERSIST-2.1: save process-lifetime mutations even when the
-                // main window (and its `.onChange` observer) is closed.
+                // main window is closed.
                 stateBinding.wrappedValue.capturePaneTitleMetadata(tm.paneTitleMetadata)
                 tm.autoSleep.shutdown()
                 try? Self.persistAppStateSynchronously(stateBinding.wrappedValue)

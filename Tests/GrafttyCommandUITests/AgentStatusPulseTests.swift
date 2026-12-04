@@ -171,17 +171,18 @@ struct AgentStatusPulseTests {
 
     @Test("@spec PERF-1.65: When SwiftUI updates a native status pulse with the same rendered content, the application shall retain the hosted root and apply the next content change.")
     func repeatedNativeUpdateKeepsHostedRoot() {
-        struct Mark: View {
-            let size: CGFloat
-            var body: some View { Circle().frame(width: size, height: size) }
+        func snapshot(_ color: Color, _ size: CGFloat) -> PulseContent<WorkingStatusDot> {
+            let dot = WorkingStatusDot(color: color, size: size)
+            return PulseContent(dot, dot: dot)
         }
-        let content = PulseContent(Mark(size: 7))
-        let view = AgentStatusPulseView(content: content)
-        // An assignment on the same snapshot would overwrite this sentinel.
-        view.host.rootView = Mark(size: 11)
-        view.update(content: content, minOpacity: 0.5, period: 2)
+        let view = AgentStatusPulseView(content: snapshot(.blue, 7))
+        // A redundant root assignment would overwrite this sentinel.
+        view.host.rootView = WorkingStatusDot(color: .red, size: 11)
+        view.update(content: snapshot(.blue, 7), minOpacity: 0.5, period: 2)
         #expect(view.host.rootView.size == 11)
-        view.update(content: PulseContent(Mark(size: 13)), minOpacity: 0.5, period: 2)
+        view.update(content: snapshot(.green, 7), minOpacity: 0.5, period: 2)
+        #expect(view.host.rootView.color == .green)
+        view.update(content: snapshot(.green, 13), minOpacity: 0.5, period: 2)
         #expect(view.host.rootView.size == 13)
     }
 

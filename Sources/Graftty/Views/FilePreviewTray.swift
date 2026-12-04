@@ -23,8 +23,7 @@ struct FilePreviewTray: NSViewRepresentable {
         view.onDismiss = onDismiss
         view.onInteraction = onInteraction
         view.onPopOut = onPopOut
-        view.update(preview)
-        view.configure(theme: theme, navigation: navigation)
+        view.configure(theme: theme, navigation: navigation, preview: preview)
     }
 }
 
@@ -174,6 +173,7 @@ final class NativeFilePreviewTray: NSView {
         bottom.setAccessibilityLabel("Resize preview height")
         applyTheme()
         loadSelection()
+        rebuildMenus()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -188,9 +188,12 @@ final class NativeFilePreviewTray: NSView {
     }
 
     func update(_ preview: ImagePreviewStore.Preview) {
-        guard !isTornDown else { return }
+        configure(theme: theme, navigation: navigation, preview: preview)
+    }
+
+    private func replacePreview(_ preview: ImagePreviewStore.Preview) -> Bool {
         let isRevision = preview.id == self.preview.id
-        guard !isRevision || !preview.files.elementsEqual(self.preview.files, by: { $0 === $1 }) else { return }
+        guard !isRevision || !preview.files.elementsEqual(self.preview.files, by: { $0 === $1 }) else { return false }
         // Quick Look may still be reading the old snapshot until it gets the new item.
         withExtendedLifetime(self.preview) {
             self.preview = preview
@@ -201,24 +204,30 @@ final class NativeFilePreviewTray: NSView {
             }
             loadSelection()
         }
+        return true
     }
 
-    func configure(theme: GhosttyTheme, navigation: FilePreviewNavigation?) {
+    func configure(theme: GhosttyTheme, navigation: FilePreviewNavigation?, preview: ImagePreviewStore.Preview? = nil) {
         guard !isTornDown else { return }
         let needsMenus = !Self.sameMenuInputs(self.navigation, navigation)
+        if self.navigation?.canShowInTerminal != navigation?.canShowInTerminal {
+            showInTerminal.isEnabled = navigation?.canShowInTerminal == true
+        }
         self.navigation = navigation // Callbacks may have changed even when all items match.
-        if self.theme != theme {
+        let themeChanged = self.theme != theme
+        if themeChanged {
             self.theme = theme
             applyTheme()
-            if !needsMenus { tintMenuTitles() }
         }
-        if needsMenus { rebuildMenus() }
+        let selectionChanged = preview.map(replacePreview) ?? false
+        if needsMenus || selectionChanged { rebuildMenus() }
+        else if themeChanged { tintMenuTitles() }
     }
 
     private static func sameMenuInputs(_ lhs: FilePreviewNavigation?, _ rhs: FilePreviewNavigation?) -> Bool {
         guard let lhs, let rhs else { return lhs == nil && rhs == nil }
         return lhs.worktreePath == rhs.worktreePath && lhs.worktreePaths == rhs.worktreePaths
-            && lhs.canShowInTerminal == rhs.canShowInTerminal && lhs.catalog == rhs.catalog
+            && lhs.catalog == rhs.catalog
             && lhs.entries.elementsEqual(rhs.entries) { a, b in
                 a.id == b.id && a.pane == b.pane && a.worktreePath == b.worktreePath && a.createdAt == b.createdAt
                     && a.preview.contentRevision == b.preview.contentRevision
@@ -271,7 +280,6 @@ final class NativeFilePreviewTray: NSView {
             let name = FileManager.default.displayName(atPath: app.path)
             open.title = "Open in " + (name as NSString).deletingPathExtension
         } else { open.title = "Open" }
-        rebuildMenus()
     }
 
     private func rebuildMenus() {
@@ -400,6 +408,7 @@ final class NativeFilePreviewTray: NSView {
         openErrorMessage = nil
         errorLabel.isHidden = true
         loadSelection()
+        rebuildMenus()
     }
     override func layout() {
         super.layout()

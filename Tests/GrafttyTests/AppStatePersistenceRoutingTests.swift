@@ -322,8 +322,35 @@ struct WindowlessStatePersistenceTests {
         let probe = PersistenceProbe()
         try await GrafttyApp.$appStatePersisterOverride.withValue(probe.persister) {
             let state = PersistedAppState(AppState())
+            final class Reads { var widths: [Double] = [] }
+            struct MenuValue: View {
+                let state: PersistedAppState
+                let reads: Reads
+                var body: some View {
+                    let width = state.wrappedValue.sidebarWidth
+                    let _ = reads.widths.append(width)
+                    Text(String(width))
+                }
+            }
+
+            let reads = Reads()
+            let host = NSHostingView(rootView: MenuValue(state: state, reads: reads))
+            let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 150, height: 40),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderBack(nil)
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded()
+            #expect(reads.widths.last == state.wrappedValue.sidebarWidth)
             let binding = state.projectedValue
             binding.wrappedValue.sidebarWidth = 456
+            let deadline = ContinuousClock.now + .seconds(2)
+            while reads.widths.last != 456, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+                host.layoutSubtreeIfNeeded()
+            }
+            #expect(reads.widths.last == 456)
             #expect(state.wrappedValue.sidebarWidth == 456)
             try await probe.fireArmedSave()
             #expect(probe.written.last == binding.wrappedValue)
