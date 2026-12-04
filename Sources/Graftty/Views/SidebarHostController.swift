@@ -24,6 +24,25 @@ final class SidebarHostController: ObservableObject {
     private var remoteImageTask: Task<Void, Never>?
     let localMetadata = SidebarLocalWorktreeMetadataCache()
     let localRowCache = SidebarLocalWorktreeRowCache()
+    private struct LocalInputs: Equatable {
+        let repos: [RepoEntry]
+        let titles: [PaneSlotID: String]
+        let liveness: [String: AgentLiveness]
+        let prs: [String: PRInfo]
+        let branches: [String: RemoteBranchSnapshot]
+    }
+
+    private let localProjection = SidebarProjectionCache<LocalInputs, [WorktreePanes]>()
+
+    func localRows(state: AppState, titles: [PaneSlotID: String], liveness: [String: AgentLiveness],
+                   prs: [String: PRInfo], branches: [String: RemoteBranchSnapshot]) -> [WorktreePanes] {
+        localProjection.value(for: LocalInputs(repos: state.repos, titles: titles, liveness: liveness, prs: prs, branches: branches)) {
+            sidebarLocalWorktrees(state: state, owner: owner, titles: titles, liveness: liveness,
+                prBadges: prs.mapValues { PRBadge(from: $0) }, metadataCache: localMetadata, rowCache: localRowCache,
+                defaultBranch: { branches[$0.path]?.defaultBranch ?? $0.defaultBranchHint })
+        }
+    }
+
     @Published private(set) var hostDataRevision = 0
 
     struct RemoteSidebar: Equatable {
@@ -567,6 +586,39 @@ final class SidebarLocalWorktreeRowCache {
             row: projected
         )
         return projected
+    }
+}
+
+/// A live remote report uses pane aliases that this Mac can open. Its section
+/// can use that same context when the host supplied stable attention identities.
+struct SidebarPromotedRows {
+    private var reports: [String: WorktreePanes] = [:]
+    private var sources: [String: WorktreePanes] = [:]
+
+    init(promoted: [WorktreePanes], sources: [String: WorktreePanes]) {
+        for alias in promoted {
+            let id = Self.key(alias)
+            guard reports[id] == nil else { continue }
+            reports[id] = alias
+            guard let raw = sources[alias.path], raw.sidebar?.id != nil,
+                  raw.layout?.leaves.contains(where: { $0.attentionText != nil && raw.sidebar?.paneIDs?[$0.sessionName] == nil }) != true
+            else { continue }
+            self.sources[id] = raw
+        }
+    }
+
+    func reportRow(for row: WorktreePanes) -> WorktreePanes { reports[Self.key(row)] ?? row }
+
+    func placementRow(for row: WorktreePanes) -> WorktreePanes {
+        guard !sources.isEmpty else { return row }
+        let id = Self.key(row)
+        // Other deliveries can carry older content. Legacy pane attention can
+        // also be dismissed under its raw session name independently of its alias.
+        return sources[id] == row ? reports[id] ?? row : row
+    }
+
+    private static func key(_ row: WorktreePanes) -> String {
+        (row.sidebar?.id ?? row.path) + "\u{0}" + SidebarProjection.projectID(row)
     }
 }
 

@@ -35,6 +35,100 @@ struct WorktreeActivitySectionsTests {
 
     private func names(_ rows: [MergedWorktreeRow]) -> [String] { rows.map(\.row.displayName) }
 
+    @Test("@spec PERF-1.67: While the sidebar projection inputs stay unchanged, the application shall reuse its merged rows, counts and sections and build each distinct row context at most once.")
+    func repeatedProjectionReusesRowsAndContexts() {
+        let rows = [worktree("pinned", pinned: true), worktree("question", asked: 20),
+                    worktree("working", busy: true), worktree("older", activity: 5)]
+        let cache = SidebarProjectionCache<Int, SidebarListProjection>()
+        var builds = 0
+        var contexts = 0
+        func projection(_ version: Int) -> SidebarListProjection {
+            cache.value(for: version) {
+                builds += 1
+                let merged = SidebarMergedRows.make(projects: [], localRows: rows, remoteRows: [],
+                                                    localDeviceID: nil, availability: { _ in .reachable })
+                return SidebarListProjection(merged: merged, live: rows) { row in
+                    contexts += 1
+                    return SidebarWorktreeContext(worktree: row)
+                }
+            }
+        }
+        let first = projection(0)
+        let parts = first.merged.sections(for: "p")
+        let expected = WorktreeActivitySections.make(pinned: parts.pinned, temporary: parts.temporary,
+            context: { SidebarWorktreeContext(worktree: $0) }, holding: nil, pullsWaitingPins: false)
+        for _ in 0..<10 {
+            let actual = projection(0)
+            #expect(actual.sections(projectID: "p") == expected)
+            #expect(actual.waiting == SidebarWaitingCounts.byProject(rows) { SidebarWorktreeContext(worktree: $0) })
+            #expect(actual.working == SidebarActivityCounts(items: SidebarProjection.activity(rows)).workingByProject)
+            for row in rows { #expect(actual.context(for: row) == SidebarWorktreeContext(worktree: row)) }
+        }
+        #expect(builds == 1)
+        #expect(contexts == rows.count)
+        #expect(projection(1) !== first)
+        #expect(builds == 2)
+    }
+
+    @Test func replacementWithEqualInputsPaysForOneDeepComparison() {
+        final class Counter { var comparisons = 0 }
+        struct Input: Equatable {
+            let number: Int
+            let counter: Counter
+            static func == (lhs: Self, rhs: Self) -> Bool {
+                lhs.counter.comparisons += 1
+                return lhs.number == rhs.number
+            }
+        }
+        let counter = Counter()
+        let first = (0..<32).map { Input(number: $0, counter: counter) }
+        let replacement = (0..<32).map { Input(number: $0, counter: counter) }
+        let cache = SidebarProjectionCache<[Input], Int>()
+        #expect(cache.value(for: first) { 1 } == 1)
+        #expect(cache.value(for: replacement) { 2 } == 1)
+        #expect(counter.comparisons == replacement.count)
+        counter.comparisons = 0
+        #expect(cache.value(for: replacement) { 3 } == 1)
+        #expect(counter.comparisons == 0)
+    }
+
+    @Test func sharedAttentionInvalidatesTheProjectionAndPreservesEarlierSnapshots() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let navigation = SidebarNavigationState(prefix: "first", defaults: defaults)
+        let otherWindow = SidebarNavigationState(prefix: "second", defaults: defaults, sharingAttentionWith: navigation)
+        let row = worktree("question", asked: 10)
+        let originalVersion = navigation.contextVersion
+        let previous = navigation.contextBuilder()
+        let original = previous(row)
+        #expect(original.question != nil)
+        navigation.query = "new search"
+        navigation.selectedProjectID = "second"
+        #expect(navigation.contextVersion == originalVersion)
+        otherWindow.dismissRequest(in: original)
+        #expect(navigation.contextVersion != originalVersion)
+        #expect(navigation.contextBuilder()(row).question == nil)
+        #expect(previous(row) == original)
+    }
+
+    @Test func distinctRoutesKeepTheirOwnContexts() {
+        let raw = worktree("raw", busy: true)
+        let alias = raw.with(path: "relay/alias")
+        let merged = SidebarMergedRows.make(projects: [], localRows: [raw], remoteRows: [],
+                                            localDeviceID: nil, availability: { _ in .reachable })
+        var builds = 0
+        let projection = SidebarListProjection(merged: merged, live: [alias]) { row in
+            builds += 1
+            return SidebarWorktreeContext(worktree: row)
+        }
+        for _ in 0..<2 {
+            #expect(projection.context(for: raw) == SidebarWorktreeContext(worktree: raw))
+            #expect(projection.context(for: alias) == SidebarWorktreeContext(worktree: alias))
+        }
+        #expect(builds == 2)
+    }
+
     @Test("@spec IOS-13.1: While a worktree list shows a project, the application shall show its pinned agents as tiles, then group its temporary worktrees into Needs you, Working, and Recent, in that order, with Needs you holding rows that ask a question, carry a notification, or finished a turn the user has not opened, newest first.")
     func groupsRowsByWhatTheyWant() {
         let sections = make(temporary: [

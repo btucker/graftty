@@ -64,7 +64,8 @@ final class RemoteWorktreeRelayRouter {
     func promotedWorktrees(
         snapshots: [RemoteMacIdentity: [WorktreePanes]],
         remoteMacs: [RemoteMac],
-        includeRelayed: Bool = false
+        includeRelayed: Bool = false,
+        recordSource: ((WorktreePanes, WorktreePanes) -> Void)? = nil
     ) -> [WorktreePanes] {
         pruneExpiredPendingRoutes()
         let activeIdentities = Set(snapshots.keys)
@@ -153,6 +154,7 @@ final class RemoteWorktreeRelayRouter {
                     sidebar: sidebar,
                     agents: agents
                 )
+                recordSource?(original, row)
                 promoted.append(row)
             }
         }

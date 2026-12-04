@@ -24,20 +24,30 @@ public enum MergedWorktreeList {
 
     /// Keeps each worktree once, on its most direct route, in first-seen order.
     public static func deduplicated(_ rows: [WorktreePanes]) -> [WorktreePanes] {
-        var best: [String: WorktreePanes] = [:]
-        var order: [String] = []
+        var result: [WorktreePanes] = []
+        result.reserveCapacity(rows.count)
+        var positions: [String: Int] = [:]
         for row in rows {
             let key = identity(row)
-            guard let existing = best[key] else { best[key] = row; order.append(key); continue }
-            if (row.origin?.relayDepth ?? 0) < (existing.origin?.relayDepth ?? 0) { best[key] = row }
+            if let index = positions[key] {
+                if (row.origin?.relayDepth ?? 0) < (result[index].origin?.relayDepth ?? 0) { result[index] = row }
+            } else {
+                positions[key] = result.count
+                result.append(row)
+            }
         }
-        return order.compactMap { best[$0] }
+        return result
     }
 
     public static func build(rows: [WorktreePanes], availability: (WorktreePanes) -> HostAvailability,
                              projectIsOnSeveralHosts: Bool, localDeviceID: RemoteDeviceID? = nil) -> (pinned: [MergedWorktreeRow], temporary: [MergedWorktreeRow]) {
-        let unique = deduplicated(rows)
-        let nameCounts = Dictionary(unique.map { ($0.displayName, 1) }, uniquingKeysWith: +)
+        build(uniqueRows: deduplicated(rows), availability: availability,
+              projectIsOnSeveralHosts: projectIsOnSeveralHosts, localDeviceID: localDeviceID)
+    }
+
+    static func build(uniqueRows unique: [WorktreePanes], availability: (WorktreePanes) -> HostAvailability,
+                      projectIsOnSeveralHosts: Bool, localDeviceID: RemoteDeviceID?) -> (pinned: [MergedWorktreeRow], temporary: [MergedWorktreeRow]) {
+        let nameCounts = unique.reduce(into: [String: Int]()) { $0[$1.displayName, default: 0] += 1 }
         func merged(_ row: WorktreePanes, pinned: Bool) -> MergedWorktreeRow {
             let clashes = (nameCounts[row.displayName] ?? 0) > 1
             let isElsewhere = row.origin?.deviceID != localDeviceID

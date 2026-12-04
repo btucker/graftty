@@ -6520,6 +6520,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.66** When the Mac projects the selected local worktree after the sidebar, the application shall reuse the sidebar's metadata and row caches.
 
+**PERF-1.67** While the sidebar projection inputs stay unchanged, the application shall reuse its merged rows, counts and sections and build each distinct row context at most once.
+
 ## PORTS — PORTS
 
 ### PORTS-1.x

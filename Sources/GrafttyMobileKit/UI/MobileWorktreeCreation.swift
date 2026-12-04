@@ -3,8 +3,8 @@ import GrafttyProtocol
 
 /// Client-owned placeholders survive snapshots that predate the create request.
 /// Host identifiers are opaque, so bind to the returned path after creation.
-struct MobileWorktreeCreation {
-    private struct Pending {
+struct MobileWorktreeCreation: Equatable {
+    private struct Pending: Equatable {
         let id: UUID
         let placeholder: WorktreePanes
         let knownPaths: Set<String>

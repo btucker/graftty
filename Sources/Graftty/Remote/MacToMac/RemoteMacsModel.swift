@@ -1111,6 +1111,22 @@ final class RemoteMacsModel: ObservableObject {
         return order.compactMap { best[$0] }
     }
 
+    /// The value inputs to promoted rows, raw routes and the sleeping snapshot.
+    /// Reading them shares their storage until a host changes.
+    struct SidebarInputs: Equatable {
+        let hosts: [RemoteMac]
+        let rows: [RemoteMacIdentity: [WorktreePanes]]
+        let connections: [RemoteMacIdentity: RemoteMacConnectionState]
+        let failures: [RemoteMacIdentity: String]
+        let wakeable: Set<RemoteDeviceID>
+        let snapshots: [RemoteDeviceID: HostSnapshotCache.Snapshot]
+    }
+
+    var sidebarInputs: SidebarInputs {
+        SidebarInputs(hosts: savedRemoteMacs, rows: worktreePanesByRemote, connections: connectionStates,
+                      failures: paneFeedFailures, wakeable: wakeableHostIDs, snapshots: hostSnapshots)
+    }
+
     struct SleepingSnapshot: Equatable {
         var hostIDs: Set<RemoteDeviceID> = []
         var projects: [SidebarProject] = []
@@ -1447,11 +1463,12 @@ final class RemoteMacsModel: ObservableObject {
         worktreePanesByRemote.filter { paneFeedFailures[$0.key] == nil }
     }
 
-    func promotedWorktreesForRelay(includeRelayed: Bool = false, deduplicate: Bool = true) -> [WorktreePanes] {
+    func promotedWorktreesForRelay(includeRelayed: Bool = false, deduplicate: Bool = true,
+                                  recordSource: ((WorktreePanes, WorktreePanes) -> Void)? = nil) -> [WorktreePanes] {
         let rows = relayRouter.promotedWorktrees(
             snapshots: healthyWorktreeSnapshots,
             remoteMacs: savedRemoteMacs,
-            includeRelayed: includeRelayed
+            includeRelayed: includeRelayed, recordSource: recordSource
         )
         return includeRelayed && deduplicate ? MergedWorktreeList.deduplicated(rows) : rows
     }

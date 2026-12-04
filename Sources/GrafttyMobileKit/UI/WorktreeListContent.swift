@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import GrafttyProtocol
+import GrafttyRemoteClient
 import GrafttyCommandUI
 import SwiftUI
 
@@ -177,10 +178,34 @@ public struct WorktreeListContent: View {
         self.navigationWindowWidth = navigationWindowWidth
     }
 
-    /// Includes rows for worktrees still being created (IOS-9.5).
-    private var merged: SidebarMergedRows {
-        feed.state.merged(localDeviceID: nil, rows: worktreeCreation.isEmpty ? nil : worktreeCreation.rows(in: feed.state.rows))
+    private struct ProjectionInputs: Equatable {
+        let feed: MultiHostFeedState
+        let creation: MobileWorktreeCreation
+        let attention: UUID
     }
+
+    @MainActor
+    private final class MobileProjection {
+        let list: SidebarListProjection
+        lazy var workingAgents = WorktreeListContent.workingAgents(in: list)
+        lazy var workingCounts = list.merged.rekeyed(Dictionary(grouping: workingAgents, by: \.item.projectID).mapValues(\.count))
+
+        init(list: SidebarListProjection) { self.list = list }
+    }
+
+    @State private var projectionCache = SidebarProjectionCache<ProjectionInputs, MobileProjection>()
+
+    private var mobileProjection: MobileProjection {
+        let inputs = ProjectionInputs(feed: feed.state, creation: worktreeCreation, attention: navigation.contextVersion)
+        return projectionCache.value(for: inputs) {
+            let rows = inputs.creation.isEmpty ? nil : inputs.creation.rows(in: inputs.feed.rows)
+            return MobileProjection(list: SidebarListProjection(merged: inputs.feed.merged(localDeviceID: nil, rows: rows),
+                                         live: inputs.feed.liveRows, context: navigation.contextBuilder()))
+        }
+    }
+
+    private var projection: SidebarListProjection { mobileProjection.list }
+    private var merged: SidebarMergedRows { projection.merged }
 
     /// A compact destination can name one host's project, from a context link
     /// or a restored selection. Rows are grouped under the merged project.
@@ -232,12 +257,12 @@ public struct WorktreeListContent: View {
         }
     }
 
-    private func askDeckEntries(_ rows: [MergedWorktreeRow], merged: SidebarMergedRows) -> [MobileAskDeck.Entry] {
+    private func askDeckEntries(_ rows: [MergedWorktreeRow], projection: SidebarListProjection) -> [MobileAskDeck.Entry] {
         rows.compactMap { row in
             guard row.availability != .wakeable else { return nil }
-            let context = navigation.worktreeContext(row.row)
+            let context = projection.context(for: row.row)
             guard let card = AttentionAskCard(context: context) else { return nil }
-            let project = merged.project(id: merged.mergedID(forMember: SidebarProjection.projectID(row.row)))?.name
+            let project = projection.merged.project(id: projection.merged.mergedID(forMember: SidebarProjection.projectID(row.row)))?.name
             let worktree = row.row.isMainCheckout ? nil : row.row.displayName
             let source = [project, worktree, SidebarMergedRows.hostText(row, isLocal: false)].compactMap { $0 }.joined(separator: " · ")
             return .init(row: row, context: context, card: card, source: source,
@@ -312,9 +337,9 @@ public struct WorktreeListContent: View {
             }
         }
         .onChange(of: isHoldingRows) { _, holding in
-            rowHold = holding ? activitySections(merged, holding: nil).hold : nil
+            rowHold = holding ? projection.sections().hold : nil
             heldWorkingAgents = holding && isPhone && !isSidebar && showsProjectRail && destinationProjectID(in: merged) == nil
-                ? workingAgents(in: feed.state.liveRows) : nil
+                ? mobileProjection.workingAgents : nil
         }
         .onChange(of: navigation.query) { _, _ in closeReport() }
         .onChange(of: navigation.selectedProjectID) { _, _ in closeReport() }
@@ -502,18 +527,17 @@ public struct WorktreeListContent: View {
 
     @ViewBuilder
     private func navigationContent() -> some View {
-        let merged = merged
-        // A sleeping host's last report says nothing about what's happening now.
-        let live = feed.state.liveRows
+        let mobile = mobileProjection
+        let projection = mobile.list
+        let merged = projection.merged
         let projects = merged.projects.map(\.representative)
-        let activityCounts = SidebarActivityCounts(items: SidebarProjection.activity(live))
-        let working = merged.rekeyed(activityCounts.workingByProject)
-        let counts = merged.rekeyed(SidebarWaitingCounts.byProject(live) { navigation.worktreeContext($0) })
+        let working = projection.working
+        let counts = projection.waiting
         let icons = mergedIcons(merged)
         if !isSidebar, let projectID = destinationProjectID(in: merged) {
-            projectDetail(merged: merged, projectID: projectID)
+            projectDetail(projection: projection, projectID: projectID)
         } else if !showsProjectRail {
-            worktreeList(merged: merged, projectIDs: merged.projects.map(\.id))
+            worktreeList(projection: projection, projectIDs: merged.projects.map(\.id))
         } else if isSidebar {
             HStack(spacing: 0) {
                 ProjectNavigationRail(projects: projects, counts: counts, workingCounts: working, icons: icons,
@@ -528,18 +552,18 @@ public struct WorktreeListContent: View {
                                       onSelect: { project in selectProject(project) },
                                       onMove: moveProject)
                 Divider()
-                projectDetail(merged: merged)
+                projectDetail(projection: projection)
                     .frame(minWidth: 220, maxWidth: .infinity)
             }
         } else {
-            let runningAgents = isPhone ? (heldWorkingAgents ?? workingAgents(in: live)) : []
+            let runningAgents = isPhone ? (heldWorkingAgents ?? mobile.workingAgents) : []
             let projectWorking = isPhone
-                ? merged.rekeyed(Dictionary(grouping: runningAgents, by: \.item.projectID).mapValues(\.count))
+                ? (heldWorkingAgents.map { merged.rekeyed(Dictionary(grouping: $0, by: \.item.projectID).mapValues(\.count)) } ?? mobile.workingCounts)
                 : working
             List {
                 pendingCreationRows()
-                let needingYou = activitySections(merged, holding: rowHold).needsYou
-                let askEntries = askDeckEntries(needingYou, merged: merged)
+                let needingYou = projection.sections(holding: rowHold).needsYou
+                let askEntries = askDeckEntries(needingYou, projection: projection)
                 if !isPhone, !askEntries.isEmpty {
                     Section {
                         projectAskDeck(askEntries)
@@ -555,7 +579,7 @@ public struct WorktreeListContent: View {
                                                                     limit: showsDeckInSection ? 0 : 2)
                     Section {
                         if showsDeckInSection { projectAskDeck(askEntries) }
-                        ForEach(preview.rows) { row in worktreeRow(row, merged: merged, namesProject: true) }
+                        ForEach(preview.rows) { row in worktreeRow(row, projection: projection, namesProject: true) }
                         if preview.hidden > 0 {
                             let title = showsDeckInSection
                                 ? (preview.hidden == 1 ? "Show 1 update" : "Show \(preview.hidden) updates")
@@ -621,13 +645,13 @@ public struct WorktreeListContent: View {
             .listRowSeparator(.hidden)
     }
 
-    private func workingAgents(in rows: [WorktreePanes]) -> [WorkingAgent] {
-        rows.filter { $0.state == .running }.flatMap { worktree -> [WorkingAgent] in
+    private static func workingAgents(in projection: SidebarListProjection) -> [WorkingAgent] {
+        projection.live.filter { $0.state == .running }.flatMap { worktree -> [WorkingAgent] in
             let items = SidebarProjection.activity([worktree]).filter(\.isBusy)
             guard !items.isEmpty else { return [] }
             // A stop can arrive before pane liveness catches up. Other panes can still be busy.
             let stoppedPane = worktree.sidebar?.unseenAgentStop.flatMap { _ in
-                let context = navigation.worktreeContext(worktree)
+                let context = projection.context(for: worktree)
                 return context.isRunning ? nil : context.agentPaneID
             }
             let leaves = worktree.layout?.leaves ?? []
@@ -688,18 +712,6 @@ public struct WorktreeListContent: View {
         }
     }
 
-    /// Row identity is unique across projects, so one set of sections covers a
-    /// project screen, the Projects screen, and a hold shared between them.
-    /// The Projects screen has no tiles, so waiting pinned agents join its Needs you;
-    /// a project's own list keeps them on their tiles.
-    private func activitySections(_ merged: SidebarMergedRows, projectIDs: [String]? = nil,
-                                  holding hold: WorktreeActivitySections.Hold?) -> WorktreeActivitySections {
-        let parts = (projectIDs ?? merged.projects.map(\.id)).map { merged.sections(for: $0) }
-        return WorktreeActivitySections.make(pinned: parts.flatMap(\.pinned), temporary: parts.flatMap(\.temporary),
-                                             context: { navigation.worktreeContext($0) }, holding: hold,
-                                             pullsWaitingPins: projectIDs == nil)
-    }
-
     private func mergedIcons(_ merged: SidebarMergedRows) -> [String: Data] {
         var result: [String: Data] = [:]
         for project in merged.projects {
@@ -708,7 +720,8 @@ public struct WorktreeListContent: View {
         return result
     }
 
-    private func projectDetail(merged: SidebarMergedRows, projectID: String? = nil) -> some View {
+    private func projectDetail(projection: SidebarListProjection, projectID: String? = nil) -> some View {
+        let merged = projection.merged
         let selectedProjectID = projectID ?? selectedMergedID(in: merged)
         return VStack(spacing: 0) {
             if !isSidebar {
@@ -718,7 +731,7 @@ public struct WorktreeListContent: View {
             if let selected = merged.project(id: selectedProjectID), !selected.representative.isAvailable {
                 Text("Every host for this project is offline.").font(.caption).foregroundStyle(.secondary)
             }
-            worktreeList(merged: merged, projectIDs: selectedProjectID.map { [$0] } ?? [])
+            worktreeList(projection: projection, projectIDs: selectedProjectID.map { [$0] } ?? [])
         }
     }
 
@@ -929,17 +942,19 @@ public struct WorktreeListContent: View {
     }
 
     @ViewBuilder
-    private func worktreeList(merged: SidebarMergedRows, projectIDs: [String]) -> some View {
+    private func worktreeList(projection: SidebarListProjection, projectIDs: [String]) -> some View {
+        let merged = projection.merged
         let searching = !navigation.query.isEmpty
         let scrollKey = searching ? nil : SidebarLayoutPolicy.projectFilter(selectedID: selectedMergedID(in: merged), showsProjectRail: showsProjectRail)
         ScrollViewReader { proxy in
                     List {
                         if searching {
                             ForEach(merged.projects) { project in
-                                let rows = merged.flattenedRows(for: project.id).filter { navigation.worktreeContext($0.row).matches(query: navigation.query) }
+                                let ordered = projection.orderedRows(for: project.id)
+                                let rows = (ordered.pinned + ordered.temporary).filter { projection.context(for: $0.row).matches(query: navigation.query) }
                                 if !rows.isEmpty {
                                     Section {
-                                        ForEach(rows) { row in worktreeRow(row, merged: merged) }
+                                        ForEach(rows) { row in worktreeRow(row, projection: projection) }
                                     } header: {
                                         Text(project.name).foregroundColor(theme?.sidebarPrimaryText(isActive: false))
                                     }
@@ -947,25 +962,25 @@ public struct WorktreeListContent: View {
                             }
                         } else {
                             ForEach(projectIDs, id: \.self) { projectID in
-                                let sections = activitySections(merged, projectIDs: [projectID], holding: rowHold)
+                                let sections = projection.sections(projectID: projectID, holding: rowHold)
                                 Section {
                                     if !sections.pinned.isEmpty {
-                                        pinnedTiles(sections.pinned, projectID: projectID)
+                                        pinnedTiles(sections.pinned, projectID: projectID, projection: projection)
                                     }
                                     if merged.project(id: projectID)?.representative.isAvailable == true {
                                         newWorktreeRow(projectID: projectID, merged: merged)
                                     }
                                     if !sections.needsYou.isEmpty {
                                         sectionTitle("Needs you", count: sections.needsYou.count, tone: .attention)
-                                        ForEach(sections.needsYou) { row in worktreeRow(row, merged: merged).moveDisabled(true) }
+                                        ForEach(sections.needsYou) { row in worktreeRow(row, projection: projection).moveDisabled(true) }
                                     }
                                     if !sections.working.isEmpty {
                                         sectionTitle("Working", count: sections.working.count, tone: .standard(sectionTitleColor))
-                                        ForEach(sections.working) { row in worktreeRow(row, merged: merged).moveDisabled(true) }
+                                        ForEach(sections.working) { row in worktreeRow(row, projection: projection).moveDisabled(true) }
                                     }
                                     if !sections.recent.isEmpty {
                                         sectionTitle("Recent", tone: .standard(sectionTitleColor))
-                                        ForEach(sections.recent) { row in worktreeRow(row, merged: merged).moveDisabled(true) }
+                                        ForEach(sections.recent) { row in worktreeRow(row, projection: projection).moveDisabled(true) }
                                     }
                                     ForEach(merged.offlineHosts(for: projectID), id: \.self) { host in
                                         Text("\(host) is offline").font(.caption).italic().foregroundStyle(.secondary)
@@ -1034,7 +1049,7 @@ public struct WorktreeListContent: View {
 
     /// Pinned agents as bare tiles on one glass shelf (LAYOUT-2.242, LAYOUT-2.225): tap opens,
     /// a long press offers the row's menu, and dragging one onto another reorders.
-    private func pinnedTiles(_ rows: [MergedWorktreeRow], projectID: String) -> some View {
+    private func pinnedTiles(_ rows: [MergedWorktreeRow], projectID: String, projection: SidebarListProjection) -> some View {
         let words = Dictionary(zip(rows.map(\.id), PinnedTile.words(for: rows.map {
             PinnedTile.Name(name: $0.relativeName, isMainCheckout: $0.row.isMainCheckout, branch: $0.row.displayBranch)
         })), uniquingKeysWith: { first, _ in first })
@@ -1046,7 +1061,7 @@ public struct WorktreeListContent: View {
         let maximumWidth: CGFloat = isPhone ? 5 * 86 + 4 * spacing : .infinity
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: minimumWidth), spacing: spacing)], spacing: spacing) {
             ForEach(rows) { row in
-                pinnedTile(row, word: words[row.id] ?? row.relativeName, badge: badges[row.id] ?? nil)
+                pinnedTile(row, word: words[row.id] ?? row.relativeName, badge: badges[row.id] ?? nil, context: projection.context(for: row.row))
                     .draggable(row.id)
                     .dropDestination(for: String.self) { ids, _ in
                         guard let source = ids.first, source != row.id, !orderMutationInFlight,
@@ -1067,9 +1082,8 @@ public struct WorktreeListContent: View {
         .moveDisabled(true)
     }
 
-    private func pinnedTile(_ row: MergedWorktreeRow, word: String, badge: String?) -> some View {
+    private func pinnedTile(_ row: MergedWorktreeRow, word: String, badge: String?, context: SidebarWorktreeContext) -> some View {
         let wt = row.row
-        let context = navigation.worktreeContext(wt)
         let isCached = row.availability == .wakeable
         let state = PinnedTileState.resolve(context: context, isCached: isCached)
         let memberID = SidebarProjection.projectID(wt)
@@ -1095,7 +1109,7 @@ public struct WorktreeListContent: View {
                     }
                 }
             }
-            .modifier(reportPopover(wt))
+            .modifier(reportPopover(wt, context: context))
             .modifier(deleteConfirmation(wt))
             .pinnedTileAccessibility(name: row.relativeName, host: host, state: state, isSelected: isSelected(wt)) {
                 if !opening { beginSelectingWorktree(wt) }
@@ -1124,13 +1138,13 @@ public struct WorktreeListContent: View {
         .moveDisabled(true)
     }
 
-    private func reportPopover(_ wt: WorktreePanes) -> ReportPopover {
+    private func reportPopover(_ wt: WorktreePanes, context: SidebarWorktreeContext) -> ReportPopover {
         let reportID = MergedWorktreeList.identity(wt)
         return ReportPopover(isPresented: Binding(
             get: { reportWorktreeID == reportID },
             set: { if !$0, reportWorktreeID == reportID { closeReport() } }
         )) {
-            MobileWorktreeReportContent(context: navigation.worktreeContext(wt), onOpen: {
+            MobileWorktreeReportContent(context: context, onOpen: {
                 await openReportTarget(MobilePaneAttention.openTarget(for: navigation.worktreeContext(wt)), worktrees: feed.state.rows)
             }, onDismiss: {
                 dismissRequest(wt)
@@ -1142,7 +1156,9 @@ public struct WorktreeListContent: View {
     }
 
     @ViewBuilder
-    private func worktreeRow(_ row: MergedWorktreeRow, merged: SidebarMergedRows, namesProject: Bool = false) -> some View {
+    private func worktreeRow(_ row: MergedWorktreeRow, projection: SidebarListProjection, namesProject: Bool = false) -> some View {
+        let merged = projection.merged
+        let context = projection.context(for: row.row)
         let wt = row.row
         let memberID = SidebarProjection.projectID(wt)
         let member = feed.state.projects.first { $0.id == memberID }
@@ -1155,7 +1171,7 @@ public struct WorktreeListContent: View {
             isOpening: isOpening(wt),
             isSidebar: isSidebar,
             projectColumn: true,
-            context: navigation.worktreeContext(wt),
+            context: context,
             onSelect: { beginSelectingWorktree(wt) },
             isCached: row.availability == .wakeable,
             hostText: namesProject ? nil : SidebarMergedRows.hostText(row, isLocal: false),
@@ -1171,7 +1187,7 @@ public struct WorktreeListContent: View {
                 Task { _ = await openReportTarget(logo.activityItem(in: wt), worktrees: feed.state.rows) }
             }
         )
-        .modifier(reportPopover(wt))
+        .modifier(reportPopover(wt, context: context))
         .modifier(deleteConfirmation(wt))
         .id(wt.sidebar?.id ?? wt.path)
         .background(GeometryReader { geometry in
