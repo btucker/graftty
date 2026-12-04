@@ -76,6 +76,15 @@ struct ScrollbackMapTests {
         #expect(ScrollbackMap.locate([input("1", "ok")], rows: ["⏺ That looks ok to me"]).marks.isEmpty)
     }
 
+    @Test func normalizationPreservesUnicodeGraphemesAndAbsoluteRows() {
+        let snapshot = ScrollbackRows(rows: ["", "│ >\tgo\u{0B}\u{0C}now\r\n┃", "┃", "›\u{a0} café",
+                                             "  👩🏽‍💻\u{2003}next", "⊕ >\u{301}"], firstRow: 17, totalRows: 23)
+        let messages = [input("ascii", "go now"), input("unicode", "café 👩🏽‍💻 next"), peer("literal", "⊕ >\u{301}")]
+        #expect(ScrollbackMap.locate(messages, in: snapshot).marks.map(\.row) == [18, 20, 22])
+        #expect(ScrollbackMap.codexInputMarks(messages, in: snapshot).map(\.row) == [20])
+        #expect(ScrollbackMap.canonicalize(">\u{301}keep │\u{301}") == ">\u{301}keep│\u{301}")
+    }
+
     @Test func codexPromptsKeepTheirRowsAcrossWrappingQuotesAndRepeatedSubmissions() {
         let messages = [input("a", "ok"), input("b", "Look at the migration error in staging"),
                         peer("reply", "ok"), input("c", "ok")]
