@@ -6,6 +6,23 @@
         <description>Updates for Graftty.</description>
         <language>en</language>
         <item>
+            <title>Version 0.8.5-alpha.2</title>
+            <sparkle:channel>prerelease</sparkle:channel>
+            <sparkle:version>100.91.00</sparkle:version>
+            <sparkle:shortVersionString>0.8.5-alpha.2</sparkle:shortVersionString>
+            <pubDate>Fri, 04 Dec 2026 19:54:14 +0000</pubDate>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[<h2 dir="auto">What's new</h2>
+<ul dir="auto">
+<li>Add Worktree can copy Claude skills linked from the shared skills folder. If a skill can’t be copied safely, Graftty lists it and lets you decide whether to continue. <a href="https://github.com/btucker/graftty/pull/953" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/953/hovercard">#953</a>, <a href="https://github.com/btucker/graftty/pull/954" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/954/hovercard">#954</a></li>
+<li>On Mac, zmx session checks run off the main thread, and the sidebar, previews, and scrollback rail do less repeated work. <a href="https://github.com/btucker/graftty/pull/948" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/948/hovercard">#948</a>, <a href="https://github.com/btucker/graftty/pull/949" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/949/hovercard">#949</a>, <a href="https://github.com/btucker/graftty/pull/952" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/952/hovercard">#952</a></li>
+<li>Graftty launches fewer Git processes during worktree polling and reads remote branch names as UTF-8. <a href="https://github.com/btucker/graftty/pull/947" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/947/hovercard">#947</a>, <a href="https://github.com/btucker/graftty/pull/950" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/950/hovercard">#950</a></li>
+<li>App state saves combine queued writes and store worktree histories separately. <a href="https://github.com/btucker/graftty/pull/951" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/951/hovercard">#951</a></li>
+</ul>
+<p dir="auto"><a href="https://github.com/btucker/graftty/compare/v0.8.5-alpha.1...v0.8.5-alpha.2">Full changelog</a></p>]]></description>
+            <enclosure url="https://github.com/btucker/graftty/releases/download/v0.8.5-alpha.2/Graftty-0.8.5-alpha.2.zip" length="56032370" type="application/octet-stream" sparkle:edSignature="C/9cgidR83KKIwzAOfm4Xz3imVyxjaXu9pHjVTM3QxnKH4nGkKWs7SvR9AEimcOuiMxb0AL5sdhptd5UskE6Aw=="/>
+        </item>
+        <item>
             <title>Version 0.8.5-alpha.1</title>
             <sparkle:channel>prerelease</sparkle:channel>
             <sparkle:version>100.90.00</sparkle:version>
