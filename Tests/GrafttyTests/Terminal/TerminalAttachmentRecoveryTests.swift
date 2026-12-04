@@ -7,6 +7,71 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct TerminalAttachmentRecoveryTests {
+    @Test("@spec ZMX-7.6: When a worktree needs rehydrated terminal surfaces, the Mac shall probe zmx once for the batch without blocking the main thread and recover only panes whose sessions are confirmed missing.")
+    func restoresFromOneNonblockingProbe() async throws {
+        _ = NSApplication.shared
+        let manager = TerminalManager(socketPath: "/tmp/graftty-probe-test.sock")
+        manager.initialize()
+        let live = PaneSlotID(), missing = PaneSlotID(), removed = PaneSlotID()
+        let sessions = [live: PaneSessionID(), missing: PaneSessionID(), removed: PaneSessionID()]
+        let tree = SplitTree(root: .leaf(live)).inserting(missing, at: live, direction: .horizontal)
+            .inserting(removed, at: missing, direction: .vertical)
+        let probe = try ZmxListFixture(blocked: true)
+        try ZmxLauncher.sessionName(for: #require(sessions[live])).write(to: probe.listing, atomically: true, encoding: .utf8)
+        defer { probe.remove() }
+        manager.zmxLauncher = probe.launcher
+        for slot in tree.allLeaves { manager.markRehydrated(slot) }
+        defer { for slot in tree.allLeaves { manager.evictSurface(terminalID: slot, forRetry: true) } }
+        var recovered: [PaneSlotID] = []
+        manager.managedSessionMissing = { recovered.append($0) }
+
+        manager.createSurfaces(for: tree, paneSessions: sessions, worktreePath: probe.directory.path)
+        manager.createSurfaces(for: tree, paneSessions: sessions, worktreePath: probe.directory.path)
+        try await probe.waitUntilStarted()
+        #expect(manager.handle(for: live) == nil)
+        #expect(manager.handle(for: missing) == nil)
+        manager.setVisible(false, for: live)
+        let removal = Task { @MainActor in
+            manager.discardPaneSessionMetadata(for: removed)
+            try probe.unblock()
+        }
+        let removedName = ZmxLauncher.sessionName(for: try #require(sessions[removed]))
+        do {
+            _ = try await manager.remoteSpawnConfiguration(forSessionName: removedName)
+            Issue.record("A remote attach to a removed pane should stop before spawning zmx")
+        } catch is CancellationError {}
+        try await removal.value
+        await manager.waitForSurfaceRestores(in: tree)
+        #expect(manager.handle(for: live)?.isVisible == false)
+        #expect(manager.handle(for: missing) != nil)
+        #expect(manager.handle(for: removed) == nil)
+        #expect(manager.wasRehydrated(live))
+        #expect(!manager.wasRehydrated(missing))
+        #expect(recovered == [missing])
+        #expect(try String(contentsOf: probe.calls, encoding: .utf8) == "x")
+    }
+
+    @Test("Losing the zmx executable during a restore keeps the pane rehydrated")
+    func unavailableProbePreservesSession() async throws {
+        _ = NSApplication.shared
+        let manager = TerminalManager(socketPath: "/tmp/graftty-probe-test.sock")
+        manager.initialize()
+        let probe = try ZmxListFixture()
+        defer { probe.remove() }
+        try "".write(to: probe.listing, atomically: true, encoding: .utf8)
+        manager.zmxLauncher = probe.launcher
+        let slot = PaneSlotID()
+        manager.markRehydrated(slot)
+        manager.managedSessionMissing = { _ in Issue.record("Reported a missing daemon without a listing") }
+        defer { manager.evictSurface(terminalID: slot, forRetry: true) }
+        manager.createSurfaces(for: SplitTree(root: .leaf(slot)), paneSessions: [slot: PaneSessionID()],
+                               worktreePath: probe.directory.path)
+        try FileManager.default.removeItem(at: probe.launcher.executable)
+        if let restore = manager.pendingSurfaceRestore(for: slot) { await restore.value }
+        #expect(manager.handle(for: slot) != nil)
+        #expect(manager.wasRehydrated(slot))
+    }
+
     @Test("@spec AGENT-5.23: When CLI creation starts an asynchronous terminal backend, the application shall wait for backend startup acceptance before reporting the worktree ready, and shall report a failed startup instead of releasing ownership of the staged agent prompt.")
     func asynchronousStartupFailureIsAcknowledged() async throws {
         _ = NSApplication.shared
@@ -306,7 +371,7 @@ struct TerminalAttachmentRecoveryTests {
     }
 
     @Test("@spec TERM-5.12: When the user retries a failed terminal attachment, the application shall preserve the pane identity and session mapping, and ignore failure or close callbacks from its replaced surface.")
-    func retryPreservesIdentityAndRejectsStaleCallbacks() throws {
+    func retryPreservesIdentityAndRejectsStaleCallbacks() async throws {
         _ = NSApplication.shared
         let manager = TerminalManager(socketPath: "/tmp/graftty-attachment-test.sock")
         manager.initialize()
@@ -326,7 +391,7 @@ struct TerminalAttachmentRecoveryTests {
         manager.recordAttachmentFailure("Disconnected", for: old)
         var closes = 0
         manager.onSurfaceClosed = { _ in closes += 1 }
-        #expect(manager.retryAttachment(for: id))
+        #expect(await manager.retryAttachment(for: id))
         let replacement = try #require(manager.handle(for: id))
         #expect(replacement !== old)
         #expect(replacement.terminalID == id)
@@ -347,7 +412,7 @@ struct TerminalAttachmentRecoveryTests {
     }
 
     @Test("@spec TERM-5.15: If terminal recreation fails during Retry, then the application shall keep the pane eligible for another retry and discard the disconnected surface.")
-    func retryAllocationFailurePreservesPane() throws {
+    func retryAllocationFailurePreservesPane() async throws {
         _ = NSApplication.shared
         let manager = TerminalManager(socketPath: "/tmp/graftty-attachment-test.sock")
         manager.initialize()
@@ -358,11 +423,11 @@ struct TerminalAttachmentRecoveryTests {
         let old = try #require(manager.createSurface(terminalID: id, paneSessionID: PaneSessionID(), worktreePath: "/tmp"))
         manager.recordAttachmentFailure("Disconnected", for: old)
         manager.ptyDeviceAvailability = { .unavailable }
-        #expect(!manager.retryAttachment(for: id))
+        #expect(!(await manager.retryAttachment(for: id)))
         #expect(manager.handle(for: id) == nil)
         #expect(manager.attachmentFailures[id] != nil)
         manager.ptyDeviceAvailability = { .available }
-        #expect(manager.retryAttachment(for: id))
+        #expect(await manager.retryAttachment(for: id))
         #expect(manager.handle(for: id) !== old)
     }
 
@@ -399,7 +464,7 @@ struct TerminalAttachmentRecoveryTests {
     @Test("""
     @spec TERM-5.13: When attachment recovery confirms that the previous daemon is gone, the application shall reset shell readiness and exclude the previous shell PID until a replacement shell is observed.
     """)
-    func retryMissingDaemonResetsShellState() throws {
+    func retryMissingDaemonResetsShellState() async throws {
         _ = NSApplication.shared
         let fixture = try makeFakeZmx(attachCommand: "exit 1")
         let directory = fixture.deletingLastPathComponent()
@@ -421,7 +486,7 @@ struct TerminalAttachmentRecoveryTests {
         manager.shellBecameReady(for: id)
         #expect(manager.lookupShellPID(for: id) == 111)
         manager.recordAttachmentFailure("Disconnected", for: old)
-        #expect(manager.retryAttachment(for: id))
+        #expect(await manager.retryAttachment(for: id))
         #expect(manager.lookupShellPID(for: id) == nil, "An old log must not repopulate the PID cache")
         try "pty spawned session=\(name) pid=222\n".write(to: log, atomically: true, encoding: .utf8)
         #expect(manager.lookupShellPID(for: id) == 222)

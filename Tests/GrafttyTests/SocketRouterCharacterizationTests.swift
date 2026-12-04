@@ -241,6 +241,20 @@ struct SocketRouterCharacterizationTests {
         target: "mac", request: .status(operationID: "op")
     )
 
+    @Test("@spec ZMX-7.7: While a control request waits for the zmx session list, the host shall continue serving team inbox file I/O.")
+    func sessionProbeLeavesInboxQueueFree() async throws {
+        let fixture = try RequestRouter()
+        let probe = try ZmxListFixture(blocked: true)
+        try "live".write(to: probe.listing, atomically: true, encoding: .utf8)
+        defer { probe.remove() }
+        fixture.terminalManager.zmxLauncher = probe.launcher
+        let router = fixture.router(for: Self.fixture().box)
+        let query = Task { try await router.agentSessionNames() }
+        try await probe.waitUntilStarted()
+        try await OffMainIO.run { try probe.unblock() }
+        #expect(try await query.value == ["live"])
+    }
+
     @Test func routesParentMCPRequestsToAppOwnedService() async throws {
         let fixture = try RequestRouter()
         let (box, _, _) = Self.fixture()

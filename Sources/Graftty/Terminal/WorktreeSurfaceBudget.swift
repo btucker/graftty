@@ -16,7 +16,7 @@ final class WorktreeSurfaceBudget {
     private var currentTrees: (@MainActor () -> [String: SplitTree])?
     private var trimScheduled = false
 
-    func hiddenHistoryDidGrow() {
+    func scheduleTrim() {
         guard let currentTrees, !trimScheduled else { return }
         trimScheduled = true
         Task { @MainActor [weak self] in

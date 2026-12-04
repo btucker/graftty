@@ -197,7 +197,7 @@ struct TerminalContentView: View {
     private func attachmentRetryBanner(for terminalID: PaneSlotID) -> some View {
         HStack(spacing: 12) {
             Label("Terminal disconnected", systemImage: "exclamationmark.triangle")
-            Button("Retry") { terminalManager.retryAttachment(for: terminalID) }
+            Button("Retry") { Task { await terminalManager.retryAttachment(for: terminalID) } }
         }
         .font(.callout)
         .padding(12)

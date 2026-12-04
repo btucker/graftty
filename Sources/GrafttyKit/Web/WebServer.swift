@@ -170,7 +170,7 @@ public final class WebServer {
         /// attach process should start in. Nil preserves the previous
         /// process-cwd behavior for unknown or legacy sessions.
         public let sessionWorktreeProvider: @Sendable (String) async -> String?
-        public let sessionSpawnProvider: @Sendable (String) async -> ZmxSpawnConfiguration?
+        public let sessionSpawnProvider: @Sendable (String) async throws -> ZmxSpawnConfiguration?
         /// Source for `GET /repos`. Same fast-snapshot contract as
         /// `sessionsProvider`: read from in-memory AppState, no git.
         public let reposProvider: @Sendable () async -> [RepoInfo]
@@ -231,7 +231,7 @@ public final class WebServer {
             zmxDir: URL,
             sessionsProvider: @escaping @Sendable () async -> [SessionInfo] = { [] },
             sessionWorktreeProvider: @escaping @Sendable (String) async -> String? = { _ in nil },
-            sessionSpawnProvider: @escaping @Sendable (String) async -> ZmxSpawnConfiguration? = { _ in nil },
+            sessionSpawnProvider: @escaping @Sendable (String) async throws -> ZmxSpawnConfiguration? = { _ in nil },
             reposProvider: @escaping @Sendable () async -> [RepoInfo] = { [] },
             agentCompletionsProvider: @escaping @Sendable (String?) async -> [AgentCompletionCandidate] = { _ in [] },
             relayedReposProvider: @escaping @Sendable () async -> [RepoInfo] = {
@@ -505,9 +505,13 @@ public final class WebServer {
                 let promise = channel.eventLoop.makePromise(of: (String?, ZmxSpawnConfiguration?).self)
                 channel.eventLoop.execute {
                     Task {
-                        let worktreePath = await config.sessionWorktreeProvider(session)
-                        let spawn = await config.sessionSpawnProvider(session)
-                        promise.succeed((worktreePath, spawn))
+                        do {
+                            let spawn = try await config.sessionSpawnProvider(session)
+                            let worktreePath = await config.sessionWorktreeProvider(session)
+                            promise.succeed((worktreePath, spawn))
+                        } catch {
+                            promise.fail(error)
+                        }
                     }
                 }
                 return promise.futureResult.flatMap { worktreePath, spawn in

@@ -20,8 +20,7 @@ public final class ZmxHostTerminalDriver: HostTerminalDriver {
     public init(launcher: ZmxLauncher) { self.launcher = launcher }
 
     public func sessions() async throws -> Set<String> {
-        let launcher = launcher
-        return try await Task.detached { try launcher.listSessions() }.value
+        try await launcher.liveSessionNames()
     }
 
     public func start(_ configuration: ZmxSpawnConfiguration) async throws {

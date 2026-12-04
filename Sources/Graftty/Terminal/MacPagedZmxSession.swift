@@ -330,9 +330,7 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
             let launcher = ZmxLauncher(executable: URL(fileURLWithPath: configuration.argv[0]),
                 zmxDir: URL(fileURLWithPath: configuration.env["ZMX_DIR"] ?? ""))
             let name = configuration.sessionName
-            let existing = try await OffMainIO.run {
-                try launcher.listSessions().contains(name)
-            }
+            let existing = try await launcher.liveSessionNames().contains(name)
             guard !Task.isCancelled, isRunning else { return }
             if existing, !(await acceptExistingStartupCommand()) { return }
             var env = configuration.env
@@ -409,9 +407,7 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
                 let launcher = ZmxLauncher(executable: URL(fileURLWithPath: configuration.argv[0]),
                     zmxDir: URL(fileURLWithPath: configuration.env["ZMX_DIR"] ?? ""))
                 let name = configuration.sessionName
-                accepted = (try? await OffMainIO.run {
-                    try launcher.listSessions().contains(name)
-                }) == true
+                accepted = (try? await launcher.liveSessionNames().contains(name)) == true
             } else {
                 accepted = false
             }

@@ -56,7 +56,7 @@ final class WebServerController: ObservableObject {
     /// injection (default-empty provider is baked into `WebServer.Config`).
     private var sessionsProvider: (@Sendable () async -> [SessionInfo])?
     private var sessionWorktreeProvider: (@Sendable (String) async -> String?)?
-    private var sessionSpawnProvider: (@Sendable (String) async -> ZmxSpawnConfiguration?)?
+    private var sessionSpawnProvider: (@Sendable (String) async throws -> ZmxSpawnConfiguration?)?
     private var worktreePanesProvider: (@Sendable () async -> [WorktreePanes])?
     private var relayedWorktreePanesProvider:
         (@Sendable () async -> [WorktreePanes])?
@@ -198,7 +198,7 @@ final class WebServerController: ObservableObject {
     }
 
     func setSessionSpawnProvider(
-        _ provider: @escaping @Sendable (String) async -> ZmxSpawnConfiguration?
+        _ provider: @escaping @Sendable (String) async throws -> ZmxSpawnConfiguration?
     ) {
         sessionSpawnProvider = provider
         rebuildIfRunning()

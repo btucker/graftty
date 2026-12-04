@@ -18,6 +18,15 @@ import Glibc
 /// almost-empty env, not "inherit").
 public enum ZmxRunner {
 
+    /// Blocking subprocess waits must leave both the main actor and the serial inbox queue free.
+    public static func offload<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result { try operation() })
+            }
+        }
+    }
+
     private static let maximumDrainBytesPerPass = 64 * 1024
 
     public enum Error: Swift.Error, Equatable {

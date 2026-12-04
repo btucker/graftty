@@ -77,7 +77,7 @@ enum PaneCommands {
                 if let primaryPane {
                     terminalManager.markFirstPane(primaryPane)
                 }
-                _ = terminalManager.createSurfaces(
+                terminalManager.createSurfaces(
                     for: splitTree,
                     paneSessions: appState.wrappedValue.repos[repoIdx]
                         .worktrees[wtIdx].paneSessions,
