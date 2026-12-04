@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 import GrafttyProtocol
 import NIOCore
+import NIOConcurrencyHelpers
 import NIOPosix
 import NIOSSH
 import Testing
@@ -907,27 +908,20 @@ struct SSHTerminalLoopbackTests {
 
     // MARK: - Poisoned control-carrier loopback driver (task 6)
 
-    /// Opens ONE `TerminalSessionClient` session channel against a bare
-    /// server-side handler (`PoisonInjectingSessionHandler`) that acks the
-    /// shell request — so `connect()` resolves exactly like a real
-    /// attach — then immediately writes a single malformed `.stdErr`
-    /// frame (a length prefix that overflows `StdErrControlFraming.maxFrameLength`)
-    /// directly onto the wire, bypassing the coordinator entirely (the
-    /// real coordinator/handler never emit malformed frames; this
-    /// simulates a corrupted carrier the way a buggy peer or bit-flip
-    /// would). Asserts the client's `receive()` observes `.channelClosed`
-    /// — proving `InboundRelay` closed the child channel instead of
-    /// silently dropping control parsing forever.
+    /// A shell acknowledgement can reach the client before connect() returns.
+    /// Write the fixture after that return so receive() observes the close.
     private func runPoisonedControlFrameLoopback(
         bytes: Data = Data([0xff, 0xff, 0xff, 0xff]),
         responseDeadline: Duration = .seconds(20)
     ) async throws {
+        let serverChild = NIOLockedValueBox<Channel?>(nil)
         let connection = try await makeLoopbackConnection { childChannel, channelType in
             guard case .session = channelType else {
                 return childChannel.eventLoop.makeFailedFuture(LoopbackError.unexpectedChannelType)
             }
             return childChannel.eventLoop.makeCompletedFuture {
-                try childChannel.pipeline.syncOperations.addHandler(PoisonInjectingSessionHandler(bytes: bytes))
+                try childChannel.pipeline.syncOperations.addHandler(ShellAcknowledgementHandler())
+                serverChild.withLockedValue { $0 = childChannel }
             }
         }
 
@@ -937,36 +931,28 @@ struct SSHTerminalLoopbackTests {
             sessionName: "poison-test"
         )
 
-        // Belt-and-suspenders deadline (same pattern as the other drivers
-        // above) so a regression that silently drops the poisoned frame
-        // (never closing the channel) fails fast instead of hanging past
-        // the test's own `.timeLimit`.
-        var deadlineFired = false
-        let deadlineTask = Task { [client] in
-            try? await Task.sleep(for: responseDeadline)
-            deadlineFired = true
+        let timedOut = NIOLockedValueBox(false)
+        let deadlineTask = Task {
+            try await Task.sleep(for: responseDeadline)
+            timedOut.withLockedValue { $0 = true }
             client.close()
         }
-        defer { deadlineTask.cancel() }
 
-        try await client.connect()
-
-        // Check that the channel closes due to InboundRelay's poison detection,
-        // not via the deadline: if deadlineFired is true when we observe the
-        // close, it means the timeout fell back to the belt-and-suspenders close
-        // rather than reacting to the poisoned frame near-instantly.
         do {
-            _ = try await client.receive()
-            Issue.record("expected receive() to throw once the poisoned control frame closed the channel")
-        } catch TerminalSessionClient.ClientError.channelClosed {
-            #expect(
-                !deadlineFired,
-                "expected InboundRelay to close the channel promptly on poisoning, not via the test's own \(responseDeadline) belt-and-suspenders deadline"
-            )
+            try await client.connect()
+            let channel = try #require(serverChild.withLockedValue { $0 })
+            try await Self.writeFrames([Frame(type: .stdErr, bytes: bytes)], to: channel)
+            await #expect {
+                _ = try await client.receive()
+            } throws: { error in
+                guard case .channelClosed = error as? TerminalSessionClient.ClientError else { return false }
+                return true
+            }
+            #expect(!timedOut.withLockedValue { $0 }, "The receive must end before the test deadline")
         } catch {
-            Issue.record("expected .channelClosed, got \(error)")
+            Issue.record(error)
         }
-
+        deadlineTask.cancel()
         client.close()
         await connection.close()
     }
@@ -1121,38 +1107,14 @@ private final class FrameRecordingHandler: ChannelInboundHandler, @unchecked Sen
     }
 }
 
-/// Server-side handler for `runPoisonedControlFrameLoopback`: acks the
-/// shell request (so the client's `connect()` resolves exactly like a
-/// real attach), then immediately writes a single malformed `.stdErr`
-/// frame — a `u32 BE` length prefix that overflows
-/// `StdErrControlFraming.maxFrameLength` — directly onto the
-/// channel. Deliberately bypasses `WebControlEnvelope` encoding entirely;
-/// the real coordinator/handler never emit malformed frames, so this
-/// simulates a corrupted carrier (buggy peer, bit-flip) rather than any
-/// real production code path.
-private final class PoisonInjectingSessionHandler: ChannelInboundHandler, @unchecked Sendable {
+private final class ShellAcknowledgementHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = SSHChannelData
-    typealias OutboundOut = SSHChannelData
-
-    let bytes: Data
-    init(bytes: Data) { self.bytes = bytes }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
-        if let shellEvent = event as? SSHChannelRequestEvent.ShellRequest {
-            if shellEvent.wantReply {
-                context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil)
-            }
-            var buffer = context.channel.allocator.buffer(capacity: bytes.count)
-            buffer.writeBytes(bytes)
-            let data = SSHChannelData(type: .stdErr, data: .byteBuffer(buffer))
-            context.writeAndFlush(wrapOutboundOut(data), promise: nil)
+        if let shell = event as? SSHChannelRequestEvent.ShellRequest, shell.wantReply {
+            context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil)
         }
         context.fireUserInboundEventTriggered(event)
-    }
-
-    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        // Ignore all inbound bytes — this handler only ever injects the
-        // one malformed frame above.
     }
 }
 
