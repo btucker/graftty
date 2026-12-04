@@ -189,6 +189,12 @@ public struct AddWorktreeSheetView: View {
                 }
             }
             .disabled(isSubmitting)
+            // The notice waits while submitting, so it must sit outside the disabled form.
+            .safeAreaInset(edge: .bottom) {
+                if !skippedSkills.skills.isEmpty {
+                    SkippedSkillsNoticeView(skippedSkills).padding().background(.bar)
+                }
+            }
             .navigationTitle("Add Worktree")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -349,7 +355,6 @@ public struct AddWorktreeSheetView: View {
                 }
             }
             if let profileError { Text(profileError).foregroundStyle(.red) }
-            SkippedSkillsNoticeView(skippedSkills)
         }
         Section {
             WorktreePromptImages(images: $agent.promptImages, isLoading: $isPreparingImages) {

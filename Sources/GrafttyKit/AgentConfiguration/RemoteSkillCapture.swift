@@ -157,7 +157,12 @@ public extension RemoteSkillSnapshot {
             }
             for child in children where !child.lastPathComponent.hasPrefix(".") {
                 let (fileCount, byteCount, nodeCount) = (files.count, total, nodes)
-                do { try captureSkill(child) } catch {
+                do {
+                    try captureSkill(child)
+                    // The final check sees the whole destination path, including the skill's name;
+                    // apply it to this skill alone so one skill cannot fail the others.
+                    try Self(runtime: runtime, files: Array(files[fileCount...])).validate(limits: limits)
+                } catch {
                     guard let skip else { throw error }
                     // Never ship part of a skill.
                     files.removeSubrange(fileCount...); total = byteCount; nodes = nodeCount

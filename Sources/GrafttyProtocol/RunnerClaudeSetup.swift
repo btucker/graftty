@@ -1,8 +1,7 @@
 import Foundation
 
 /// @spec REMOTE-28.25
-/// A Claude user skill left out of a runner profile because it cannot be copied,
-/// named by its skill directory with a short reason that names no source path.
+/// If a Claude user skill cannot be copied to a runner, then the application shall leave that whole skill out of the profile and list its name with a short reason that names no source path, while copying every other skill.
 public struct ClaudeProfileSkippedSkill: Codable, Sendable, Equatable {
     public let name: String
     public let reason: String
@@ -30,7 +29,6 @@ public enum RunnerClaudeSetup {
     @TaskLocal public static var client: RemoteIdentityFingerprint?
 
     /// Returns the skills the source left out of the profile.
-    @discardableResult
     @MainActor public static func copy(repositoryID: String, destinationID: String, origin: String,
                                        source: @escaping ProjectSetupSend, destination: @escaping ProjectSetupSend) async throws -> [ClaudeProfileSkippedSkill] {
         func require(_ result: WorktreeManagementResponse) throws -> WorktreeManagementResponse {

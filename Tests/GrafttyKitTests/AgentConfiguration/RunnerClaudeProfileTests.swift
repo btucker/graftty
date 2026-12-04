@@ -71,10 +71,13 @@ struct RunnerClaudeProfileTests {
         try Data("outside".utf8).write(to: root.appendingPathComponent("elsewhere/outside/SKILL.md"))
         try fm.createSymbolicLink(at: skills.appendingPathComponent("outside"), withDestinationURL: root.appendingPathComponent("elsewhere/outside"))
         try fm.createSymbolicLink(at: skills.appendingPathComponent("dangling"), withDestinationURL: root.appendingPathComponent("missing"))
+        // Snapshot rules on the whole destination path: a reserved skill name and a backslash in a file name.
+        try skill("credentials", ["SKILL.md": "credentials"])
+        try skill("backslash", ["SKILL.md": "backslash", "a\\b.md": "backslash"])
 
         let (profile, skipped) = try RunnerClaudeProfile.capture(home: root, claude: claude, workspace: root)
         #expect(profile.skills.files.map(\.path) == [".claude/skills/good/SKILL.md"])
-        #expect(skipped.map(\.name) == ["credential", "dangling", "escaping", "outside"])
+        #expect(skipped.map(\.name) == ["backslash", "credential", "credentials", "dangling", "escaping", "outside"])
         #expect(skipped.allSatisfy { !$0.reason.isEmpty && !$0.reason.contains(root.path) && !$0.reason.contains("/private") })
         // Other exports stay strict.
         #expect(throws: RemoteSkillError.self) {

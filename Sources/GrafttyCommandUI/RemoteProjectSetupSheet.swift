@@ -154,7 +154,6 @@ public struct RemoteProjectSetupSheet: View {
     }
 
     /// Returns the Claude skills the source left out, for the caller to show before continuing.
-    @discardableResult
     @MainActor public static func copyClaudeConfiguration(to repository: RemoteRepositoryInfo, from source: CopySource,
                                                     origin: String, destination: @escaping ProjectSetupSend) async throws -> [ClaudeProfileSkippedSkill] {
         guard let supported = repository.supportsRunnerClaudeProfile else {
