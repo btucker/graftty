@@ -333,6 +333,7 @@ struct WindowlessStatePersistenceTests {
                 }
             }
 
+            _ = NSApplication.shared
             let reads = Reads()
             let host = NSHostingView(rootView: MenuValue(state: state, reads: reads))
             let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 150, height: 40),
