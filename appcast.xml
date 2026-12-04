@@ -6,6 +6,24 @@
         <description>Updates for Graftty.</description>
         <language>en</language>
         <item>
+            <title>Version 0.8.5-alpha.1</title>
+            <sparkle:channel>prerelease</sparkle:channel>
+            <sparkle:version>100.90.00</sparkle:version>
+            <sparkle:shortVersionString>0.8.5-alpha.1</sparkle:shortVersionString>
+            <pubDate>Thu, 03 Dec 2026 23:38:41 +0000</pubDate>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[<h2 dir="auto">What's new</h2>
+<ul dir="auto">
+<li>Mac Settings now has General, Devices, Agents, and Advanced tabs. To pair a new device, keep Settings → Devices open on the host Mac, compare the six-digit code, and accept the request. The device you add needs a Graftty build that supports pairing approval. <a href="https://github.com/btucker/graftty/pull/928" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/928/hovercard">#928</a>, <a href="https://github.com/btucker/graftty/pull/943" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/943/hovercard">#943</a></li>
+<li>Move worktree conversations between paired hosts for supported providers. Runner setup also supports copying paired project history and signing in to Git interactively. <a href="https://github.com/btucker/graftty/pull/941" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/941/hovercard">#941</a>, <a href="https://github.com/btucker/graftty/pull/944" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/944/hovercard">#944</a></li>
+<li>Paired connections prefer hybrid SSH key exchange when both peers support it. <a href="https://github.com/btucker/graftty/pull/936" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/936/hovercard">#936</a></li>
+<li>Graftty asks for confirmation when it cannot tell whether a chat message was sent, and Work details have more readable contrast. <a href="https://github.com/btucker/graftty/pull/939" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/939/hovercard">#939</a></li>
+<li>On Mac, background polling slows under memory pressure, and the full scrollback mark width opens its hover preview. <a href="https://github.com/btucker/graftty/pull/942" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/942/hovercard">#942</a>, <a href="https://github.com/btucker/graftty/pull/945" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/945/hovercard">#945</a></li>
+</ul>
+<p dir="auto"><a href="https://github.com/btucker/graftty/compare/v0.8.4...v0.8.5-alpha.1">Full changelog</a></p>]]></description>
+            <enclosure url="https://github.com/btucker/graftty/releases/download/v0.8.5-alpha.1/Graftty-0.8.5-alpha.1.zip" length="55851624" type="application/octet-stream" sparkle:edSignature="+CZ+9f+DZwpqoFvE+d02uUdsluGHkGumjRNbALiTapSLwp3z2edkDvRKYRGLun2szFbmH3atV0Ro1mk1btRmBA=="/>
+        </item>
+        <item>
             <title>Version 0.8.4</title>
             <sparkle:version>100.89.00</sparkle:version>
             <sparkle:shortVersionString>0.8.4</sparkle:shortVersionString>

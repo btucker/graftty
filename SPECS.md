@@ -6092,6 +6092,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-38** While the agent pane is visible, the application shall rebuild its scrollback map after about a second without timeline or scrollback size changes, ignore scroll-only viewport changes, rescan when a check every five seconds finds that the oldest scrollback row changed because output at the scrollback limit evicted rows, and not scan the scrollback while the pane is hidden.
 
+**CONTEXT-38.1** While output keeps evicting rows during the scrollback map's debounce interval, the application shall defer eviction-triggered captures until the oldest row settles.
+
 ### CONTEXT-39.x
 
 **CONTEXT-39** The scrollback map shall be one adjustable accessibility element labeled Scrollback map, whose value names the current message and its position, and whose increment and decrement move to the next newer or older message and scroll the terminal there.
@@ -6485,6 +6487,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERF-1.62** When a discovered project icon file changes, the Mac shall refresh that project's thumbnail without waiting for the discovery fallback.
 
 **PERF-1.63** When a repository leaves the Mac's state, the application shall drop its cached project icon, so icons do not accumulate over a long session.
+
+**PERF-1.64** When the recurring branch poll parses Git ref output, the application shall scan UTF-8 delimiters and preserve branch order, names, dates, upstreams, tips, and the default branch.
 
 **PERF-1.65** When SwiftUI updates a native status pulse with the same rendered content, the application shall retain the hosted root and apply the next content change.
 

@@ -73,11 +73,54 @@ struct RemoteBranchStoreTests {
 
     @Test func combinedRefScanFallsBackToConventionalDefaultBranch() {
         let snapshot = RemoteBranchStore.parseCombinedRefs("""
+        refs/remotes/origin/develop\t1778434200\t\t
         refs/remotes/origin/master\t1778434200\t\t
 
         """)
 
         #expect(snapshot.defaultBranch == "master")
+    }
+
+    @Test("""
+    @spec PERF-1.64: When the recurring branch poll parses Git ref output, the application shall scan UTF-8 delimiters and preserve branch order, names, dates, upstreams, tips, and the default branch.
+    """, arguments: ["\n", "\r", "\r\n", "\u{B}", "\u{C}", "\u{85}", "\u{2028}", "\u{2029}"])
+    func combinedRefsPreserveSnapshot(lineEnding: String) {
+        let local = "topic/cafe\u{301}"
+        let remote = "发布/🌱"
+        let output = [
+            "",
+            "refs/heads/ignored\t123\t",
+            "refs/heads/\u{301}accent-on-slash\t0\t\t",
+            "refs/heads/\(local)\t-7\trefs/remotes/origin/\(remote)\t\tlocal-tip\textra",
+            "refs/remotes/origin/main\t+42\t\t",
+            "",
+            "refs/remotes/origin/HEAD\t\t\trefs/remotes/origin/\(remote)\t",
+            "refs/remotes/origin/\(remote)\t0\t\t\tremote-tip",
+        ].joined(separator: lineEnding)
+
+        let snapshot = RemoteBranchStore.parseCombinedRefs(output)
+        #expect(snapshot == RemoteBranchSnapshot(
+            remoteBranches: [
+                BranchRef(name: "main", lastCommitDate: Date(timeIntervalSince1970: 42)),
+                BranchRef(name: remote, lastCommitDate: Date(timeIntervalSince1970: 0)),
+            ],
+            localBranches: [BranchRef(name: local, lastCommitDate: Date(timeIntervalSince1970: -7))],
+            upstreams: [local: remote],
+            defaultBranch: remote,
+            localTips: [local: "local-tip"],
+            remoteTips: [remote: "remote-tip"]
+        ))
+        #expect(snapshot.localBranches.first?.name.utf8.elementsEqual(local.utf8) == true)
+    }
+
+    @Test func combinedRefsPreserveLargeOrderedBranchList() {
+        let count = 10_000
+        let date = Date(timeIntervalSince1970: 123)
+        let refs = (0..<count).map { BranchRef(name: "feature/\($0)", lastCommitDate: date) }
+        let output = refs.map { "refs/remotes/origin/\($0.name)\t123\t\t\t" }.joined(separator: "\n")
+        let snapshot = RemoteBranchStore.parseCombinedRefs(output)
+
+        #expect(snapshot == RemoteBranchSnapshot(remoteBranches: refs))
     }
 
     @Test func changedRemoteTipsIncludeSameSecondPushes() {
