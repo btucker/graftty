@@ -96,7 +96,7 @@ public enum WorktreeNameLookup {
         name: String,
         stateDirectory: URL
     ) -> Resolution {
-        guard let state = try? AppState.load(from: stateDirectory) else {
+        guard let state = try? AppState.loadForLookup(from: stateDirectory) else {
             return .notFound
         }
         return resolve(name: name, in: state.repos)

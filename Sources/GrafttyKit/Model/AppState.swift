@@ -17,15 +17,20 @@ public struct AppState: Codable, Sendable, Equatable {
     /// Excluded from Codable and value equality.
     public private(set) var persistenceRevision = UUID()
     public var repos: [RepoEntry] { didSet { persistenceRevision = UUID() } }
-    public var selectedWorktreePath: String? { didSet { persistenceRevision = UUID() } }
-    public var windowFrame: WindowFrame { didSet { persistenceRevision = UUID() } }
+    public var selectedWorktreePath: String? {
+        didSet { if selectedWorktreePath != oldValue { persistenceRevision = UUID() } }
+    }
+    public var windowFrame: WindowFrame {
+        didSet { if windowFrame != oldValue { persistenceRevision = UUID() } }
+    }
     public var sidebarNavigation: SidebarHostState? = nil { didSet { persistenceRevision = UUID() } }
-    public var sidebarWidth: Double { didSet { persistenceRevision = UUID() } }
+    public var sidebarWidth: Double {
+        didSet { if sidebarWidth != oldValue { persistenceRevision = UUID() } }
+    }
 
     // Failed recovery is transient bookkeeping, outside the persisted value.
     private var pendingCorruptBackup: PendingCorruptBackup? = nil
-    // A fallback snapshot has none of the unreadable file's rows. It must
-    // never be saved, even after read access returns; reload the state first.
+    // Incomplete snapshots cannot overwrite history or routing data. Reload first.
     private var loadError: (any Error)? = nil
     private enum CodingKeys: String, CodingKey {
         case repos, selectedWorktreePath, windowFrame, sidebarNavigation, sidebarWidth
@@ -47,17 +52,36 @@ public struct AppState: Codable, Sendable, Equatable {
                 let original = source.deletingLastPathComponent().resolvingSymlinksInPath()
                     .appendingPathComponent(source.lastPathComponent)
                 guard destination == original else { return }
-                _ = try file.loadMovingAsideCorruptFile()
-                pending = false
+                let data: Data
+                do { data = try Data(contentsOf: file.fileURL) }
+                catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                    pending = false
+                    return
+                }
+                let current: AppState
+                do { current = try AppState.decode(in: destination.deletingLastPathComponent(), data: data) }
+                catch is DecodingError {
+                    try WorktreeHistoryStore(in: destination.deletingLastPathComponent()).backUpCorruptManifest(file, now: Date())
+                    pending = false
+                    return
+                }
+                if let error = current.loadError { throw error }
+                throw CocoaError(.fileWriteFileExists, userInfo: [
+                    NSLocalizedDescriptionKey: "App state was restored during recovery. Reload it before saving."
+                ])
             }
         }
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         if lhs.persistenceRevision == rhs.persistenceRevision { return true }
-        return lhs.repos == rhs.repos && lhs.selectedWorktreePath == rhs.selectedWorktreePath
-            && lhs.windowFrame == rhs.windowFrame && lhs.sidebarNavigation == rhs.sidebarNavigation
-            && lhs.sidebarWidth == rhs.sidebarWidth
+        return lhs.selectedWorktreePath == rhs.selectedWorktreePath && lhs.sidebarWidth == rhs.sidebarWidth
+            && lhs.windowFrame == rhs.windowFrame && lhs.repos == rhs.repos
+            && lhs.sidebarNavigation == rhs.sidebarNavigation
+    }
+
+    func canReuseSave(of saved: Self) -> Bool {
+        loadError == nil && pendingCorruptBackup === saved.pendingCorruptBackup && self == saved
     }
 
     public init(
@@ -354,19 +378,24 @@ public struct AppState: Codable, Sendable, Equatable {
     private static let fileName = "state.json"
 
     private static func file(in directory: URL) -> JSONFileStore<AppState> {
-        JSONFileStore(fileURL: directory.appendingPathComponent(fileName))
+        JSONFileStore(fileURL: directory.appendingPathComponent(fileName), outputFormatting: [.prettyPrinted, .sortedKeys])
     }
 
     public func save(to directory: URL) throws {
         if let loadError { throw loadError }
         let file = Self.file(in: directory)
-        try WorktreeHistoryStore.withLock(in: directory, writing: true) {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try WorktreeHistoryStore.withLock(in: directory, exclusive: true) {
             try pendingCorruptBackup?.recoverBeforeSaving(file)
             let histories = WorktreeHistoryStore(in: directory)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            encoder.userInfo[WorktreeHistoryStore.key] = histories
-            try file.write(encoder.encode(self))
+            let manifest = try file.encode(self) { $0.userInfo[WorktreeHistoryStore.key] = histories }
+            do {
+                try histories.stageReferencedFiles()
+                try file.write(manifest)
+            } catch {
+                histories.discardUnpublishedFiles(manifest: manifest, at: file.fileURL)
+                throw error
+            }
             // The manifest is durable. A cleanup failure leaves unused files
             // for the next successful save without invalidating this one.
             do { try histories.removeSupersededFiles() }
@@ -377,7 +406,9 @@ public struct AppState: Codable, Sendable, Equatable {
     public static func load(from directory: URL) throws -> AppState {
         let state: AppState
         do {
-            state = try read(in: directory, readData: { try Data(contentsOf: $0) })
+            state = try WorktreeHistoryStore.withLock(in: directory, exclusive: false) {
+                try decode(in: directory, data: Data(contentsOf: directory.appendingPathComponent(fileName)))
+            }
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return AppState()
         }
@@ -385,15 +416,21 @@ public struct AppState: Codable, Sendable, Equatable {
         return state
     }
 
-    private static func read(in directory: URL, readData: (URL) throws -> Data) throws -> AppState {
-        try WorktreeHistoryStore.withLock(in: directory, writing: false) {
-            let histories = WorktreeHistoryStore(in: directory)
-            let decoder = JSONDecoder()
-            decoder.userInfo[WorktreeHistoryStore.key] = histories
-            var state = try decoder.decode(AppState.self, from: readData(directory.appendingPathComponent(fileName)))
-            state.loadError = histories.readError
-            return state
-        }
+    /// CLI hooks need worktree routing and pane metadata. Read the atomically
+    /// published manifest alone so unrelated timelines cannot delay a hook.
+    package static func loadForLookup(from directory: URL) throws -> AppState {
+        var state = try file(in: directory).load() ?? AppState()
+        state.loadError = CocoaError(.fileWriteNoPermission, userInfo: [
+            NSLocalizedDescriptionKey: "A metadata-only app state cannot be saved."
+        ])
+        return state
+    }
+
+    private static func decode(in directory: URL, data: Data) throws -> AppState {
+        let histories = WorktreeHistoryStore(in: directory)
+        var state = try file(in: directory).decode(data) { $0.userInfo[WorktreeHistoryStore.key] = histories }
+        state.loadError = histories.readError
+        return state
     }
 
     /// Tries to load `state.json` from `directory`. On decode failure
@@ -424,25 +461,33 @@ public struct AppState: Codable, Sendable, Equatable {
         readData: (URL) throws -> Data
     ) -> AppState {
         do {
-            let state = try read(in: directory, readData: readData)
-            if let error = state.loadError {
-                NSLog("[Graftty] failed to read worktree history; saving disabled until reload: %@", String(describing: error))
-                return state
+            var loaded = false
+            let state = try WorktreeHistoryStore.withLock(in: directory, exclusive: true) {
+                let file = Self.file(in: directory)
+                let data = try readData(file.fileURL)
+                do {
+                    let state = try decode(in: directory, data: data)
+                    if let error = state.loadError {
+                        NSLog("[Graftty] failed to read worktree history; saving disabled until reload: %@", String(describing: error))
+                    } else {
+                        loaded = true
+                    }
+                    return state
+                } catch is DecodingError {
+                    var fresh = AppState()
+                    do {
+                        try WorktreeHistoryStore(in: directory).backUpCorruptManifest(file, now: now())
+                    } catch {
+                        fresh.pendingCorruptBackup = PendingCorruptBackup(source: file.fileURL)
+                        NSLog("[Graftty] failed to back up corrupt state: %@", String(describing: error))
+                    }
+                    return fresh
+                }
             }
-            didLoad?(state)
+            if loaded { didLoad?(state) }
             return state
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return AppState()
-        } catch is DecodingError {
-            var fresh = AppState()
-            do {
-                try file(in: directory).moveAsideCorruptFile(now: now())
-            } catch {
-                // Keep booting, but retry preservation before any later save.
-                fresh.pendingCorruptBackup = PendingCorruptBackup(source: file(in: directory).fileURL)
-                NSLog("[Graftty] failed to back up corrupt state: %@", String(describing: error))
-            }
-            return fresh
         } catch {
             var fresh = AppState()
             fresh.loadError = error

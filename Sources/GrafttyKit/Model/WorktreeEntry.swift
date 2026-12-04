@@ -132,13 +132,14 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     public private(set) var lastAgentStop: SidebarAgentStop?
     public private(set) var brief: WorktreeBrief?
     private var historySnapshot: WorktreeHistorySnapshot?
-    public private(set) var history: WorktreeHistory? {
-        get { historySnapshot?.value }
-        set {
-            if historySnapshot?.value != newValue {
-                historySnapshot = newValue.map(WorktreeHistorySnapshot.init)
-            }
-        }
+    public var history: WorktreeHistory? { historySnapshot?.value }
+
+    @discardableResult
+    private mutating func updateHistory(_ change: (inout WorktreeHistory) -> Bool) -> Bool {
+        var updated = history ?? WorktreeHistory()
+        guard change(&updated) else { return false }
+        historySnapshot = WorktreeHistorySnapshot(updated)
+        return true
     }
     /// Recent provider progress timestamps let viewed stopped cards retire
     /// even after acknowledging them cleared `unseenAgentStop`.
@@ -348,36 +349,30 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     }
 
     public mutating func expectLaunchPrompt(_ prompt: String, runtime: TeamHookRuntime) {
-        if history == nil { history = WorktreeHistory() }
-        history?.expectLaunchPrompt(prompt, runtime: runtime.rawValue)
+        updateHistory { $0.expectLaunchPrompt(prompt, runtime: runtime.rawValue) }
     }
 
     public mutating func cancelExpectedLaunch() {
-        history?.cancelExpectedLaunch()
+        updateHistory { $0.cancelExpectedLaunch() }
     }
 
     public mutating func recordUserInput(_ input: WorktreeHistory.UserInput) {
-        if history == nil { history = WorktreeHistory() }
-        history?.record(input)
+        updateHistory { $0.record(input) }
     }
 
     /// Records what a pull request poll saw; true when the history changed (CONTEXT-91).
     @discardableResult
     public mutating func observeForge(_ info: PRInfo?, at date: Date) -> Bool {
-        var updated = history ?? WorktreeHistory()
         let observation = info.map {
             ForgeObservation(number: $0.number, title: $0.title,
                              state: $0.state == .merged ? .merged : $0.state == .closed ? .closed : .open,
                              headSHA: $0.headSHA, checks: $0.checks == .none ? nil : $0.checks.rawValue)
         }
-        guard updated.observeForge(observation, at: date) else { return false }
-        history = updated
-        return true
+        return updateHistory { $0.observeForge(observation, at: date) }
     }
 
     public mutating func recordAgentResponse(_ response: WorktreeHistory.AgentResponse) {
-        if history == nil { history = WorktreeHistory() }
-        history?.record(response)
+        updateHistory { $0.record(response) }
     }
 
     /// Single setter for attention: pane-scoped when `pane` is non-nil,

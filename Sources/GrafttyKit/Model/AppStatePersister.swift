@@ -73,8 +73,9 @@ public final class AppStatePersister {
         cancelTimer = schedule(delay) { [weak self] in
             guard let self else { return }
             self.cancelTimer = nil
+            guard snapshots.claimTimerWrite() else { return }
             self.queue.async { [write, snapshots] in
-                try? snapshots.persistLatest(using: write)
+                try? snapshots.persistLatest(using: write, retryFailed: false)
             }
         }
     }
@@ -122,6 +123,7 @@ public final class AppStatePersister {
 private final class Snapshots: @unchecked Sendable {
     private let lock = NSLock()
     private var pending: AppState?
+    private var timerWriteQueued = false
     // Only the serial writer accesses these two snapshots.
     private var failed: AppState?
     private var saved: AppState?
@@ -130,16 +132,24 @@ private final class Snapshots: @unchecked Sendable {
         lock.withLock { pending = state }
     }
 
-    func persistLatest(using write: AppStatePersister.Write) throws {
+    func claimTimerWrite() -> Bool {
+        lock.withLock {
+            guard pending != nil, !timerWriteQueued else { return false }
+            timerWriteQueued = true
+            return true
+        }
+    }
+
+    func persistLatest(using write: AppStatePersister.Write, retryFailed: Bool = true) throws {
         let newest = lock.withLock {
+            if !retryFailed { timerWriteQueued = false }
             defer { pending = nil }
             return pending
         }
-        guard let target = newest ?? failed else { return }
+        guard let target = newest ?? (retryFailed ? failed : nil) else { return }
         // A failed publication can throw after rename. Force the next write
         // even if the model was changed back to the last successful value.
-        if failed == nil, let saved,
-           saved.persistenceRevision == target.persistenceRevision || saved == target { return }
+        if failed == nil, let saved, target.canReuseSave(of: saved) { return }
         do {
             try write(target)
             saved = target

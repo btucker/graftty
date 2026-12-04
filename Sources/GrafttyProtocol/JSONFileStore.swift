@@ -109,11 +109,16 @@ public struct JSONFileStore<Value: Codable>: Sendable {
     /// value's own `init(from:)` throws, so callers' corruption handling
     /// covers field validation too (PERSIST-5.7).
     public func decode(_ data: Data) throws -> Value {
+        try decode(data, configuring: { _ in })
+    }
+
+    package func decode(_ data: Data, configuring configure: (JSONDecoder) -> Void) throws -> Value {
         let decoder: JSONDecoder
         switch dates {
         case .deferredToDate: decoder = JSONDecoder()
         case .iso8601: decoder = .iso8601()
         }
+        configure(decoder)
         do {
             return try decoder.decode(Value.self, from: data)
         } catch let error as DecodingError {
@@ -128,12 +133,17 @@ public struct JSONFileStore<Value: Codable>: Sendable {
     }
 
     public func encode(_ value: Value) throws -> Data {
+        try encode(value, configuring: { _ in })
+    }
+
+    package func encode(_ value: Value, configuring configure: (JSONEncoder) -> Void) throws -> Data {
         let encoder: JSONEncoder
         switch dates {
         case .deferredToDate: encoder = JSONEncoder()
         case .iso8601: encoder = .iso8601()
         }
         encoder.outputFormatting = outputFormatting
+        configure(encoder)
         return try encoder.encode(value)
     }
 

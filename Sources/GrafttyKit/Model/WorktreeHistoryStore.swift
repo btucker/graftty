@@ -37,7 +37,7 @@ final class WorktreeHistorySnapshot: Codable, Sendable, Equatable {
 
     func encode(to encoder: Encoder) throws {
         if let store = encoder.userInfo[WorktreeHistoryStore.key] as? WorktreeHistoryStore {
-            try store.stage(self)
+            store.reference(self)
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(revision, forKey: .sidecar)
         } else {
@@ -51,8 +51,9 @@ final class WorktreeHistorySnapshot: Codable, Sendable, Equatable {
 final class WorktreeHistoryStore {
     static let key = CodingUserInfoKey(rawValue: "graftty.state.history")!
     private let directory: URL
+    private var stagedFiles: [URL] = []
     private var existing: Set<String>?
-    private var referenced: Set<String> = []
+    private var referenced: [String: WorktreeHistorySnapshot] = [:]
     private(set) var readError: (any Error)?
 
     init(in stateDirectory: URL) {
@@ -90,15 +91,65 @@ final class WorktreeHistoryStore {
         return names
     }
 
-    func stage(_ snapshot: WorktreeHistorySnapshot) throws {
-        let store = file(snapshot.revision)
-        let name = store.fileURL.lastPathComponent
-        guard referenced.insert(name).inserted, try !existingFiles().contains(name) else { return }
-        try store.save(snapshot.value)
+    func reference(_ snapshot: WorktreeHistorySnapshot) {
+        referenced[snapshot.revision.uuidString + ".json"] = snapshot
+    }
+
+    /// Finish encoding the manifest before writing any new files. Publish the
+    /// manifest only once every referenced sidecar is durable.
+    func stageReferencedFiles() throws {
+        guard !referenced.isEmpty else { return }
+        let files = try existingFiles()
+        for (name, snapshot) in referenced where !files.contains(name) {
+            let store = file(snapshot.revision)
+            stagedFiles.append(store.fileURL)
+            try store.save(snapshot.value)
+        }
+        // A previous staging attempt may have renamed a file and then failed
+        // its directory fsync. A successful new write above syncs all entries.
+        guard stagedFiles.isEmpty else { return }
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        guard fsync(fd) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+
+    /// JSONFileStore can throw after publication. Keep staged files when the
+    /// manifest is visible or its contents cannot be checked. Otherwise roll
+    /// back only files that were absent when this transaction began.
+    func discardUnpublishedFiles(manifest: Data, at url: URL) {
+        guard !stagedFiles.isEmpty else { return }
+        do {
+            if try Data(contentsOf: url) == manifest { return }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // No manifest was published.
+        } catch {
+            guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return }
+        }
+        for url in stagedFiles { try? FileManager.default.removeItem(at: url) }
+    }
+
+    /// A malformed manifest cannot tell us which histories are recoverable.
+    /// Archive its entire directory before a fresh state can prune revisions.
+    func backUpCorruptManifest(_ file: JSONFileStore<AppState>, now: Date) throws {
+        let archive = directory.appendingPathExtension("corrupt.\(Int(now.timeIntervalSince1970 * 1000))")
+        let manager = FileManager.default
+        do {
+            try manager.moveItem(at: directory, to: archive)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            _ = try file.moveAsideCorruptFile(now: now)
+            return
+        }
+        do {
+            _ = try file.moveAsideCorruptFile(now: now)
+        } catch {
+            try manager.moveItem(at: archive, to: directory)
+            throw error
+        }
     }
 
     func removeSupersededFiles() throws {
-        for name in try existingFiles().subtracting(referenced) where name.hasSuffix(".json")
+        for name in try existingFiles().subtracting(referenced.keys) where name.hasSuffix(".json")
             && UUID(uuidString: String(name.dropLast(5))) != nil {
             try FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         }
@@ -106,15 +157,14 @@ final class WorktreeHistoryStore {
 
     /// Lock the existing state directory itself. Readers can open it on a
     /// read-only volume and several CLI readers can hold a shared lock.
-    static func withLock<T>(in directory: URL, writing: Bool, _ body: () throws -> T) throws -> T {
-        if writing { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+    static func withLock<T>(in directory: URL, exclusive: Bool, _ body: () throws -> T) throws -> T {
         let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard fd >= 0 else {
             if errno == ENOENT { throw CocoaError(.fileReadNoSuchFile) }
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         defer { close(fd) }
-        while flock(fd, writing ? LOCK_EX : LOCK_SH) != 0 {
+        while flock(fd, exclusive ? LOCK_EX : LOCK_SH) != 0 {
             if errno != EINTR { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         }
         return try body()

@@ -39,6 +39,21 @@ struct WorktreeHistoryPersistenceTests {
         #expect(WorktreeTimeline(history: wire.history, brief: nil).events.map(\.completed) == [input.text, response.text])
     }
 
+    @Test func fullResponseHistoryKeepsTheManifestSmall() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var row = WorktreeEntry(path: "/repo/task", branch: "task")
+        let text = String(repeating: "x", count: 4_000)
+        for index in 0..<128 {
+            row.recordAgentResponse(.init(id: String(index), text: text, at: Date(timeIntervalSince1970: Double(index)), runtime: "codex"))
+        }
+        let state = AppState(repos: [.init(path: "/repo", displayName: "Repo", worktrees: [row])])
+        #expect(try JSONEncoder().encode(state).count > 512_000)
+        try state.save(to: directory)
+        #expect(try Data(contentsOf: directory.appendingPathComponent("state.json")).count < 4_096)
+        #expect(try AppState.load(from: directory) == state)
+    }
+
     @Test func failureToStageHistoryLeavesLegacyStateIntact() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -58,6 +73,17 @@ struct WorktreeHistoryPersistenceTests {
         #expect(try AppState.load(from: directory) == state)
     }
 
+    @Test func failedManifestPublicationDiscardsNewSidecars() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent("state.json"), withIntermediateDirectories: true)
+        var row = WorktreeEntry(path: "/repo/task", branch: "task")
+        row.recordUserInput(.init(text: "Pending", at: .now))
+        let state = AppState(repos: [.init(path: "/repo", displayName: "Repo", worktrees: [row])])
+        #expect(throws: (any Error).self) { try state.save(to: directory) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.appendingPathComponent("worktree-history").path).isEmpty)
+    }
+
     @Test func unreadableSidecarPreservesTheManifestAndHealthyRows() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -74,6 +100,9 @@ struct WorktreeHistoryPersistenceTests {
             if corrupt { try Data("{".utf8).write(to: sidecar) }
             else { try FileManager.default.removeItem(at: sidecar) }
             #expect(throws: (any Error).self) { try AppState.load(from: directory) }
+            let lookup = try AppState.loadForLookup(from: directory)
+            #expect(lookup.worktree(forPath: row.path)?.id == row.id)
+            #expect(throws: (any Error).self) { try lookup.save(to: directory) }
             let fallback = AppState.loadOrFreshBackingUpCorruption(from: directory)
             #expect(fallback.worktree(forPath: row.path)?.branch == row.branch)
             #expect(throws: (any Error).self) { try fallback.save(to: directory) }
@@ -81,6 +110,49 @@ struct WorktreeHistoryPersistenceTests {
         }
         try history.write(to: sidecar)
         #expect(try AppState.load(from: directory) == state)
+    }
+
+    @Test func recoveryPreservesHistoriesReferencedByABrokenManifest() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var row = WorktreeEntry(path: "/repo/task", branch: "task")
+        row.recordUserInput(.init(text: "Survives recovery", at: .now))
+        let state = AppState(repos: [.init(path: "/repo", displayName: "Repo", worktrees: [row])])
+        try state.save(to: directory)
+        let manifest = directory.appendingPathComponent("state.json")
+        var broken = try Data(contentsOf: manifest)
+        broken.removeLast()
+        try broken.write(to: manifest)
+        let fresh = AppState.loadOrFreshBackingUpCorruption(from: directory, now: { Date(timeIntervalSince1970: 10) })
+        try fresh.save(to: directory)
+        let archive = directory.appendingPathComponent("worktree-history.corrupt.10000")
+        let file = try #require(FileManager.default.contentsOfDirectory(at: archive, includingPropertiesForKeys: nil).first)
+        #expect(try JSONDecoder().decode(WorktreeHistory.self, from: Data(contentsOf: file)) == row.history)
+    }
+
+    @Test func independentSnapshotsCanBeSavedAndPrunedInEitherOrder() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let export = directory.appendingPathComponent("export")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var first = WorktreeEntry(path: "/repo/a", branch: "a")
+        first.recordUserInput(.init(text: "First", at: .now))
+        var second = WorktreeEntry(path: "/repo/b", branch: "b")
+        second.recordUserInput(.init(text: "Second", at: .now))
+        let original = AppState(repos: [.init(path: "/repo", displayName: "Repo", worktrees: [first, second])])
+        try original.save(to: directory)
+        var updated = original
+        updated.repos[0].worktrees[0].recordUserInput(.init(text: "Another turn", at: .now))
+        try updated.save(to: export)
+        try updated.save(to: directory)
+        #expect(try AppState.load(from: directory) == updated)
+        updated.removeWorktree(atPath: first.path)
+        try updated.save(to: directory)
+        let folder = directory.appendingPathComponent("worktree-history")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
+        #expect(try AppState.load(from: directory).worktree(forPath: second.path)?.history == second.history)
+        #expect(try AppState.load(from: export).worktree(forPath: first.path)?.history?.inputs.count == 2)
+        try original.save(to: directory)
+        #expect(try AppState.load(from: directory).worktree(forPath: first.path)?.history?.inputs.count == 1)
     }
 
     @Test func agentResponsesSurviveAcknowledgementAndPairedDeviceProjection() throws {
