@@ -550,6 +550,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.315** When the user switches Mac Settings tabs, the application shall size the window to the selected pane, keep its top edge in place when space allows, and scroll content that exceeds the available screen height.
 
+**LAYOUT-2.316** When naming a managed worktree, the application shall resolve path components lexically and preserve the nested name without consulting the filesystem.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Repository", the application shall present a standard macOS open panel for selecting a directory.
@@ -1447,6 +1449,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERSIST-2.11** When a paired device reorders projects or worktrees or acknowledges attention, the application shall save the change within the save delay even while no window is open.
 
 **PERSIST-2.12** When a background source (an attention auto-clear timer or a branch change found by the filesystem monitor) changes `AppState`, the application shall save the change within the save delay even while no window is open.
+
+**PERSIST-2.13** When a Mac window changes its shared application state binding, the application shall schedule the current state for saving without waiting for a scene update.
 
 ### PERSIST-3.x — Restore on Launch
 
@@ -5272,6 +5276,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.24** When a Mac preview displays HTML or plain text, the application shall allow the user to select and copy the displayed text in the window or inline tray.
 
+**PREVIEW-1.25** While a preview's theme, navigation data and control visibility are unchanged, the Mac shall retain its menus and layout and use the latest actions.
+
 ### PREVIEW-2.x
 
 **PREVIEW-2.1** When file preview offers arrive on mobile, the application shall select the latest preview for its owning pane and device, recognize legacy image intent, and exclude both from Browser resources.
@@ -6479,6 +6485,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERF-1.62** When a discovered project icon file changes, the Mac shall refresh that project's thumbnail without waiting for the discovery fallback.
 
 **PERF-1.63** When a repository leaves the Mac's state, the application shall drop its cached project icon, so icons do not accumulate over a long session.
+
+**PERF-1.64** When the Mac projects the selected local worktree after the sidebar, the application shall reuse the sidebar's metadata and row caches.
+
+**PERF-1.65** When SwiftUI updates a native status pulse with the same rendered content, the application shall retain the hosted root and apply the next content change.
 
 ## PORTS — PORTS
 

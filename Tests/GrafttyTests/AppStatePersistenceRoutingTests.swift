@@ -317,6 +317,19 @@ struct AgentLaunchPersistenceTests {
 @Suite("@spec PERSIST-2.7: While no window is open, when a control-socket request changes `AppState`, the application shall still save the change within the save delay.")
 @MainActor
 struct WindowlessStatePersistenceTests {
+    @Test("@spec PERSIST-2.13: When a Mac window changes its shared application state binding, the application shall schedule the current state for saving without waiting for a scene update.")
+    func windowBindingSchedulesPersistence() async throws {
+        let probe = PersistenceProbe()
+        try await GrafttyApp.$appStatePersisterOverride.withValue(probe.persister) {
+            let state = PersistedAppState(AppState())
+            let binding = state.projectedValue
+            binding.wrappedValue.sidebarWidth = 456
+            #expect(state.wrappedValue.sidebarWidth == 456)
+            try await probe.fireArmedSave()
+            #expect(probe.written.last == binding.wrappedValue)
+        }
+    }
+
 
     @Test func aSocketMutationWithNoViewHierarchyIsSaved() async throws {
         let probe = PersistenceProbe()

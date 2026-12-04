@@ -23,7 +23,7 @@ public struct AgentStatusDot: View {
         case .asking?:
             Circle().fill(Self.asking).frame(width: size, height: size)
         case .working?:
-            AgentStatusPulse(reduceMotion: reduceMotion) {
+            AgentStatusPulse(reduceMotion: reduceMotion, dotSize: size) {
                 Circle().fill(Self.working(isDark: colorScheme == .dark)).frame(width: size, height: size)
             }
         case nil:
@@ -52,6 +52,13 @@ public struct AgentStatusPulse<Content: View>: View {
     let period: CFTimeInterval
     let content: Content
 
+    fileprivate var dotSize: CGFloat?
+
+    fileprivate init(reduceMotion: Bool, dotSize: CGFloat, @ViewBuilder content: () -> Content) {
+        self.init(reduceMotion: reduceMotion, content: content)
+        self.dotSize = dotSize
+    }
+
     public init(reduceMotion: Bool, minOpacity: Float = 0.35, period: CFTimeInterval = 1.6,
                 @ViewBuilder content: () -> Content) {
         self.reduceMotion = reduceMotion
@@ -65,9 +72,10 @@ public struct AgentStatusPulse<Content: View>: View {
             content
         } else {
             AgentStatusPulseLayer(
-                content: content
+                content: PulseContent(content
                     .environment(\.colorScheme, colorScheme)
-                    .environment(\.dynamicTypeSize, dynamicTypeSize),
+                    .environment(\.dynamicTypeSize, dynamicTypeSize)),
+                dotSize: dotSize,
                 minOpacity: minOpacity,
                 period: period
             )
@@ -105,17 +113,26 @@ public struct AgentStatusPulse<Content: View>: View {
     }
 }
 
+/// Identifies one evaluation of the pulse body, including its forwarded
+/// environment. Native updates can arrive several times for that same root.
+final class PulseContent<Content: View> {
+    let view: Content
+    init(_ view: Content) { self.view = view }
+}
+
 #if os(macOS)
 import AppKit
 
 final class AgentStatusPulseView<Content: View>: NSView {
     let host: NSHostingController<Content>
+    private var content: PulseContent<Content>
     private var minOpacity: Float
     private var period: CFTimeInterval
 
-    init(content: Content, minOpacity: Float = AgentStatusPulse<Content>.defaultMinOpacity,
+    init(content: PulseContent<Content>, minOpacity: Float = AgentStatusPulse<Content>.defaultMinOpacity,
          period: CFTimeInterval = AgentStatusPulse<Content>.period) {
-        host = NSHostingController(rootView: content)
+        host = NSHostingController(rootView: content.view)
+        self.content = content
         self.minOpacity = minOpacity
         self.period = period
         // The pulse sits inside a row; its own content has no safe area.
@@ -132,8 +149,11 @@ final class AgentStatusPulseView<Content: View>: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    func update(content: Content, minOpacity: Float, period: CFTimeInterval) {
-        host.rootView = content
+    func update(content: PulseContent<Content>, minOpacity: Float, period: CFTimeInterval) {
+        if self.content !== content {
+            self.content = content
+            host.rootView = content.view
+        }
         guard self.minOpacity != minOpacity || self.period != period else { return }
         self.minOpacity = minOpacity
         self.period = period
@@ -149,7 +169,8 @@ final class AgentStatusPulseView<Content: View>: NSView {
 }
 
 private struct AgentStatusPulseLayer<Content: View>: NSViewRepresentable {
-    let content: Content
+    let content: PulseContent<Content>
+    let dotSize: CGFloat?
     let minOpacity: Float
     let period: CFTimeInterval
 
@@ -162,10 +183,12 @@ private struct AgentStatusPulseLayer<Content: View>: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: AgentStatusPulseView<Content>, context: Context) -> CGSize? {
-        if proposal.width == nil && proposal.height == nil {
-            return nsView.host.view.fittingSize
+        if let dotSize { return CGSize(width: dotSize, height: dotSize) }
+        if let width = proposal.width, let height = proposal.height {
+            return nsView.host.sizeThatFits(in: CGSize(width: width, height: height))
         }
         let ideal = nsView.host.view.fittingSize
+        if proposal.width == nil && proposal.height == nil { return ideal }
         let target = CGSize(width: proposal.width ?? ideal.width, height: proposal.height ?? ideal.height)
         return nsView.host.sizeThatFits(in: target)
     }
@@ -175,12 +198,14 @@ import UIKit
 
 final class AgentStatusPulseView<Content: View>: UIView {
     let host: UIHostingController<Content>
+    private var content: PulseContent<Content>
     private var minOpacity: Float
     private var period: CFTimeInterval
 
-    init(content: Content, minOpacity: Float = AgentStatusPulse<Content>.defaultMinOpacity,
+    init(content: PulseContent<Content>, minOpacity: Float = AgentStatusPulse<Content>.defaultMinOpacity,
          period: CFTimeInterval = AgentStatusPulse<Content>.period) {
-        host = UIHostingController(rootView: content)
+        host = UIHostingController(rootView: content.view)
+        self.content = content
         self.minOpacity = minOpacity
         self.period = period
         // The pulse sits inside a row; its own content has no safe area.
@@ -196,8 +221,11 @@ final class AgentStatusPulseView<Content: View>: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func update(content: Content, minOpacity: Float, period: CFTimeInterval) {
-        host.rootView = content
+    func update(content: PulseContent<Content>, minOpacity: Float, period: CFTimeInterval) {
+        if self.content !== content {
+            self.content = content
+            host.rootView = content.view
+        }
         guard self.minOpacity != minOpacity || self.period != period else { return }
         self.minOpacity = minOpacity
         self.period = period
@@ -213,7 +241,8 @@ final class AgentStatusPulseView<Content: View>: UIView {
 }
 
 private struct AgentStatusPulseLayer<Content: View>: UIViewRepresentable {
-    let content: Content
+    let content: PulseContent<Content>
+    let dotSize: CGFloat?
     let minOpacity: Float
     let period: CFTimeInterval
 
@@ -226,6 +255,7 @@ private struct AgentStatusPulseLayer<Content: View>: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: AgentStatusPulseView<Content>, context: Context) -> CGSize? {
+        if let dotSize { return CGSize(width: dotSize, height: dotSize) }
         if proposal.width == nil && proposal.height == nil {
             let intrinsic = uiView.host.view.intrinsicContentSize
             if intrinsic.width >= 0, intrinsic.height >= 0 { return intrinsic }

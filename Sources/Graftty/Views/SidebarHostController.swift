@@ -591,10 +591,13 @@ func sidebarLocalWorktrees(state: AppState, owner: WorktreeOrigin,
 @MainActor
 func sidebarLocalWorktree(atPath path: String, state: AppState, owner: WorktreeOrigin,
                           titles: [PaneSlotID: String], liveness: [String: AgentLiveness], prBadge: PRBadge?,
+                          metadataCache: SidebarLocalWorktreeMetadataCache? = nil,
+                          rowCache: SidebarLocalWorktreeRowCache? = nil,
                           defaultBranch: (RepoEntry) -> String? = { $0.defaultBranchHint }) -> WorktreePanes? {
     guard let repo = state.repo(forWorktreePath: path) else { return nil }
     return sidebarLocalWorktrees(repo.worktrees.filter { $0.path == path }, in: repo, owner: owner,
-                                 titles: titles, liveness: liveness, prBadge: { _ in prBadge }, defaultBranch: defaultBranch).first
+                                 titles: titles, liveness: liveness, prBadge: { _ in prBadge },
+                                 metadataCache: metadataCache, rowCache: rowCache, defaultBranch: defaultBranch).first
 }
 
 /// Projects `worktrees` of `repo`. Labels and folder ancestry depend on

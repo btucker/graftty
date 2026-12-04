@@ -17,6 +17,20 @@ still routes user-controlled `entry.branch` through `displayBranch`,
 preserving GIT-2.10 for the row's dimmed current-HEAD line.
 """)
 struct SidebarWorktreeLabelTests {
+    @Test("@spec LAYOUT-2.316: When naming a managed worktree, the application shall resolve path components lexically and preserve the nested name without consulting the filesystem.")
+    func lexicalManagedName() {
+        func name(_ path: String, repo: String = "/repo") -> String? {
+            SidebarWorktreeLabel.managedRelativeName(forPath: path, inRepoAtPath: repo)
+        }
+        #expect(name("/repo//.worktrees/./group/old/../new %23/", repo: "/other/../repo/") == "group/new %23")
+        #expect(name("/../../.worktrees/topic", repo: "/") == "topic")
+        #expect(name("../repo/.worktrees/topic", repo: "../repo") == "topic")
+        #expect(name(FileManager.default.currentDirectoryPath + "/.worktrees/topic", repo: ".") == nil)
+        #expect(name("/repo/.worktrees/../elsewhere") == nil)
+        #expect(name("/repo/.worktrees-archive/topic") == nil)
+        #expect(name("/repo/.worktrees/group/..") == nil)
+        #expect(name("") == nil)
+    }
 
     @Test("@spec LAYOUT-2.25: The application shall display the repository's resolved default branch name as the main-checkout sidebar row's primary label, regardless of the worktree's current HEAD.")
     func mainCheckoutLabelUsesResolvedDefaultBranch() {

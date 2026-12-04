@@ -55,7 +55,12 @@ final class NativeFilePreviewTray: NSView {
     let close = FilePreviewButton(title: "", target: nil, action: nil)
     let popOut = FilePreviewButton(title: "", target: nil, action: nil)
     var onPopOut: (() -> Void)? {
-        didSet { popOut.isHidden = onPopOut == nil || isWindowed; needsLayout = true }
+        didSet {
+            let hidden = onPopOut == nil || isWindowed
+            guard popOut.isHidden != hidden else { return }
+            popOut.isHidden = hidden
+            needsLayout = true
+        }
     }
     private let isWindowed: Bool
     let header = ImagePreviewGestureHandle(kind: .move)
@@ -167,7 +172,7 @@ final class NativeFilePreviewTray: NSView {
         }
         grip.setAccessibilityLabel("Resize preview")
         bottom.setAccessibilityLabel("Resize preview height")
-        configure(theme: theme, navigation: navigation)
+        applyTheme()
         loadSelection()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -185,7 +190,7 @@ final class NativeFilePreviewTray: NSView {
     func update(_ preview: ImagePreviewStore.Preview) {
         guard !isTornDown else { return }
         let isRevision = preview.id == self.preview.id
-        guard !isRevision || preview.files.map(\.url) != self.preview.files.map(\.url) else { return }
+        guard !isRevision || !preview.files.elementsEqual(self.preview.files, by: { $0 === $1 }) else { return }
         // Quick Look may still be reading the old snapshot until it gets the new item.
         withExtendedLifetime(self.preview) {
             self.preview = preview
@@ -200,8 +205,28 @@ final class NativeFilePreviewTray: NSView {
 
     func configure(theme: GhosttyTheme, navigation: FilePreviewNavigation?) {
         guard !isTornDown else { return }
-        self.theme = theme
-        self.navigation = navigation
+        let needsMenus = !Self.sameMenuInputs(self.navigation, navigation)
+        self.navigation = navigation // Callbacks may have changed even when all items match.
+        if self.theme != theme {
+            self.theme = theme
+            applyTheme()
+            if !needsMenus { tintMenuTitles() }
+        }
+        if needsMenus { rebuildMenus() }
+    }
+
+    private static func sameMenuInputs(_ lhs: FilePreviewNavigation?, _ rhs: FilePreviewNavigation?) -> Bool {
+        guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+        return lhs.worktreePath == rhs.worktreePath && lhs.worktreePaths == rhs.worktreePaths
+            && lhs.canShowInTerminal == rhs.canShowInTerminal && lhs.catalog == rhs.catalog
+            && lhs.entries.elementsEqual(rhs.entries) { a, b in
+                a.id == b.id && a.pane == b.pane && a.worktreePath == b.worktreePath && a.createdAt == b.createdAt
+                    && a.preview.contentRevision == b.preview.contentRevision
+                    && a.preview.files.elementsEqual(b.preview.files, by: { $0 === $1 })
+            }
+    }
+
+    private func applyTheme() {
         appearance = theme.nsAppearance
         layer?.backgroundColor = theme.backgroundNSColor.cgColor
         let foreground = NSColor(theme.foreground)
@@ -222,7 +247,6 @@ final class NativeFilePreviewTray: NSView {
         for popup in [picker, worktreePicker] { popup.contentTintColor = foreground }
         errorLabel.backgroundColor = NSColor(theme.core.contextBackground)
         errorLabel.textColor = foreground
-        rebuildMenus()
     }
 
     private func loadSelection() {
@@ -252,7 +276,8 @@ final class NativeFilePreviewTray: NSView {
 
     private func rebuildMenus() {
         picker.removeAllItems()
-        let older = navigation?.choices.first.map { $0.id != preview.id } ?? false
+        let history = navigation?.choices ?? []
+        let older = history.first.map { $0.id != preview.id } ?? false
         let name = preview.files[selectedIndex].url.lastPathComponent
         let title = older ? WorktreePreviewCollection.menuTitle(name, createdAt: preview.createdAt) : name
         filenameLabel.stringValue = title
@@ -267,10 +292,7 @@ final class NativeFilePreviewTray: NSView {
             picker.menu?.addItem(item)
         }
         picker.selectItem(at: selectedIndex)
-        picker.attributedTitle = NSAttributedString(string: title, attributes: [
-            .foregroundColor: NSColor(theme.foreground), .font: NSFont.systemFont(ofSize: 12)
-        ])
-        let choices = navigation?.choices.filter { $0.id != preview.id } ?? []
+        let choices = history.filter { $0.id != preview.id }
         if !choices.isEmpty {
             picker.menu?.addItem(.separator())
             let heading = NSMenuItem(title: "Preview history", action: nil, keyEquivalent: "")
@@ -283,12 +305,6 @@ final class NativeFilePreviewTray: NSView {
                 picker.menu?.addItem(item)
             }
         }
-        // AppKit sizes the attributed title from the selected item only. Keep
-        // its native arrow/padding, but allow every menu title to contribute.
-        let textAttributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12)]
-        let widestTitle = picker.itemArray.map { ($0.title as NSString).size(withAttributes: textAttributes).width }.max() ?? 0
-        let chromeWidth = max(0, picker.intrinsicContentSize.width - picker.attributedTitle.size().width)
-        preferredPickerWidth = ceil(widestTitle + chromeWidth)
         picker.isHidden = preview.files.count == 1 && choices.isEmpty
         filenameLabel.isHidden = !picker.isHidden
         previous.isHidden = preview.files.count == 1
@@ -297,26 +313,40 @@ final class NativeFilePreviewTray: NSView {
         countLabel.stringValue = "\(selectedIndex + 1) of \(preview.files.count)"
         worktreePicker.removeAllItems()
         if let navigation {
-            worktreeLabel.stringValue = URL(fileURLWithPath: navigation.worktreePath).lastPathComponent
+            worktreeLabel.stringValue = (navigation.worktreePath as NSString).lastPathComponent
             worktreeLabel.toolTip = navigation.worktreePath
-            for path in navigation.worktreePaths {
-                let name = URL(fileURLWithPath: path).lastPathComponent
-                let duplicate = navigation.worktreePaths.filter { URL(fileURLWithPath: $0).lastPathComponent == name }.count > 1
-                worktreePicker.addItem(withTitle: duplicate ? path : name)
+            let names = navigation.worktreePaths.map { ($0 as NSString).lastPathComponent }
+            var counts: [String: Int] = [:]
+            for name in names { counts[name, default: 0] += 1 }
+            for (path, name) in zip(navigation.worktreePaths, names) {
+                worktreePicker.addItem(withTitle: counts[name] == 1 ? name : path)
                 worktreePicker.lastItem?.representedObject = path
                 worktreePicker.lastItem?.toolTip = path
             }
             if let index = navigation.worktreePaths.firstIndex(of: navigation.worktreePath) { worktreePicker.selectItem(at: index) }
         }
+        tintMenuTitles()
+        // AppKit sizes the attributed title from the selected item only. Keep
+        // its native arrow/padding, but allow every menu title to contribute.
+        let textAttributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12)]
+        let widestTitle = picker.itemArray.map { ($0.title as NSString).size(withAttributes: textAttributes).width }.max() ?? 0
+        let chromeWidth = max(0, picker.intrinsicContentSize.width - picker.attributedTitle.size().width)
+        preferredPickerWidth = ceil(widestTitle + chromeWidth)
+        showInTerminal.isHidden = !isWindowed || navigation == nil
+        showInTerminal.isEnabled = navigation?.canShowInTerminal == true
+        needsLayout = true
+    }
+
+    private func tintMenuTitles() {
+        picker.attributedTitle = NSAttributedString(string: filenameLabel.stringValue, attributes: [
+            .foregroundColor: NSColor(theme.foreground), .font: NSFont.systemFont(ofSize: 12)
+        ])
         if let title = worktreePicker.titleOfSelectedItem {
             worktreePicker.attributedTitle = NSAttributedString(string: title, attributes: [
                 .foregroundColor: NSColor(theme.foreground).withAlphaComponent(theme.isDark ? 0.65 : 0.9),
                 .font: NSFont.systemFont(ofSize: 12)
             ])
         }
-        showInTerminal.isHidden = !isWindowed || navigation == nil
-        showInTerminal.isEnabled = navigation?.canShowInTerminal == true
-        needsLayout = true
     }
 
     @objc private func selectHistory(_ item: NSMenuItem) {

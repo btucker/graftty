@@ -107,6 +107,7 @@ struct MainWindow: View {
 
     @ViewBuilder private func remoteWorkspaceContent(for remote: RemoteMac) -> some View {
         if let snapshot = selectedRemoteWorktreeSnapshot {
+            let context = sidebarNavigation.worktreeContext(snapshot)
             RemoteWorkspaceContentView(viewer: remoteViewer, terminalManager: terminalManager,
                 worktree: snapshot, identity: RemoteMacIdentity(remote), focused: focusedRemoteTerminalID,
                 onFocus: { terminalID in
@@ -118,7 +119,7 @@ struct MainWindow: View {
                     }
                 }, onPaneCommandTargetChange: { pane in
                     workspaceWindow.remotePaneID = pane
-                }, agentScrollbackMaps: agentScrollbackMaps, attentionContext: selectedContext,
+                }, agentScrollbackMaps: agentScrollbackMaps(for: context), attentionContext: context,
                 contextActions: contextActions, showsSidebar: showsWorktreeContext, requestedAgent: requestedRemoteAgent, consumeAgentRequest: { requestedRemoteAgent = nil }, launchAgent: { provider, operationID in
                     let response = try await remoteMacsModel.sendWorktreeManagement(identity: RemoteMacIdentity(remote),
                         request: .addAgent(worktreeID: snapshot.path, provider: provider, operationID: operationID))
@@ -235,6 +236,7 @@ struct MainWindow: View {
                         onRetryAgent: retryFailedAgentLaunch(in: row))
                 } else if let worktree = selectedWorktreeBinding {
                     let worktreeID = worktree.wrappedValue.id
+                    let context = selectedContext
                     WorkspaceContentView(
                         terminalManager: terminalManager,
                         worktree: worktree,
@@ -287,7 +289,7 @@ struct MainWindow: View {
                         onClearFocus: {
                             if isActiveWorkspaceWindow { terminalManager.clearFocus() }
                         },
-                        agentScrollbackMaps: agentScrollbackMaps, attentionContext: selectedContext,
+                        agentScrollbackMaps: agentScrollbackMaps(for: context), attentionContext: context,
                         contextActions: contextActions, showsSidebar: showsWorktreeContext
                     ).id(worktreeID)
                 } else {
@@ -771,8 +773,8 @@ struct MainWindow: View {
         return await handle.reveal(eventID: request.eventID, messages: request.messages)
     }
 
-    private var agentScrollbackMaps: [PaneSlotID: AgentScrollbackMap] {
-        guard let context = selectedContext else { return [:] }
+    private func agentScrollbackMaps(for context: SidebarWorktreeContext?) -> [PaneSlotID: AgentScrollbackMap] {
+        guard let context else { return [:] }
         let sessions = context.scrollbackPaneIDs
         guard !sessions.isEmpty else { return [:] }
         let worktree = context.worktree.path
@@ -800,10 +802,10 @@ struct MainWindow: View {
     }
 
     private var selectedContext: SidebarWorktreeContext? {
-        if let remote = selectedRemoteWorktreeSnapshot { return sidebarNavigation.worktreeContext(remote) }
         guard selectedRemoteIdentity == nil, let path = selectedWorktree?.path else { return nil }
         return sidebarLocalWorktree(atPath: path, state: appState, owner: iconStore.owner, titles: terminalManager.displayTitles,
             liveness: claudeSessionRegistry.livenessBySession, prBadge: prStatusStore.infos[path].map { PRBadge(from: $0) },
+            metadataCache: iconStore.localMetadata, rowCache: iconStore.localRowCache,
             defaultBranch: { remoteBranchStore.resolvedDefaultBranch(forRepoAt: $0.path, hint: $0.defaultBranchHint) })
             .map { sidebarNavigation.worktreeContext($0) }
     }
