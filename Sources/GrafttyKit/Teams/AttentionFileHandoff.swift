@@ -563,7 +563,7 @@ public struct AttentionFileHandoff: Sendable {
         var info = stat()
         guard lstat(rootDirectory.path, &info) == 0 else {
             if errno == ENOENT { return nil }
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            throw AttentionFileHandoffError.unsafeDirectory
         }
         guard info.st_mode & S_IFMT == S_IFDIR,
               info.st_uid == geteuid(),

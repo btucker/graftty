@@ -20,9 +20,13 @@ struct AgentLifecycleHandoffTests {
         let fm = FileManager.default
         let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: directory) }
-        let writer = AgentLifecycleHandoff(directory: directory)
         var index = AgentLifecycleHandoff.PendingIndex()
         var listings = 0, reads = 0
+        let stableDate: [FileAttributeKey: Any] = [.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)]
+        func write(_ agentID: String, to file: URL, options: Data.WritingOptions = .atomic) throws {
+            try JSONEncoder().encode(event(agentID)).write(to: file, options: options)
+            try fm.setAttributes(stableDate, ofItemAtPath: file.path)
+        }
         func drain() throws -> [(URL, AgentLifecycleEvent)] {
             try index.pending(in: directory, list: {
                 listings += 1
@@ -33,25 +37,63 @@ struct AgentLifecycleHandoffTests {
             })
         }
 
-        try writer.publish(event("retained"))
-        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)], ofItemAtPath: directory.path)
-        let retained = try #require(try drain().first?.0)
-        #expect(try drain().map { $0.1.agentID } == ["retained"])
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let retained = directory.appendingPathComponent("first.json")
+        try write("retained", to: retained)
+        try fm.setAttributes(stableDate, ofItemAtPath: directory.path)
+        for _ in 0..<100 {
+            #expect(try drain().map { $0.1.agentID } == ["retained"])
+        }
         #expect(listings == 1)
         #expect(reads == 1)
 
         // Changing file contents in place leaves the directory listing unchanged.
-        try JSONEncoder().encode(event("edited in place")).write(to: retained)
+        try write("edited in place", to: retained, options: [])
         #expect(try drain().map { $0.1.agentID } == ["edited in place"])
         #expect(listings == 1)
         #expect(reads == 2)
 
-        try writer.publish(event("new"))
+        try write("new", to: directory.appendingPathComponent("second.json"))
         #expect(try Set(drain().map { $0.1.agentID }) == ["edited in place", "new"])
         #expect(reads == 3)
         try fm.removeItem(at: retained)
         #expect(try drain().map { $0.1.agentID } == ["new"])
         #expect(reads == 3)
+    }
+
+    @Test("@spec AGENT-6.204: While team inbox I/O is blocked, the host shall be able to read and retire provider exit files.")
+    func recoveryIOCanFinishWhileInboxIOIsBlocked() async throws {
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: directory) }
+        let handoff = AgentLifecycleHandoff(directory: directory)
+        try handoff.publish(event("exited"))
+
+        let entered = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        async let releasedByRecovery = OffMainIO.run {
+            entered.continuation.finish()
+            return release.wait(timeout: .now() + 10) == .success
+        }
+        for await _ in entered.stream {}
+        do {
+            defer { release.signal() }
+            let file = try #require(try await handoff.pendingForRecovery().first?.0)
+            await handoff.retire(file)
+            #expect(!fm.fileExists(atPath: file.path))
+        }
+        let finishedBeforeTimeout = await releasedByRecovery
+        #expect(finishedBeforeTimeout)
+    }
+
+    @Test func unreadablePublicationIsPruned() throws {
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: directory) }
+        try AgentLifecycleHandoff(directory: directory).publish(event("unreadable"))
+        var index = AgentLifecycleHandoff.PendingIndex()
+        #expect(try index.pending(in: directory, read: { _ in throw CocoaError(.fileReadNoPermission) }).isEmpty)
+        #expect(try fm.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
     @Test func validatesCachedDirectoryAndPrunesInvalidPublications() throws {

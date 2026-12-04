@@ -5962,6 +5962,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.203** When checking for provider exits, the host shall leave an absent lifecycle directory absent and reuse unchanged directory listings and decoded events across drains.
 
+**AGENT-6.204** While team inbox I/O is blocked, the host shall be able to read and retire provider exit files.
+
 ## CLI — CLI
 
 ### CLI-1.x

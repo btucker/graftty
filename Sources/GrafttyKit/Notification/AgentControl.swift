@@ -673,11 +673,9 @@ public enum AgentControl {
         guard !pending.isEmpty else { return }
         let candidates = agentID.map { Set([$0]) }
             ?? Set(platform.state.repos.lazy.flatMap(\.worktrees).flatMap { $0.agents.map(\.id) })
-        var retired: [URL] = []
         for (file, event) in pending where candidates.contains(event.agentID) {
-            if (try? apply(event, platform: platform)) == true { retired.append(file) }
+            if (try? apply(event, platform: platform)) == true { await handoff.retire(file) }
         }
-        await handoff.retire(retired)
     }
 
     private static func refreshProcessObservations(platform: any ControlPlatform) async {

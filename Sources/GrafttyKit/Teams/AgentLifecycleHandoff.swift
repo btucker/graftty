@@ -1,5 +1,10 @@
 import Foundation
 import GrafttyProtocol
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 public struct AgentLifecycleEvent: Codable, Sendable {
     public let agentID: String
@@ -62,11 +67,10 @@ public struct AgentLifecycleHandoff: Sendable {
         }
     }
 
-    func retire(_ files: [URL]) async {
-        guard !files.isEmpty else { return }
+    func retire(_ file: URL) async {
         await withCheckedContinuation { continuation in
             Self.io.async {
-                for file in files { try? FileManager.default.removeItem(at: file) }
+                try? FileManager.default.removeItem(at: file)
                 continuation.resume()
             }
         }
@@ -83,6 +87,9 @@ public struct AgentLifecycleHandoff: Sendable {
             list: (URL) throws -> [URL] = { try FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: []) },
             read: (URL) throws -> Data = { try Data(contentsOf: $0) }
         ) throws -> [(URL, AgentLifecycleEvent)] {
+            // Changes within one clock tick can share timestamps. Only cache
+            // signatures that were already stable when this scan started.
+            let stableBefore = Int64(time(nil)) - 1
             guard let info = try AttentionFileHandoff(rootDirectory: directory).existingDirectoryInfo() else {
                 self = Self()
                 return []
@@ -93,9 +100,7 @@ public struct AgentLifecycleHandoff: Sendable {
                 let retained = Set(files)
                 events = events.filter { retained.contains($0.key) }
                 self.directory = directory
-                // Publishers use atomic renames. Two changes can share a timestamp
-                // on a coarse filesystem, so cache only listings older than one tick.
-                listingSignature = signature.modificationSeconds < Int64(time(nil)) - 1 ? signature : nil
+                listingSignature = signature.modificationSeconds < stableBefore ? signature : nil
             }
 
             var pending: [(URL, AgentLifecycleEvent)] = []
@@ -114,8 +119,8 @@ public struct AgentLifecycleHandoff: Sendable {
                     pending.append((file, cached.event))
                     continue
                 }
-                guard let data = try? read(file) else { continue }
-                guard var event = try? JSONDecoder().decode(AgentLifecycleEvent.self, from: data) else {
+                guard let data = try? read(file),
+                      var event = try? JSONDecoder().decode(AgentLifecycleEvent.self, from: data) else {
                     try? FileManager.default.removeItem(at: file)
                     continue
                 }
@@ -124,7 +129,11 @@ public struct AgentLifecycleHandoff: Sendable {
                     event.recordedAt = Date(timeIntervalSince1970: Double(signature.modificationSeconds)
                         + Double(signature.modificationNanoseconds) / 1_000_000_000)
                 }
-                events[file] = (signature, event)
+                if signature.modificationSeconds < stableBefore {
+                    events[file] = (signature, event)
+                } else {
+                    events.removeValue(forKey: file)
+                }
                 pending.append((file, event))
             }
             return pending
