@@ -118,14 +118,15 @@ jobs:
           STAGED_SHA: ${{ steps.source.outputs.sha }}
         run: |
           mkdir -p .deps
-          tar -xf "$RUNNER_TEMP/native/native-deps.tar" -C .deps
+          # Linux treats Apple's ._ metadata as real files, including public headers.
+          tar --exclude='._*' -xf "$RUNNER_TEMP/native/native-deps.tar" -C .deps
           git fetch --no-tags --depth=1 origin "$STAGED_SHA"
           test "$(scripts/deps key ghostty)" = "$(cut -d ' ' -f1 .deps/ghostty.key)"
           test "$(scripts/deps key ssh)" = "$(cat .deps/ssh.key)"
           git diff --exit-code "$STAGED_SHA" HEAD -- Prototypes/Tailcat/UPSTREAM_COMMIT scripts/build-tailcat-framework Prototypes/Xtool/project.yml
           git diff --exit-code --no-renames --diff-filter=ADT "$STAGED_SHA" HEAD -- Apps/GrafttyMobile/GrafttyMobile \
             ':(exclude)Apps/GrafttyMobile/GrafttyMobile/Assets.xcassets/**' ':(exclude)Apps/GrafttyMobile/GrafttyMobile/LaunchScreen.storyboard'
-          tar -xf "$RUNNER_TEMP/project/project.tar.gz" -C Prototypes/Xtool
+          tar --exclude='._*' -xf "$RUNNER_TEMP/project/project.tar.gz" -C Prototypes/Xtool
           cp Package.resolved "$PROJECT/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
           echo "Building $(git rev-parse HEAD) with native-deps from run ${{ steps.source.outputs.run }}." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/download-artifact@v4
