@@ -152,6 +152,8 @@ public struct RemoteRepositoryInfo: Codable, Sendable, Hashable {
     public let branches: [Branch]
     /// Normalized git origin. Matches `SidebarProject.originKey`.
     public var originKey: String?
+    public var supportsRunnerEnvironment: Bool?
+    public var defaultAgentProvider: TeamHookRuntime?
     public var supportsRunnerClaudeProfile: Bool? = false
 
     public init(

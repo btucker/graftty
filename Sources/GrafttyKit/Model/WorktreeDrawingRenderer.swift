@@ -1,5 +1,6 @@
 #if canImport(AppKit)
 import AppKit
+#endif
 import Foundation
 import GrafttyProtocol
 
@@ -11,6 +12,16 @@ public enum WorktreeDrawingRenderer {
     public static let pixels = 256
     public static let maxPNGBytes = 262_144
     private static let cache = NSCache<NSString, NSData>()
+    public static var isAvailable: Bool {
+        #if canImport(AppKit)
+        true
+        #elseif os(Linux)
+        FileManager.default.isExecutableFile(atPath: linuxConverter)
+        #else
+        false
+        #endif
+    }
+
     /// Agents often single-quote attributes so the SVG fits in recap JSON.
     private static let paintToken = try? NSRegularExpression(pattern: #"(fill|stroke|stop-color)=(["'])([a-z-]+)\2"#)
 
@@ -35,7 +46,7 @@ public enum WorktreeDrawingRenderer {
         return (Double(value >> 16 & 0xff) / 255, Double(value >> 8 & 0xff) / 255, Double(value & 0xff) / 255)
     }
 
-    public static func png(svg: String, hue: Double, pixels: Int = pixels) -> Data? {
+    static func coloredSVG(_ svg: String, hue: Double) -> String {
         let colors = palette(hue: hue)
         let range = NSRange(svg.startIndex..., in: svg)
         var filled = svg
@@ -44,6 +55,12 @@ public enum WorktreeDrawingRenderer {
                   let color = colors[String(svg[token])], let whole = Range(match.range, in: filled) else { continue }
             filled.replaceSubrange(whole, with: "\(svg[attribute])=\"\(color)\"")
         }
+        return filled
+    }
+
+    #if canImport(AppKit)
+    public static func png(svg: String, hue: Double, pixels: Int = pixels) -> Data? {
+        let filled = coloredSVG(svg, hue: hue)
         // A wide drawing keeps its shape: `pixels` is always the height.
         let width = Int((Double(pixels) * (WorktreeDrawingSVG.canvas(of: svg) ?? .square).aspect).rounded())
         guard let image = NSImage(data: Data(filled.utf8)), let shape = bitmap(width, pixels, { context in
@@ -66,14 +83,22 @@ public enum WorktreeDrawingRenderer {
         return data.flatMap { $0.count <= maxPNGBytes ? $0 : nil }
     }
 
+    #endif
+
     /// The PNG for a host's current drawing, or nil for a stale revision.
-    public static func iconResponse(for repos: [RepoEntry], worktreeID: String, revision: String) -> Data? {
+    static func currentDrawing(for repos: [RepoEntry], worktreeID: String, revision: String) -> (WorktreeDrawing, Double)? {
         for repo in repos where repo.path != worktreeID {
             guard let worktree = repo.worktrees.first(where: { $0.path == worktreeID }),
                   let drawing = worktree.drawing, drawing.revision == revision, let hue = worktree.drawingHue else { continue }
-            return png(for: drawing, hue: hue)
+            return (drawing, hue)
         }
         return nil
+    }
+
+    #if canImport(AppKit)
+    public static func iconResponse(for repos: [RepoEntry], worktreeID: String, revision: String) -> Data? {
+        guard let (drawing, hue) = currentDrawing(for: repos, worktreeID: worktreeID, revision: revision) else { return nil }
+        return png(for: drawing, hue: hue)
     }
 
     /// Renders each revision once. A failed render is remembered as empty, so
@@ -109,5 +134,52 @@ public enum WorktreeDrawingRenderer {
         NSGraphicsContext.restoreGraphicsState()
         return context.makeImage()
     }
+    #elseif os(Linux)
+    static let linuxConverter = "/usr/bin/rsvg-convert"
+
+    public static func iconResponse(for repos: [RepoEntry], worktreeID: String, revision: String) async -> Data? {
+        guard let (drawing, hue) = currentDrawing(for: repos, worktreeID: worktreeID, revision: revision), isAvailable else { return nil }
+        let key = revision as NSString
+        if let cached = cache.object(forKey: key) { return cached as Data }
+        guard let data = try? await renderWithLibrsvg(drawing, hue: hue, converter: linuxConverter) else { return nil }
+        cache.setObject(data as NSData, forKey: key)
+        return data
+    }
+    #endif
+
+    #if os(Linux) || os(macOS)
+    static func renderWithLibrsvg(_ drawing: WorktreeDrawing, hue: Double, converter: String) async throws -> Data? {
+        let svg = try WorktreeDrawingSVG.validate(drawing.svg)
+        let canvas = drawing.canvas
+        let width = Int(Double(pixels) * canvas.aspect)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-drawing-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let input = folder.appendingPathComponent("drawing.svg")
+        let output = folder.appendingPathComponent("drawing.png")
+        var drawingSVG = coloredSVG(svg, hue: hue)
+        if let start = drawingSVG.range(of: "<svg") {
+            drawingSVG.insert(contentsOf: #" style="width:100%;height:100%""#, at: start.upperBound)
+        }
+        let outlineID = "outline-" + UUID().uuidString
+        let outlined = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="\(canvas.viewBox.joined(separator: " "))">
+          <defs><filter id="\(outlineID)" x="0" y="0" width="100%" height="100%" filterUnits="userSpaceOnUse">
+            <feMorphology in="SourceAlpha" operator="dilate" radius="1.8"/>
+            <feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 1 0"/>
+            <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+          </filter></defs>
+          <g filter="url(#\(outlineID))">\(drawingSVG)</g>
+        </svg>
+        """
+        try Data(outlined.utf8).write(to: input)
+        _ = try await CLIRunner(terminatesOnCancellation: true).run(command: converter,
+            args: ["--width", String(width), "--height", String(pixels), "--output", output.path, input.path],
+            at: folder.path, timeout: .seconds(5))
+        let file = try FileHandle(forReadingFrom: output)
+        defer { try? file.close() }
+        guard let data = try file.read(upToCount: maxPNGBytes + 1), !data.isEmpty, data.count <= maxPNGBytes else { return nil }
+        return data
+    }
+    #endif
 }
-#endif

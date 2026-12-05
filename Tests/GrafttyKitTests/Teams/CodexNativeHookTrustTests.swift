@@ -103,7 +103,7 @@ struct CodexNativeHookTrustTests {
 
     private final class NativeServer {
         private let scope = DuplexSubprocessScope()
-        private let stream: NativeAgentProbeStream
+        private let stream: AgentJSONLineStream
         private var nextID = 0
 
         init(binary: String, home: URL, root: URL) throws {
@@ -122,7 +122,7 @@ struct CodexNativeHookTrustTests {
                         "HOME": root.path, "CODEX_HOME": home.path, "GRAFTTY_DISABLE_AGENT_HOOKS": "1",
                     ])
             }
-            stream = NativeAgentProbeStream(child: child)
+            stream = AgentJSONLineStream(child: child)
             _ = try call("initialize", params: ["clientInfo": ["name": "graftty-hook-test", "version": "1"]])
             try stream.send(["method": "initialized", "params": [:]])
         }

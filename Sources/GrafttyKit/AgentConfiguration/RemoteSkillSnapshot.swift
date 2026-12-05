@@ -60,8 +60,15 @@ public struct RemoteSkillSnapshot: Codable, Sendable, Equatable {
         return snapshot
     }
 
+    static let antigravityUserRoots = [".gemini/config/skills", ".gemini/antigravity-cli/skills", ".gemini/skills"]
+
+    static func skillLocation(of file: File) -> String {
+        let roots = [".claude/skills", ".agents/skills", ".codex/skills"] + antigravityUserRoots
+        let root = roots.first { file.path.hasPrefix($0 + "/") } ?? ""
+        return file.path.split(separator: "/").prefix(root.split(separator: "/").count + 1).joined(separator: "/")
+    }
+
     public func validate(limits: Limits = .init()) throws {
-        guard runtime != .antigravity else { throw RemoteSkillError("Antigravity skill transfer is not supported") }
         guard version == 1 else { throw RemoteSkillError("Unsupported skill snapshot version") }
         guard limits.maxFiles >= 0, limits.maxFileBytes >= 0, limits.maxTotalBytes >= 0,
               files.count <= limits.maxFiles else { throw RemoteSkillError("Skill snapshot exceeds the file count limit") }
@@ -70,11 +77,19 @@ public struct RemoteSkillSnapshot: Codable, Sendable, Equatable {
         var skills = Set<String>()
         var manifests = Set<String>()
         for file in files {
-            let components = file.path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-            let roots = runtime == .codex ? [".agents", ".codex"] : [".claude"]
-            guard components.count >= 4, components.count <= 32, file.path.utf8.count <= 1024,
-                  roots.contains(components[0]), components[1] == "skills",
-                  !components[2].hasPrefix("."),
+            let roots: [String]
+            switch runtime {
+            case .claude: roots = [".claude/skills"]
+            case .codex: roots = [".agents/skills", ".codex/skills"]
+            case .antigravity: roots = file.scope == .user ? Self.antigravityUserRoots : []
+            }
+            let components = file.path.split(separator: "/", omittingEmptySubsequences: false)
+            guard let root = roots.first(where: { file.path.hasPrefix($0 + "/") }) else {
+                throw RemoteSkillError("Invalid skill destination path")
+            }
+            let rootDepth = root.split(separator: "/").count
+            guard components.count >= rootDepth + 2, components.count <= 32, file.path.utf8.count <= 1024,
+                  !components[rootDepth].hasPrefix("."),
                   components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("\\")
                     && !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) }) else {
                 throw RemoteSkillError("Invalid skill destination path")
@@ -86,9 +101,9 @@ public struct RemoteSkillSnapshot: Codable, Sendable, Equatable {
             }
             total += file.contents.count
             try Self.checkContent(path: file.path, bytes: file.contents)
-            let skill = file.scope.rawValue + "/" + components.prefix(3).joined(separator: "/")
+            let skill = file.scope.rawValue + "/" + components.prefix(rootDepth + 1).joined(separator: "/")
             skills.insert(skill)
-            if components.count == 4 && components[3] == "SKILL.md" { manifests.insert(skill) }
+            if components.count == rootDepth + 2 && components.last == "SKILL.md" { manifests.insert(skill) }
         }
         guard skills == manifests else { throw RemoteSkillError("Every exported skill must include SKILL.md") }
         // Reject file/directory collisions before touching the destination.

@@ -5,6 +5,7 @@ struct LinuxHostRepositorySnapshot: Sendable {
     let commit: String
     let origin: String?
     let importKey: String
+    var author = RemoteProjectEnvironment.Author()
 }
 
 /// Scripts run by system OpenSSH. User-controlled values enter only as quoted
@@ -112,6 +113,18 @@ enum LinuxHostScripts {
         let marker = "\(snapshot.importKey)\n\(snapshot.commit)\n\(snapshot.branch)\n"
         let originSetup = snapshot.origin.map { "git -C \"$stage/repository\" remote set-url origin \(quote($0))" }
             ?? "git -C \"$stage/repository\" remote remove origin"
+        func setAuthor(in directory: String) -> String {
+            snapshot.author.entries.map { key, value in
+                let prefix = "git -C \"" + directory + "\" config"
+                let authorKey = key.replacingOccurrences(of: "user.", with: "author.")
+                return """
+                \(prefix) --local --replace-all \(key) \(quote(value))
+                if \(prefix) --get \(authorKey) >/dev/null; then
+                  \(prefix) --local --replace-all \(authorKey) \(quote(value))
+                fi
+                """
+            }.joined(separator: "\n")
+        }
         // Ubuntu's GNU mv -T --no-clobber publishes the prepared directory
         // without nesting it into, or replacing, a concurrently created path.
         return """
@@ -136,6 +149,7 @@ enum LinuxHostScripts {
           test -z "$status" || {
             echo "GRAFTTY_REPOSITORY_CONFLICT:$destination" >&2; exit 72;
           }
+          \(setAuthor(in: "$destination"))
           exit 0
         fi
         git -c core.hooksPath=/dev/null clone --no-hardlinks --branch \(quote(snapshot.branch)) -- \(quote(bundle)) "$stage/repository"
@@ -149,6 +163,7 @@ enum LinuxHostScripts {
           esac
         done < "$stage/heads"
         \(originSetup)
+        \(setAuthor(in: "$stage/repository"))
         cp "$stage/expected" "$stage/repository/.git/graftty-import"
         mv -T --no-clobber "$stage/repository" "$destination"
         test ! -d "$stage/repository" || { echo "GRAFTTY_REPOSITORY_CONFLICT:$destination" >&2; exit 72; }

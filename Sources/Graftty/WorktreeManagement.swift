@@ -194,7 +194,7 @@ final class WorktreeManagement: CLIWorktreeCreationPlatform, CLIWorktreeRemovalP
     /// for, since the web client's picker does not show them.
     func repositories(includingBranches: Bool, path: String? = nil) -> [RemoteRepositoryInfo] {
         appState.wrappedValue.repos.filter { path == nil || $0.path == path }.map { repo in
-            RemoteRepositoryInfo(
+            var info = RemoteRepositoryInfo(
                 id: repo.path,
                 displayName: repo.displayName,
                 origin: localOrigin,
@@ -202,6 +202,9 @@ final class WorktreeManagement: CLIWorktreeCreationPlatform, CLIWorktreeRemovalP
                 branches: includingBranches ? branches(of: repo) : [],
                 originKey: repo.originKey
             )
+            info.supportsRunnerEnvironment = true
+            info.defaultAgentProvider = AgentPreference.provider()
+            return info
         }
     }
 

@@ -346,9 +346,10 @@ public struct AddWorktreeSheetView: View {
         }
         Section("Agent") {
             WorktreeAgentPicker(agent: $agent)
-            if agent.launchAgent, agent.provider == "claude", let route = selectedRoute, case .loaded(let repo) = reposState,
-               repo.supportsRunnerClaudeProfile == true, !profileSources(for: route).isEmpty {
-                Picker("Claude configuration", selection: Binding(
+            if let route = selectedRoute, case .loaded(let repo) = reposState,
+               repo.supportsRunnerEnvironment == true || (agent.launchAgent && agent.provider == "claude" && repo.supportsRunnerClaudeProfile == true),
+               !profileSources(for: route).isEmpty {
+                Picker("Configuration source", selection: Binding(
                     get: { chosenProfileSource(for: route)?.id ?? "" }, set: { profileSourceID = $0 })) {
                     Text("Use saved runner configuration").tag("")
                     ForEach(profileSources(for: route)) { Text($0.choice.host).tag($0.id) }
@@ -415,7 +416,7 @@ public struct AddWorktreeSheetView: View {
     private func chosenProfileSource(for route: Route) -> Route? {
         let sources = profileSources(for: route)
         if let profileSourceID { return sources.first { $0.id == profileSourceID } }
-        return sources.count == 1 ? sources.first : nil
+        return sources.count == 1 ? sources.first(where: { $0.choice.availability == .reachable }) : nil
     }
 
     private func submit() {
@@ -436,11 +437,13 @@ public struct AddWorktreeSheetView: View {
                     reservedNames: Set(repository.branches.map(\.name))
                 )
                 try Task.checkCancellation()
-                if configuration.launchAgent, configuration.provider == "claude", repository.supportsRunnerClaudeProfile == true,
+                if repository.supportsRunnerEnvironment == true || (configuration.launchAgent && configuration.provider == "claude" && repository.supportsRunnerClaudeProfile == true),
                    let parent = chosenProfileSource(for: route), let id = parent.repositoryID, let origin = target?.originKey {
                     let source = RemoteProjectSetupSheet.CopySource(name: parent.choice.host, repositoryID: id) { try await openSetup(parent) }
-                    await skippedSkills.acknowledge(try await RemoteProjectSetupSheet.copyClaudeConfiguration(
-                        to: repository, from: source, origin: origin, destination: openSetup(route)))
+                    let provider = configuration.launchAgent ? (configuration.provider.flatMap(TeamHookRuntime.init(rawValue:)) ?? repository.defaultAgentProvider) : nil
+                    await skippedSkills.acknowledge(try await RemoteProjectSetupSheet.configure(
+                        to: repository, from: source, origin: origin, providers: provider.map { [$0] } ?? [],
+                        copyClaude: provider == .claude, destination: openSetup(route)))
                     try Task.checkCancellation()
                 }
                 let request = CreateWorktreeClient.Request(

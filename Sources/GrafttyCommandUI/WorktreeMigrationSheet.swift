@@ -32,7 +32,7 @@ public struct WorktreeMigrationSheet: View {
     private let request: Request
     @Environment(\.dismiss) private var dismiss
     @State private var trees: [ConversationWorktree] = []
-    @State private var copyRunnerClaude = false
+    @State private var configurationProviders = Set<TeamHookRuntime>()
     @State private var selected: String?
     @State private var error: String?
     @State private var skippedSkills = SkippedSkillsNotice()
@@ -61,8 +61,12 @@ public struct WorktreeMigrationSheet: View {
                 Text("Graftty copies committed Git history and stops each supported source agent before resuming its conversation on " + request.host + ". Commit any local changes you need first.")
             }
             if case .checkout = request.destination {
-                Toggle("On runners, prepare Claude with configuration from " + request.source.name, isOn: $copyRunnerClaude)
-                    .disabled(task != nil)
+                ForEach(TeamHookRuntime.allCases, id: \.self) { provider in
+                    Toggle("Use " + provider.displayName + " configuration from " + request.source.name,
+                           isOn: Binding(get: { configurationProviders.contains(provider) }, set: { selected in
+                               if selected { configurationProviders.insert(provider) } else { configurationProviders.remove(provider) }
+                           })).disabled(task != nil)
+                }
             }
             if let git { Text(git).font(.callout) }
             if !rows.isEmpty {
@@ -169,9 +173,10 @@ public struct WorktreeMigrationSheet: View {
                     throw WorktreeConversationMigration.Failure("The selected destination project changed.")
                 }
                 repo = target
-                if copyRunnerClaude {
-                    await skippedSkills.acknowledge(try await RemoteProjectSetupSheet.copyClaudeConfiguration(
-                        to: repo, from: request.source, origin: request.origin, destination: send))
+                if !configurationProviders.isEmpty || repo.supportsRunnerEnvironment == true {
+                    await skippedSkills.acknowledge(try await RemoteProjectSetupSheet.configure(
+                        to: repo, from: request.source, origin: request.origin, providers: configurationProviders,
+                        copyClaude: configurationProviders.contains(.claude), destination: send))
                     try Task.checkCancellation()
                 }
             case .firstCheckout(let setup):
@@ -181,9 +186,10 @@ public struct WorktreeMigrationSheet: View {
                     throw WorktreeConversationMigration.Failure("The destination did not return a checkout.")
                 }
                 repo = repos[0]
-                if setup.copyClaudeProfile == true {
-                    await skippedSkills.acknowledge(try await RemoteProjectSetupSheet.copyClaudeConfiguration(
-                        to: repo, from: request.source, origin: request.origin, destination: send))
+                if setup.copyClaudeProfile == true || repo.supportsRunnerEnvironment == true {
+                    await skippedSkills.acknowledge(try await RemoteProjectSetupSheet.configure(
+                        to: repo, from: request.source, origin: request.origin, providers: setup.copyProviderPlugins == true ? setup.agents : [],
+                        copyClaude: setup.copyClaudeProfile == true, destination: send))
                     try Task.checkCancellation()
                 }
             }

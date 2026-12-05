@@ -1537,6 +1537,22 @@ struct HeadlessHostRuntimeTests {
         #expect(snapshot.hostPID == ProcessInfo.processInfo.processIdentifier)
     }
 
+    @Test("@spec CONTEXT-105: When a running host creates a linked worktree, the application shall publish its initial context snapshot before launching the first pane so the agent can report its drawing.")
+    func newWorktreeCanReportItsFirstDrawing() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
+        _ = try await GitRunner.run(args: ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "fixture"], at: root.path)
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        runtime.startMaintenance(handoff: handoff)
+        defer { runtime.maintenance?.stop() }
+        _ = try await runtime.createWorktree(repository: root.path, name: "flowers", branch: "flowers", prepareEnvironment: { path in
+            let snapshot = try handoff.context(worktree: path)
+            #expect(snapshot.worktree == path)
+        })
+    }
+
     @Test func snapshotFailureDoesNotPreventDurableActivityConsumption() async throws {
         let (root, config, state) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

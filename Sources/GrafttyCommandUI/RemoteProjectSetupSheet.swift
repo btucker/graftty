@@ -26,7 +26,7 @@ public struct RemoteProjectSetupSheet: View {
     let ready: (RemoteRepositoryInfo, Set<TeamHookRuntime>) -> Void
     @State private var origin: String
     @State private var copyHistory: Bool
-    @State private var copyClaudeProfile = true
+    @State private var copyProviderConfiguration = true
     @State private var agents: Set<TeamHookRuntime> = []
     @State private var job: Task<Void, Never>?
     @State private var terminal: ProjectCloneTerminal?
@@ -82,8 +82,8 @@ public struct RemoteProjectSetupSheet: View {
                             if selected { agents.insert(agent) } else { agents.remove(agent) }
                         }))
                     }
-                    if agents.contains(.claude), let source {
-                        Toggle("On runners, use Claude preferences, CLAUDE.md and user skills from " + source.name, isOn: $copyClaudeProfile)
+                    if !agents.isEmpty, let source {
+                        Toggle("Use agent skills and plugins from " + source.name, isOn: $copyProviderConfiguration)
                     }
                 }.disabled(job != nil)
             }
@@ -124,7 +124,8 @@ public struct RemoteProjectSetupSheet: View {
 
     private var setup: RemoteProjectSetup {
         var setup = RemoteProjectSetup(origin: origin.trimmingCharacters(in: .whitespacesAndNewlines), agents: agents, expectedOriginKey: originKey)
-        setup.copyClaudeProfile = source != nil && agents.contains(.claude) && copyClaudeProfile
+        setup.copyClaudeProfile = source != nil && agents.contains(.claude) && copyProviderConfiguration
+        setup.copyProviderPlugins = source != nil && copyProviderConfiguration
         return setup
     }
 
@@ -164,6 +165,28 @@ public struct RemoteProjectSetupSheet: View {
             origin: origin, source: source.open(), destination: destination)
     }
 
+    @MainActor public static func configure(to repository: RemoteRepositoryInfo, from source: CopySource,
+                                            origin: String, providers: Set<TeamHookRuntime>, copyClaude: Bool,
+                                            destination: @escaping ProjectSetupSend) async throws -> [ClaudeProfileSkippedSkill] {
+        var skipped: [ClaudeProfileSkippedSkill] = []
+        if repository.supportsRunnerEnvironment == true {
+            let send = try await source.open()
+            let selected: [TeamHookRuntime?] = providers.isEmpty ? [nil] : TeamHookRuntime.allCases.filter(providers.contains)
+            for provider in selected {
+                skipped += try await RunnerClaudeSetup.copyEnvironment(repositoryID: source.repositoryID, destinationID: repository.id,
+                    origin: origin, provider: provider, source: send, destination: destination)
+            }
+        }
+        if repository.supportsRunnerEnvironment != true, !providers.isEmpty {
+            skipped.append(.init(name: "Provider plugins", reason: "Update the destination host to copy user skills and plugins."))
+        }
+        if copyClaude {
+            let claudeIssues = try await copyClaudeConfiguration(to: repository, from: source, origin: origin, destination: destination)
+            skipped += claudeIssues.filter { !skipped.contains($0) }
+        }
+        return skipped
+    }
+
     @MainActor private func submit() async {
         error = nil
         terminal = nil
@@ -182,8 +205,9 @@ public struct RemoteProjectSetupSheet: View {
             try Task.checkCancellation()
             switch response {
             case .repositories(let repositories) where repositories.count == 1:
-                if setup.copyClaudeProfile == true, let source, let originKey {
-                    await skippedSkills.acknowledge(try await Self.copyClaudeConfiguration(to: repositories[0], from: source, origin: originKey, destination: send))
+                if let source, let originKey {
+                    await skippedSkills.acknowledge(try await Self.configure(to: repositories[0], from: source, origin: originKey,
+                        providers: setup.copyProviderPlugins == true ? agents : [], copyClaude: setup.copyClaudeProfile == true, destination: send))
                     try Task.checkCancellation()
                 }
                 dismiss()

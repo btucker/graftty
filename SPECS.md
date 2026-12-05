@@ -554,6 +554,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.316** When naming a managed worktree, the application shall resolve path components lexically and preserve the nested name without consulting the filesystem.
 
+**LAYOUT-2.317** When a Docker runner serves a linked worktree drawing, the application shall return a palette-colored, outlined PNG at the revision advertised to Mac and mobile clients.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Repository", the application shall present a standard macOS open panel for selecting a directory.
@@ -4308,6 +4310,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-21.34** When a non-root runner prepares its bundled agent plugins, the application shall create user-owned, writable snapshots without requiring ownership of the installed resources.
 
+**REMOTE-21.35** When OpenSSH setup prepares an agent tool, the application shall transfer the local user plugin inventory and its enabled and disabled choices to the installed runner.
+
 ### REMOTE-22.x
 
 **REMOTE-22.1** When a headless host opens a worktree, the application shall start and persist its zmx pane without waiting for a visible client.
@@ -4612,7 +4616,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-28.2** When an agent uses the remote-host skill, the skill shall explain its recorded parent and direct or parent-mediated publication workflow without treating skill instructions as authentication or authorization enforcement.
 
-**REMOTE-28.3** When preparing a managed remote agent environment, the application shall install the parent's compatible user-level skills and enabled plugins for the selected agent runtime before launching that agent, without copying keys or authentication stores.
+**REMOTE-28.3** When preparing a managed remote agent environment, the application shall install the parent's compatible user-level skills and plugins for the selected agent runtime before launch, preserve each plugin's enabled or disabled state, and exclude keys and authentication stores.
 
 **REMOTE-28.4** When preparing a project or worktree on a remote host, the application shall make its project-level and worktree-local skills available in the agent's execution environment while preserving runtime discovery precedence and isolation from other projects and parents.
 
@@ -4659,6 +4663,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-28.25** If a Claude user skill cannot be copied to a runner, then the application shall leave that whole skill out of the profile and list its name with a short reason that names no source path, while copying every other skill.
 
 **REMOTE-28.26** When copying a Claude profile to a runner, the application shall return the source's list of skipped skills to the client and send the runner only the profile size and digest.
+
+**REMOTE-28.27** When preparing a remote checkout from a source project, the application shall copy its configured Git author name and email into that checkout so linked worktrees inherit them.
+
+**REMOTE-28.28** When a user selects a provider for remote plugin setup, the application shall install its user plugins with their source enabled or disabled state, preserve unrelated installations, and report plugins it cannot reproduce.
+
+**REMOTE-28.29** When preparing a remote provider configuration, the application shall install the source's compatible user-level skills in the provider's native discovery locations before launch and report skills it cannot copy.
 
 ### REMOTE-29.x — AWS Spot evacuation
 
@@ -6377,6 +6387,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-104.x
 
 **CONTEXT-104** While a worktree has an unread result whose agent has no card, the sidebar shall show that result with its dismissal control between the worktree's panel and the agent cards.
+
+### CONTEXT-105.x
+
+**CONTEXT-105** When a running host creates a linked worktree, the application shall publish its initial context snapshot before launching the first pane so the agent can report its drawing.
 
 ## MEM — MEM
 
