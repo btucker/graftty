@@ -15,7 +15,7 @@ struct LinuxHostSetupExecutionTests {
         let ssh = RecordingSetupSSH(dataDirectory: fixture.root.path)
         let tool = try #require(LinuxHostComponent(rawValue: provider.rawValue))
         let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "/srv/projects", projects: [], archive: .release(version: "1.2.3"), client: .init(deviceID: "mac", displayName: "Mac", publicKey: Data(repeating: 1, count: 32).base64EncodedString()), agentTools: [tool], requireAgentTools: true)
-        _ = try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh).run(plan: plan)
+        _ = try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh, skillHome: FileManager.default.temporaryDirectory).run(plan: plan)
         let command = try #require(await ssh.calls.first { $0.arguments.last?.contains(provider == .claude ? "https://claude.ai/install.sh" : "https://chatgpt.com/codex/install.sh") == true }?.arguments.last)
         let result = try await fixture.runScript(command, provider: provider)
         #expect(result.exitCode == 0)
@@ -25,12 +25,33 @@ struct LinuxHostSetupExecutionTests {
         #expect(result.stdout.isEmpty)
     }
 
+    @Test("@spec REMOTE-21.35: When OpenSSH setup prepares an agent tool, the application shall transfer the local user plugin inventory and its enabled and disabled choices to the installed runner.")
+    func copiesSelectedToolPluginsOverSSH() async throws {
+        let ssh = RecordingSetupSSH()
+        let skills = try SkillFixture()
+        defer { skills.remove() }
+        try skills.write("home/.claude/skills/flower/SKILL.md", "fixture")
+        let setup = LinuxHostSetup(executor: SetupConfigExecutor(disabledClaudePlugin: true), ssh: ssh, skillHome: skills.root.appendingPathComponent("home"))
+        let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "~/projects", projects: [],
+            archive: .release(version: "1.2.3"), client: .init(deviceID: "mac", displayName: "Mac", publicKey: Data(repeating: 3, count: 32).base64EncodedString()), agentTools: [.claude])
+        let result = try await setup.run(plan: plan)
+        #expect(result.toolOutcomes.first?.status == .succeeded)
+        let payload = try #require(await ssh.calls.first { $0.arguments.last?.contains("--plugins-from-stdin") == true }?.input)
+        let profile = try JSONDecoder().decode(RemoteProjectEnvironment.self, from: payload)
+        #expect(profile.author.entries.isEmpty)
+        #expect(profile.provider == .claude)
+        #expect(profile.plugins.count == 1)
+        #expect(profile.plugins.first?.id == "violet@flowers")
+        #expect(profile.plugins.first?.enabled == false)
+        #expect(profile.skills?.files.first?.path == ".claude/skills/flower/SKILL.md")
+    }
+
     @Test("@spec REMOTE-21.26: When Linux setup reports agent tool outcomes, the application shall bound failure diagnostics and emit concise success messages before serializing the setup result.", arguments: [false, true])
     func boundedToolOutcomes(fails: Bool) async throws {
         let noise = "diagnostic-head\n" + String(repeating: "\u{0301}", count: 1_048_576) + "\ndiagnostic-tail"
         let ssh = RecordingSetupSSH(toolOutput: .init(stdout: noise, stderr: "", exitCode: fails ? 42 : 0))
         let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "/srv/projects", projects: [], archive: .release(version: "1.2.3"), client: .init(deviceID: "mac", displayName: "Mac", publicKey: Data(repeating: 1, count: 32).base64EncodedString()), agentTools: [.codex])
-        let result = try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh).run(plan: plan)
+        let result = try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh, skillHome: FileManager.default.temporaryDirectory).run(plan: plan)
         let outcome = try #require(result.toolOutcomes.first)
         #expect(outcome.status == (fails ? .failed : .succeeded))
         #expect(outcome.message.utf8.count < 32_768)
@@ -49,7 +70,7 @@ struct LinuxHostSetupExecutionTests {
         let client = LinuxHostTrustRequest(deviceID: "mac", displayName: "Mac", publicKey: Data(repeating: 3, count: 32).base64EncodedString())
         let plan = LinuxHostSetupPlan(destination: try .init("alias"), destinationRoot: "~/projects", projects: [], archive: .release(version: "1.0.0"), client: client, agentTools: [.codex, .claude])
         await #expect(throws: LinuxHostSetupError.self) {
-            try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh).run(plan: plan, toolOutcome: { await outcomes.append($0) })
+            try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh, skillHome: FileManager.default.temporaryDirectory).run(plan: plan, toolOutcome: { await outcomes.append($0) })
         }
         #expect(await outcomes.values.map(\.status) == [.failed, .succeeded])
         let toolCommand = try #require(await ssh.calls.first { $0.arguments.last?.contains("chatgpt.com/codex") == true })
@@ -59,7 +80,7 @@ struct LinuxHostSetupExecutionTests {
     @Test("@spec REMOTE-21.8: When Linux setup installs a release, the application shall use an explicit version and architecture archive, verify its SHA-256 checksum, install a user service, and exchange only public identity over authenticated OpenSSH.")
     func releaseAndPublicTrust() async throws {
         let ssh = RecordingSetupSSH()
-        let setup = LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh)
+        let setup = LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh, skillHome: FileManager.default.temporaryDirectory)
         let client = LinuxHostTrustRequest(deviceID: "mac-id", displayName: "My Mac", publicKey: Data(repeating: 3, count: 32).base64EncodedString())
         let plan = LinuxHostSetupPlan(destination: try .init("config-alias"), destinationRoot: "~/projects", projects: [], archive: .release(version: "1.2.3-beta.1"), client: client)
         let result = try await setup.run(plan: plan)
@@ -88,7 +109,7 @@ struct LinuxHostSetupExecutionTests {
             let ssh = RecordingSetupSSH(agentFailure: failedProvider)
             let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "/srv/projects", projects: [], archive: .release(version: "1.2.3"), client: .init(deviceID: "mac", displayName: "Mac", publicKey: Data(repeating: 1, count: 32).base64EncodedString()), agentTools: [.claude, .codex], requireAgentTools: true)
             do {
-                _ = try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh).run(plan: plan)
+                _ = try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh, skillHome: FileManager.default.temporaryDirectory).run(plan: plan)
                 #expect(failedProvider.isEmpty)
             } catch let error as LinuxHostSetupError {
                 #expect(!failedProvider.isEmpty)
@@ -118,7 +139,7 @@ struct LinuxHostSetupExecutionTests {
         try bytes.write(to: archive)
         defer { try? FileManager.default.removeItem(at: archive) }
         let ssh = RecordingSetupSSH()
-        let setup = LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh)
+        let setup = LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh, skillHome: FileManager.default.temporaryDirectory)
         let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "/srv/projects", projects: [], archive: .local(archive), client: .init(deviceID: "mac", displayName: "Mac", publicKey: Data(repeating: 1, count: 32).base64EncodedString()))
         _ = try await setup.run(plan: plan)
         let calls = await ssh.calls
@@ -143,7 +164,7 @@ struct LinuxHostSetupExecutionTests {
     func permitsOtherUbuntuVersions(ubuntuVersion: String) async throws {
         let ssh = RecordingSetupSSH(ubuntuVersion: ubuntuVersion)
         let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "/srv/projects", projects: [], archive: .release(version: "1.2.3"), client: .init(deviceID: "mac", displayName: "Mac", publicKey: Data(repeating: 1, count: 32).base64EncodedString()))
-        _ = try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh).run(plan: plan)
+        _ = try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh, skillHome: FileManager.default.temporaryDirectory).run(plan: plan)
         #expect(await ssh.calls.contains { $0.arguments.last?.contains("unpacked/install.sh") == true })
     }
 
@@ -152,7 +173,7 @@ struct LinuxHostSetupExecutionTests {
         let ssh = RecordingSetupSSH(installFailure: .init(stdout: stdout, stderr: "", exitCode: 42))
         let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "/srv/projects", projects: [], archive: .release(version: "1.2.3"), client: .init(deviceID: "mac", displayName: "Mac", publicKey: Data(repeating: 1, count: 32).base64EncodedString()))
         do {
-            _ = try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh).run(plan: plan)
+            _ = try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh, skillHome: FileManager.default.temporaryDirectory).run(plan: plan)
             Issue.record("Installation must fail")
         } catch let error as LinuxHostSetupError {
             let message = error.localizedDescription
@@ -170,7 +191,7 @@ struct LinuxHostSetupExecutionTests {
         let dataHome = root.appendingPathComponent("custom data 'home")
         let ssh = RecordingSetupSSH(dataDirectory: dataHome.path, executeStaging: true)
         let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "/srv/projects", projects: [], archive: .release(version: "1.2.3"), client: .init(deviceID: "mac", displayName: "Mac", publicKey: Data(repeating: 1, count: 32).base64EncodedString()))
-        _ = try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh).run(plan: plan)
+        _ = try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh, skillHome: FileManager.default.temporaryDirectory).run(plan: plan)
         let path = try #require(await ssh.stagingPath)
         #expect(path.hasPrefix(dataHome.path + "/graftty/releases/.setup-"))
         #expect(await ssh.stagingPermissions == 0o700)
@@ -190,13 +211,20 @@ struct LinuxHostSetupExecutionTests {
     @Test func invalidIdentityStopsBeforeBootstrap() async throws {
         let ssh = RecordingSetupSSH()
         let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "/tmp/projects", projects: [], archive: .release(version: "latest"), client: .init(deviceID: "mac", displayName: "Mac", publicKey: "private-key-is-not-allowed"))
-        await #expect(throws: LinuxHostIdentityError.self) { try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh).run(plan: plan) }
+        await #expect(throws: LinuxHostIdentityError.self) { try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh, skillHome: FileManager.default.temporaryDirectory).run(plan: plan) }
         #expect(await ssh.calls.isEmpty)
     }
 }
 
 private struct SetupConfigExecutor: CLIExecutor {
+    var disabledClaudePlugin = false
     func run(command: String, args: [String], at directory: String) async throws -> CLIOutput {
+        if args == ["plugin", "list", "--json"] {
+            let json = command == "codex" ? #"{"installed":[]}"# :
+                disabledClaudePlugin ? #"[{"id":"violet@flowers","scope":"user","enabled":false}]"# : "[]"
+            return .init(stdout: json, stderr: "", exitCode: 0)
+        }
+        if args == ["plugin", "marketplace", "list", "--json"] { return .init(stdout: "[]", stderr: "", exitCode: 0) }
         #expect(command == "/usr/bin/ssh")
         #expect(args.first == "-G")
         return .init(stdout: "hostname 192.0.2.44\nuser developer\nport 2222\n", stderr: "", exitCode: 0)
@@ -252,6 +280,7 @@ private actor RecordingSetupSSH: LinuxHostSSHExecuting {
         }
         if command.contains("chatgpt.com/codex"), toolFailure { return .init(stdout: "", stderr: "Codex download failed", exitCode: 42) }
         if command.contains("chatgpt.com/codex"), let toolOutput { return toolOutput }
+        if command.contains("--plugins-from-stdin") { return .init(stdout: "[]", stderr: "", exitCode: 0) }
         if command.contains("trust-client") {
             if trustFailure { return .init(stdout: "invalid identity JSON", stderr: "", exitCode: 0) }
             let identity = LinuxHostIdentity(deviceID: "linux", displayName: "Ubuntu", publicKey: Data(repeating: 2, count: 32).base64EncodedString(), port: 8801)

@@ -65,7 +65,7 @@ struct LinuxHostSetupSheet: View {
             }.disabled(form.isRunning)
             Toggle("Install Codex if missing", isOn: $installCodex).disabled(form.isRunning)
             Toggle("Install Claude Code if missing", isOn: $installClaude).disabled(form.isRunning)
-            Text("Agent sign-in is separate. Existing installations are preserved.")
+            Text("Setup copies local user skills and plugins, including disabled plugins for each selected tool. Sign in to each agent on the runner.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Text("Projects").font(.headline)

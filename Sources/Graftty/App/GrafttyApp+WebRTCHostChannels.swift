@@ -819,7 +819,7 @@ extension GrafttyApp {
                 worktreeManagementMutator: worktreeManagementMutator,
                 projectSetupMutator: { action, sessions in
                     let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
-                    return await sessions.handle(action, setup: .shared, repositories: appStateBinding.wrappedValue.repos, platform: router,
+                    return await sessions.handle(action, setup: .shared, repositories: appStateBinding.wrappedValue.repos, platform: router, pluginDirectory: ProjectSetupSessions.macPluginDirectory,
                                                  backupClientIdentity: AppServices.conversationBackupClientKey,
                                                  register: router.registerPairedProject)
                 },

@@ -149,6 +149,10 @@ _graftty_codex_runtime_home={{CODEX_HOME}}
         --config=*|--enable=*|--disable=*|--model=*|--profile=*|--sandbox=*|--ask-for-approval=*|--approval-policy=*|--cwd=*|--cd=*|--color=*|--output-schema=*|--origin=*|--settings=*|--remote-auth-token-env=*|--local-provider=*|--add-dir=*|--image=*)
           shift
           ;;
+        app-server)
+          [ "${GRAFTTY_CODEX_CONFIG_ADMIN:-}" = "1" ] &&
+            [ "$#" -eq 3 ] && [ "$2" = --listen ] && [ "$3" = stdio:// ]
+          return $? ;;
         login|logout|plugin|mcp|features)
           return 0
           ;;

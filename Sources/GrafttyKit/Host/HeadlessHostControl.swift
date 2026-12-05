@@ -177,6 +177,8 @@ public extension HeadlessHostRuntime {
             case .worktreeIcon(let worktreeID, let revision):
                 #if canImport(AppKit)
                 return .icon(WorktreeDrawingRenderer.iconResponse(for: state.repos, worktreeID: worktreeID, revision: revision))
+                #elseif os(Linux)
+                return .icon(await WorktreeDrawingRenderer.iconResponse(for: state.repos, worktreeID: worktreeID, revision: revision))
                 #else
                 return .icon(nil)
                 #endif

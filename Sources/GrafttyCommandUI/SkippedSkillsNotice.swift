@@ -2,9 +2,7 @@ import Observation
 import SwiftUI
 import GrafttyProtocol
 
-/// Pauses a setup flow after the runner profile is installed, before it creates the
-/// worktree or moves conversations, until the user has seen which Claude skills were
-/// left out of the profile. Shared by Mac and mobile.
+/// Shows skipped skills and plugins before Mac or mobile starts a worktree or resumes a conversation.
 @MainActor @Observable
 public final class SkippedSkillsNotice {
     public private(set) var skills: [ClaudeProfileSkippedSkill] = []
@@ -41,10 +39,10 @@ public struct SkippedSkillsNoticeView: View {
     public var body: some View {
         if !notice.skills.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                Text(notice.skills.count == 1 ? "1 Claude skill wasn’t copied" : "\(notice.skills.count) Claude skills weren’t copied")
+                Text("Some source configuration could not be installed")
                     .font(.subheadline.weight(.medium))
                 let rows = VStack(alignment: .leading, spacing: 6) {
-                    ForEach(notice.skills, id: \.name) { skill in
+                    ForEach(Array(notice.skills.enumerated()), id: \.offset) { _, skill in
                         Text("\(skill.name) — \(skill.reason)").font(.caption).foregroundStyle(.secondary)
                     }
                 }

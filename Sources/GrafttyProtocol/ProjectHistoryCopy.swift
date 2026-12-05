@@ -8,6 +8,9 @@ public typealias OpenProjectSetupChannel = @MainActor () async throws -> Project
 public enum ProjectSetupAction: Codable, Equatable, Sendable {
     public static let chunkSize = 256 * 1024
     case claudeProfile(ClaudeProfileAction)
+    case exportEnvironment(repositoryID: String, originKey: String, provider: TeamHookRuntime?)
+    case receiveEnvironment(repositoryID: String, originKey: String, info: ClaudeProfileInfo)
+    case installEnvironment(UUID)
     case conversations(ConversationTransferAction)
     case check(RemoteProjectSetup)
     case export(repositoryID: String, originKey: String)
@@ -41,6 +44,8 @@ public struct ProjectTerminalOutput: Codable, Equatable, Sendable {
 }
 
 public enum ProjectSetupReply: Codable, Equatable, Sendable {
+    case exportedEnvironment(UUID, ClaudeProfileInfo)
+    case skippedPlugins([ClaudeProfileSkippedSkill])
     case claudeProfile(UUID, ClaudeProfileInfo)
     case conversations(ConversationTransferReply)
     case exported(UUID, ProjectBundleInfo)

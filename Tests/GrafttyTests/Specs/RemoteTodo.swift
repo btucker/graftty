@@ -189,7 +189,7 @@ struct RemoteTodo {
     // MARK: - REMOTE-28.x - Remote agent configuration
 
     @Test("""
-@spec REMOTE-28.3: When preparing a managed remote agent environment, the application shall install the parent's compatible user-level skills and enabled plugins for the selected agent runtime before launching that agent, without copying keys or authentication stores.
+@spec REMOTE-28.3: When preparing a managed remote agent environment, the application shall install the parent's compatible user-level skills and plugins for the selected agent runtime before launch, preserve each plugin's enabled or disabled state, and exclude keys and authentication stores.
 """, .disabled("not yet implemented"))
     func remote_28_3() async throws { }
 

@@ -197,8 +197,10 @@ struct AddWorktreeSheet: View {
 
             WorktreeAgentPicker(agent: $controller.agent)
                 .disabled(isSubmitting || isLoadingHost)
-            if controller.agent.launchAgent, controller.agent.provider == "claude", let source = hostContext?.runnerClaudeSource {
-                Toggle("Use Claude configuration from " + source.name, isOn: $useRunnerProfile).disabled(isSubmitting)
+            if controller.agent.launchAgent, let source = hostContext?.runnerConfigurationSource,
+               let provider = controller.agent.provider.flatMap(TeamHookRuntime.init(rawValue:)) ?? source.defaultProvider,
+               source.supportsPlugins || provider == .claude {
+                Toggle("Use " + provider.displayName + " configuration from " + source.name, isOn: $useRunnerProfile).disabled(isSubmitting)
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("What do you want to do?").foregroundStyle(.secondary)
@@ -306,8 +308,10 @@ struct AddWorktreeSheet: View {
                     repositoryName: repoDisplayName, branchEntries: branchEntries
                 ) else { return }
                 try Task.checkCancellation()
-                if useRunnerProfile, submission.agent.launchAgent, submission.agent.provider == "claude", let source = hostContext?.runnerClaudeSource {
-                    await skippedSkills.acknowledge(try await source.copy())
+                if let source = hostContext?.runnerConfigurationSource {
+                    let provider = submission.agent.provider.flatMap(TeamHookRuntime.init(rawValue:)) ?? source.defaultProvider
+                    let shouldCopy = useRunnerProfile && submission.agent.launchAgent && (source.supportsPlugins || provider == .claude)
+                    await skippedSkills.acknowledge(try await source.copy(shouldCopy ? provider : nil))
                     try Task.checkCancellation()
                 }
                 if let err = await onSubmit(submission.worktree, submission.branch, submission.agent) {

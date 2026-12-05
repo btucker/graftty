@@ -5,8 +5,9 @@ import GrafttyTestSupport
 
 @Suite("Codex wrapper shell template")
 struct CodexWrapperTemplateTests {
-    @Test("Native flock keeps administration exclusively locked", .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/flock")))
-    func nativeFlockHoldsExclusiveAdministrationLock() throws {
+    @Test("Native flock keeps administration exclusively locked", .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/flock")),
+          arguments: [["plugin", "list"], ["app-server", "--listen", "stdio://"]])
+    func nativeFlockHoldsExclusiveAdministrationLock(command: [String]) throws {
         let root = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: root) }
         let managed = root.appendingPathComponent("managed")
@@ -35,10 +36,10 @@ struct CodexWrapperTemplateTests {
         try script.write(to: wrapper, atomically: true, encoding: .utf8)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = [wrapper.path, "plugin", "list"]
+        process.arguments = [wrapper.path] + command
         process.environment = [
             "PATH": "\(bin.path):/usr/bin:/bin", "CODEX_HOME": managed.path,
-            "GRAFTTY_DISABLE_AGENT_HOOKS": "1", "GRAFTTY_TEST_LOCK": lock.path,
+            "GRAFTTY_DISABLE_AGENT_HOOKS": "1", "GRAFTTY_CODEX_CONFIG_ADMIN": "1", "GRAFTTY_TEST_LOCK": lock.path,
             "GRAFTTY_TEST_DURABLE": durable.path,
         ]
         let stderr = Pipe()

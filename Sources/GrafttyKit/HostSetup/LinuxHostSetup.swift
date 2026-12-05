@@ -9,10 +9,22 @@ import GrafttyProtocol
 public struct LinuxHostSetup: Sendable {
     private let executor: any CLIExecutor
     private let ssh: any LinuxHostSSHExecuting
+    private let providerExecutor: (any CLIExecutor)?
+    private let skillHome: URL
+    private let skillEnvironment: [String: String]
 
     public init(executor: (any CLIExecutor)? = nil, ssh: any LinuxHostSSHExecuting = LinuxHostSSHRunner()) {
+        self.init(executor: executor, ssh: ssh, skillHome: FileManager.default.homeDirectoryForCurrentUser,
+                  skillEnvironment: ProcessInfo.processInfo.environment)
+    }
+
+    init(executor: (any CLIExecutor)?, ssh: any LinuxHostSSHExecuting, skillHome: URL,
+         skillEnvironment: [String: String] = [:]) {
         self.executor = executor ?? LinuxHostSetupLocalRunner()
         self.ssh = ssh
+        self.providerExecutor = executor
+        self.skillHome = skillHome
+        self.skillEnvironment = skillEnvironment
     }
 
     public func run(
@@ -81,7 +93,9 @@ public struct LinuxHostSetup: Sendable {
             do {
                 let provider: TeamHookRuntime = tool == .claude ? .claude : .codex
                 _ = try await remote(plan.destination, operation: "Installing missing \(tool.title)", command: LinuxHostScripts.ensureAgentCLI(provider: provider, staging: staging))
-                toolOutcomes.append(.init(component: tool, status: .succeeded, message: "\(tool.title) is available."))
+                await progress(.init(message: "Copying \(tool.title) configuration", completed: 2, total: total))
+                let message = try await syncPlugins(provider, destination: plan.destination, temporary: local)
+                toolOutcomes.append(.init(component: tool, status: .succeeded, message: "\(tool.title) is available." + message))
             } catch is CancellationError { throw CancellationError() }
             catch {
                 let diagnostic = error.localizedDescription
@@ -120,6 +134,29 @@ public struct LinuxHostSetup: Sendable {
         try Task.checkCancellation()
         await progress(.init(message: "Connecting to Linux Graftty", completed: total - 1, total: total))
         return LinuxHostSetupResult(identity: identity, openSSH: resolved, destination: plan.destination, projectPaths: paths, toolOutcomes: toolOutcomes)
+    }
+
+    private func syncPlugins(_ provider: TeamHookRuntime, destination: LinuxHostDestination, temporary: URL) async throws -> String {
+        do {
+            let cli: any CLIExecutor
+            if let providerExecutor { cli = providerExecutor } else { cli = try await RemoteProjectEnvironment.executor() }
+            let (profile, sourceIssues) = try await RemoteProjectEnvironment.capturePlugins(provider, executor: cli, skillHome: skillHome, skillEnvironment: skillEnvironment)
+            var skipped = sourceIssues
+            if profile.hasConfiguration {
+                let bytes = try JSONEncoder().encode(profile)
+                guard bytes.count <= RemoteProjectEnvironment.maximumBytes else { throw RemoteSkillError("The plugin profile exceeds the transfer limit.") }
+                let file = temporary.appendingPathComponent(provider.rawValue + "-plugins.json")
+                try bytes.write(to: file, options: .withoutOverwriting)
+                let output = try await remote(destination, operation: "Copying provider configuration",
+                    command: LinuxHostScripts.runnerCommand + " setup --plugins-from-stdin", inputFile: file)
+                skipped += try JSONDecoder().decode([ClaudeProfileSkippedSkill].self, from: Data(output.stdout.utf8))
+            }
+            if skipped.isEmpty { return profile.hasConfiguration ? " Copied user skills and plugin settings." : "" }
+            let details = skipped.prefix(12).map { "\($0.name): \($0.reason)" }.joined(separator: "\n")
+            let extra = skipped.count > 12 ? "\nAnd \(skipped.count - 12) more." : ""
+            return "\n\(details)\(extra)"
+        } catch is CancellationError { throw CancellationError() }
+        catch { return " Configuration copy did not finish. Check the provider on both hosts and the installed runner version, then retry." }
     }
 
     private func remote(_ destination: LinuxHostDestination, operation: String, command: String, inputFile: URL? = nil) async throws -> CLIOutput {
@@ -184,7 +221,8 @@ public struct LinuxHostSetup: Sendable {
         let commit = try await writeCommittedHistory(project: project, output: output, executor: executor)
         let source = URL(fileURLWithPath: project.localPath).resolvingSymlinksInPath().standardizedFileURL.path
         let key = SHA256.hash(data: Data((source + "\n" + (origin ?? "")).utf8)).map { String(format: "%02x", $0) }.joined()
-        return LinuxHostRepositorySnapshot(branch: project.branch, commit: commit, origin: origin, importKey: key)
+        let author = try await RemoteProjectEnvironment.captureAuthor(at: project.localPath, executor: executor)
+        return LinuxHostRepositorySnapshot(branch: project.branch, commit: commit, origin: origin, importKey: key, author: author)
     }
 
     /// The bundle contains only local branch and tag history. A paired copy

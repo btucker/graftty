@@ -76,7 +76,7 @@ public final class WorktreeManagementChannelClient: @unchecked Sendable {
         }
         if case .projectSetup(let action) = request {
             switch action {
-            case .export, .check, .clone, .finish:
+            case .export, .check, .clone, .finish, .claudeProfile, .exportEnvironment, .installEnvironment:
                 return try await rpc.send(request, deadline: .after(.seconds(660 + 450 * TeamHookRuntime.allCases.count)))
             case .conversations:
                 // Git, native history validation and writer handoff can each outlast a normal RPC round trip.
