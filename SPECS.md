@@ -44,6 +44,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-1.18** While multiple macOS windows are open, the application shall share sidebar attention history and dismissals while keeping each window's navigation independent.
 
+**LAYOUT-1.19** When the Mac breadcrumb renders an unchanged local selection and recent history, the application shall reuse their repository labels and update them when the worktrees or default branch change.
+
 ### LAYOUT-2.x — Sidebar — Repository List
 
 **LAYOUT-2.1** While project navigation is visible, the application shall display an ordered project rail beside the selected project's worktrees and offer a global attention queue.
@@ -2315,6 +2317,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **OWN-2.13** When the previous follower terminal frame has zero width, the application shall clamp its previous scroll offset to the new canvas bounds.
 
 **OWN-2.14** While a Mac terminal surface is read-only, a key press shall neither reclaim display ownership nor write directly to the session.
+
+**OWN-2.15** When a Mac terminal repeats a settled leader or follower layout, the application shall preserve its viewport without reapplying scrollers, frames, or scroll position.
 
 ## UPDATE — Self-Update
 

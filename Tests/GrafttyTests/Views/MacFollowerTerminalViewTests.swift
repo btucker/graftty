@@ -7,6 +7,39 @@ import Testing
 
 @MainActor
 struct MacFollowerTerminalViewTests {
+    @Test("@spec OWN-2.15: When a Mac terminal repeats a settled leader or follower layout, the application shall preserve its viewport without reapplying scrollers, frames, or scroll position.", arguments: [nil, 40, 211] as [UInt16?])
+    func settledLayoutAvoidsMutations(columns: UInt16?) throws {
+        _ = NSApplication.shared
+        let window = FollowerBackingWindow(size: CGSize(width: 800, height: 480), scale: 2)
+        defer { window.close() }
+        let scroll = CountingFollowerScrollView()
+        let clip = CountingFollowerClipView()
+        scroll.contentView = clip
+        var measurements = 0
+        let view = MacFollowerTerminalView(terminalView: SurfaceNSView(), metrics: {
+            measurements += 1
+            return .testSize132x43
+        }, scrollView: scroll)
+        window.contentView = view
+        if let columns { view.followerGrid = try DisplayGrid(cols: columns, rows: 135) }
+        view.layout()
+        if columns == 40 { view.setFollowerZoomScale(1.02, around: .zero) }
+        view.layoutSubtreeIfNeeded()
+        var boundsWrites = 0
+        let observation = view.scaledView.observe(\.bounds) { _, _ in boundsWrites += 1 }
+        defer { observation.invalidate() }
+        scroll.writes = 0
+        clip.scrolls = 0
+        measurements = 0
+        let origin = clip.bounds.origin
+        view.layout()
+        #expect(scroll.writes == 0)
+        #expect(boundsWrites == 0)
+        #expect(clip.scrolls == 0)
+        #expect(clip.bounds.origin == origin)
+        if columns == nil { #expect(measurements == 0) }
+    }
+
     @Test("@spec TERM-11.21: When a Mac pane resumes leading after applying an attachment grid, the application shall restore its full viewport before resizing the terminal, regardless of scrollbar style.", arguments: [NSScroller.Style.overlay, .legacy])
     func attachmentGridRestoresFullLeaderViewport(style: NSScroller.Style) throws {
         _ = NSApplication.shared
@@ -476,6 +509,22 @@ struct MacFollowerTerminalViewTests {
     }
     #endif
 
+}
+
+@MainActor
+private final class CountingFollowerScrollView: NSScrollView {
+    var writes = 0
+    override var hasVerticalScroller: Bool { didSet { writes += 1 } }
+    override var hasHorizontalScroller: Bool { didSet { writes += 1 } }
+    override var frame: NSRect { didSet { writes += 1 } }
+}
+
+private final class CountingFollowerClipView: NSClipView {
+    var scrolls = 0
+    override func scroll(to newOrigin: NSPoint) {
+        scrolls += 1
+        super.scroll(to: newOrigin)
+    }
 }
 
 @MainActor
