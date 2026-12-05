@@ -81,6 +81,7 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     private var attachmentGrid: DisplayGrid?
     private var lastPagedGrid: DisplayGrid?
     private var awaitingInitialCheckpoint = false
+    private var reconciledPagedOwnerEpoch: UInt64?
     private let pagedRendererFactory: PagedRendererFactory
     @MainActor private weak var pagedAttachment: MacPagedAttachment?
     @MainActor private var publishPaging: (PagedTerminalCoordinator?) -> Void = { _ in }
@@ -368,15 +369,17 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             guard let self else { return }
             self.lock.withLock {
                 self.attachmentGrid = grid
-                if let grid {
+                if grid != nil {
                     self.awaitingInitialCheckpoint = false
-                    self.lastPagedGrid = grid
                 }
             }
             self.updatePagedPresentation(synchronizeOwner: grid == nil)
         }
         let renderer = pagedRendererFactory(native, prepare)
-        let attachment = MacPagedAttachment(renderer: renderer, historyLoading: .onDemand, finishGrid: { prepare(nil) }) { [client] request in
+        let attachment = MacPagedAttachment(renderer: renderer, historyLoading: .onDemand, sourceGrid: { [weak self] grid in
+            guard let self else { return }
+            self.lock.withLock { self.lastPagedGrid = grid }
+        }, finishGrid: { prepare(nil) }) { [client] request in
             try await client.send(.text(PagedTerminalEnvelope(request: request).encoded()))
         }
         pagedAttachment = attachment
@@ -417,11 +420,18 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         // Layout must release the follower canvas before querying the owner's
         // pane size. The native resize callback also forwards later changes.
         guard synchronizeOwner else { return }
-        let current = currentGrid()
+        let measured = currentGrid()
+        guard let current = try? DisplayGrid(cols: measured.cols, rows: measured.rows) else { return }
         let resizeEpoch = lock.withLock { () -> UInt64? in
             guard lifecycle == .running, !isRestoringGridLocked, isOwnerLocked,
-                  let snapshot = ownershipSnapshot,
-                  current.cols != snapshot.grid.cols || current.rows != snapshot.grid.rows else { return nil }
+                  let snapshot = ownershipSnapshot else { return nil }
+            // The first ownership snapshot can echo our hello before zmx has
+            // resized. Check the applied source grid once per ownership tenure
+            // so subsequent snapshots cannot echo a resize while VT catches up.
+            let reconcileSource = reconciledPagedOwnerEpoch != snapshot.epoch
+            reconciledPagedOwnerEpoch = snapshot.epoch
+            if reconcileSource, let source = lastPagedGrid, source != current { return snapshot.epoch }
+            guard snapshot.grid != current else { return nil }
             return snapshot.epoch
         }
         if let resizeEpoch {
