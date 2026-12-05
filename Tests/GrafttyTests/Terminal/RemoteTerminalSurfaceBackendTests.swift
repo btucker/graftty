@@ -89,13 +89,13 @@ struct RemoteTerminalSurfaceBackendTests {
         try await waitForGridUpdates(3, grids: { grids })
         #expect(grids.last! == checkpointGrid, "Ownership metadata must not resize the parser ahead of in-band VT")
         client.deliver(.text(try PagedTerminalEnvelope(event: .grid(cols: 90, rows: 30)).encoded()))
-        try await waitForGridUpdates(5, grids: { grids })
-        #expect(grids.last! == followerGrid, "A live grid update must preserve follower sizing after its temporary pin ends")
+        try await waitForGridUpdates(4, grids: { grids })
+        #expect(grids.last! == followerGrid, "A live grid update must update follower sizing without a restore pin")
 
         client.deliver(.text(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
             sessionName: "main", ownerClientID: hello.clientID, ownerKind: .mac,
             grid: followerGrid, epoch: 2, revision: 2)).encoded()))
-        try await waitForGridUpdates(6, grids: { grids })
+        try await waitForGridUpdates(5, grids: { grids })
         #expect(grids.last! == nil)
         try await client.waitForControlCounts(ownerResize: 1)
         #expect(client.ownerResizes().last?.cols == 120)
@@ -103,7 +103,7 @@ struct RemoteTerminalSurfaceBackendTests {
         client.deliver(.text(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
             sessionName: "main", ownerClientID: DisplayClientID("other"), ownerKind: .ios,
             grid: checkpointGrid, epoch: 3, revision: 3)).encoded()))
-        try await waitForGridUpdates(7, grids: { grids })
+        try await waitForGridUpdates(6, grids: { grids })
         #expect(grids.last! == followerGrid, "A new remote owner does not replace the in-band source grid")
     }
 
@@ -136,6 +136,46 @@ struct RemoteTerminalSurfaceBackendTests {
         #expect(grids.last! == nil)
         #expect(client.sentFrames().isEmpty, "The initial screen must not prefetch old history")
         #expect(client.ownerResizes().count == 1)
+    }
+
+    @MainActor
+    @Test("@spec TERM-12.81: When a remote Mac becomes the display owner of a paged terminal whose source grid differs from the viewport, the application shall send the viewport size after installing the initial checkpoint, even if the ownership snapshot matches the viewport.", arguments: [false, true], [false, true])
+    func reconcilesSourceGridWhenOwnershipAlreadyMatchesViewport(ownershipFirst: Bool, widthDiffers: Bool) async throws {
+        let client = FakeRemoteTerminalWebSocketClient(supportsWebControlTextFrames: true, supportsPagedHistory: true)
+        var grids: [DisplayGrid?] = []
+        let backend = RemoteTerminalSurfaceBackend(client: client, pagedRendererFactory: { _, prepare in
+            RemotePagedRenderer(prepare: prepare)
+        })
+        defer { backend.close(); backend.surfaceWasFreed() }
+        backend.bindAttachmentGrid { grids.append($0) }
+        backend.bindSurfaceSync(currentGridSize: { (120, 40) }, requestRefresh: {})
+        try backend.start(surface: fakeSurface())
+        try await client.waitForControlCounts(hello: 1)
+        let hello = try #require(client.hellos().first)
+        let ownership = WebSocketFrame.text(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
+            sessionName: "main", ownerClientID: hello.clientID, ownerKind: .mac,
+            grid: DisplayGrid(cols: 120, rows: 40), epoch: 1, revision: 1
+        )).encoded())
+        let source = try DisplayGrid(cols: widthDiffers ? 80 : 120, rows: widthDiffers ? 40 : 24)
+        let checkpoint = WebSocketFrame.paged(.checkpoint(.init(
+            incarnation: 1, id: 1, cols: source.cols, rows: source.rows, ready: Data([1]),
+            hasPrimaryHistory: false, hasAlternateHistory: false
+        )))
+        client.deliver(ownershipFirst ? ownership : checkpoint)
+        try await waitForGridUpdates(ownershipFirst ? 1 : 2, grids: { grids })
+        #expect(client.ownerResizes().isEmpty)
+        client.deliver(ownershipFirst ? checkpoint : ownership)
+        try await waitForGridUpdates(3, grids: { grids })
+        #expect(grids.last! == nil)
+        try await client.waitForControlCounts(ownerResize: 1)
+
+        client.deliver(ownership)
+        try await waitForGridUpdates(4, grids: { grids })
+        try backend.write(Data("input".utf8))
+        try await client.waitForSentFrames(count: 1)
+        #expect(client.ownerResizes() == [
+            RecordedOwnerResize(clientID: hello.clientID, epoch: 1, cols: 120, rows: 40)
+        ])
     }
 
     @MainActor
@@ -1141,6 +1181,7 @@ private final class RemotePagedRenderer: PagedTerminalRenderer {
     func resize(cols: UInt16, rows: UInt16) async throws {
         prepare(try DisplayGrid(cols: cols, rows: rows))
     }
+    func setSourceGrid(cols: UInt16, rows: UInt16) async throws {}
     func appendHistory(_ data: Data, screen: UInt16, generation: UInt64) async -> PagedTerminalPageResult { .applied }
     func isNearHistoryTop(screen: UInt16, generation: UInt64) -> Bool { true }
     func isAtHistoryTop(screen: UInt16, generation: UInt64) -> Bool { true }
