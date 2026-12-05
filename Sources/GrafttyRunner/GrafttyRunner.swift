@@ -51,8 +51,17 @@ struct Setup: AsyncParsableCommand {
     @OptionGroup var paths: HostOptions
     @Flag var json = false
     @Flag(help: "Install provider plugins while the host is running, without changing host state.") var installAgentPlugins = false
+    @Flag(help: "Read a source host’s user plugin inventory from standard input and print any skipped plugins as JSON.") var pluginsFromStdin = false
     mutating func run() async throws {
         let config = try paths.resolved()
+        if pluginsFromStdin {
+            guard !installAgentPlugins else { throw ValidationError("Choose one plugin setup operation.") }
+            #if os(Linux)
+            signal(SIGPIPE, SIG_IGN)
+            #endif
+            try await printJSON(HostAgentSetup.installPluginProfile(from: .standardInput, configuration: config))
+            return
+        }
         if let identity = try await HostSetup.prepare(configuration: config, installAgentPlugins: installAgentPlugins) {
             try printJSON(identity)
         } else {

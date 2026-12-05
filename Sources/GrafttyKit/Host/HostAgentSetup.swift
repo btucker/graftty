@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 
 /// Installs the existing provider plugin plan only when agent setup is
 /// explicitly requested. Plain terminal hosting never depends on providers.
@@ -15,6 +16,19 @@ public actor HostAgentSetup {
         self.installer = installer
     }
 
+    /// Receives only plugin configuration from an authenticated bootstrap shell.
+    public static func installPluginProfile(from input: FileHandle, configuration: HostConfiguration) async throws -> [ClaudeProfileSkippedSkill] {
+        var bytes = Data()
+        while let chunk = try input.read(upToCount: 65536), !chunk.isEmpty {
+            guard bytes.count + chunk.count <= RemoteProjectEnvironment.maximumBytes else { throw RemoteSkillError("The plugin profile exceeds the transfer limit.") }
+            bytes.append(chunk)
+        }
+        let profile = try JSONDecoder().decode(RemoteProjectEnvironment.self, from: bytes)
+        guard profile.provider != nil, profile.author.entries.isEmpty else { throw RemoteSkillError("Expected a provider plugin inventory.") }
+        let root = configuration.stateDirectory.appendingPathComponent("plugin-marketplaces")
+        return try await profile.installPlugins(root: root, executor: RemoteProjectEnvironment.executor())
+    }
+
     public func ensure(_ runtime: TeamHookRuntime) async throws {
         if configured.contains(runtime) { return }
         let previous = tail
@@ -24,17 +38,20 @@ public actor HostAgentSetup {
         let task = Task {
             _ = try? await previous?.value
             try await Self.install(configuration: configuration, provider: runtime,
-                                   executor: executor, installer: installer)
+                                   executor: executor, installer: installer, preservingDisabled: true)
         }
         tail = task
         try await task.value
         configured.insert(runtime)
     }
 
-    public static func install(configuration: HostConfiguration, provider: TeamHookRuntime? = nil, executor: (any CLIExecutor)? = nil, installer: AgentPluginInstaller? = nil) async throws {
+    public static func install(configuration: HostConfiguration, provider: TeamHookRuntime? = nil,
+                               executor: (any CLIExecutor)? = nil, installer: AgentPluginInstaller? = nil,
+                               preservingDisabled: Bool = false) async throws {
         let cli = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
             .deletingLastPathComponent().appendingPathComponent("graftty").path
-        let installer = installer ?? AgentPluginInstaller(grafttyCLIPath: cli)
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/graftty").path
+        let installer = installer ?? AgentPluginInstaller(grafttyCLIPath: FileManager.default.isExecutableFile(atPath: bundled) ? bundled : cli)
         let resolvedExecutor: any CLIExecutor
         if let executor {
             resolvedExecutor = executor
@@ -50,6 +67,7 @@ public actor HostAgentSetup {
             resolvedExecutor = CLIRunner()
             #endif
         }
+        if preservingDisabled, let provider, await installer.providerStatus(for: provider, executor: resolvedExecutor) == .disabled { return }
         if provider == .antigravity {
             do { try await installer.installAntigravity(executor: resolvedExecutor) }
             catch {

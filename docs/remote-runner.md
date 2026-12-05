@@ -130,11 +130,24 @@ Git in the runner's state directory. An ordinary `docker exec` shell uses the
 runner's global settings. Use a Graftty pane to run Claude with the worktree's
 configuration.
 
-The portable preferences are model, effort level, language, thinking mode,
+When a source checkout is available, setup copies its effective Git `user.name`
+and `user.email` to the destination repository. Linked worktrees inherit that
+identity. A source field with no configured value leaves the destination value in place.
+
+Choose a configuration source to install its user plugins for Claude, Codex or
+Antigravity. OpenSSH runner setup also copies plugins for each selected tool.
+Plugins that are disabled on the source stay disabled on the destination. The host uses each provider’s CLI and verifies its installed
+inventory. For directory-only plugins, Graftty copies the plugin package into a
+private directory. Setup lists plugins it could not install. Existing plugins on
+the destination stay installed. Each provider uses its own login on the destination.
+
+The portable Claude preferences are model, effort level, language, thinking mode,
 verbose output, turn duration, and spinner tips. The runner installs the bundled
-Graftty plugin separately. Third-party plugins, custom hooks, environment
-variables, permission rules, MCP credentials and provider logins stay with the
-source. Nested Dev Container placements use their separately provisioned profiles.
+Graftty plugin separately. Nested Dev Container placements use their separately
+provisioned profiles.
+
+The Docker image includes `rsvg-convert` for worktree drawings. On a standalone
+Ubuntu runner, install `librsvg2-bin` to see those drawings on Mac and mobile.
 
 A container keeps the checkout and installed agents in its persistent home.
 Later worktrees reuse the checkout. Update a container by replacing its image.

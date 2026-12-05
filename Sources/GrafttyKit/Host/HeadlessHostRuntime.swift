@@ -371,6 +371,9 @@ public final class HeadlessHostRuntime {
             try? save()
             throw error
         }
+        if let handoff = maintenance?.handoff {
+            try? state.publishContextSnapshot(worktree: path, handoff: handoff)
+        }
         if let repo = state.repo(forWorktreePath: path) {
             TeamMembershipEvents.fireJoined(repo: repo, joinerWorktreePath: path, dispatcher: controlPlatform.teamEventDispatcher)
         }

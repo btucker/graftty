@@ -50,7 +50,7 @@ struct RemoteSkillNativeDiscoveryTests {
         let child = try DuplexSubprocess(executable: URL(fileURLWithPath: "/bin/sh"),
             arguments: ["-c", "cd \"$1\" && shift && exec \"$@\"", "graftty-skill-probe", workspace.path, binary] + args,
             environment: environment)
-        let stream = NativeAgentProbeStream(child: child)
+        let stream = AgentJSONLineStream(child: child)
         let names: Set<String>
         if runtime == .codex {
             try stream.send(["id": 1, "method": "initialize", "params": ["clientInfo": ["name": "graftty_skill_probe", "version": "1"], "capabilities": ["experimentalApi": true]]])

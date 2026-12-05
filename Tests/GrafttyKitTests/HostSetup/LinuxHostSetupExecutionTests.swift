@@ -25,6 +25,23 @@ struct LinuxHostSetupExecutionTests {
         #expect(result.stdout.isEmpty)
     }
 
+    @Test("@spec REMOTE-21.35: When OpenSSH setup prepares an agent tool, the application shall transfer the local user plugin inventory and its enabled and disabled choices to the installed runner.")
+    func copiesSelectedToolPluginsOverSSH() async throws {
+        let ssh = RecordingSetupSSH()
+        let setup = LinuxHostSetup(executor: SetupConfigExecutor(disabledClaudePlugin: true), ssh: ssh)
+        let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "~/projects", projects: [],
+            archive: .release(version: "1.2.3"), client: .init(deviceID: "mac", displayName: "Mac", publicKey: Data(repeating: 3, count: 32).base64EncodedString()), agentTools: [.claude])
+        let result = try await setup.run(plan: plan)
+        #expect(result.toolOutcomes.first?.status == .succeeded)
+        let payload = try #require(await ssh.calls.first { $0.arguments.last?.contains("--plugins-from-stdin") == true }?.input)
+        let profile = try JSONDecoder().decode(RemoteProjectEnvironment.self, from: payload)
+        #expect(profile.author.entries.isEmpty)
+        #expect(profile.provider == .claude)
+        #expect(profile.plugins.count == 1)
+        #expect(profile.plugins.first?.id == "violet@flowers")
+        #expect(profile.plugins.first?.enabled == false)
+    }
+
     @Test("@spec REMOTE-21.26: When Linux setup reports agent tool outcomes, the application shall bound failure diagnostics and emit concise success messages before serializing the setup result.", arguments: [false, true])
     func boundedToolOutcomes(fails: Bool) async throws {
         let noise = "diagnostic-head\n" + String(repeating: "\u{0301}", count: 1_048_576) + "\ndiagnostic-tail"
@@ -196,7 +213,14 @@ struct LinuxHostSetupExecutionTests {
 }
 
 private struct SetupConfigExecutor: CLIExecutor {
+    var disabledClaudePlugin = false
     func run(command: String, args: [String], at directory: String) async throws -> CLIOutput {
+        if args == ["plugin", "list", "--json"] {
+            let json = command == "codex" ? #"{"installed":[]}"# :
+                disabledClaudePlugin ? #"[{"id":"violet@flowers","scope":"user","enabled":false}]"# : "[]"
+            return .init(stdout: json, stderr: "", exitCode: 0)
+        }
+        if args == ["plugin", "marketplace", "list", "--json"] { return .init(stdout: "[]", stderr: "", exitCode: 0) }
         #expect(command == "/usr/bin/ssh")
         #expect(args.first == "-G")
         return .init(stdout: "hostname 192.0.2.44\nuser developer\nport 2222\n", stderr: "", exitCode: 0)
@@ -252,6 +276,7 @@ private actor RecordingSetupSSH: LinuxHostSSHExecuting {
         }
         if command.contains("chatgpt.com/codex"), toolFailure { return .init(stdout: "", stderr: "Codex download failed", exitCode: 42) }
         if command.contains("chatgpt.com/codex"), let toolOutput { return toolOutput }
+        if command.contains("--plugins-from-stdin") { return .init(stdout: "[]", stderr: "", exitCode: 0) }
         if command.contains("trust-client") {
             if trustFailure { return .init(stdout: "invalid identity JSON", stderr: "", exitCode: 0) }
             let identity = LinuxHostIdentity(deviceID: "linux", displayName: "Ubuntu", publicKey: Data(repeating: 2, count: 32).base64EncodedString(), port: 8801)

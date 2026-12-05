@@ -1063,11 +1063,14 @@ struct SidebarView: View {
             guard originKey != nil else { return nil }
             return .init(name: checkout.label, repositoryID: checkout.repository, open: { try await open(checkout.host) })
         }
-        let runnerSource: (name: String, copy: @MainActor () async throws -> [ClaudeProfileSkippedSkill])?
-        if case .remote(let runner, let repo) = request.target, repo.supportsRunnerClaudeProfile == true,
+        let runnerSource: (name: String, supportsPlugins: Bool, defaultProvider: TeamHookRuntime?, copy: @MainActor (TeamHookRuntime?) async throws -> [ClaudeProfileSkippedSkill])?
+        if case .remote(let runner, let repo) = request.target, (repo.supportsRunnerClaudeProfile == true || repo.supportsRunnerEnvironment == true),
            let local = checkouts.first(where: { $0.host == owner.deviceID }), let originKey {
             let parent = RemoteProjectSetupSheet.CopySource(name: local.label, repositoryID: local.repository) { try await open(local.host) }
-            runnerSource = (local.label, { try await RemoteProjectSetupSheet.copyClaudeConfiguration(to: repo, from: parent, origin: originKey, destination: open(runner.id)) })
+            runnerSource = (local.label, repo.supportsRunnerEnvironment == true, repo.defaultAgentProvider, { provider in
+                try await RemoteProjectSetupSheet.configure(to: repo, from: parent, origin: originKey,
+                    providers: provider.map { [$0] } ?? [], copyClaude: provider == .claude && repo.supportsRunnerClaudeProfile == true, destination: open(runner.id))
+            })
         } else { runnerSource = nil }
         return AddWorktreeHostContext(projectName: project.name, choices: labeled, selectedID: selectedID,
             onSelect: { id, draft in
@@ -1086,7 +1089,7 @@ struct SidebarView: View {
                 pendingAddWorktree.dismiss(request.id)
                 if id == owner.deviceID { onSelect(path) }
                 else if let host = hosts.first(where: { $0.id == id }) { onSelectRemoteWorktree(host, path) }
-            }, runnerClaudeSource: runnerSource, onCreated: {
+            }, runnerConfigurationSource: runnerSource, onCreated: {
                 var id = currentID
                 if id == nil, case .remote(let mac, let repo) = request.target { id = AddWorktreeHostChoice.checkoutID(mac.id, repo.id) }
                 if let id { UserDefaults.standard.set(id, forKey: "addWorktree.lastHost.\(project.id)") }

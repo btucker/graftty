@@ -11,6 +11,7 @@ import subprocess
 import sys
 import os
 import shlex
+import select
 import shutil
 import socket
 import tempfile
@@ -41,6 +42,7 @@ def trust_and_connect(scratch, name, port, trust_client):
     known = key.with_suffix(".hosts")
     known.write_text(f"[127.0.0.1]:{port} ssh-ed25519 {base64.b64encode(host_key).decode()}\n")
     return ["ssh", "-F", "/dev/null", "-T", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oIdentityAgent=none",
+            "-oControlMaster=auto", "-oControlPath=" + str(scratch / f"ssh-{port}"),
             "-oStrictHostKeyChecking=yes", "-oUserKnownHostsFile=" + str(known), "-i", str(key), "-p", str(port),
             "-s", "fixture@127.0.0.1", "worktree-management@graftty.dev"]
 
@@ -92,9 +94,39 @@ def paired_runner(image, scratch):
             return run("docker", "exec", name, "sh", "-eu", "-c", script, "_", *args)
 
         with setup_channel(ssh) as request:
-            yield name, shell, request
+            yield name, shell, request, ssh
     finally:
         subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+
+
+def check_worktree_drawing(container, worktree, ssh, request):
+    report = {"purpose": {"title": "Draw a flower", "context": "Exercise runner images."},
+              "now": {"summary": "Sent the flower drawing."}, "emoji": "🌼",
+              "icon": "<svg viewBox='0 0 96 64'><circle cx='48' cy='32' r='20' fill='primary'/></svg>",
+              "iconDescription": "a round flower"}
+    run("docker", "exec", "-i", "-w", worktree, "-e", "CLAUDE_CODE_SESSION_ID=" + str(uuid.uuid4()),
+        container, "graftty", "context", "update", "--stdin", data=json.dumps(report).encode())
+    # Fetch the same advertised revision a Mac or mobile sidebar would request.
+    with subprocess.Popen([*ssh[:-1], "panes-state-v2@graftty.dev"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as viewer:
+        try:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if not select.select([viewer.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
+                    break
+                size, = struct.unpack(">I", viewer.stdout.read(4))
+                assert 0 < size <= 8 * 1024 * 1024
+                snapshot = json.loads(viewer.stdout.read(size))
+                for tree in snapshot["worktrees"]:
+                    revision = (tree.get("sidebar") or {}).get("drawingRevision")
+                    if tree["path"] == worktree and revision:
+                        reply = request({"type": "worktree_icon", "worktreeID": worktree, "revision": revision})
+                        png = base64.b64decode(reply["imageData"], validate=True)
+                        assert png[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", png[16:24]) == (384, 256)
+                        print("Paired sidebar received the runner’s 384 × 256 worktree drawing.", flush=True)
+                        return
+        finally:
+            viewer.terminate()
+    raise RuntimeError("The runner did not advertise the reported drawing")
 
 
 def free_port():
@@ -223,13 +255,15 @@ def setup(image, local_binary=None, real_home=None):
             source_home, source_shell, read = stack.enter_context(local_runner(local_binary, scratch))
             repo = str(source_home / "projects/setup-fixture")
         else:
-            _, source_shell, read = stack.enter_context(paired_runner(image, scratch))
+            _, source_shell, read, _ = stack.enter_context(paired_runner(image, scratch))
             source_home, repo = None, "/home/runner/projects/setup-fixture"
-        dest, _, write = stack.enter_context(paired_runner(image, scratch))
+        dest, _, write, dest_ssh = stack.enter_context(paired_runner(image, scratch))
         assert run("docker", "exec", dest, "id", "-u").strip() == b"10001"
         origin = "https://example.invalid/fixture/setup-fixture.git"
         source_shell("""git init -q -b main "$1"
-git -C "$1" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m 'Synthetic setup test'
+git -C "$1" config user.name Fixture
+git -C "$1" config user.email fixture@example.invalid
+git -C "$1" commit -q --allow-empty -m 'Synthetic setup test'
 git -C "$1" remote add origin "$2"
 """, repo, origin)
         source_shell("graftty-runner project add " + shlex.quote(repo) + " --json")
@@ -264,6 +298,31 @@ git -C "$1" remote add origin "$2"
         # Capture and transfer the user profile over the same authenticated RPCs as Add Worktree.
         def profile_action(send, verb, **args):
             return action(send, "claudeProfile", _0={verb: args})
+
+        # Use native Claude on both fresh runners. Keep the optional local-source
+        # mode isolated from provider binaries and profiles on the operator's Mac.
+        if not local_binary:
+            assert action(read, "check", _0=choices)["type"] == "repositories"
+            source_shell("""mkdir -p "$HOME/flowers/.claude-plugin" "$HOME/flowers/orchid/.claude-plugin" "$HOME/flowers/violet/.claude-plugin"
+printf '%s' '{"name":"flowers","owner":{"name":"Fixture"},"plugins":[{"name":"orchid","source":"./orchid"},{"name":"violet","source":"./violet"}]}' > "$HOME/flowers/.claude-plugin/marketplace.json"
+printf '%s' '{"name":"orchid","version":"1.0.0","description":"Synthetic plugin"}' > "$HOME/flowers/orchid/.claude-plugin/plugin.json"
+printf '%s' '{"name":"violet","version":"1.0.0","description":"Disabled fixture"}' > "$HOME/flowers/violet/.claude-plugin/plugin.json"
+"$HOME/.local/bin/claude" plugin marketplace add "$HOME/flowers"
+"$HOME/.local/bin/claude" plugin install orchid@flowers --scope user
+"$HOME/.local/bin/claude" plugin install violet@flowers --scope user
+"$HOME/.local/bin/claude" plugin disable violet@flowers --scope user
+""")
+        selection = {"provider": "claude"} if not local_binary else {}
+        transfer = action(read, "exportEnvironment", repositoryID=repo, originKey=origin_key, **selection)["projectSetup"]["exportedEnvironment"]
+        metadata = {key: transfer["_1"][key] for key in ("size", "sha256")}
+        target = action(write, "receiveEnvironment", repositoryID=dest_repo, originKey=origin_key, info=metadata)["projectSetup"]["started"]["_0"]
+        offset = 0
+        while offset < metadata["size"]:
+            encoded = action(read, "read", _0=transfer["_0"], offset=offset)["projectSetup"]["bytes"]["_0"]
+            assert action(write, "append", _0=target, offset=offset, bytes=encoded)["type"] == "ok"
+            offset += len(base64.b64decode(encoded, validate=True))
+        assert action(write, "installEnvironment", _0=target)["type"] == "ok"
+        action(read, "close", _0=transfer["_0"])
 
         profile = profile_action(read, "export", repositoryID=repo, originKey=origin_key)["projectSetup"]["claudeProfile"]
         info = profile["_1"]
@@ -302,6 +361,7 @@ git -C "$1" remote add origin "$2"
                          "agent": {"provider": "claude", "taskDescription": ""}})
         assert created["type"] == "created", created["type"]
         worktree = created["worktreeID"]
+        assert run("docker", "exec", dest, "git", "-C", worktree, "var", "GIT_AUTHOR_IDENT").startswith(b"Fixture <fixture@example.invalid>")
         # Match the actual primary process to the created pane's slot and checkout.
         # The sign-in screen is enough: the test never submits a paid model request.
         probe_process = r"""
@@ -323,9 +383,13 @@ exit 1
             time.sleep(0.2)
         else:
             raise RuntimeError("The created managed Claude pane did not start its configured native process")
+        check_worktree_drawing(dest, worktree, dest_ssh, write)
         # Verify the real native marketplace registration after the non-root resource copy.
         inventory = json.loads(run("docker", "exec", dest, "/home/runner/.local/bin/claude", "plugin", "list", "--json"))
         assert any(plugin.get("id") == "graftty@graftty" and plugin.get("enabled") for plugin in inventory)
+        if not local_binary:
+            assert any(plugin.get("id") == "orchid@flowers" and plugin.get("enabled") for plugin in inventory)
+            assert any(plugin.get("id") == "violet@flowers" and plugin.get("enabled") is False for plugin in inventory)
         # Start a separate normal Graftty shell in that worktree to exercise its startup files.
         run("docker", "exec", dest, "graftty", "pane", "add", worktree)
         probe = """set -e

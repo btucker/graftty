@@ -111,16 +111,38 @@ struct WorktreeDrawingAdoptionTests {
 
 @Suite("@spec LAYOUT-2.204: If a host cannot render worktree drawings, then the application shall not advertise their revisions, so clients keep showing the emoji instead of requesting images the host cannot serve.")
 struct WorktreeDrawingAdvertisingTests {
+    #if os(Linux) || os(macOS)
+    @Test("@spec LAYOUT-2.317: When a Docker runner serves a linked worktree drawing, the application shall return a palette-colored, outlined PNG at the revision advertised to Mac and mobile clients.")
+    func runnerRendersWideDrawing() async throws {
+        #if os(Linux)
+        let converter = "/usr/bin/rsvg-convert"
+        #else
+        guard let converter = ["/opt/homebrew/bin/rsvg-convert", "/usr/local/bin/rsvg-convert"]
+            .first(where: FileManager.default.isExecutableFile(atPath:)) else { return }
+        #endif
+        let svg = "<svg viewBox='0 0 96 64'><rect x='12' y='8' width='32' height='32' fill='primary'/></svg>"
+        let drawing = WorktreeDrawing(svg: svg, hue: 25)
+        let data = try #require(try await WorktreeDrawingRenderer.renderWithLibrsvg(drawing, hue: 25, converter: converter))
+        #expect(Array(data.prefix(8)) == [137, 80, 78, 71, 13, 10, 26, 10])
+        #expect(Array(data[16..<24]) == [0, 0, 1, 128, 0, 0, 1, 0])
+        #if os(Linux)
+        var entries = repos()
+        entries[0].worktrees[1].drawing = drawing
+        entries[0].worktrees[1].drawingHue = 25
+        let tree = entries[0].worktrees[1]
+        let revision = try #require(SidebarHostNavigation.metadata(for: tree, projectID: "repo", folders: [], repositoryPath: "/repo").drawingRevision)
+        #expect(await WorktreeDrawingRenderer.iconResponse(for: entries, worktreeID: tree.path, revision: revision) == data)
+        #expect(await WorktreeDrawingRenderer.iconResponse(for: entries, worktreeID: tree.path, revision: "stale") == nil)
+        #endif
+    }
+    #endif
+
     @Test func metadataAdvertisesOnlyRenderableDrawings() {
         var worktree = WorktreeEntry(path: "/repo/parser-cache", branch: "parser-cache")
         worktree.drawingHue = 25
         worktree.drawing = WorktreeDrawing(svg: firstDrawing, hue: 25)
         let metadata = SidebarHostNavigation.metadata(for: worktree, projectID: "repo", folders: [], repositoryPath: "/repo")
-        #if canImport(AppKit)
-        #expect(metadata.drawingRevision == worktree.drawing?.revision)
-        #else
-        #expect(metadata.drawingRevision == nil)
-        #endif
+        #expect(metadata.drawingRevision == (WorktreeDrawingRenderer.isAvailable ? worktree.drawing?.revision : nil))
     }
 }
 

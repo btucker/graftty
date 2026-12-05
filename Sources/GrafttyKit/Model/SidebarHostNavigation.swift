@@ -286,10 +286,9 @@ public enum SidebarHostNavigation {
                      attentionTimestamps: times, unseenAgentStop: worktree.unseenAgentStop ?? worktree.unreadAgentNotices.last, lastAgentStop: worktree.lastAgentStop, brief: worktree.brief, history: worktree.history,
                      agentProgressTimes: worktree.agentProgressTimes, emoji: worktree.path == repositoryPath ? nil : worktree.emoji, isPinned: worktree.isPinned,
                      activityTime: worktree.lastActivity?.timeIntervalSinceReferenceDate, pinnedRank: worktree.isPinned ? worktree.pinnedRank : nil)
-        #if canImport(AppKit)
-        // A host without the renderer could never serve the image (LAYOUT-2.204).
-        metadata.drawingRevision = worktree.path == repositoryPath ? nil : worktree.drawing?.revision
-        #endif
+        if worktree.path != repositoryPath, worktree.drawingHue != nil, WorktreeDrawingRenderer.isAvailable {
+            metadata.drawingRevision = worktree.drawing?.revision
+        }
         metadata.emojiChosenByUser = worktree.emojiChosenByUser ? true : nil
         // An explicit empty list tells clients this host authoritatively supports notices.
         metadata.unreadAgentNotices = worktree.unreadAgentNotices

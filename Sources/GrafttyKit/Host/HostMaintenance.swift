@@ -4,12 +4,17 @@ import GrafttyProtocol
 @MainActor
 final class HostMaintenance: WorktreeMonitorDelegate {
     weak var runtime: HeadlessHostRuntime?
+    let handoff: AttentionFileHandoff
     let monitor = WorktreeMonitor(watchContents: true)
     var task: Task<Void, Never>?
     var portTask: Task<Void, Never>?
     var resourceTask: Task<Void, Never>?
     var dirty: Set<String> = []
-    init(runtime: HeadlessHostRuntime) { self.runtime = runtime; monitor.delegate = self }
+    init(runtime: HeadlessHostRuntime, handoff: AttentionFileHandoff) {
+        self.runtime = runtime
+        self.handoff = handoff
+        monitor.delegate = self
+    }
     func start() {
         guard let runtime else { return }
         for repo in runtime.state.repos { monitor.installRepoWatchers(repo: repo); dirty.insert(repo.path) }
@@ -38,7 +43,7 @@ final class HostMaintenance: WorktreeMonitorDelegate {
             var iteration = 0
             while !Task.isCancelled {
                 guard let self, let runtime = self.runtime else { return }
-                try? runtime.consumeAttentionActivities()
+                try? runtime.consumeAttentionActivities(handoff: self.handoff)
                 if iteration % 15 == 0 { self.dirty.formUnion(runtime.state.repos.map(\.path)) }
                 let paths = self.dirty
                 self.dirty.removeAll()
@@ -75,7 +80,7 @@ public extension HeadlessHostRuntime {
     func startMaintenance(handoff: AttentionFileHandoff = AttentionFileHandoff()) {
         guard maintenance == nil else { return }
         state.publishContextSnapshots(handoff: handoff)
-        let coordinator = HostMaintenance(runtime: self)
+        let coordinator = HostMaintenance(runtime: self, handoff: handoff)
         maintenance = coordinator
         coordinator.start()
     }
@@ -128,6 +133,9 @@ public extension HeadlessHostRuntime {
             }
             var info = RemoteRepositoryInfo(id: repo.path, displayName: repo.displayName, origin: origin,
                 defaultBranchStatus: nil, branches: branches, originKey: repo.originKey)
+            AgentPreference.migrate()
+            info.defaultAgentProvider = AgentPreference.provider()
+            info.supportsRunnerEnvironment = true
             info.supportsRunnerClaudeProfile = true
             return info
         }

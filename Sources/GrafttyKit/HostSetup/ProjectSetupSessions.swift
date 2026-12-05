@@ -10,6 +10,11 @@ import Crypto
 /// operation). IDs from a different connection cannot address these files.
 @MainActor
 public final class ProjectSetupSessions {
+    public static var macPluginDirectory: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Graftty/plugin-marketplaces", isDirectory: true)
+    }
+
     private final class Stage {
         let directory: URL
         var bundle: URL { directory.appendingPathComponent("project.bundle") }
@@ -27,6 +32,7 @@ public final class ProjectSetupSessions {
         var installed = false
         var profileInfo: ClaudeProfileInfo?
         var profileRepository: UUID?
+        var environmentOrigin: String?
         var size: Int? { profileInfo?.size ?? conversation?.size ?? info?.size }
         var received = 0
         var terminal: ProjectSetupTerminal?
@@ -85,7 +91,7 @@ public final class ProjectSetupSessions {
     }
 
     public func handle(_ action: ProjectSetupAction, setup host: PairedProjectSetup, repositories: [RepoEntry],
-                       platform: (any ControlPlatform)? = nil, claudeProfileRoot: URL? = nil,
+                       platform: (any ControlPlatform)? = nil, claudeProfileRoot: URL? = nil, pluginDirectory: URL? = nil,
                        containers: [String: PreparedDevContainer] = [:], generations: [String: UUID] = [:], admittedAt: [String: Date] = [:],
                        backupClientIdentity: (@Sendable () throws -> RemoteIdentityPublicKey)? = nil,
                        register: @MainActor (String) async throws -> RemoteRepositoryInfo) async -> WorktreeManagementResponse {
@@ -102,8 +108,9 @@ public final class ProjectSetupSessions {
                 throw LinuxHostSetupError.invalidPlan("This worktree is no longer available to this connection.")
             }
             switch action {
-            case .claudeProfile(let operation):
-                return try await claudeProfile(operation, repositories: repositories, root: claudeProfileRoot)
+            case .claudeProfile, .exportEnvironment, .receiveEnvironment, .installEnvironment:
+                let directory = pluginDirectory ?? claudeProfileRoot?.deletingLastPathComponent().appendingPathComponent("plugin-marketplaces")
+                return try await projectProfile(action, repositories: repositories, root: claudeProfileRoot, pluginDirectory: directory)
             case .conversations(let operation):
                 return try await conversations(operation, repositories: repositories, platform: platform, containers: containers, generations: generations, admittedAt: admittedAt, backupClientIdentity: backupClientIdentity)
             case let .export(repositoryID, key):
@@ -218,14 +225,26 @@ public final class ProjectSetupSessions {
         }
     }
 
-    private func claudeProfile(_ operation: ClaudeProfileAction, repositories: [RepoEntry], root: URL?) async throws -> WorktreeManagementResponse {
+    private func projectProfile(_ operation: ProjectSetupAction, repositories: [RepoEntry], root: URL?, pluginDirectory: URL?) async throws -> WorktreeManagementResponse {
         func registered(_ path: String, _ origin: String) async throws -> RepoEntry {
             guard let repo = repositories.first(where: { $0.isGitTracked && $0.path == path }),
                   try await GitRepositoryOrigin.advertised(repoPath: path)?.identityKey == origin else { throw invalidTransfer }
             return repo
         }
+        func export(_ bytes: Data, skipped: [ClaudeProfileSkippedSkill]?) throws -> WorktreeManagementResponse {
+            let (id, stage) = try start(in: FileManager.default.temporaryDirectory)
+            do {
+                try bytes.write(to: stage.bundle, options: .withoutOverwriting)
+                stage.handle = try FileHandle(forReadingFrom: stage.bundle)
+                let info = ClaudeProfileInfo(size: bytes.count, sha256: RemoteSkillSnapshot.digest(bytes), skipped: skipped)
+                stage.profileInfo = info
+                touch(id, stage)
+                if case .exportEnvironment = operation { return .projectSetup(.exportedEnvironment(id, info)) }
+                return .projectSetup(.claudeProfile(id, info))
+            } catch { sessions[id] = nil; throw error }
+        }
         switch operation {
-        case let .export(path, origin):
+        case let .claudeProfile(.export(path, origin)):
             let repo = try await registered(path, origin)
             let claude = store.claude
             let caller = peer?.fingerprint
@@ -235,19 +254,24 @@ public final class ProjectSetupSessions {
                                                                workspace: URL(fileURLWithPath: path))
                 return (try captured.profile.encoded(), captured.skipped.isEmpty ? nil : captured.skipped)
             }
-            let (id, stage) = try start(in: FileManager.default.temporaryDirectory)
-            do {
-                try bytes.write(to: stage.bundle, options: .withoutOverwriting)
-                stage.handle = try FileHandle(forReadingFrom: stage.bundle)
-                let info = ClaudeProfileInfo(size: bytes.count, sha256: RemoteSkillSnapshot.digest(bytes), skipped: skipped)
-                stage.profileInfo = info
-                touch(id, stage)
-                return .projectSetup(.claudeProfile(id, info))
-            } catch { sessions[id] = nil; throw error }
-        case let .receive(path, origin, info):
-            guard root != nil, peer != nil else { throw RemoteSkillError("This host does not accept runner Claude profiles.") }
+            return try export(bytes, skipped: skipped)
+        case let .exportEnvironment(path, origin, provider):
+            _ = try await registered(path, origin)
+            let (profile, skipped) = try await RemoteProjectEnvironment.capture(at: path, provider: provider)
+            let bytes = try await OffMainIO.run { try JSONEncoder().encode(profile) }
+            guard bytes.count <= RemoteProjectEnvironment.maximumBytes else { throw RemoteSkillError("The plugin profile exceeds the transfer limit.") }
+            return try export(bytes, skipped: skipped)
+        case let .claudeProfile(.receive(path, origin, info)), let .receiveEnvironment(path, origin, info):
+            let maximum: Int
+            if case .receiveEnvironment = operation {
+                maximum = RemoteProjectEnvironment.maximumBytes
+                guard pluginDirectory != nil, root == nil || peer != nil else { throw RemoteSkillError("This host does not accept project configuration on this connection.") }
+            } else {
+                maximum = RunnerClaudeProfile.maximumBytes
+                guard root != nil, peer != nil else { throw RemoteSkillError("This host does not accept runner Claude profiles.") }
+            }
             let repo = try await registered(path, origin)
-            guard (1...RunnerClaudeProfile.maximumBytes).contains(info.size), info.sha256.count == 64,
+            guard (1...maximum).contains(info.size), info.sha256.count == 64,
                   info.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw invalidTransfer }
             let (id, stage) = try start(in: FileManager.default.temporaryDirectory)
             do {
@@ -255,12 +279,32 @@ public final class ProjectSetupSessions {
                 stage.handle = try FileHandle(forWritingTo: stage.bundle)
                 stage.profileInfo = info
                 stage.profileRepository = repo.id
+                if case .receiveEnvironment = operation { stage.environmentOrigin = origin }
                 touch(id, stage)
                 return .projectSetup(.started(id))
             } catch { sessions[id] = nil; throw error }
-        case .install(let id):
+        case .installEnvironment(let id):
             guard let stage = sessions.removeValue(forKey: id), let info = stage.profileInfo,
-                  let repo = stage.profileRepository, repositories.contains(where: { $0.id == repo }),
+                  let origin = stage.environmentOrigin, let destination = repositories.first(where: { $0.id == stage.profileRepository }),
+                  stage.received == info.size, let pluginDirectory else { throw invalidTransfer }
+            _ = try await registered(destination.path, origin)
+            try stage.handle?.close()
+            let file = stage.bundle
+            let profile = try await OffMainIO.run {
+                let bytes = try Data(contentsOf: file)
+                guard bytes.count == info.size, RemoteSkillSnapshot.digest(bytes) == info.sha256 else {
+                    throw RemoteSkillError("Project profile digest mismatch.")
+                }
+                return try JSONDecoder().decode(RemoteProjectEnvironment.self, from: bytes)
+            }
+            try await RemoteProjectEnvironment.applyAuthor(profile.author, at: destination.path)
+            if let provider = profile.provider { try await PairedProjectSetup.ensureAgent(provider) }
+            let executor: any CLIExecutor = profile.plugins.isEmpty ? CLIRunner() : try await RemoteProjectEnvironment.executor()
+            let issues = try await profile.installPlugins(root: pluginDirectory, executor: executor)
+            return issues.isEmpty ? .ok : .projectSetup(.skippedPlugins(issues))
+        case .claudeProfile(.install(let id)):
+            guard let stage = sessions.removeValue(forKey: id), let info = stage.profileInfo,
+                  stage.environmentOrigin == nil, let repo = stage.profileRepository, repositories.contains(where: { $0.id == repo }),
                   stage.received == info.size, let root, let peer else { throw invalidTransfer }
             try stage.handle?.close()
             let file = stage.bundle
@@ -273,6 +317,7 @@ public final class ProjectSetupSessions {
                 try RunnerClaudeProfile.decode(bytes).activate(root: root, repository: repo, peer: peer.fingerprint)
             }
             return .ok
+        default: throw invalidTransfer
         }
     }
 

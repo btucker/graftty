@@ -285,7 +285,7 @@ struct GrafttyApp: App {
             return { request in
                 switch request {
                 case .projectSetup(let action):
-                    return await sessions.handle(action, setup: .shared, repositories: router.state.repos, platform: router,
+                    return await sessions.handle(action, setup: .shared, repositories: router.state.repos, platform: router, pluginDirectory: ProjectSetupSessions.macPluginDirectory,
                                                  backupClientIdentity: AppServices.conversationBackupClientKey,
                                                  register: router.registerPairedProject)
                 case .listRepositories:
