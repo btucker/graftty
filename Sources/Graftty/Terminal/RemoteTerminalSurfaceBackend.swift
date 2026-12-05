@@ -420,8 +420,7 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         // Layout must release the follower canvas before querying the owner's
         // pane size. The native resize callback also forwards later changes.
         guard synchronizeOwner else { return }
-        let measured = currentGrid()
-        guard let current = try? DisplayGrid(cols: measured.cols, rows: measured.rows) else { return }
+        let current = currentGrid()
         let resizeEpoch = lock.withLock { () -> UInt64? in
             guard lifecycle == .running, !isRestoringGridLocked, isOwnerLocked,
                   let snapshot = ownershipSnapshot else { return nil }
@@ -492,10 +491,10 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             && ownershipSnapshot?.ownerKind == .mac
     }
 
-    private func currentGrid() -> (cols: UInt16, rows: UInt16) {
+    private func currentGrid() -> DisplayGrid {
         let (query, fallback) = lock.withLock { (currentGridSize, ownershipSnapshot?.grid ?? .daemonFallback) }
-        if let grid = query(), grid.cols > 0, grid.rows > 0 { return grid }
-        return (fallback.cols, fallback.rows)
+        guard let measured = query(), let grid = try? DisplayGrid(cols: measured.cols, rows: measured.rows) else { return fallback }
+        return grid
     }
 
     private func queuePendingInputLocked(_ data: Data) {
@@ -625,8 +624,7 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             lock.withLock {
                 applyingOwnerPresentation = false
                 guard lifecycle == .running, isOwnerLocked else { return }
-                if let grid, !isRestoringGridLocked,
-                   snapshot.grid.cols != grid.cols || snapshot.grid.rows != grid.rows {
+                if let grid, !isRestoringGridLocked, snapshot.grid != grid {
                     enqueueOwnerResizeLocked(epoch: snapshot.epoch, cols: grid.cols, rows: grid.rows)
                 }
                 let frames = pendingInput
@@ -744,7 +742,7 @@ extension RemoteTerminalSurfaceBackend: SurfaceHandleZmxBackend {
         let grid = currentGrid()
         return lock.withLock {
             guard lifecycle == .running, !isOwnerLocked else { return false }
-            requestTakeoverLocked(grid: try? DisplayGrid(cols: grid.cols, rows: grid.rows))
+            requestTakeoverLocked(grid: grid)
             return true
         }
     }

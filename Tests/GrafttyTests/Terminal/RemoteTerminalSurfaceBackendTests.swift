@@ -167,6 +167,7 @@ struct RemoteTerminalSurfaceBackendTests {
         client.deliver(ownershipFirst ? checkpoint : ownership)
         try await waitForGridUpdates(3, grids: { grids })
         #expect(grids.last! == nil)
+        try await client.waitForControlCounts(ownerResize: 1)
 
         client.deliver(ownership)
         try await waitForGridUpdates(4, grids: { grids })
