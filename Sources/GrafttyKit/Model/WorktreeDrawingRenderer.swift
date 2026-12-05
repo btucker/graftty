@@ -157,6 +157,10 @@ public enum WorktreeDrawingRenderer {
         defer { try? FileManager.default.removeItem(at: folder) }
         let input = folder.appendingPathComponent("drawing.svg")
         let output = folder.appendingPathComponent("drawing.png")
+        var drawingSVG = coloredSVG(svg, hue: hue)
+        if let start = drawingSVG.range(of: "<svg") {
+            drawingSVG.insert(contentsOf: #" style="width:100%;height:100%""#, at: start.upperBound)
+        }
         let outlineID = "outline-" + UUID().uuidString
         let outlined = """
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="\(canvas.viewBox.joined(separator: " "))">
@@ -165,7 +169,7 @@ public enum WorktreeDrawingRenderer {
             <feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 1 0"/>
             <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
           </filter></defs>
-          <g filter="url(#\(outlineID))">\(coloredSVG(svg, hue: hue))</g>
+          <g filter="url(#\(outlineID))">\(drawingSVG)</g>
         </svg>
         """
         try Data(outlined.utf8).write(to: input)

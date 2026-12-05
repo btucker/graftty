@@ -130,12 +130,15 @@ Git in the runner's state directory. An ordinary `docker exec` shell uses the
 runner's global settings. Use a Graftty pane to run Claude with the worktree's
 configuration.
 
-When a source checkout is available, setup copies its effective Git `user.name`
-and `user.email` to the destination repository. Linked worktrees inherit that
+When a source checkout is available, setup copies its configured Git author name
+and email to the destination repository. Linked worktrees inherit that
 identity. A source field with no configured value leaves the destination value in place.
 
-Choose a configuration source to install its user plugins for Claude, Codex or
-Antigravity. OpenSSH runner setup also copies plugins for each selected tool.
+Choose a configuration source to install its user skills and plugins for Claude,
+Codex, or Antigravity. OpenSSH runner setup also copies configuration for each
+selected tool. Setup copies skills from each provider's native user directories.
+Antigravity skills referenced only through a personal discovery manifest are outside
+this copy. Graftty keeps any differing destination skill in place and reports the collision.
 Plugins that are disabled on the source stay disabled on the destination. The host uses each provider’s CLI and verifies its installed
 inventory. For directory-only plugins, Graftty copies the plugin package into a
 private directory. Setup lists plugins it could not install. Existing plugins on

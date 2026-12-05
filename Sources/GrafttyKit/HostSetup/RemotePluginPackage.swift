@@ -18,14 +18,24 @@ enum RemotePluginPackage {
         }
     }
 
+    private static func manifests(_ provider: TeamHookRuntime) -> [String] {
+        if provider == .antigravity { return [manifest(provider), ".antigravity-plugin/plugin.json", ".gemini-plugin/plugin.json"] }
+        return [manifest(provider)]
+    }
+
     static func capture(path: String?, provider: TeamHookRuntime, name: String, budget: Int) throws -> [File] {
         guard let path, path.hasPrefix("/") else { throw invalidPackage }
         let fm = FileManager.default
         let root = try SkillFileIO.physical(URL(fileURLWithPath: path))
         let fd = try SkillFileIO.openDirectory(root)
         defer { GrafttyPOSIX.close(fd) }
-        let bytes = try SkillFileIO.read(directory: fd, path: manifest(provider), maximum: 256 * 1024).bytes
-        try validateManifest(bytes, name: name)
+        let manifestPath = try manifests(provider).first { try SkillFileIO.attributesIfPresent(root.appendingPathComponent($0)) != nil }
+        if let manifestPath {
+            let bytes = try SkillFileIO.read(directory: fd, path: manifestPath, maximum: 256 * 1024).bytes
+            try validateManifest(bytes, name: name)
+        } else if provider != .claude {
+            throw invalidPackage
+        }
         var failed = false
         guard let entries = fm.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
                                           errorHandler: { _, _ in failed = true; return false }) else { throw invalidPackage }
@@ -47,7 +57,7 @@ enum RemotePluginPackage {
             remaining -= data.bytes.count
             files.append(File(path: relative, bytes: data.bytes, executable: data.executable))
         }
-        guard !failed else { throw invalidPackage }
+        guard !failed, !files.isEmpty else { throw invalidPackage }
         return files.sorted { $0.path < $1.path }
     }
 
@@ -72,8 +82,11 @@ enum RemotePluginPackage {
     /// Publish an immutable plugin revision before referencing it in a native catalog.
     static func materialize(_ files: [File], provider: TeamHookRuntime, name: String, in parent: URL) throws -> URL {
         let limits = RemoteSkillSnapshot.Limits()
-        guard files.count <= limits.maxFiles, RemoteProjectEnvironment.validName(name) else { throw invalidPackage }
-        try validateManifest(files.first(where: { $0.path == manifest(provider) })?.bytes, name: name)
+        guard !files.isEmpty, files.count <= limits.maxFiles, RemoteProjectEnvironment.validName(name) else { throw invalidPackage }
+        let manifestBytes = manifests(provider).lazy.compactMap { path in files.first { $0.path == path }?.bytes }.first
+        if provider != .claude || manifestBytes != nil {
+            try validateManifest(manifestBytes, name: name)
+        }
         let fm = FileManager.default
         try fm.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let stage = parent.appendingPathComponent(".stage-" + UUID().uuidString)

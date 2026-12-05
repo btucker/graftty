@@ -115,6 +115,7 @@ struct WorktreeDrawingAdvertisingTests {
     @Test("@spec LAYOUT-2.317: When a Docker runner serves a linked worktree drawing, the application shall return a palette-colored, outlined PNG at the revision advertised to Mac and mobile clients.")
     func runnerRendersWideDrawing() async throws {
         #if os(Linux)
+        guard WorktreeDrawingRenderer.isAvailable else { return }
         let converter = "/usr/bin/rsvg-convert"
         #else
         guard let converter = ["/opt/homebrew/bin/rsvg-convert", "/usr/local/bin/rsvg-convert"]
@@ -125,6 +126,9 @@ struct WorktreeDrawingAdvertisingTests {
         let data = try #require(try await WorktreeDrawingRenderer.renderWithLibrsvg(drawing, hue: 25, converter: converter))
         #expect(Array(data.prefix(8)) == [137, 80, 78, 71, 13, 10, 26, 10])
         #expect(Array(data[16..<24]) == [0, 0, 1, 128, 0, 0, 1, 0])
+        let sized = WorktreeDrawing(svg: svg.replacingOccurrences(of: "<svg ", with: "<svg width='384' height='256' "), hue: 25)
+        let resizedData = try await WorktreeDrawingRenderer.renderWithLibrsvg(sized, hue: 25, converter: converter)
+        #expect(data == resizedData)
         #if os(Linux)
         var entries = repos()
         entries[0].worktrees[1].drawing = drawing

@@ -14,9 +14,10 @@ struct RemoteProjectEnvironmentTests {
         }
         let source = root.appendingPathComponent("source").path
         let target = root.appendingPathComponent("target").path
-        for (key, value) in [("user.name", "S. O'Brien"), ("user.email", "fixture@example.invalid")] {
+        for (key, value) in [("user.name", "Source User"), ("author.name", "S. O'Brien"), ("user.email", "fixture@example.invalid")] {
             _ = try await GitRunner.run(args: ["config", key, value], at: source)
         }
+        _ = try await GitRunner.run(args: ["config", "author.email", "stale@example.invalid"], at: target)
         let url = "https://example.invalid/team/fixture.git"
         let origin = try #require(GitRepositoryOrigin.parse(url)).identityKey
         let setup = PairedProjectSetup(root: root)
@@ -96,8 +97,9 @@ extension RemoteProjectEnvironmentTests {
         try FileManager.default.createDirectory(at: root.appendingPathComponent(".codex"), withIntermediateDirectories: true)
         let executor = IsolatedProviderExecutor(environment: env)
         func plugin(_ name: String, enabled: Bool) -> RemoteProjectEnvironment.Plugin {
-            .init(id: provider == .antigravity ? name : name + "@flowers", enabled: enabled,
-                  files: [.init(path: RemotePluginPackage.manifest(provider),
+            let manifest = provider == .antigravity ? ".antigravity-plugin/plugin.json" : RemotePluginPackage.manifest(provider)
+            return .init(id: provider == .antigravity ? name : name + "@flowers", enabled: enabled,
+                  files: [.init(path: manifest,
                                 bytes: Data("{\"name\":\"\(name)\",\"version\":\"1.0.0\",\"description\":\"Synthetic fixture\"}".utf8), executable: false)])
         }
         let orchid = plugin("orchid", enabled: true)
@@ -116,6 +118,57 @@ extension RemoteProjectEnvironmentTests {
         }
     }
 
+    @Test("@spec REMOTE-28.29: When preparing a remote provider configuration, the application shall install the source's compatible user-level skills in the provider's native discovery locations before launch and report skills it cannot copy.", arguments: TeamHookRuntime.allCases)
+    func synchronizesNativeUserSkills(provider: TeamHookRuntime) throws {
+        let fixture = try SkillFixture()
+        defer { fixture.remove() }
+        let locations: [String]
+        switch provider {
+        case .claude: locations = [".claude/skills"]
+        case .codex: locations = [".agents/skills", ".codex/skills"]
+        case .antigravity: locations = [".gemini/config/skills", ".gemini/antigravity-cli/skills", ".gemini/skills"]
+        }
+        let source = fixture.root.appendingPathComponent("home")
+        let target = fixture.root.appendingPathComponent("target")
+        let worktree = fixture.root.appendingPathComponent("project")
+        for (index, location) in locations.enumerated() {
+            try fixture.write("home/\(location)/flower-\(index)/SKILL.md", "flower")
+            try fixture.write("home/\(location)/flower-\(index)/run", "fixture", executable: true)
+        }
+        let location = try #require(locations.first)
+        try fixture.write("home/\(location)/private/SKILL.md", "private")
+        try fixture.write("home/\(location)/private/.env", "fixture")
+        try fixture.write("project/.agents/skills/repo-skill/SKILL.md", "repo")
+        try fixture.write("target/\(location)/existing/SKILL.md", "keep")
+        let (skills, skipped) = try RemoteProjectEnvironment.captureUserSkills(provider, home: source, environment: [:])
+        #expect(skipped.map(\.name) == ["private"])
+        #expect(skills.files.count == locations.count * 2)
+        let profile = RemoteProjectEnvironment(author: .init(), provider: provider, plugins: [], skills: skills)
+        let transferred = try JSONDecoder().decode(RemoteProjectEnvironment.self, from: JSONEncoder().encode(profile))
+        for _ in 0..<2 {
+            #expect(try transferred.installUserSkills(home: target, environment: [:], lockRoot: worktree).isEmpty)
+        }
+        for (index, location) in locations.enumerated() {
+            let root = target.appendingPathComponent("\(location)/flower-\(index)")
+            #expect(try String(contentsOf: root.appendingPathComponent("SKILL.md"), encoding: .utf8) == "flower")
+            #expect(FileManager.default.isExecutableFile(atPath: root.appendingPathComponent("run").path))
+        }
+        #expect(try String(contentsOf: target.appendingPathComponent("\(location)/existing/SKILL.md"), encoding: .utf8) == "keep")
+    }
+
+    @Test func leavesDifferentMarketplaceAlone() async throws {
+        let fixture = try SkillFixture()
+        defer { fixture.remove() }
+        let id = "orchid@flowers"
+        let executor = PluginExecutor(provider: .codex, plugin: id,
+            marketplaces: #"{"marketplaces":[{"name":"flowers","marketplaceSource":{"sourceType":"git","source":"https://example.invalid/team/different.git"}}]}"#)
+        let profile = RemoteProjectEnvironment(author: .init(), provider: .codex,
+            plugins: [.init(id: id, enabled: false, marketplaceSource: "https://example.invalid/team/original.git")])
+        let issues = try await profile.installPlugins(root: fixture.root, executor: executor)
+        #expect(issues.map(\.name) == [id])
+        #expect(await executor.installCount == 0)
+    }
+
     @Test func comparesTheFinalInventoryAfterAnInstallerReportsSuccess() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -132,6 +185,7 @@ private actor PluginExecutor: CLIExecutor {
     let provider: TeamHookRuntime
     let plugin: String
     let publishes: Bool
+    let marketplaces: String?
     var installCount = 0
     var switchCount = 0
     var enabled = true
@@ -142,10 +196,11 @@ private actor PluginExecutor: CLIExecutor {
         switchCount += 1
     }
 
-    init(provider: TeamHookRuntime, plugin: String, publishes: Bool = true) {
+    init(provider: TeamHookRuntime, plugin: String, publishes: Bool = true, marketplaces: String? = nil) {
         self.provider = provider
         self.plugin = plugin
         self.publishes = publishes
+        self.marketplaces = marketplaces
     }
 
     func run(command: String, args: [String], at directory: String) async throws -> CLIOutput {
@@ -158,7 +213,7 @@ private actor PluginExecutor: CLIExecutor {
             let object: Any = provider == .codex ? ["installed": rows] as Any : rows
             text = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
         case ["plugin", "marketplace"]:
-            if args[2] == "list" { text = provider == .codex ? #"{"marketplaces":[]}"# : "[]" }
+            if args[2] == "list" { text = marketplaces ?? (provider == .codex ? #"{"marketplaces":[]}"# : "[]") }
         case ["plugin", "add"], ["plugin", "install"]:
             if provider == .antigravity {
                 #expect(FileManager.default.fileExists(atPath: args[2] + "/plugin.json"))

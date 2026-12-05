@@ -4662,6 +4662,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-28.28** When a user selects a provider for remote plugin setup, the application shall install its user plugins with their source enabled or disabled state, preserve unrelated installations, and report plugins it cannot reproduce.
 
+**REMOTE-28.29** When preparing a remote provider configuration, the application shall install the source's compatible user-level skills in the provider's native discovery locations before launch and report skills it cannot copy.
+
 ### REMOTE-29.x — AWS Spot evacuation
 
 **REMOTE-29.1** When configuring AWS compute, the application shall support Spot instances in the initial AWS provider implementation.

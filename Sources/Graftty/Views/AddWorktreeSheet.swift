@@ -309,8 +309,9 @@ struct AddWorktreeSheet: View {
                 ) else { return }
                 try Task.checkCancellation()
                 if let source = hostContext?.runnerConfigurationSource {
-                    let provider = useRunnerProfile && submission.agent.launchAgent ? (submission.agent.provider.flatMap(TeamHookRuntime.init(rawValue:)) ?? source.defaultProvider) : nil
-                    await skippedSkills.acknowledge(try await source.copy(provider))
+                    let provider = submission.agent.provider.flatMap(TeamHookRuntime.init(rawValue:)) ?? source.defaultProvider
+                    let shouldCopy = useRunnerProfile && submission.agent.launchAgent && (source.supportsPlugins || provider == .claude)
+                    await skippedSkills.acknowledge(try await source.copy(shouldCopy ? provider : nil))
                     try Task.checkCancellation()
                 }
                 if let err = await onSubmit(submission.worktree, submission.branch, submission.agent) {

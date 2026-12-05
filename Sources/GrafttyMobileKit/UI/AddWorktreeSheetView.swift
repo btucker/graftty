@@ -416,7 +416,7 @@ public struct AddWorktreeSheetView: View {
     private func chosenProfileSource(for route: Route) -> Route? {
         let sources = profileSources(for: route)
         if let profileSourceID { return sources.first { $0.id == profileSourceID } }
-        return sources.count == 1 ? sources.first : nil
+        return sources.count == 1 ? sources.first(where: { $0.choice.availability == .reachable }) : nil
     }
 
     private func submit() {

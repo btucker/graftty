@@ -33,7 +33,9 @@ struct RemoteProjectEnvironment: Codable, Sendable {
     let author: Author
     let provider: TeamHookRuntime?
     var plugins: [Plugin]
-    static let maximumBytes = RemoteSkillSnapshot.maximumEncodedBytes
+    var skills: RemoteSkillSnapshot?
+    var hasConfiguration: Bool { !plugins.isEmpty || skills?.files.isEmpty == false }
+    static let maximumBytes = RemoteSkillSnapshot.maximumEncodedBytes * 2
 
     static func captureAuthor(at path: String, executor: any CLIExecutor) async throws -> Author {
         func value(_ key: String) async throws -> String? {
@@ -43,7 +45,11 @@ struct RemoteProjectEnvironment: Codable, Sendable {
             let value = output.stdout.hasSuffix("\n") ? String(output.stdout.dropLast()) : output.stdout
             return value.isEmpty ? nil : value
         }
-        let author = try await Author(name: value("user.name"), email: value("user.email"))
+        func authorValue(_ field: String) async throws -> String? {
+            if let override = try await value("author." + field) { return override }
+            return try await value("user." + field)
+        }
+        let author = try await Author(name: authorValue("name"), email: authorValue("email"))
         try author.validate()
         return author
     }
@@ -57,6 +63,11 @@ struct RemoteProjectEnvironment: Codable, Sendable {
         defer { withExtendedLifetime(lock) {} }
         for (key, value) in author.entries {
             _ = try await GitRunner.run(args: ["config", "--local", "--replace-all", key, value], at: path, timeout: .seconds(10))
+            let authorKey = key.replacingOccurrences(of: "user.", with: "author.")
+            let override = try await GitRunner.capture(args: ["config", "--get", authorKey], at: path, timeout: .seconds(10))
+            if override.exitCode == 0, override.stdout != value + "\n" {
+                _ = try await GitRunner.run(args: ["config", "--local", "--replace-all", authorKey, value], at: path, timeout: .seconds(10))
+            }
         }
     }
 
@@ -163,13 +174,24 @@ struct RemoteProjectEnvironment: Codable, Sendable {
         return try await capturePlugins(provider, author: author, executor: executor())
     }
 
-    static func capturePlugins(_ provider: TeamHookRuntime, author: Author = Author(), executor: any CLIExecutor) async throws -> (Self, [ClaudeProfileSkippedSkill]) {
+    static func capturePlugins(_ provider: TeamHookRuntime, author: Author = Author(), executor: any CLIExecutor,
+                               skillHome: URL = FileManager.default.homeDirectoryForCurrentUser,
+                               skillEnvironment: [String: String] = ProcessInfo.processInfo.environment) async throws -> (Self, [ClaudeProfileSkippedSkill]) {
         var profile = Self(author: author, provider: provider, plugins: [])
+        var skipped: [ClaudeProfileSkippedSkill] = []
+        do {
+            let (skills, issues) = try await OffMainIO.run { try captureUserSkills(provider, home: skillHome, environment: skillEnvironment) }
+            profile.skills = skills
+            skipped += issues
+        } catch is CancellationError { throw CancellationError() }
+        catch { skipped.append(.init(name: provider.displayName + " skills", reason: RemoteSkillSnapshot.skipReason(error))) }
         let entries: [InventoryEntry]
         do { entries = try await inventory(provider, executor: executor) }
         catch is CancellationError { throw CancellationError() }
-        catch { return (profile, [.init(name: provider.displayName, reason: "Could not read its installed plugins on the source host.")]) }
-        var skipped: [ClaudeProfileSkippedSkill] = []
+        catch {
+            skipped.append(.init(name: provider.displayName, reason: "Could not read its installed plugins on the source host."))
+            return (profile, skipped)
+        }
         var claudeMarkets: [String: Market] = [:]
         if provider == .claude, entries.contains(where: { !isBundled($0.id, provider) }) {
             do { claudeMarkets = try await markets(provider, executor: executor) }
@@ -225,9 +247,11 @@ struct RemoteProjectEnvironment: Codable, Sendable {
         var markets: [String: Market] = [:]
         for row in rows {
             guard let name = row["name"] as? String else { continue }
-            let kind = row["source"] as? String
-            markets[name] = Market(source: row["repo"] as? String ?? row["url"] as? String,
-                                   local: kind == "directory" || kind == "file", root: row["path"] as? String ?? row["root"] as? String)
+            let codexSource = row["marketplaceSource"] as? [String: String]
+            let kind = row["source"] as? String ?? codexSource?["sourceType"]
+            markets[name] = Market(source: row["repo"] as? String ?? row["url"] as? String ?? codexSource?["source"],
+                                   local: kind == "directory" || kind == "file" || kind == "local",
+                                   root: row["path"] as? String ?? row["root"] as? String)
         }
         return markets
     }
@@ -251,16 +275,37 @@ extension RemoteProjectEnvironment {
         let missing = plugins.filter { installed[$0.id] == nil }
         var registered: [String: Market] = [:]
         var failures: [String: String] = [:]
+        var catalogConflicts = Set<String>()
         let requested = Set(plugins.map(\.id))
         guard requested.count == plugins.count else { throw RemoteSkillError("Duplicate plugin identifiers in the source inventory.") }
         for id in requested { _ = try Self.parts(id, provider: provider) }
 
-        if provider != .antigravity, missing.contains(where: { !Self.isBundled($0.id, provider) && $0.packageIssue == nil }) {
-            do { registered = try await Self.markets(provider, executor: executor) }
-            catch is CancellationError { throw CancellationError() }
-            catch {
-                for plugin in missing where !Self.isBundled(plugin.id, provider) {
-                    failures[plugin.id] = plugin.packageIssue ?? "Could not read this provider’s marketplaces on the destination."
+        if provider != .antigravity {
+            let sourced = plugins.filter { $0.marketplaceSource != nil || $0.files != nil }
+            if !sourced.isEmpty || missing.contains(where: { !Self.isBundled($0.id, provider) && $0.packageIssue == nil }) {
+                do { registered = try await Self.markets(provider, executor: executor) }
+                catch is CancellationError { throw CancellationError() }
+                catch {
+                    for plugin in missing + sourced where !Self.isBundled(plugin.id, provider) {
+                        catalogConflicts.insert(plugin.id)
+                        failures[plugin.id] = plugin.packageIssue ?? "Could not read this provider’s marketplaces on the destination."
+                    }
+                }
+            }
+            for plugin in sourced {
+                let name = try Self.parts(plugin.id, provider: provider)[1]
+                guard let market = registered[name] else { continue }
+                let differentSource: Bool
+                if plugin.files != nil {
+                    let catalog = directory.appendingPathComponent(name)
+                    differentSource = market.root.map(CanonicalPath.canonicalize) != CanonicalPath.canonicalize(catalog.path)
+                } else {
+                    let sourceOrigin = Self.portableSource(plugin.marketplaceSource).flatMap(GitRepositoryOrigin.parse)
+                    differentSource = market.local || sourceOrigin == nil || sourceOrigin != Self.portableSource(market.source).flatMap(GitRepositoryOrigin.parse)
+                }
+                if differentSource {
+                    catalogConflicts.insert(plugin.id)
+                    failures[plugin.id] = "A different marketplace already uses this name on the destination."
                 }
             }
         }
@@ -268,6 +313,21 @@ extension RemoteProjectEnvironment {
         func run(_ args: [String]) async throws {
             _ = try await executor.run(command: provider.executable, args: ["plugin"] + args, at: directory.path, timeout: .seconds(120))
         }
+        func setStates(_ plugins: [Plugin]) async throws {
+            guard !plugins.isEmpty else { return }
+            if provider == .codex {
+                let switches = Dictionary(uniqueKeysWithValues: plugins.map { ($0.id, $0.enabled) })
+                try await setCodexStates(switches, directory)
+            } else {
+                for plugin in plugins {
+                    let scope = provider == .claude ? ["--scope", "user"] : []
+                    do { try await run([plugin.enabled ? "enable" : "disable", plugin.id] + scope) }
+                    catch is CancellationError { throw CancellationError() }
+                    catch { /* Verify the provider's resulting state below. */ }
+                }
+            }
+        }
+
         for plugin in missing where failures[plugin.id] == nil {
             try Task.checkCancellation()
             let parts = try Self.parts(plugin.id, provider: provider)
@@ -276,6 +336,7 @@ extension RemoteProjectEnvironment {
                 do {
                     try await HostAgentSetup.install(configuration: .init(stateDirectory: root.deletingLastPathComponent()),
                                                      provider: provider, executor: executor)
+                    if !plugin.enabled { try await setStates([plugin]) }
                 } catch is CancellationError { throw CancellationError() }
                 catch { failures[plugin.id] = "Could not install this host’s bundled Graftty plugin." }
                 continue
@@ -295,11 +356,6 @@ extension RemoteProjectEnvironment {
                 } else {
                     let market = parts[1]
                     let catalog = directory.appendingPathComponent(market)
-                    let managedCatalog = registered[market]?.root.map { CanonicalPath.canonicalize($0) == CanonicalPath.canonicalize(catalog.path) } == true
-                    if plugin.files != nil, registered[market] != nil, !managedCatalog {
-                        failures[plugin.id] = "A different marketplace already uses this name on the destination."
-                        continue
-                    }
                     if let files = plugin.files {
                         try await OffMainIO.run {
                             let package = try RemotePluginPackage.materialize(files, provider: provider, name: name, in: catalog.appendingPathComponent("packages"))
@@ -318,30 +374,23 @@ extension RemoteProjectEnvironment {
                         try await run(["install", plugin.id, "--scope", "user"])
                     } else { try await run(["add", plugin.id]) }
                 }
+                if !plugin.enabled { try await setStates([plugin]) }
             } catch is CancellationError { throw CancellationError() }
             catch {
                 failures[plugin.id] = "Check the plugin’s marketplace, host compatibility and sign-in on the destination, then retry."
             }
         }
         var actual = missing.isEmpty ? installed : try await states()
-        let changes = plugins.filter { plugin in actual[plugin.id].map { $0 != plugin.enabled } == true }
+        let changes = plugins.filter { plugin in
+            !catalogConflicts.contains(plugin.id) && actual[plugin.id].map { $0 != plugin.enabled } == true
+        }
         if !changes.isEmpty {
-            if provider == .codex {
-                let switches = Dictionary(uniqueKeysWithValues: changes.map { ($0.id, $0.enabled) })
-                do { try await setCodexStates(switches, directory) }
-                catch is CancellationError { throw CancellationError() }
-                catch { /* The inventory below identifies any writes that did not take effect. */ }
-            } else {
-                for plugin in changes {
-                    let scope = provider == .claude ? ["--scope", "user"] : []
-                    do { try await run([plugin.enabled ? "enable" : "disable", plugin.id] + scope) }
-                    catch is CancellationError { throw CancellationError() }
-                    catch { /* Verify the provider's resulting state below. */ }
-                }
-            }
+            do { try await setStates(changes) }
+            catch is CancellationError { throw CancellationError() }
+            catch { /* The inventory below identifies any writes that did not take effect. */ }
             actual = try await states()
         }
-        return plugins.filter { actual[$0.id] != $0.enabled }.sorted { $0.id < $1.id }.map { plugin in
+        return plugins.filter { actual[$0.id] != $0.enabled || catalogConflicts.contains($0.id) }.sorted { $0.id < $1.id }.map { plugin in
             let state = plugin.enabled ? "enabled" : "disabled"
             return ClaudeProfileSkippedSkill(name: plugin.id, reason: failures[plugin.id] ?? "The destination did not report this plugin installed and \(state).")
         }
@@ -352,6 +401,7 @@ extension RemoteProjectEnvironment {
     static func setCodexPluginStates(_ states: [String: Bool], directory: URL) async throws {
         var environment = CLIRunner.enrichedEnvironment()
         environment["PATH"] = try await providerPath()
+        environment["GRAFTTY_CODEX_CONFIG_ADMIN"] = "1"
         let env = environment
         let task = Task.detached { try writeCodexPluginStates(states, directory: directory, environment: env) }
         try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }

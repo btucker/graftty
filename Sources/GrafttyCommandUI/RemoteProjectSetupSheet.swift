@@ -83,7 +83,7 @@ public struct RemoteProjectSetupSheet: View {
                         }))
                     }
                     if !agents.isEmpty, let source {
-                        Toggle("Use agent plugins and configuration from " + source.name, isOn: $copyProviderConfiguration)
+                        Toggle("Use agent skills and plugins from " + source.name, isOn: $copyProviderConfiguration)
                     }
                 }.disabled(job != nil)
             }
@@ -178,10 +178,11 @@ public struct RemoteProjectSetupSheet: View {
             }
         }
         if repository.supportsRunnerEnvironment != true, !providers.isEmpty {
-            skipped.append(.init(name: "Provider plugins", reason: "Update the runner to install plugins from the source host."))
+            skipped.append(.init(name: "Provider plugins", reason: "Update the destination host to copy user skills and plugins."))
         }
         if copyClaude {
-            skipped += try await copyClaudeConfiguration(to: repository, from: source, origin: origin, destination: destination)
+            let claudeIssues = try await copyClaudeConfiguration(to: repository, from: source, origin: origin, destination: destination)
+            skipped += claudeIssues.filter { !skipped.contains($0) }
         }
         return skipped
     }

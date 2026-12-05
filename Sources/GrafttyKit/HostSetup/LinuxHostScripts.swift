@@ -115,7 +115,14 @@ enum LinuxHostScripts {
             ?? "git -C \"$stage/repository\" remote remove origin"
         func setAuthor(in directory: String) -> String {
             snapshot.author.entries.map { key, value in
-                "git -C \"" + directory + "\" config --local --replace-all " + key + " " + quote(value)
+                let prefix = "git -C \"" + directory + "\" config"
+                let authorKey = key.replacingOccurrences(of: "user.", with: "author.")
+                return """
+                \(prefix) --local --replace-all \(key) \(quote(value))
+                if \(prefix) --get \(authorKey) >/dev/null; then
+                  \(prefix) --local --replace-all \(authorKey) \(quote(value))
+                fi
+                """
             }.joined(separator: "\n")
         }
         // Ubuntu's GNU mv -T --no-clobber publishes the prepared directory

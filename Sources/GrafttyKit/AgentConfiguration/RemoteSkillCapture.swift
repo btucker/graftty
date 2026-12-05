@@ -63,7 +63,7 @@ public extension RemoteSkillSnapshot {
                 Source(base: workspace, relative: ".codex/skills", destination: ".codex/skills", scope: .project)
             ]
         case .antigravity:
-            throw RemoteSkillError("Antigravity skill transfer is not supported")
+            sources = Self.antigravityUserRoots.map { Source(base: home, relative: $0, destination: $0, scope: .user) }
         case .claude:
             sources = [
                 Source(base: try configHome("CLAUDE_CONFIG_DIR", fallback: ".claude"), relative: "skills", destination: ".claude/skills", scope: .user),
@@ -79,31 +79,36 @@ public extension RemoteSkillSnapshot {
         var roots: [(Source, URL)] = []
         let userHome = try SkillFileIO.physical(home)
         for source in sources where !userOnly || source.scope == .user {
-            guard let attributes = try SkillFileIO.attributesIfPresent(source.directory) else { continue }
-            guard attributes[.type] as? FileAttributeType == .typeDirectory || attributes[.type] as? FileAttributeType == .typeSymbolicLink else {
-                throw RemoteSkillError("Skill root is not a directory: \(source.directory.path)")
+            do {
+                guard let attributes = try SkillFileIO.attributesIfPresent(source.directory) else { continue }
+                guard attributes[.type] as? FileAttributeType == .typeDirectory || attributes[.type] as? FileAttributeType == .typeSymbolicLink else {
+                    throw RemoteSkillError("Skill root is not a directory: \(source.directory.path)")
+                }
+                let root = try SkillFileIO.physical(source.directory)
+                let base = try SkillFileIO.physical(source.base)
+                // Graftty's managed runtime home aliases the user's native skills.
+                // Admit only that exact native root inside the user home, never an
+                // arbitrary alias target or a project link into the user's files.
+                let nativeUserRoot = home.appendingPathComponent(source.destination)
+                let mirrorsNativeUserRoot = source.scope == .user && root.path.hasPrefix(userHome.path + "/") &&
+                    (try? SkillFileIO.physical(nativeUserRoot))?.path == root.path
+                guard root.path.hasPrefix(base.path + "/") || mirrorsNativeUserRoot else {
+                    throw RemoteSkillError("Skill root escapes its configured home or project")
+                }
+                roots.append((source, root))
+            } catch {
+                guard let skip else { throw error }
+                skip(source.destination, Self.skipReason(error))
             }
-            let root = try SkillFileIO.physical(source.directory)
-            let base = try SkillFileIO.physical(source.base)
-            // Graftty's managed runtime home aliases the user's native skills.
-            // Admit only that exact native root inside the user home, never an
-            // arbitrary alias target or a project link into the user's files.
-            let nativeUserRoot = home.appendingPathComponent(source.destination)
-            let mirrorsNativeUserRoot = source.scope == .user && root.path.hasPrefix(userHome.path + "/") &&
-                (try? SkillFileIO.physical(nativeUserRoot))?.path == root.path
-            guard root.path.hasPrefix(base.path + "/") || mirrorsNativeUserRoot else {
-                throw RemoteSkillError("Skill root escapes its configured home or project")
-            }
-            roots.append((source, root))
         }
         // The skills CLI installs each skill once in ~/.agents/skills and links
         // ~/.claude/skills/<name> to it. Codex reads that store directly, so it
-        // is already a root there; for Claude it is a link target only, so a
-        // skill the user never linked into Claude is not captured. A store that
+        // is already a root there. For the other providers it is a link target
+        // for skills explicitly linked into their native directory. A store that
         // is missing, dangling or outside the home is not admitted, so links
         // into it fail the approved-root check below without blocking other skills.
         var sharedUserStore: String?
-        if runtime == .claude, let store = try? SkillFileIO.physical(home.appendingPathComponent(".agents/skills")).path,
+        if runtime != .codex, let store = try? SkillFileIO.physical(home.appendingPathComponent(".agents/skills")).path,
            store.hasPrefix(userHome.path + "/") {
             sharedUserStore = store
         }

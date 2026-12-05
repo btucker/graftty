@@ -31,4 +31,15 @@ struct RunnerClaudeSetupTests {
         let encoded = try JSONEncoder().encode(ClaudeProfileInfo(size: 1, sha256: "digest"))
         #expect(!String(decoding: encoded, as: UTF8.self).contains("skipped"))
     }
+
+    @Test @MainActor func olderSourceCanSkipEnvironmentExport() async throws {
+        let result = try await RunnerClaudeSetup.copyEnvironment(repositoryID: "source", destinationID: "dest",
+            origin: "origin", provider: .codex, source: { _ in
+                .error(code: "malformed-request", message: "Unknown operation", forceAllowed: false, shortStatus: nil)
+            }, destination: { _ in
+                Issue.record("Old source should be detected before uploading")
+                return .ok
+            })
+        #expect(result.map(\.name) == ["Source configuration"])
+    }
 }

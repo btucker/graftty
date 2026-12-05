@@ -52,7 +52,11 @@ public enum RunnerClaudeSetup {
         }
         let export: ProjectSetupAction = environment ? .exportEnvironment(repositoryID: repositoryID, originKey: origin, provider: provider)
             : .claudeProfile(.export(repositoryID: repositoryID, originKey: origin))
-        let response = try require(await source(.projectSetup(export)))
+        let reply = try await source(.projectSetup(export))
+        if environment, case .error(code: "malformed-request", message: _, forceAllowed: _, shortStatus: _) = reply {
+            return [.init(name: "Source configuration", reason: "Update Graftty on the source host to copy the Git author, user skills, and plugins.")]
+        }
+        let response = try require(reply)
         let exportID: UUID, info: ClaudeProfileInfo
         switch response {
         case let .projectSetup(.exportedEnvironment(id, metadata)) where environment: (exportID, info) = (id, metadata)

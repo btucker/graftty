@@ -110,20 +110,29 @@ def check_worktree_drawing(container, worktree, ssh, request):
     with subprocess.Popen([*ssh[:-1], "panes-state-v2@graftty.dev"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as viewer:
         try:
             deadline = time.monotonic() + 30
+            buffer = bytearray()
             while time.monotonic() < deadline:
                 if not select.select([viewer.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
                     break
-                size, = struct.unpack(">I", viewer.stdout.read(4))
-                assert 0 < size <= 8 * 1024 * 1024
-                snapshot = json.loads(viewer.stdout.read(size))
-                for tree in snapshot["worktrees"]:
-                    revision = (tree.get("sidebar") or {}).get("drawingRevision")
-                    if tree["path"] == worktree and revision:
-                        reply = request({"type": "worktree_icon", "worktreeID": worktree, "revision": revision})
-                        png = base64.b64decode(reply["imageData"], validate=True)
-                        assert png[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", png[16:24]) == (384, 256)
-                        print("Paired sidebar received the runner’s 384 × 256 worktree drawing.", flush=True)
-                        return
+                chunk = os.read(viewer.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                buffer.extend(chunk)
+                while len(buffer) >= 4:
+                    size, = struct.unpack_from(">I", buffer)
+                    assert 0 < size <= 8 * 1024 * 1024
+                    if len(buffer) < size + 4:
+                        break
+                    snapshot = json.loads(buffer[4:size + 4])
+                    del buffer[:size + 4]
+                    for tree in snapshot["worktrees"]:
+                        revision = (tree.get("sidebar") or {}).get("drawingRevision")
+                        if tree["path"] == worktree and revision:
+                            reply = request({"type": "worktree_icon", "worktreeID": worktree, "revision": revision})
+                            png = base64.b64decode(reply["imageData"], validate=True)
+                            assert png[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", png[16:24]) == (384, 256)
+                            print("Paired sidebar received the runner’s 384 × 256 worktree drawing.", flush=True)
+                            return
         finally:
             viewer.terminate()
     raise RuntimeError("The runner did not advertise the reported drawing")
@@ -303,10 +312,10 @@ git -C "$1" remote add origin "$2"
         # mode isolated from provider binaries and profiles on the operator's Mac.
         if not local_binary:
             assert action(read, "check", _0=choices)["type"] == "repositories"
-            source_shell("""mkdir -p "$HOME/flowers/.claude-plugin" "$HOME/flowers/orchid/.claude-plugin" "$HOME/flowers/violet/.claude-plugin"
+            source_shell("""mkdir -p "$HOME/flowers/.claude-plugin" "$HOME/flowers/orchid/.claude-plugin" "$HOME/flowers/violet/skills/quiet-flower"
 printf '%s' '{"name":"flowers","owner":{"name":"Fixture"},"plugins":[{"name":"orchid","source":"./orchid"},{"name":"violet","source":"./violet"}]}' > "$HOME/flowers/.claude-plugin/marketplace.json"
 printf '%s' '{"name":"orchid","version":"1.0.0","description":"Synthetic plugin"}' > "$HOME/flowers/orchid/.claude-plugin/plugin.json"
-printf '%s' '{"name":"violet","version":"1.0.0","description":"Disabled fixture"}' > "$HOME/flowers/violet/.claude-plugin/plugin.json"
+printf '%s\n' '---' 'name: quiet-flower' 'description: A disabled plugin fixture.' '---' 'Fixture.' > "$HOME/flowers/violet/skills/quiet-flower/SKILL.md"
 "$HOME/.local/bin/claude" plugin marketplace add "$HOME/flowers"
 "$HOME/.local/bin/claude" plugin install orchid@flowers --scope user
 "$HOME/.local/bin/claude" plugin install violet@flowers --scope user
@@ -322,7 +331,12 @@ printf '%s' '{"name":"violet","version":"1.0.0","description":"Disabled fixture"
             assert action(write, "append", _0=target, offset=offset, bytes=encoded)["type"] == "ok"
             offset += len(base64.b64decode(encoded, validate=True))
         assert action(write, "installEnvironment", _0=target)["type"] == "ok"
+        if not local_binary and not real_home:
+            assert [item["name"] for item in transfer["_1"].get("skipped", [])] == ["credential-marker"]
         action(read, "close", _0=transfer["_0"])
+        if not local_binary and not real_home:
+            for name in skills:
+                run("docker", "exec", dest, "test", "-r", f"/home/runner/.claude/skills/{name}/SKILL.md")
 
         profile = profile_action(read, "export", repositoryID=repo, originKey=origin_key)["projectSetup"]["claudeProfile"]
         info = profile["_1"]

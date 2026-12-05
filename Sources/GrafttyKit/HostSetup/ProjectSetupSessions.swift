@@ -300,7 +300,8 @@ public final class ProjectSetupSessions {
             try await RemoteProjectEnvironment.applyAuthor(profile.author, at: destination.path)
             if let provider = profile.provider { try await PairedProjectSetup.ensureAgent(provider) }
             let executor: any CLIExecutor = profile.plugins.isEmpty ? CLIRunner() : try await RemoteProjectEnvironment.executor()
-            let issues = try await profile.installPlugins(root: pluginDirectory, executor: executor)
+            var issues = try await OffMainIO.run { try profile.installUserSkills(lockRoot: pluginDirectory) }
+            issues += try await profile.installPlugins(root: pluginDirectory, executor: executor)
             return issues.isEmpty ? .ok : .projectSetup(.skippedPlugins(issues))
         case .claudeProfile(.install(let id)):
             guard let stage = sessions.removeValue(forKey: id), let info = stage.profileInfo,

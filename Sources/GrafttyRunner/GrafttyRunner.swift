@@ -51,7 +51,7 @@ struct Setup: AsyncParsableCommand {
     @OptionGroup var paths: HostOptions
     @Flag var json = false
     @Flag(help: "Install provider plugins while the host is running, without changing host state.") var installAgentPlugins = false
-    @Flag(help: "Read a source host’s user plugin inventory from standard input and print any skipped plugins as JSON.") var pluginsFromStdin = false
+    @Flag(help: "Read a source host’s user skills and plugins from standard input and print skipped items as JSON.") var pluginsFromStdin = false
     mutating func run() async throws {
         let config = try paths.resolved()
         if pluginsFromStdin {
