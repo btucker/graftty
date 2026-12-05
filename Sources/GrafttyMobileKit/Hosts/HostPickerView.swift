@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import SwiftUI
 import GrafttyProtocol
+import GrafttyPush
 import GrafttyRemoteClient
 import GrafttyWatchKit
 
@@ -64,6 +65,8 @@ public struct HostPickerView: View {
                     }
                 }
             }
+            PushSettingsView(service: MobilePushNotifications.service,
+                requestPermission: MobilePushNotifications.requestPermission, signOut: MobilePushNotifications.signOut)
             if MobileWatchCompanion.isSupported {
                 Section {
                     Toggle("Enable Apple Watch", isOn: Binding(
@@ -94,7 +97,10 @@ public struct HostPickerView: View {
             }
         }
         .sheet(isPresented: $showingAdd) {
-            AddHostView(savedDeviceIDs: Set(store.hosts.compactMap { $0.remoteDeviceID?.value })) { host in try store.add(host) }
+            AddHostView(savedDeviceIDs: Set(store.hosts.compactMap { $0.remoteDeviceID?.value })) { host in
+                try store.add(host)
+                Task { await MobilePushNotifications.refresh() }
+            }
         }
         .alert(
             "Couldn't forget host",
@@ -162,6 +168,7 @@ public struct HostPickerView: View {
             do {
                 if let coordinator { try await coordinator.forget(host) }
                 try store.delete(host.id)
+                await MobilePushNotifications.refresh()
             } catch {
                 forgetError = "Couldn't forget \(host.label): " + error.localizedDescription
             }

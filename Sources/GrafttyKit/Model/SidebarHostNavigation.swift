@@ -277,10 +277,14 @@ public enum SidebarHostNavigation {
         return false
     }
 
+    public static func worktreeID(for worktree: WorktreeEntry, projectID: String) -> String {
+        "\(projectID):\(worktree.id.uuidString)"
+    }
+
     public static func metadata(for worktree: WorktreeEntry, projectID: String, folders: [String], repositoryPath: String? = nil, folderIDs: [String]? = nil) -> SidebarWorktreeMetadata {
         var times = Dictionary(worktree.paneAttention.map { ($0.key.id.uuidString, $0.value.timestamp.timeIntervalSinceReferenceDate) }, uniquingKeysWith: { first, _ in first })
         times["worktree"] = worktree.attention?.timestamp.timeIntervalSinceReferenceDate
-        var metadata = SidebarWorktreeMetadata(id: "\(projectID):\(worktree.id.uuidString)", projectID: projectID, folders: folders, folderIDs: folderIDs,
+        var metadata = SidebarWorktreeMetadata(id: worktreeID(for: worktree, projectID: projectID), projectID: projectID, folders: folders, folderIDs: folderIDs,
                      paneIDs: Dictionary(worktree.paneSessions.map { (ZmxLauncher.sessionName(for: $0.value), $0.key.id.uuidString) }, uniquingKeysWith: { first, _ in first }),
                      paneSlotIDs: worktree.splitTree.allLeaves.map { $0.id.uuidString },
                      attentionTimestamps: times, unseenAgentStop: worktree.unseenAgentStop ?? worktree.unreadAgentNotices.last, lastAgentStop: worktree.lastAgentStop, brief: worktree.brief, history: worktree.history,

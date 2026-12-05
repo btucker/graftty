@@ -1225,6 +1225,8 @@ struct GrafttyApp: App {
         let panesClaudeRegistry = services.claudeSessionRegistry
         let buildWorktreePanesSnapshot: @Sendable @MainActor () -> [WorktreePanes] = {
             var out: [WorktreePanes] = []
+            let origin = WorktreeOrigin(deviceID: localWorktreeOrigin.deviceID, deviceLabel: localWorktreeOrigin.deviceLabel,
+                relayDepth: 0, pushDelivery: MacPushNotifications.service.macDeliveryScope)
             for repo in appStateBinding.wrappedValue.repos {
                 let projectID = "\(localWorktreeOrigin.deviceID.value):\(repo.id.uuidString)"
                 let ancestry = SidebarHostNavigation.folderAncestry(in: repo)
@@ -1240,7 +1242,7 @@ struct GrafttyApp: App {
                 for wt in SidebarHostNavigation.displayedWorktrees(in: repo) {
                     let running = wt.state == .running
                     out.append(WorktreePanes(entry: wt, repo: repo, inputs: WorktreeRowInputs(
-                        origin: localWorktreeOrigin,
+                        origin: origin,
                         projectID: projectID,
                         displayName: labels[wt.id] ?? "",
                         folders: ancestry[wt.id],

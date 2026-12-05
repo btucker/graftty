@@ -21,7 +21,16 @@ public struct PushRelayEnvelope: Codable, Sendable, Equatable {
     }
 
     public static func seal(_ event: RemoteNotificationEvent, publicKey: Data) throws -> Self {
-        let data = try JSONEncoder().encode(event)
+        try sealData(JSONEncoder().encode(event), publicKey: publicKey)
+    }
+
+    public static func seal(_ event: RemoteNotificationEvent, signingKey: Curve25519.Signing.PrivateKey,
+                            publicKey: Data) throws -> Self {
+        let signed = try SignedPushNotification(event: event, signingKey: signingKey.rawRepresentation)
+        return try sealData(JSONEncoder().encode(signed), publicKey: publicKey)
+    }
+
+    private static func sealData(_ data: Data, publicKey: Data) throws -> Self {
         // ChaChaPoly adds a 16-byte authentication tag.
         guard data.count + 16 <= maximumCiphertextBytes else { throw Failure.payloadTooLarge }
         let key = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: publicKey)
@@ -30,11 +39,20 @@ public struct PushRelayEnvelope: Codable, Sendable, Equatable {
     }
 
     public func open(privateKey: Data) throws -> RemoteNotificationEvent {
+        try JSONDecoder().decode(RemoteNotificationEvent.self, from: openData(privateKey: privateKey))
+    }
+
+    public func openAuthenticated(privateKey: Data, pinnedHostKeys: [Data]) throws -> RemoteNotificationEvent {
+        let signed = try JSONDecoder().decode(SignedPushNotification.self, from: openData(privateKey: privateKey))
+        return try signed.verifiedEvent(pinnedHostKeys: pinnedHostKeys)
+    }
+
+    private func openData(privateKey: Data) throws -> Data {
         guard ciphertext.count <= Self.maximumCiphertextBytes else { throw Failure.payloadTooLarge }
         let key = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: privateKey)
         var recipient = try HPKE.Recipient(privateKey: key, ciphersuite: .Curve25519_SHA256_ChachaPoly,
             info: Self.info, encapsulatedKey: encap)
-        return try JSONDecoder().decode(RemoteNotificationEvent.self, from: recipient.open(ciphertext))
+        return try recipient.open(ciphertext)
     }
 }
 

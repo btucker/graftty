@@ -80,27 +80,40 @@ extension GrafttyApp {
         var notification = content
         ProjectNotificationIdentity.apply(to: &notification, worktree: worktree, repo: repo)
         if let post { return post(notification) }
-        let stoppedTurn = worktree.unseenAgentStop
-        let target = AgentStopAttentionTarget.resolve(worktree: worktree,
-            paneSessionName: content.userInfo["pane_session_name"])
-        func promptAttention(in worktree: WorktreeEntry?) -> Attention? {
-            switch target {
-            case .pane(let slot): return worktree?.paneAttention[slot]
-            case .worktree: return worktree?.attention
-            }
+        let pane = content.userInfo["pane_session_name"].flatMap { worktree.paneSlot(forSessionName: $0) }
+        let promptAttention: @MainActor @Sendable (WorktreeEntry?) -> Attention? = { worktree in
+            if let pane { return worktree?.paneAttention[pane] }
+            return worktree?.attention
         }
-        let originalPrompt = promptAttention(in: worktree)
-        AgentNotificationRouter.shared.post(notification, resolving: { notification in
-            await ProjectNotificationIdentity.resolved(notification, currentRepo: {
-                appState.wrappedValue.repo(forWorktreePath: worktreePath)
-            })
-        }, isCurrent: {
-            let current = appState.wrappedValue.worktree(forPath: worktreePath)
-            if content.userInfo["attention_reason"] != nil {
-                return originalPrompt?.source == .agentStop && promptAttention(in: current) == originalPrompt
+        if content.userInfo["attention_reason"] != nil, let prompt = promptAttention(worktree),
+           prompt.source == .agentStop {
+            let isCurrent: @MainActor @Sendable () -> Bool = {
+                promptAttention(appState.wrappedValue.worktree(forPath: worktreePath)) == prompt
             }
-            return stoppedTurn?.question != nil && current?.unseenAgentStop == stoppedTurn
-        })
+            MacPushNotifications.publish(repo: repo, worktree: worktree, kind: .agentInput,
+                paneSlotID: pane?.id.uuidString, timestamp: prompt.timestamp, title: content.title, body: content.body,
+                isCurrent: isCurrent)
+            postNative(isCurrent: isCurrent)
+        } else if let stop = content.stoppedTurn {
+            let isCurrent: @MainActor @Sendable () -> Bool = {
+                guard let current = appState.wrappedValue.worktree(forPath: worktreePath) else { return false }
+                return current.unseenAgentStop?.occurrence == stop.occurrence ||
+                    current.unreadAgentNotices.contains { $0.occurrence == stop.occurrence }
+            }
+            MacPushNotifications.publish(repo: repo, worktree: worktree, kind: .agentStop,
+                paneSlotID: stop.paneSlotID, timestamp: stop.stoppedAt, title: content.title,
+                body: content.body, isCurrent: isCurrent)
+            postNative(isCurrent: isCurrent)
+        }
+
+        func postNative(isCurrent: @escaping @MainActor () -> Bool) {
+            AgentNotificationRouter.shared.post(notification, resolving: { notification in
+                await ProjectNotificationIdentity.resolved(notification, currentRepo: {
+                    appState.wrappedValue.repo(forWorktreePath: worktreePath)
+                })
+            }, isCurrent: isCurrent)
+        }
+
     }
 
     /// AGENT-3.3: the pane to focus when an agent-stop notification is

@@ -42,6 +42,33 @@ targets:
         product: GrafttyMobileKit
       - target: GrafttyWatch
         embed: true
+      - target: GrafttyNotificationService
+        embed: true
+
+  GrafttyNotificationService:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - GrafttyNotificationService
+    settings:
+      base:
+        INFOPLIST_FILE: GrafttyNotificationService/Info.plist
+        CODE_SIGN_ENTITLEMENTS: GrafttyNotificationService/GrafttyNotificationService.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: com.quotably.graftty.notifications
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_IDENTITY[sdk=iphoneos*]: Apple Development
+        CODE_SIGNING_REQUIRED: NO
+        DEVELOPMENT_TEAM: 67APXH3J92
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SWIFT_VERSION: "5.10"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTED_PLATFORMS: "iphonesimulator iphoneos"
+        SKIP_INSTALL: YES
+    dependencies:
+      - package: GrafttyMobileKit
+        product: GrafttyPushReceiver
 
   GrafttyWatch:
     type: application

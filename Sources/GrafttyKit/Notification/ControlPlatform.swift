@@ -26,6 +26,7 @@ public protocol ControlPlatform: ControlTeamPlatform {
                             subagentsRunning: Bool)
     func instructionsDefaultBranch(repoPath: String, hint: String?) -> String?
     func paneTitle(for slot: PaneSlotID, in worktree: WorktreeEntry) -> String?
+    func postUserAttention(worktreePath: String, pane: PaneSlotID?, timestamp: Date)
     func postAgentNotification(_ content: AgentStopNotificationContent, worktreePath: String)
     /// Automatic-delivery ownership and reachability for one team hook,
     /// evaluated against the presence snapshot taken at hook entry.
@@ -49,6 +50,7 @@ public protocol ControlPlatform: ControlTeamPlatform {
 }
 
 public extension ControlPlatform {
+    func postUserAttention(worktreePath: String, pane: PaneSlotID?, timestamp: Date) {}
     func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn? { nil }
     func publishContextSnapshot(worktree: String) {
         try? state.publishContextSnapshot(worktree: worktree)

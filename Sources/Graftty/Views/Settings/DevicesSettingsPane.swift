@@ -1,5 +1,6 @@
 import GrafttyHostAgent
 import GrafttyKit
+import GrafttyPush
 import GrafttyRemoteClient
 import SwiftUI
 
@@ -161,6 +162,8 @@ struct DevicesSettingsPane: View {
                 sshConnectionRegistry: sshConnectionRegistry,
                 reloadToken: pairingRequests.enrolledCount
             )
+
+            PushSettingsView(service: MacPushNotifications.service)
 
             Section("Availability") {
                 Toggle(isOn: Binding(

@@ -144,6 +144,7 @@ public struct RootView: View {
             navigationIntent.begin()
             notificationPaneActivation.cancel()
             if let pending = notifications.pendingRoute { notifications.consume(pending) }
+            notifications.discardPendingPush()
             recentPaneOpeningID = id
             Task { await openRecentPane(entry, openingID: id) }
         }))
@@ -169,9 +170,21 @@ public struct RootView: View {
         .onChange(of: gate.state) { _, _ in
             updateConnectionAccess()
             Task {
-                if gate.state == .unlocked { await notifications.requestAuthorization() }
+                if gate.state == .unlocked {
+                    await notifications.requestAuthorization()
+                    if notificationIO == nil { await MobilePushNotifications.refresh() }
+                }
                 await activateNotification()
             }
+        }
+        .task(id: notifications.pendingPush?.id) {
+            guard let push = notifications.pendingPush else { return }
+            let intent = navigationIntent.current
+            await hostStore.loadIfNeeded()
+            guard !Task.isCancelled, navigationIntent.isCurrent(intent), notifications.pendingPush == push else { return }
+            let host = hostStore.hosts.first { $0.remoteDeviceID == push.origin.deviceID }
+            notifications.restorePush(push, hostID: host?.id)
+            if host == nil { notificationError = "The host for this notification is no longer paired." }
         }
         .onChange(of: notifications.pendingRoute) { _, route in
             if route != nil {
@@ -207,6 +220,7 @@ public struct RootView: View {
                 Task {
                     await gate.authenticateOnActivation()
                     await activateNotification()
+                    if notificationIO == nil, gate.state == .unlocked { await MobilePushNotifications.refresh() }
                 }
             case .inactive:
                 gate.applicationDidBecomeInactive()
@@ -395,7 +409,7 @@ public struct RootView: View {
         }
         await hostStore.loadIfNeeded()
         guard !Task.isCancelled, isCurrent() else { return }
-        guard let host = hostStore.hosts.first(where: { $0.id == route.hostID }) else {
+        guard let host = hostStore.hosts.first(where: { $0.id == route.hostID }), Self.isPushRouteTrusted(route) else {
             notifications.consume(route)
             notificationError = "The host for this notification is no longer paired."
             return
@@ -407,6 +421,11 @@ public struct RootView: View {
                 try await reopenWorktree(path, on: host, notReady: MobileNotificationActivation.Failure.notReady)
             }, isCurrent: isCurrent)
             guard isCurrent() else { return }
+            guard Self.isPushRouteTrusted(route) else {
+                notifications.consume(route)
+                notificationError = "The host for this notification is no longer paired."
+                return
+            }
             Self.applyActivationTarget(target, host: host, feed: feed, to: iPadAppState)
             syncCompactNavigationToSelection()
             notificationActivationPath = horizontalSizeClass == .regular ? nil : navigationPath
@@ -428,6 +447,17 @@ public struct RootView: View {
             // the same target must change pendingRoute and start a fresh fetch.
             notifications.consume(route)
             notificationError = "Couldn't reconnect to \(host.label). Open the host and try again."
+        }
+    }
+
+    private static func isPushRouteTrusted(_ route: MobileStopNotificationRoute) -> Bool {
+        guard let fingerprint = route.originFingerprint else { return true }
+        guard let origin = route.originDeviceID, let hosts = try? MobilePushNotifications.pinnedHosts()
+        else { return false }
+        return hosts.contains { host in
+            guard host.deviceID == origin, let key = try? RemoteIdentityPublicKey(rawRepresentation: host.publicKey)
+            else { return false }
+            return fingerprint == RemoteIdentityFingerprint(of: key)
         }
     }
 
