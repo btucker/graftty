@@ -71,7 +71,7 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         XCTAssertFalse(forward.isEnabled, "Forward is enabled with no later worktree")
     }
 
-    /// @spec LAYOUT-2.196: While an agent has a live input request, the application shall show the request once, at the top of the focused stage pane, whichever agent asks, and while another agent is on stage, offer to put the asking agent on stage.
+    /// @spec LAYOUT-2.196: When a live input request arrives, the application shall show its banner once at the top of the focused stage pane, whichever agent asks. While the banner is visible and another agent is on stage, the application shall offer to put the asking agent on stage.
     func testInputRequestSitsAtTheTopOfTheStage() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires iPad navigation chrome")
         let app = XCUIApplication()

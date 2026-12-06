@@ -121,6 +121,18 @@ struct RenderedTerminalViewportTests {
             try await waitForLayout("populated terminal stays below the input request") {
                 container.terminalView.convert(container.terminalView.bounds, to: fixture.window).minY >= request.accessibilityFrame.maxY + 8
             }
+
+            let bounds = container.bounds
+            let grid = try #require(container.terminalGridMetrics)
+            let dismiss = try #require(accessibilityObjects(in: fixture.host.view).first { $0.accessibilityLabel == "Dismiss banner" })
+            #expect(dismiss.accessibilityActivate())
+            try await waitForLayout("compact request banner hidden") {
+                !accessibilityObjects(in: fixture.host.view).contains { $0.accessibilityLabel == question }
+            }
+            // The header clearance is measured after the banner's visibility changes.
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(container.bounds == bounds)
+            #expect(container.terminalGridMetrics?.rows == grid.rows)
         }
     }
 

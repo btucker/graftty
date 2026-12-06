@@ -358,7 +358,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.195** While a workspace shows pane headers, the application shall draw each pane header flush with its pane's leading edge and inset only leading-edge pane content from the sidebar divider.
 
-**LAYOUT-2.196** While an agent has a live input request, the application shall show the request once, at the top of the focused stage pane, whichever agent asks, and while another agent is on stage, offer to put the asking agent on stage.
+**LAYOUT-2.196** When a live input request arrives, the application shall show its banner once at the top of the focused stage pane, whichever agent asks. While the banner is visible and another agent is on stage, the application shall offer to put the asking agent on stage.
 
 **LAYOUT-2.197** When the user drags an agent's gallery tile on Mac, the application shall start a native in-app drag after the drag threshold, preserve contextual menus, and put the agent on stage on click without doing so on drag.
 
@@ -986,7 +986,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-12.67** If an expired history recovery finishes after a newer recovery begins, then the application shall ignore the stale completion and preserve the newer recovery state.
 
-**TERM-12.68** When an agent input request appears, changes, or clears on Mac or mobile, the application shall update a single-line banner below the pane controls without changing the terminal size or covering its recovery controls. While the banner is visible, the application shall offer a way to read the full question and a visible control that hides the banner for that request while keeping the question pending.
+**TERM-12.68** When an agent input request appears, changes, or clears on Mac or mobile, the application shall update a single-line banner below the pane controls without covering recovery controls or resizing a Mac or embedded mobile terminal. While the banner is visible, the application shall offer a way to read the full question and a visible control that hides the banner for that request while keeping the question pending and the terminal size fixed.
 
 **TERM-12.70** When a Mac terminal applies an authoritative source-grid change, the application shall preserve retained prompt and input rows and their rendered content rather than blank them for shell redraw.
 
@@ -3074,7 +3074,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.31** When a mobile pinned tile is tapped while its relayed worktree is available, the application shall navigate to the worktree through the paired intermediary.
 
-**IOS-13.34** While the phone shows one agent on stage and another agent in the worktree asks for user input that the stage's question bar does not already show, the application shall show a chip naming the asking agent, and tapping it shall put that agent on stage.
+**IOS-13.34** While the phone shows one agent on stage and an offstage agent asks for user input outside the request assigned to the stage's banner, the application shall show a chip naming the offstage agent. When the user taps the chip, the application shall put that agent on stage.
 
 **IOS-13.35** While the phone shows an agent workspace, the application shall open one sidebar from the header's sidebar button, holding the worktree's purpose, a card for every agent, the new-agent tile and Terminal, and shall offer no second agent switcher on the agent's name.
 
