@@ -37,6 +37,7 @@ struct MainWindow: View {
     @AppStorage("workspaceSidebar.visible") private var showsWorktreeContext = true
     @State private var requestedRemoteAgent: String?
     @State private var sidebarNavigation: SidebarNavigationState
+    @State private var inputRequestDismissals = WorkspaceInputRequestDismissals()
 
     /// Column visibility state — must be a real `@State` rather than a
     /// `.constant(...)` so the toolbar toggle button actually toggles.
@@ -302,6 +303,7 @@ struct MainWindow: View {
                 }
             }
             .ignoresSafeArea(.container, edges: .top)
+            .environment(inputRequestDismissals)
         }
         // Tint the NSWindow to match the terminal theme: background color,
         // transparent titlebar + full-size content view, and NSAppearance

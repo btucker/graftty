@@ -7,7 +7,7 @@ import GrafttyProtocol
 
 @MainActor
 struct WorkspaceInputRequestLayoutTests {
-    @Test("@spec TERM-12.68: When an agent input request appears, changes, or clears on Mac or mobile, the application shall present a single-line banner below the pane controls with the full question available on selection, without changing the terminal's size or covering its recovery controls.", arguments: [CGSize(width: 380, height: 400), CGSize(width: 220, height: 128)])
+    @Test("@spec TERM-12.68: When an agent input request appears, changes, or clears on Mac or mobile, the application shall update a single-line banner below the pane controls without covering recovery controls or resizing a Mac or embedded mobile terminal. While the banner is visible, the application shall offer a way to read the full question and a visible control that hides the banner for that request while keeping the question pending and the terminal size fixed.", arguments: [CGSize(width: 380, height: 400), CGSize(width: 220, height: 128)])
     func inputRequestDoesNotResizeTerminal(size: CGSize) async throws {
         _ = NSApplication.shared
         let state = RequestState()
@@ -39,26 +39,25 @@ struct WorkspaceInputRequestLayoutTests {
                     .write(to: url.appendingPathComponent("question-overlay.png"))
             }
         }
-        if size.width == 380 {
-            state.question = "Pick an approach?"
-            try await Task.sleep(for: .milliseconds(50))
-            let point = terminal.convert(NSPoint(x: terminal.bounds.width - 50,
-                y: terminal.isFlipped ? 16 : terminal.bounds.height - 16), to: nil)
+        func clickBanner(x: CGFloat) throws {
+            let y = state.bannerHeight / 2
+            let point = terminal.convert(NSPoint(x: x,
+                y: terminal.isFlipped ? y : terminal.bounds.height - y), to: nil)
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 window.sendEvent(try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
                     windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
             }
+        }
+        if size.width == 380 {
+            state.question = "Pick an approach?"
+            try await Task.sleep(for: .milliseconds(50))
+            try clickBanner(x: terminal.bounds.width - 74)
             try await Task.sleep(for: .milliseconds(50))
             #expect(state.selection == "asking", "The visible Go to question button must receive a native click")
             let fullQuestion = "Full question \(UUID()): " + String(repeating: "Read this entire request before choosing. ", count: 8)
             state.question = fullQuestion
             try await Task.sleep(for: .milliseconds(50))
-            let questionPoint = terminal.convert(NSPoint(x: 100,
-                y: terminal.isFlipped ? 16 : terminal.bounds.height - 16), to: nil)
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                window.sendEvent(try #require(NSEvent.mouseEvent(with: type, location: questionPoint, modifierFlags: [], timestamp: 0,
-                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
-            }
+            try clickBanner(x: 100)
             func questionIsOpen() -> Bool {
                 NSApp.windows.contains { $0 !== window && $0.isVisible && accessibilityContains(fullQuestion, in: $0) }
             }
@@ -70,6 +69,42 @@ struct WorkspaceInputRequestLayoutTests {
             for _ in 0..<50 where questionIsOpen() { try await Task.sleep(for: .milliseconds(20)) }
             #expect(!questionIsOpen(), "Clearing a request must dismiss its question popover")
         }
+
+        state.question = "Pick an approach?"
+        try await Task.sleep(for: .milliseconds(50))
+        try #require(state.bannerHeight > 0)
+        try clickBanner(x: terminal.bounds.width - 24)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(state.bannerHeight == 0)
+        #expect(state.context.question == state.question)
+        #expect(terminal.frame == original)
+
+        state.stageID = UUID()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(state.bannerHeight == 0, "Moving the overlay to another stage pane must preserve a dismissal")
+
+        let originalRequestTime = try #require(state.requestTime)
+        state.requestTime = originalRequestTime.addingTimeInterval(1)
+        try await Task.sleep(for: .milliseconds(50))
+        try #require(state.bannerHeight > 0, "A new request with the same question must show a new banner")
+
+        try clickBanner(x: terminal.bounds.width - 24)
+        state.requestTime = originalRequestTime
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(state.bannerHeight == 0, "An older snapshot must not bring back a dismissed banner")
+
+        state.requestTime = nil
+        try await Task.sleep(for: .milliseconds(50))
+        try #require(state.bannerHeight > 0)
+        try clickBanner(x: terminal.bounds.width - 24)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(state.bannerHeight == 0)
+
+        state.question = nil
+        try await Task.sleep(for: .milliseconds(50))
+        state.question = "Pick an approach?"
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(state.bannerHeight > 0, "An undated question must reappear after its host clears and repeats it")
     }
 
     private func accessibilityContains(_ label: String, in element: NSObject) -> Bool {
@@ -83,15 +118,18 @@ struct WorkspaceInputRequestLayoutTests {
         return children.contains { accessibilityContains(label, in: $0) }
     }
 
-    private final class RequestState: ObservableObject {
+    @MainActor private final class RequestState: ObservableObject {
         @Published var question: String?
         @Published var selection: String?
         @Published var bannerHeight: CGFloat = 0
+        @Published var stageID = UUID()
+        @Published var requestTime: Date? = Date(timeIntervalSinceReferenceDate: 100)
+        let dismissals = WorkspaceInputRequestDismissals()
         var context: SidebarWorktreeContext {
             return SidebarWorktreeContext(worktree: .init(path: "/task", displayName: "Task", repoDisplayName: "Project",
                 displayBranch: "task", state: .running, isMainCheckout: false, prBadge: nil, stats: nil,
                 attentionText: nil, layout: .leaf(sessionName: "asking", title: "Claude", attentionText: question,
-                    isBusy: false, attentionSource: .agentStop)))
+                    isBusy: false, attentionSource: .agentStop, attentionTimestamp: requestTime)))
         }
     }
 
@@ -111,8 +149,10 @@ struct WorkspaceInputRequestLayoutTests {
                     }
                     .overlay(alignment: .top) {
                         WorkspaceInputRequest(context: state.context, selectedSession: "selected", onSelect: { state.selection = $0 })
+                            .id(state.stageID)
                     }
                     .onPreferenceChange(WorkspaceInputRequestHeightKey.self) { state.bannerHeight = $0 }
+                    .environment(state.dismissals)
                     .clipped()
             }
             .foregroundStyle(.white).background(Color(red: 0.09, green: 0.1, blue: 0.12))

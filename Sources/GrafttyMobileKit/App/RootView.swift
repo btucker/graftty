@@ -20,6 +20,7 @@ public struct RootView: View {
     @State private var contextWorktreeError: String?
     @Environment(\.scenePhase) private var scenePhase
     @State private var iPadAppState = MobileAppModel()
+    @State private var inputRequestDismissals = WorkspaceInputRequestDismissals()
     @State private var retainedPanes = RetainedPaneClientPool<RetainedMobilePane>()
     @State private var notificationPaneActivation = MobileNotificationPaneActivation()
     @State private var notificationActivationPath: NavigationPath?
@@ -109,6 +110,7 @@ public struct RootView: View {
             }
         }
         .environment(\.biometricGate, gate)
+        .environment(inputRequestDismissals)
         .environment(\.retainedMobilePanes, retainedPanes)
         .environment(\.remoteConnectionCoordinator, coordinator)
         .environment(\.projectIconCache, projectIconCache)

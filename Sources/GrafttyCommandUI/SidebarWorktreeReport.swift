@@ -178,13 +178,40 @@ public struct SidebarWorktreePorts: View {
     }
 }
 
-/// Overlay hosts use the visible request height to keep other floating controls
-/// below it without changing the terminal's grid.
+/// Overlay hosts use the request row's height to keep floating controls below it.
+/// In compact phone layouts the row reserves its space until the request clears.
 public struct WorkspaceInputRequestHeightKey: PreferenceKey {
     public static let defaultValue: CGFloat = 0
     public static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
     }
+}
+
+/// Keeps a banner hidden when the stage switches panes or worktrees. The request stays pending.
+@Observable @MainActor
+public final class WorkspaceInputRequestDismissals {
+    struct Request: Hashable {
+        let host: RemoteDeviceID?
+        let worktree: SidebarActivityItem.WorktreeIdentity
+        let itemID: String
+        let occurrence: SidebarAttentionOccurrence
+
+        init?(_ context: SidebarWorktreeContext) {
+            guard let item = context.questionItem, let occurrence = item.occurrence else { return nil }
+            host = context.worktree.origin?.deviceID
+            worktree = item.worktreeIdentity
+            itemID = item.id
+            self.occurrence = occurrence
+        }
+    }
+
+    private var hidden: Set<Request> = []
+
+    public init() {}
+
+    func contains(_ request: Request) -> Bool { hidden.contains(request) }
+
+    func dismiss(_ request: Request) { hidden.insert(request) }
 }
 
 /// A request remains visible without changing the selected agent or terminal.
@@ -194,17 +221,64 @@ public struct WorkspaceInputRequest: View {
     public let context: SidebarWorktreeContext?
     public let selectedSession: String?
     public let onSelect: (String) -> Void
+    private let reservesSpaceWhenDismissed: Bool
+    @Environment(WorkspaceInputRequestDismissals.self) private var workspaceDismissals: WorkspaceInputRequestDismissals?
+    @State private var locallyDismissedRequest: WorkspaceInputRequestDismissals.Request?
+    @State private var reservedHeight: CGFloat = 0
     @State private var showsQuestion = false
 
-    public init(context: SidebarWorktreeContext?, selectedSession: String?, onSelect: @escaping (String) -> Void) {
+    #if os(macOS)
+    private static let dismissButtonSize: CGFloat = 24
+    private static let verticalInset: CGFloat = 8
+    #else
+    private static let dismissButtonSize: CGFloat = 44
+    private static let verticalInset: CGFloat = 0
+    #endif
+
+    public init(context: SidebarWorktreeContext?, selectedSession: String?, reservesSpaceWhenDismissed: Bool = false,
+                onSelect: @escaping (String) -> Void) {
         self.context = context; self.selectedSession = selectedSession; self.onSelect = onSelect
+        self.reservesSpaceWhenDismissed = reservesSpaceWhenDismissed
     }
 
     public var body: some View {
-        if let context, let question = context.question {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "hand.raised").foregroundStyle(.orange)
-                Button(question) { showsQuestion = true }
+        let request = context.flatMap(WorkspaceInputRequestDismissals.Request.init)
+        Group {
+            if let context, let question = context.question, let request {
+                // Older hosts can clear and repeat identical text without sending a timestamp.
+                let retainedDismissals = request.occurrence.timestamp == nil ? nil : workspaceDismissals
+                let dismissed = retainedDismissals?.contains(request) ?? (locallyDismissedRequest == request)
+                if dismissed {
+                    if reservesSpaceWhenDismissed {
+                        Color.clear.frame(height: reservedHeight)
+                            .preference(key: WorkspaceInputRequestHeightKey.self, value: reservedHeight)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                } else {
+                    banner(question, paneID: context.questionPaneID) {
+                        showsQuestion = false
+                        if let retainedDismissals { retainedDismissals.dismiss(request) }
+                        else { locallyDismissedRequest = request }
+                    }
+                    .onPreferenceChange(WorkspaceInputRequestHeightKey.self) { height in
+                        if reservesSpaceWhenDismissed && height > 0 { reservedHeight = height }
+                    }
+                }
+            }
+        }
+        .onChange(of: request) { _, _ in
+            locallyDismissedRequest = nil
+            showsQuestion = false
+        }
+        .onChange(of: context?.question) { _, _ in showsQuestion = false }
+        .onDisappear { showsQuestion = false }
+    }
+
+    private func banner(_ question: String, paneID: String?, dismiss: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "hand.raised").foregroundStyle(.orange).accessibilityHidden(true)
+            Button(question) { showsQuestion = true }
                 .font(.callout).lineLimit(1)
                 .buttonStyle(.plain)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -216,21 +290,27 @@ public struct WorkspaceInputRequest: View {
                     }.frame(width: 300, height: 220)
                         .presentationCompactAdaptation(.popover)
                 }
-                if let session = context.questionPaneID, session != selectedSession {
-                    Button("Go to question") { onSelect(session) }.font(.caption)
-                }
+            if let paneID, paneID != selectedSession {
+                Button("Go to question") { onSelect(paneID) }.font(.caption).lineLimit(1)
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(Color.orange.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-            .background {
-                GeometryReader { geometry in
-                    Color.clear.preference(key: WorkspaceInputRequestHeightKey.self, value: geometry.size.height)
-                }
+            Button(action: dismiss) {
+                Image(systemName: "xmark").font(.caption.weight(.semibold))
+                    .frame(width: Self.dismissButtonSize, height: Self.dismissButtonSize)
+                    .contentShape(Rectangle())
             }
-            .accessibilityElement(children: .contain)
-            .onChange(of: question) { _, _ in showsQuestion = false }
-            .onDisappear { showsQuestion = false }
+            .buttonStyle(.plain)
+            .layoutPriority(1)
+            .accessibilityLabel("Dismiss banner")
+            .help("Dismiss banner")
         }
+        .padding(.horizontal, 12).padding(.vertical, Self.verticalInset)
+        .background(Color.orange.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: WorkspaceInputRequestHeightKey.self, value: geometry.size.height)
+            }
+        }
+        .accessibilityElement(children: .contain)
     }
 }
