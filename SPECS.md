@@ -1010,6 +1010,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-12.80** When a remote Mac loses display control or closes, the application shall discard all terminal writes that have yet to reach the socket.
 
+**TERM-12.81** When a remote Mac becomes the display owner of a paged terminal whose source grid differs from the viewport, the application shall send the viewport size after installing the initial checkpoint, even if the ownership snapshot matches the viewport.
+
 ### TERM-13.x — Native Windows terminal backend
 
 **TERM-13.1** When a native Windows terminal launches a process, the application shall preserve empty arguments, quotes, whitespace, and trailing backslashes in the Windows command line.

@@ -81,6 +81,7 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     private var attachmentGrid: DisplayGrid?
     private var lastPagedGrid: DisplayGrid?
     private var awaitingInitialCheckpoint = false
+    private var reconciledPagedOwnerEpoch: UInt64?
     private let pagedRendererFactory: PagedRendererFactory
     @MainActor private weak var pagedAttachment: MacPagedAttachment?
     @MainActor private var publishPaging: (PagedTerminalCoordinator?) -> Void = { _ in }
@@ -368,15 +369,17 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             guard let self else { return }
             self.lock.withLock {
                 self.attachmentGrid = grid
-                if let grid {
+                if grid != nil {
                     self.awaitingInitialCheckpoint = false
-                    self.lastPagedGrid = grid
                 }
             }
             self.updatePagedPresentation(synchronizeOwner: grid == nil)
         }
         let renderer = pagedRendererFactory(native, prepare)
-        let attachment = MacPagedAttachment(renderer: renderer, historyLoading: .onDemand, finishGrid: { prepare(nil) }) { [client] request in
+        let attachment = MacPagedAttachment(renderer: renderer, historyLoading: .onDemand, sourceGrid: { [weak self] grid in
+            guard let self else { return }
+            self.lock.withLock { self.lastPagedGrid = grid }
+        }, finishGrid: { prepare(nil) }) { [client] request in
             try await client.send(.text(PagedTerminalEnvelope(request: request).encoded()))
         }
         pagedAttachment = attachment
@@ -420,8 +423,14 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         let current = currentGrid()
         let resizeEpoch = lock.withLock { () -> UInt64? in
             guard lifecycle == .running, !isRestoringGridLocked, isOwnerLocked,
-                  let snapshot = ownershipSnapshot,
-                  current.cols != snapshot.grid.cols || current.rows != snapshot.grid.rows else { return nil }
+                  let snapshot = ownershipSnapshot else { return nil }
+            // The first ownership snapshot can echo our hello before zmx has
+            // resized. Check the applied source grid once per ownership tenure
+            // so subsequent snapshots cannot echo a resize while VT catches up.
+            let reconcileSource = reconciledPagedOwnerEpoch != snapshot.epoch
+            reconciledPagedOwnerEpoch = snapshot.epoch
+            if reconcileSource, let source = lastPagedGrid, source != current { return snapshot.epoch }
+            guard snapshot.grid != current else { return nil }
             return snapshot.epoch
         }
         if let resizeEpoch {
@@ -482,10 +491,10 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             && ownershipSnapshot?.ownerKind == .mac
     }
 
-    private func currentGrid() -> (cols: UInt16, rows: UInt16) {
+    private func currentGrid() -> DisplayGrid {
         let (query, fallback) = lock.withLock { (currentGridSize, ownershipSnapshot?.grid ?? .daemonFallback) }
-        if let grid = query(), grid.cols > 0, grid.rows > 0 { return grid }
-        return (fallback.cols, fallback.rows)
+        guard let measured = query(), let grid = try? DisplayGrid(cols: measured.cols, rows: measured.rows) else { return fallback }
+        return grid
     }
 
     private func queuePendingInputLocked(_ data: Data) {
@@ -615,8 +624,7 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             lock.withLock {
                 applyingOwnerPresentation = false
                 guard lifecycle == .running, isOwnerLocked else { return }
-                if let grid, !isRestoringGridLocked,
-                   snapshot.grid.cols != grid.cols || snapshot.grid.rows != grid.rows {
+                if let grid, !isRestoringGridLocked, snapshot.grid != grid {
                     enqueueOwnerResizeLocked(epoch: snapshot.epoch, cols: grid.cols, rows: grid.rows)
                 }
                 let frames = pendingInput
@@ -734,7 +742,7 @@ extension RemoteTerminalSurfaceBackend: SurfaceHandleZmxBackend {
         let grid = currentGrid()
         return lock.withLock {
             guard lifecycle == .running, !isOwnerLocked else { return false }
-            requestTakeoverLocked(grid: try? DisplayGrid(cols: grid.cols, rows: grid.rows))
+            requestTakeoverLocked(grid: grid)
             return true
         }
     }
