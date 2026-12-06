@@ -40,23 +40,38 @@ enum MobileNotificationActivation {
     @MainActor static func resolve(_ route: MobileStopNotificationRoute,
         fetch: () async throws -> [WorktreePanes], reopen: (String) async throws -> Void,
         isCurrent: () -> Bool,
+        retryFetchFailure: (Error) -> Bool = { _ in false },
+        waitBeforeRetry: () async throws -> Void = { try await Task.sleep(for: .seconds(1)) },
         pause: () async throws -> Void = WorktreeLayoutAwait.pauseBetweenSnapshots
     ) async throws -> Target {
         func checkCurrent() throws {
             try Task.checkCancellation()
             guard isCurrent() else { throw CancellationError() }
         }
+        var mayRetry = true
+        func fetchSnapshot() async throws -> [WorktreePanes] {
+            do {
+                return try await fetch()
+            } catch {
+                guard mayRetry, retryFetchFailure(error) else { throw error }
+                mayRetry = false
+                try checkCurrent()
+                try await waitBeforeRetry()
+                try checkCurrent()
+                return try await fetch()
+            }
+        }
         try checkCurrent()
-        var rows = try await fetch()
+        var rows = try await fetchSnapshot()
         try checkCurrent()
         guard let original = rows.first(where: route.matches), original.state.hasOnDiskWorktree
         else { throw Failure.worktreeUnavailable }
         if original.state == .closed {
             try await reopen(original.path)
             try checkCurrent()
-            rows = try await fetch()
+            rows = try await fetchSnapshot()
         }
-        let target = try await WorktreeLayoutAwait.poll(rows: rows, fetch: fetch, checkCurrent: checkCurrent,
+        let target = try await WorktreeLayoutAwait.poll(rows: rows, fetch: fetchSnapshot, checkCurrent: checkCurrent,
                                                         pause: pause) { rows -> Target? in
             guard let row = rows.first(where: route.matches), row.state.hasOnDiskWorktree
             else { throw Failure.worktreeUnavailable }

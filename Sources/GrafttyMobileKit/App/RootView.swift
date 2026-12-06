@@ -419,7 +419,15 @@ public struct RootView: View {
                 try await fetchWorktrees(on: host)
             }, reopen: { path in
                 try await reopenWorktree(path, on: host, notReady: MobileNotificationActivation.Failure.notReady)
-            }, isCurrent: isCurrent)
+            }, isCurrent: isCurrent, retryFetchFailure: { error in
+                switch error {
+                case RemoteConnectionCoordinator.ConnectionError.unavailable,
+                     RemoteConnectionCoordinator.ConnectionError.paneChannelClosed:
+                    true
+                default:
+                    false
+                }
+            })
             guard isCurrent() else { return }
             guard Self.isPushRouteTrusted(route) else {
                 notifications.consume(route)
