@@ -986,7 +986,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-12.67** If an expired history recovery finishes after a newer recovery begins, then the application shall ignore the stale completion and preserve the newer recovery state.
 
-**TERM-12.68** When an agent input request appears, changes, or clears on Mac or mobile, the application shall present a single-line banner below the pane controls with the full question available on selection, without changing the terminal's size or covering its recovery controls.
+**TERM-12.68** When an agent input request appears, changes, or clears on Mac or mobile, the application shall update a single-line banner below the pane controls without changing the terminal size or covering its recovery controls. While the banner is visible, the application shall offer a way to read the full question and a visible control that hides the banner for that request while keeping the question pending.
 
 **TERM-12.70** When a Mac terminal applies an authoritative source-grid change, the application shall preserve retained prompt and input rows and their rendered content rather than blank them for shell redraw.
 

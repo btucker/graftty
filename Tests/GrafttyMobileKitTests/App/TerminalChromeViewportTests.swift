@@ -63,6 +63,19 @@ struct RenderedTerminalViewportTests {
                 #expect(state.selection == "asking")
             }
         }
+
+        state.question = "Keep this question in Needs You?"
+        try await waitForLayout("dismiss banner button") {
+            accessibilityObjects(in: fixture.host.view).contains { $0.accessibilityLabel == "Dismiss banner" }
+        }
+        let dismiss = try #require(accessibilityObjects(in: fixture.host.view).first { $0.accessibilityLabel == "Dismiss banner" })
+        #expect(dismiss.accessibilityFrame.width >= 44)
+        #expect(dismiss.accessibilityFrame.height >= 44)
+        #expect(dismiss.accessibilityActivate())
+        try await waitForLayout("request banner hidden") {
+            !accessibilityObjects(in: fixture.host.view).contains { $0.accessibilityLabel == state.question }
+        }
+        #expect(container.bounds == original)
     }
 
     private final class EmbeddedQuestionState: ObservableObject {
