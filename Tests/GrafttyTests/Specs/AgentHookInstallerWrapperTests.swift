@@ -24,7 +24,16 @@ struct AgentHookInstallerWrapperTests {
         """
         @spec TEAM-10.4: When a wrapped Codex runtime command with agent hooks enabled inherits the managed CODEX_HOME and runs without starting a managed app-server, the application shall reuse that home without rebuilding it and shall enable hooks with a launch-scoped override.
         """,
-        arguments: [["--version"], ["--help"], ["resume", "--help"], ["fork", "--help"]]
+        arguments: [
+            ["--version"],
+            ["--help"],
+            ["fixture prompt", "--help"],
+            ["fixture prompt", "--version"],
+            ["resume", "--help"],
+            ["fork", "--help"],
+            ["resume", "--remote", "unix:///tmp/external.sock"],
+            ["fork", "--remote=unix:///tmp/external.sock"],
+        ]
     )
     func codexWrapperReusesInheritedMirrorForDirectCommands(arguments: [String]) throws {
         let run = try runCodexWrapperCommand(
@@ -371,8 +380,7 @@ struct AgentHookInstallerWrapperTests {
         #expect(script.contains(#"_graftty_codex_app_server_log="$_graftty_codex_socket_dir/$$.log""#))
         #expect(script.contains(#"_graftty_codex_should_use_app_server() {"#))
         #expect(script.contains(#"while [ "$#" -gt 0 ]; do"#))
-        #expect(script.contains(#"--help|-h|--version|-V)"#))
-        #expect(script.contains(#"--remote|--remote=*)"#))
+        #expect(script.contains(#"--help|-h|--version|-V|--remote|--remote=*)"#))
         #expect(script.contains(#"-i|--image)"#))
         #expect(script.contains(#"-c|--config|--enable|--disable|--model|-m|--profile|-p|--sandbox|-s|--ask-for-approval|-a|--approval-policy|--cwd|--cd|-C|--color|--output-schema|--origin|--settings|--remote-auth-token-env|--local-provider|--add-dir)"#))
         #expect(script.contains(#"app-server|remote-control|exec|e|review|login|logout|mcp|plugin|mcp-server|app|completion|update|doctor|sandbox|debug|apply|a|archive|delete|unarchive|cloud|exec-server|features|help)"#))
@@ -661,6 +669,7 @@ struct AgentHookInstallerWrapperTests {
             ["--image", "/tmp/image.png", "mcp", "list"],
             ["--image", "/tmp/image.png", "features", "list"],
             ["--", "review"],
+            ["--", "--help"],
         ]
     )
     func codexWrapperUsesAppServerForFlagLedInteractiveInvocations(arguments: [String]) throws {
@@ -1002,6 +1011,12 @@ struct AgentHookInstallerWrapperTests {
             )
         }
         defer {
+            if makeManagedHomeUnwritable {
+                try? FileManager.default.setAttributes(
+                    [.posixPermissions: NSNumber(value: Int16(0o700))],
+                    ofItemAtPath: codexHome.path
+                )
+            }
             if lockFD >= 0 {
                 _ = flock(lockFD, LOCK_UN)
                 _ = Darwin.close(lockFD)
