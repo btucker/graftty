@@ -20,19 +20,40 @@ struct AgentHookInstallerWrapperTests {
         #expect(script.contains("'/usr/local/bin/graftty' team unregister --runtime codex"))
     }
 
-    @Test("""
-    @spec TEAM-10.4: When the Codex wrapper runs a non-administrative command with agent hooks enabled, the application shall reuse an inherited managed CODEX_HOME without rewriting it from inside the active agent sandbox and shall enable hooks on that managed Codex launch with a launch-scoped override.
-    """)
-    func codexWrapperReusesInheritedMirrorAndEnablesHooksAtLaunch() throws {
+    @Test(
+        """
+        @spec TEAM-10.4: When a wrapped Codex runtime command with agent hooks enabled inherits the managed CODEX_HOME and runs without starting a managed app-server, the application shall reuse that home without rebuilding it and shall enable hooks with a launch-scoped override.
+        """,
+        arguments: [["--version"], ["--help"], ["resume", "--help"], ["fork", "--help"]]
+    )
+    func codexWrapperReusesInheritedMirrorForDirectCommands(arguments: [String]) throws {
         let run = try runCodexWrapperCommand(
-            arguments: ["--version"],
-            inheritManagedCodexHome: true
+            arguments: arguments,
+            inheritManagedCodexHome: true,
+            syncExitStatus: 13
         )
 
         #expect(run.terminationStatus == 0)
         #expect(!run.didSync)
-        #expect(run.forwardedArgs == ["--enable", "hooks", "--version"])
+        #expect(run.appServerConfig == nil)
+        #expect(run.forwardedArgs == ["--enable", "hooks"] + arguments)
         #expect(run.forwardedCodexHome == run.managedCodexHome)
+    }
+
+    @Test(
+        """
+        @spec TEAM-10.26: When Graftty starts or resumes a managed interactive Codex session, the application shall refresh the managed Codex home from the durable home before starting the app-server, even if the launch inherits the managed CODEX_HOME.
+        """,
+        arguments: [[], ["--", "fixture prompt"], ["resume", "00000000-0000-4000-8000-000000000001"]]
+    )
+    func freshCodexAppServerReadsCurrentConfiguration(arguments: [String]) throws {
+        let run = try runCodexWrapperCommand(arguments: arguments, inheritManagedCodexHome: true)
+
+        #expect(run.terminationStatus == 0)
+        #expect(run.didSync)
+        #expect(run.forwardedArgs.suffix(arguments.count).elementsEqual(arguments))
+        #expect(run.forwardedCodexHome == run.managedCodexHome)
+        #expect(run.appServerConfig?.contains("[mcp_servers.fixture_server]") == true)
     }
 
     @Test("""
@@ -129,10 +150,12 @@ struct AgentHookInstallerWrapperTests {
     func codexConfigurationAdministrationUsesDurableHome(arguments: [String]) throws {
         let run = try runCodexWrapperCommand(
             arguments: arguments,
-            inheritManagedCodexHome: true
+            inheritManagedCodexHome: true,
+            syncExitStatus: 13
         )
 
         #expect(run.terminationStatus == 0)
+        #expect(!run.didSync)
         #expect(run.forwardedCodexHome == run.durableCodexHome)
         #expect(run.forwardedArgs == arguments)
     }
@@ -813,6 +836,7 @@ struct AgentHookInstallerWrapperTests {
         durableCodexHome: String,
         standardError: String,
         didSync: Bool,
+        appServerConfig: String?,
         wasBlockedByManagedHomeLock: Bool,
         retainedServerLogs: [String]
     ) {
@@ -830,6 +854,12 @@ struct AgentHookInstallerWrapperTests {
         try FileManager.default.createDirectory(at: realDirectory, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: codexSource, withIntermediateDirectories: true)
+        let initialConfig = "model = \"fixture-model\"\n"
+        try initialConfig.write(to: codexHome.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        try (initialConfig + """
+        [mcp_servers.fixture_server]
+        url = "https://mcp.example.invalid/"
+        """).write(to: codexSource.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
 
         let syncMarker = root.appendingPathComponent("did-sync")
         let fakeGraftty = root.appendingPathComponent("graftty")
@@ -838,7 +868,10 @@ struct AgentHookInstallerWrapperTests {
             #!/bin/sh
             if [ "$1" = "internal" ] && [ "$2" = "sync-codex-home" ]; then
               printf 'sync\\n' > "$GRAFTTY_TEST_SYNC_MARKER"
-              exit "$GRAFTTY_TEST_SYNC_EXIT_STATUS"
+              if [ "$GRAFTTY_TEST_SYNC_EXIT_STATUS" -ne 0 ]; then
+                exit "$GRAFTTY_TEST_SYNC_EXIT_STATUS"
+              fi
+              exec cp "$GRAFTTY_TEST_DURABLE_HOME/config.toml" "$GRAFTTY_TEST_MANAGED_HOME/config.toml"
             fi
             exit 0
             """,
@@ -847,11 +880,13 @@ struct AgentHookInstallerWrapperTests {
 
         let argsFile = root.appendingPathComponent("args")
         let codexHomeFile = root.appendingPathComponent("forwarded-codex-home")
+        let appServerConfigFile = root.appendingPathComponent("app-server-config")
         try writeExecutable(
             """
             #!/bin/sh
             printf '%s\\n' "${CODEX_HOME:-}" > "$GRAFTTY_TEST_CODEX_HOME_FILE"
             if [ "$1" = "--enable" ] && [ "$2" = "hooks" ] && [ "$3" = "app-server" ]; then
+              cp "$CODEX_HOME/config.toml" "$GRAFTTY_TEST_APP_SERVER_CONFIG" || exit $?
               shift 3
               while [ "$#" -gt 0 ]; do
                 if [ "$1" = "--listen" ]; then
@@ -921,11 +956,15 @@ struct AgentHookInstallerWrapperTests {
         process.arguments = arguments
         var environment = [
             "PATH": "\(wrapperDirectory.path):\(realDirectory.path):/bin:/usr/bin",
+            "HOME": root.path,
             "TMPDIR": socketRoot.path,
             "GRAFTTY_TEST_ARGS_FILE": argsFile.path,
             "GRAFTTY_TEST_CODEX_HOME_FILE": codexHomeFile.path,
             "GRAFTTY_TEST_SYNC_MARKER": syncMarker.path,
             "GRAFTTY_TEST_SYNC_EXIT_STATUS": String(syncExitStatus),
+            "GRAFTTY_TEST_DURABLE_HOME": codexSource.path,
+            "GRAFTTY_TEST_MANAGED_HOME": codexHome.path,
+            "GRAFTTY_TEST_APP_SERVER_CONFIG": appServerConfigFile.path,
             "GRAFTTY_TEST_CODEX_EXIT_STATUS": String(codexExitStatus),
             "GRAFTTY_TEST_CODEX_SIGTERM": codexTerminatesWithSIGTERM ? "1" : "0",
         ]
@@ -1002,6 +1041,7 @@ struct AgentHookInstallerWrapperTests {
             codexSource.path,
             standardError,
             FileManager.default.fileExists(atPath: syncMarker.path),
+            try? String(contentsOf: appServerConfigFile, encoding: .utf8),
             wasBlockedByManagedHomeLock,
             ((try? FileManager.default.contentsOfDirectory(
                 at: socketRoot.appendingPathComponent("graftty-codex-app-server"),

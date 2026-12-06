@@ -112,6 +112,11 @@ _graftty_codex_runtime_home={{CODEX_HOME}}
         app-server|remote-control|exec|e|review|login|logout|mcp|plugin|mcp-server|app|completion|update|doctor|sandbox|debug|apply|a|archive|delete|unarchive|cloud|exec-server|features|help)
           return 1
           ;;
+        resume|fork)
+          shift
+          ! _graftty_codex_requests_help "$@"
+          return $?
+          ;;
         *)
           return 0
           ;;
@@ -309,7 +314,9 @@ _graftty_codex_runtime_home={{CODEX_HOME}}
     env CODEX_HOME="$_graftty_codex_admin_home" "$real_binary" "$@"
   )
   if [ "${GRAFTTY_DISABLE_AGENT_HOOKS:-}" != "1" ]; then
-  if [ "${CODEX_HOME:-}" != {{CODEX_HOME}} ]; then
+  # A new app-server needs the current snapshot even if the launch inherited
+  # the managed home. Direct commands in that environment can run in a sandbox.
+  if [ "${CODEX_HOME:-}" != {{CODEX_HOME}} ] || _graftty_codex_should_use_app_server "$@"; then
     {{GRAFTTY_CLI}} internal sync-codex-home || _graftty_codex_sync_status=$?
   fi
   if [ "$_graftty_codex_sync_status" -ne 0 ]; then

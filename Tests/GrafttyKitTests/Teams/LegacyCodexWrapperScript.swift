@@ -5,7 +5,7 @@ import Foundation
 /// from Swift string literals before the wrapper moved to
 /// `Teams/Resources/codex-wrapper.sh`, with deliberate #533 corrections for
 /// path quoting, the durable-home default, and missing lockf fallback,
-/// plus the AGENT-6.59 inline TUI flag.
+/// plus the AGENT-6.59 inline TUI flag and the TEAM-10.26 launch refresh.
 /// `CodexWrapperTemplateTests` proves the template matches those reviewed
 /// bytes; delete this file and those tests once the template has shipped.
 enum LegacyCodexWrapperScript {
@@ -140,6 +140,11 @@ enum LegacyCodexWrapperScript {
                   ;;
                 app-server|remote-control|exec|e|review|login|logout|mcp|plugin|mcp-server|app|completion|update|doctor|sandbox|debug|apply|a|archive|delete|unarchive|cloud|exec-server|features|help)
                   return 1
+                  ;;
+                resume|fork)
+                  shift
+                  ! _graftty_codex_requests_help "$@"
+                  return $?
                   ;;
                 *)
                   return 0
@@ -338,7 +343,9 @@ enum LegacyCodexWrapperScript {
             env CODEX_HOME="$_graftty_codex_admin_home" "$real_binary" "$@"
           )
           if [ "${GRAFTTY_DISABLE_AGENT_HOOKS:-}" != "1" ]; then
-          if [ "${CODEX_HOME:-}" != \(codexHomeLiteral) ]; then
+          # A new app-server needs the current snapshot even if the launch inherited
+          # the managed home. Direct commands in that environment can run in a sandbox.
+          if [ "${CODEX_HOME:-}" != \(codexHomeLiteral) ] || _graftty_codex_should_use_app_server "$@"; then
             \(shellLiteral(grafttyCLIPath)) internal sync-codex-home || _graftty_codex_sync_status=$?
           fi
           if [ "$_graftty_codex_sync_status" -ne 0 ]; then

@@ -3500,7 +3500,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEAM-10.3** When a wrapped Codex feature, plugin, marketplace, or MCP mutation runs, the application shall execute it against the user's durable Codex home so configuration and cache changes survive managed mirror rebuilds.
 
-**TEAM-10.4** When the Codex wrapper runs a non-administrative command with agent hooks enabled, the application shall reuse an inherited managed CODEX_HOME without rewriting it from inside the active agent sandbox and shall enable hooks on that managed Codex launch with a launch-scoped override.
+**TEAM-10.4** When a wrapped Codex runtime command with agent hooks enabled inherits the managed CODEX_HOME and runs without starting a managed app-server, the application shall reuse that home without rebuilding it and shall enable hooks with a launch-scoped override.
 
 **TEAM-10.5** When a wrapped Codex feature, plugin, marketplace, or MCP mutation succeeds, the application shall tell the caller that running Codex sessions must be reloaded before the configuration change is available.
 
@@ -3543,6 +3543,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TEAM-10.24** When Graftty refreshes a managed Codex config, the application shall retain hook trust hashes and enablement saved in that managed home without copying them into the durable config.
 
 **TEAM-10.25** When Graftty refreshes a managed Codex home after a /model choice, the application shall retain the saved model and reasoning effort across launches while honoring subsequent durable model changes.
+
+**TEAM-10.26** When Graftty starts or resumes a managed interactive Codex session, the application shall refresh the managed Codex home from the durable home before starting the app-server, even if the launch inherits the managed CODEX_HOME.
 
 ### TEAM-11.x — Idle Delivery
 
