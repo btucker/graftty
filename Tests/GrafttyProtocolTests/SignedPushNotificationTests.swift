@@ -8,7 +8,7 @@ import Testing
 @testable import GrafttyProtocol
 
 struct SignedPushNotificationTests {
-    @Test("@spec NOTIF-1.30: When a Mac prepares an encrypted push, the application shall accept recipient keys signed by a currently paired mobile device and reject unsigned or substituted keys.")
+    @Test("@spec NOTIF-1.36: When a Mac prepares an encrypted push, the application shall accept recipient keys signed by a currently paired mobile device and reject unsigned or substituted keys.")
     func recipientKeyRequiresCurrentPairing() throws {
         let paired = Curve25519.Signing.PrivateKey()
         let unrelated = Curve25519.Signing.PrivateKey()

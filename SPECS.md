@@ -1708,7 +1708,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **NOTIF-1.29** When an agent request is dismissed or superseded while native notification authorization or identity lookup is pending, the application shall suppress its obsolete notification before submission.
 
-**NOTIF-1.30** When a Mac prepares an encrypted push, the application shall accept recipient keys signed by a currently paired mobile device and reject unsigned or substituted keys.
+**NOTIF-1.30** When the user navigates elsewhere or a connection for a remote notification fails, the Mac application shall discard that pending activation.
 
 **NOTIF-1.31** When receiving an encrypted mobile push, the application shall reveal its content and route only after verifying the current paired host key and device identity.
 
@@ -1719,6 +1719,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **NOTIF-1.34** When relay sign-in fails, the application shall distinguish a canceled sign-in, an unavailable sign-in window, an unverifiable callback, and a relay connection failure without showing credentials.
 
 **NOTIF-1.35** When a notification's authenticated worktree snapshot fails during reconnect, the application shall retry a transient read once while the tap remains current.
+
+**NOTIF-1.36** When a Mac prepares an encrypted push, the application shall accept recipient keys signed by a currently paired mobile device and reject unsigned or substituted keys.
 
 ### NOTIF-2.x — Attention Badge Auto-Population
 
