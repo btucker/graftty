@@ -6,6 +6,23 @@
         <description>Updates for Graftty.</description>
         <language>en</language>
         <item>
+            <title>Version 0.9.0</title>
+            <sparkle:version>100.92.00</sparkle:version>
+            <sparkle:shortVersionString>0.9.0</sparkle:shortVersionString>
+            <pubDate>Sun, 06 Dec 2026 18:30:51 +0000</pubDate>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[<h2 dir="auto">What's new</h2>
+<ul dir="auto">
+<li>Pair new devices in Mac Settings → Devices. Keep the pane open, compare the six-digit code on both devices, and choose Accept on the host. The device you add needs a Graftty build that supports pairing approval. <a href="https://github.com/btucker/graftty/pull/928" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/928/hovercard">#928</a>, <a href="https://github.com/btucker/graftty/pull/943" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/943/hovercard">#943</a></li>
+<li>Move supported worktree conversations between paired hosts. When setting up a project on a runner, you can sign in to Git interactively, copy project history, and bring your Git author settings, compatible skills, and plugins. Graftty lists any Claude skills it skips so you can decide whether to continue. <a href="https://github.com/btucker/graftty/pull/944" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/944/hovercard">#944</a>, <a href="https://github.com/btucker/graftty/pull/954" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/954/hovercard">#954</a>, <a href="https://github.com/btucker/graftty/pull/961" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/961/hovercard">#961</a></li>
+<li>Remote terminals fit the Mac pane when you open a worktree and take display ownership. The full width of a scrollback mark now opens its hover preview. <a href="https://github.com/btucker/graftty/pull/945" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/945/hovercard">#945</a>, <a href="https://github.com/btucker/graftty/pull/962" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/962/hovercard">#962</a></li>
+<li>Graftty slows background polling under memory pressure, launches fewer Git processes, and does less repeated work in the sidebar, previews, and terminal layout. <a href="https://github.com/btucker/graftty/pull/942" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/942/hovercard">#942</a>, <a href="https://github.com/btucker/graftty/pull/949" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/949/hovercard">#949</a>, <a href="https://github.com/btucker/graftty/pull/950" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/950/hovercard">#950</a>, <a href="https://github.com/btucker/graftty/pull/957" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/957/hovercard">#957</a>, <a href="https://github.com/btucker/graftty/pull/958" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/958/hovercard">#958</a></li>
+<li>Paired connections prefer hybrid SSH key exchange when both peers support it. <a href="https://github.com/btucker/graftty/pull/936" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/936/hovercard">#936</a></li>
+</ul>
+<p dir="auto"><a href="https://github.com/btucker/graftty/compare/v0.8.4...v0.9.0">Full changelog</a></p>]]></description>
+            <enclosure url="https://github.com/btucker/graftty/releases/download/v0.9.0/Graftty-0.9.0.zip" length="56477372" type="application/octet-stream" sparkle:edSignature="jsaVR2TRvZFloMlY8URNekrvQJ4fmiDaSbNPSWjtXsODGUMMasGQ26+e09V1IeVcmS4q0VWw2Mehl8TJHcmkAg=="/>
+        </item>
+        <item>
             <title>Version 0.8.5-alpha.2</title>
             <sparkle:channel>prerelease</sparkle:channel>
             <sparkle:version>100.91.00</sparkle:version>
