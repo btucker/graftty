@@ -2,12 +2,13 @@ import CryptoKit
 import Foundation
 
 public enum PushRelayError: LocalizedError {
-    case invalidCallback, invalidResponse, signInInProgress
+    case invalidCallback, invalidResponse, signInInProgress, signInUnavailable
     public var errorDescription: String? {
         switch self {
         case .invalidResponse: return "The notification configuration is invalid."
         case .invalidCallback: return "The sign-in response could not be verified. Try signing in again."
         case .signInInProgress: return "Sign-in is already in progress."
+        case .signInUnavailable: return "Graftty could not open the GitHub sign-in window."
         }
     }
 }

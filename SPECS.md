@@ -1716,6 +1716,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **NOTIF-1.33** When an enrolled mobile device receives an agent event through its authenticated connection, the application shall use a single system alert path for that occurrence and keep local alerts for events outside the active push enrollment.
 
+**NOTIF-1.34** When relay sign-in fails, the application shall distinguish a canceled sign-in, an unavailable sign-in window, an unverifiable callback, and a relay connection failure without showing credentials.
+
 ### NOTIF-2.x — Attention Badge Auto-Population
 
 **NOTIF-2.1** When libghostty fires `COMMAND_FINISHED` with a zero exit code on a pane, the application shall set *that pane's* pane-scoped attention overlay to a checkmark indicator that auto-clears after 3 seconds. Sibling panes in the same worktree are unaffected.

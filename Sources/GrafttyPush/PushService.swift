@@ -1,3 +1,4 @@
+import AuthenticationServices
 import Combine
 import CryptoKit
 import Foundation
@@ -204,6 +205,15 @@ public final class PushService: ObservableObject {
         case PushRelayClient.Failure.invalidServerURL: "Enter an HTTPS notification relay origin."
         case PushRelayClient.Failure.httpStatus(let status): "The notification relay returned HTTP \(status)."
         case PushRelayEnvelope.Failure.payloadTooLarge: "The alert is too large to send through Apple."
+        case let error as PushRelayError: error.localizedDescription
+        case let error as ASWebAuthenticationSessionError:
+            switch error.code {
+            case .canceledLogin: "GitHub sign-in was canceled."
+            case .presentationContextNotProvided, .presentationContextInvalid:
+                PushRelayError.signInUnavailable.localizedDescription
+            @unknown default: "Graftty could not complete GitHub sign-in."
+            }
+        case is URLError: "Graftty could not connect to the notification relay."
         default: "The notification relay operation failed."
         }
     }

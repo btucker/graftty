@@ -1,5 +1,4 @@
 import AuthenticationServices
-import CryptoKit
 import Foundation
 #if canImport(AppKit)
 import AppKit
@@ -8,33 +7,49 @@ import UIKit
 #endif
 
 @MainActor
-final class PushSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
-    private var session: ASWebAuthenticationSession?
+final class PushSignIn {
+    private var session: (web: ASWebAuthenticationSession, context: PresentationContext)?
+
+    private final class PresentationContext: NSObject, ASWebAuthenticationPresentationContextProviding {
+        let anchor: ASPresentationAnchor
+
+        init(anchor: ASPresentationAnchor) { self.anchor = anchor }
+
+        func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+            anchor
+        }
+    }
+
     func authenticate(url: URL) async throws -> URL {
         guard session == nil else { throw PushRelayError.signInInProgress }
+        guard let anchor = Self.activeWindow() else { throw PushRelayError.signInUnavailable }
+        let context = PresentationContext(anchor: anchor)
         return try await withCheckedThrowingContinuation { continuation in
-            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "graftty") { [weak self] url, error in
+            let web = ASWebAuthenticationSession(url: url, callbackURLScheme: "graftty") { [weak self, weak context] url, error in
                 Task { @MainActor in
-                    self?.session = nil
+                    guard let self, let context, self.session?.context === context else { return }
+                    self.session = nil
                     if let error { continuation.resume(throwing: error) }
                     else if let url { continuation.resume(returning: url) }
                     else { continuation.resume(throwing: PushRelayError.invalidCallback) }
                 }
             }
-            session.presentationContextProvider = self
-            self.session = session
-            if !session.start() {
-                self.session = nil
-                continuation.resume(throwing: PushRelayError.invalidCallback)
+            web.presentationContextProvider = context
+            session = (web, context)
+            if !web.start() {
+                session = nil
+                continuation.resume(throwing: PushRelayError.signInUnavailable)
             }
         }
     }
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+
+    private static func activeWindow() -> ASPresentationAnchor? {
         #if canImport(AppKit)
-        return NSApp.keyWindow ?? NSApp.windows.first ?? ASPresentationAnchor()
+        return NSApp.keyWindow ?? NSApp.mainWindow
         #else
         return UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows).first(where: \.isKeyWindow) ?? ASPresentationAnchor()
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap(\.windows).first(where: \.isKeyWindow)
         #endif
     }
 }
