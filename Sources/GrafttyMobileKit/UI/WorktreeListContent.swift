@@ -63,6 +63,7 @@ public struct WorktreeListContent: View {
     @State private var worktreeScrollSpace = UUID()
     @State private var restoringWorktreeScroll = false
     @State private var restoredWorktreeProjectID: String?
+    @State private var expandedPinnedPile: PinnedPileSelection?
     private var orderMutationInFlight: Bool { orderMutationID != nil }
     /// The iPad sidebar paints a themed background that system colors don't follow.
     var sectionTitleColor: Color { theme?.sidebarSecondaryText ?? .secondary }
@@ -341,8 +342,14 @@ public struct WorktreeListContent: View {
             heldWorkingAgents = holding && isPhone && !isSidebar && showsProjectRail && destinationProjectID(in: merged) == nil
                 ? mobileProjection.workingAgents : nil
         }
-        .onChange(of: navigation.query) { _, _ in closeReport() }
-        .onChange(of: navigation.selectedProjectID) { _, _ in closeReport() }
+        .onChange(of: navigation.query) { _, query in
+            closeReport()
+            if !query.isEmpty { expandedPinnedPile = nil }
+        }
+        .onChange(of: navigation.selectedProjectID) { _, _ in
+            closeReport()
+            expandedPinnedPile = nil
+        }
         .onDisappear {
             session.supersedeOpens(keepingCreations: true)
             errorToastTask?.cancel()
@@ -1047,31 +1054,52 @@ public struct WorktreeListContent: View {
         Task { _ = try? await RelayedWorktreeManagementClient.send(request, using: provider) }
     }
 
-    /// Pinned agents as bare tiles on one glass shelf (LAYOUT-2.242, LAYOUT-2.225): tap opens,
+    /// Pinned agents as bare tiles on one glass shelf (LAYOUT-2.242, LAYOUT-2.225, LAYOUT-2.318):
+    /// matching pinned worktrees across hosts stack into a pile that fans out inline when tapped;
     /// a long press offers the row's menu, and dragging one onto another reorders.
     private func pinnedTiles(_ rows: [MergedWorktreeRow], projectID: String, projection: SidebarListProjection) -> some View {
-        let words = Dictionary(zip(rows.map(\.id), PinnedTile.words(for: rows.map {
-            PinnedTile.Name(name: $0.relativeName, isMainCheckout: $0.row.isMainCheckout, branch: $0.row.displayBranch)
-        })), uniquingKeysWith: { first, _ in first })
-        let badges = Dictionary(zip(rows.map(\.id), PinnedTile.hostBadges(words: rows.map { words[$0.id] ?? $0.relativeName },
-            hosts: rows.map { $0.hostLabel.isEmpty ? nil : $0.hostLabel })), uniquingKeysWith: { first, _ in first })
+        let items = PinnedTilePile.items(from: rows, localDeviceID: nil)
+        let selectedRowID = rows.first(where: { isSelected($0.row) })?.id
+        let labels = PinnedTilePile.singleTileLabels(for: items, selectedRowID: selectedRowID)
         let spacing: CGFloat = 8
         let minimumWidth: CGFloat = isPhone ? 72 : PinnedTile.minimumWidth
         // Limit the available width to five columns even on a landscape phone.
         let maximumWidth: CGFloat = isPhone ? 5 * 86 + 4 * spacing : .infinity
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: minimumWidth), spacing: spacing)], spacing: spacing) {
-            ForEach(rows) { row in
-                pinnedTile(row, word: words[row.id] ?? row.relativeName, badge: badges[row.id] ?? nil, context: projection.context(for: row.row))
+        let columns = [GridItem(.adaptive(minimum: minimumWidth), spacing: spacing)]
+        return PinnedTileShelfContent(
+            items: items,
+            expandedPileID: expandedPinnedPile?.expandedPileID(for: projectID),
+            columns: columns,
+            spacing: spacing,
+            onCollapse: { expandedPinnedPile = nil },
+            single: { row in
+                pinnedTile(row, word: labels.words[row.id] ?? row.relativeName, badge: labels.badges[row.id] ?? nil,
+                           context: projection.context(for: row.row))
                     .draggable(row.id)
                     .dropDestination(for: String.self) { ids, _ in
-                        guard let source = ids.first, source != row.id, !orderMutationInFlight,
-                              let from = rows.firstIndex(where: { $0.id == source }),
-                              let to = rows.firstIndex(where: { $0.id == row.id }) else { return false }
-                        movePinned(source: source, target: row.id, after: from < to, projectID: projectID)
-                        return true
+                        handlePinnedTileDrop(ids: ids, targetID: row.id, rows: rows, projectID: projectID)
                     }
+            },
+            pile: { pile in
+                pinnedTilePile(pile, projectID: projectID, selectedRowID: selectedRowID, projection: projection)
+                    .dropDestination(for: String.self) { ids, _ in
+                        handlePinnedTileDrop(ids: ids, targetID: pile.slotAnchor.id, rows: rows, projectID: projectID)
+                    }
+            },
+            fanned: { pile, row in
+                pinnedTile(
+                    row,
+                    word: pile.hostDisplayName(for: row, localDeviceID: nil),
+                    badge: pile.fannedSubtitle(for: row),
+                    context: projection.context(for: row.row),
+                    onDidSelect: { expandedPinnedPile = nil }
+                )
+                .draggable(row.id)
+                .dropDestination(for: String.self) { ids, _ in
+                    handlePinnedTileDrop(ids: ids, targetID: row.id, rows: rows, projectID: projectID)
+                }
             }
-        }
+        )
         .pinnedTileShelf()
         .frame(maxWidth: maximumWidth)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1082,7 +1110,51 @@ public struct WorktreeListContent: View {
         .moveDisabled(true)
     }
 
-    private func pinnedTile(_ row: MergedWorktreeRow, word: String, badge: String?, context: SidebarWorktreeContext) -> some View {
+    private func handlePinnedTileDrop(ids: [String], targetID: String, rows: [MergedWorktreeRow], projectID: String) -> Bool {
+        guard let source = ids.first, source != targetID, !orderMutationInFlight,
+              let from = rows.firstIndex(where: { $0.id == source }),
+              let to = rows.firstIndex(where: { $0.id == targetID }) else { return false }
+        movePinned(source: source, target: targetID, after: from < to, projectID: projectID)
+        return true
+    }
+
+    private func pinnedTilePile(_ pile: PinnedTilePile, projectID: String, selectedRowID: String?,
+                                projection: SidebarListProjection) -> some View {
+        let rep = pile.representative(selectedRowID: selectedRowID)
+        let wt = rep.row
+        let memberID = SidebarProjection.projectID(wt)
+        let project = feed.state.projects.first { $0.id == memberID }
+            ?? SidebarProject(id: memberID, repositoryID: wt.repositoryID ?? memberID, name: wt.repoDisplayName)
+        let state = pile.aggregateState {
+            PinnedTileState.resolve(context: projection.context(for: $0.row), isCached: $0.availability == .wakeable)
+        }
+        let isSelected = selectedRowID != nil && rep.id == selectedRowID
+        let word = PinnedTile.word(name: wt.displayName, isMainCheckout: wt.isMainCheckout, branch: wt.displayBranch)
+        let hostBadge = isSelected ? pile.hostDisplayName(for: rep, localDeviceID: nil) : nil
+        let opening = pile.rows.contains { isOpening($0.row) }
+        let expand = { expandedPinnedPile = PinnedPileSelection(projectID: projectID, pileID: pile.id) }
+        return PinnedTilePileFace(
+            identity: wt.iconIdentity,
+            project: project,
+            imageData: MobileWorktreeIdentity.iconData(for: wt, in: projectIcons, drawings: worktreeDrawingCache.images),
+            word: word,
+            hostBadge: hostBadge,
+            hostCount: pile.rows.count,
+            state: state,
+            isSelected: isSelected,
+            isOpening: opening
+        )
+        .onTapGesture(perform: expand)
+        .pinnedTileAccessibility(
+            label: pile.accessibilityLabel(word: word, selectedHost: hostBadge, state: state),
+            isSelected: isSelected,
+            open: expand
+        )
+        .accessibilityValue(opening ? "Opening" : "")
+    }
+
+    private func pinnedTile(_ row: MergedWorktreeRow, word: String, badge: String?, context: SidebarWorktreeContext,
+                            onDidSelect: (() -> Void)? = nil) -> some View {
         let wt = row.row
         let isCached = row.availability == .wakeable
         let state = PinnedTileState.resolve(context: context, isCached: isCached)
@@ -1091,11 +1163,17 @@ public struct WorktreeListContent: View {
             ?? SidebarProject(id: memberID, repositoryID: wt.repositoryID ?? memberID, name: wt.repoDisplayName)
         let host = row.showsHostLabel ? row.hostLabel : nil
         let opening = isOpening(wt)
+        let open = {
+            if !opening {
+                beginSelectingWorktree(wt)
+                onDidSelect?()
+            }
+        }
         return PinnedTileFace(identity: wt.iconIdentity, project: project,
                               imageData: MobileWorktreeIdentity.iconData(for: wt, in: projectIcons, drawings: worktreeDrawingCache.images),
                               word: word,
                               hostBadge: badge, state: state, isSelected: isSelected(wt), isOpening: opening)
-            .onTapGesture { if !opening { beginSelectingWorktree(wt) } }
+            .onTapGesture(perform: open)
             .contextMenu {
                 if !wt.state.isInFlight {
                     MobileWorktreeRowMenu(context: context, onReport: { showReport(wt) }, onDismiss: { dismissRequest(wt) })
@@ -1111,9 +1189,7 @@ public struct WorktreeListContent: View {
             }
             .modifier(reportPopover(wt, context: context))
             .modifier(deleteConfirmation(wt))
-            .pinnedTileAccessibility(name: row.relativeName, host: host, state: state, isSelected: isSelected(wt)) {
-                if !opening { beginSelectingWorktree(wt) }
-            }
+            .pinnedTileAccessibility(name: row.relativeName, host: host, state: state, isSelected: isSelected(wt), open: open)
             .accessibilityValue(opening ? "Opening" : "")
             .id(row.id)
     }

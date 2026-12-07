@@ -22,9 +22,16 @@ struct PinnedTileGridTests {
         // its twin, so production tiles set none.
         let rows = [row("/Users/me/app", host: "mac"), row("/Users/me/app", host: "studio")]
         #expect(rows[0].id != rows[1].id)
-        let grid = PinnedTileGrid(rows: rows) { row in
-            Color.red.frame(height: 40)
-        }
+        let grid = PinnedTileShelfContent(
+            items: rows.map(PinnedTileItem.single),
+            expandedPileID: nil,
+            columns: PinnedTile.macColumns,
+            spacing: 6,
+            onCollapse: {},
+            single: { _ in Color.red.frame(height: 40) },
+            pile: { _ in Color.green.frame(height: 40) },
+            fanned: { _, _ in Color.blue.frame(height: 40) }
+        )
         .frame(width: 260, alignment: .topLeading)
         let renderer = ImageRenderer(content: grid)
         renderer.scale = 1

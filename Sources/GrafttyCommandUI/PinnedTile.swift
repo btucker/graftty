@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// @spec LAYOUT-2.225
 /// While a pinned agent is shown as a tile, the application shall show an orange dot before its name only while it asks for user input, a pulsing blue dot while it works even if a notification is pending, fade it while its host sleeps, and draw no dot otherwise, including after a turn stops.
@@ -47,6 +48,10 @@ public enum PinnedTileState: Sendable, Equatable {
 public enum PinnedTile {
     /// Four tiles across at the default sidebar width.
     public static let minimumWidth: CGFloat = 56
+    /// Adaptive grid columns for macOS pinned tile shelves.
+    public static var macColumns: [GridItem] {
+        [GridItem(.adaptive(minimum: minimumWidth), spacing: 6)]
+    }
 
     /// @spec LAYOUT-2.226
     /// The word on a tile's caption band: the first part of the worktree's
@@ -80,16 +85,20 @@ public enum PinnedTile {
         names.map { word(name: $0.name, isMainCheckout: $0.isMainCheckout, branch: $0.branch) }
     }
 
+    /// Single-line status summary shared by tile and pile hover tooltips.
+    static func hoverSummary(for status: SidebarRowStatus) -> String? {
+        switch status {
+        case .question(let text, _): return "Needs your input: " + text
+        case .notification(let text, _), .working(let text), .whereWeAre(let text, _): return text
+        case .none: return nil
+        }
+    }
+
     /// What hovering a tile on Mac says. A native tooltip never takes focus
     /// from the terminal the way a popover window could.
     public static func hoverText(name: String, host: String?, status: SidebarRowStatus) -> String {
         let heading = ([name] + (host.map { [$0] } ?? [])).joined(separator: " · ")
-        let line: String?
-        switch status {
-        case .question(let text, _): line = "Needs your input: " + text
-        case .notification(let text, _), .working(let text), .whereWeAre(let text, _): line = text
-        case .none: line = nil
-        }
+        let line = hoverSummary(for: status)
         return ([heading] + (line.map { [$0] } ?? [])).joined(separator: "\n")
     }
 

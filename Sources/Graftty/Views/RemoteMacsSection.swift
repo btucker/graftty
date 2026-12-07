@@ -636,7 +636,9 @@ struct RemoteMacsSection: View {
         // The tile names its host only when told to (another agent shares its name);
         // hover and VoiceOver always do.
         let badge = tile.hostLabel.flatMap { $0.isEmpty ? nil : $0 }
-        let host = badge ?? tile.remoteMac.label
+        let originLabel = worktree.origin?.deviceLabel
+        let host = (originLabel?.isEmpty == false ? originLabel : nil)
+            ?? (tile.remoteMac.label.isEmpty ? nil : tile.remoteMac.label)
         let face = PinnedTileFace(identity: worktree.iconIdentity, project: project,
                                   imageData: worktree.isMainCheckout ? projectIcons[.init(worktree)] : drawingData(for: worktree),
                                   word: tile.tileWord ?? PinnedTile.word(name: tile.displayName, isMainCheckout: worktree.isMainCheckout, branch: worktree.displayBranch),
