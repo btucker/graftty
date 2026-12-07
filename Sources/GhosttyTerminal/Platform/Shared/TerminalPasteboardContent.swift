@@ -133,13 +133,21 @@ public enum TerminalPasteboardContent {
             .filter(\.isFileURL)
         }
 
+        /// Whether the pasteboard carries a file rather than text: document
+        /// or image data, or a file's URL. Asked through the detection API,
+        /// which reads no contents.
+        public static func hasFiles(in pasteboard: UIPasteboard = .general) -> Bool {
+            pasteboard.contains(pasteboardTypes: [UTType.fileURL.identifier])
+                || TerminalFileStaging.fileType(among: pasteboard.types) != nil
+        }
+
         /// Image or document data on the pasteboard, staged under
-        /// ``fileDirectory`` and returned as space-joined shell-escaped
-        /// paths, or `nil` when there is none. Completes on the main queue.
+        /// ``fileDirectory``; empty when there is none. Completes on the
+        /// main queue.
         @MainActor
         static func files(
             from pasteboard: UIPasteboard = .general,
-            completion: @escaping @MainActor (String?) -> Void,
+            completion: @escaping @MainActor ([URL]) -> Void,
         ) {
             let items = pasteboard.itemProviders.compactMap { provider in
                 TerminalFileStaging.fileType(among: provider.registeredTypeIdentifiers)
@@ -153,7 +161,7 @@ public enum TerminalPasteboardContent {
             // through an item provider: take the encoded bytes when it has
             // them, decode through `UIImage` only as a last resort.
             guard pasteboard.hasImages else {
-                completion(nil)
+                completion([])
                 return
             }
             let encoded = [UTType.png, .jpeg, .heic].lazy
@@ -166,7 +174,7 @@ public enum TerminalPasteboardContent {
             } else if let data = pasteboard.image?.pngData() {
                 TerminalFileStaging.stage(data: data, name: "image", type: .png, completion: completion)
             } else {
-                completion(nil)
+                completion([])
             }
         }
 

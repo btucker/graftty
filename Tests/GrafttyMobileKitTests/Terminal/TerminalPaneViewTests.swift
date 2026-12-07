@@ -327,6 +327,23 @@ struct TerminalPaneViewTests {
         #expect(contextLengthAtPaste == [0])
     }
 
+    @Test("@spec IOS-11.36: When a paste or drop on the mobile terminal saves files on the device, the application shall hand them to the pane's host instead of typing their device paths, discarding them when no host takes them.")
+    func stagedFilesGoToTheHost() throws {
+        let container = TerminalInputContainerView(frame: .zero)
+        let handler = try #require(container.terminalView.onStagedFiles)
+        var received: [[URL]] = []
+        container.onFilesPasted = { received.append($0) }
+        let url = URL(fileURLWithPath: "/tmp/report.pdf")
+        handler([url])
+        #expect(received == [[url]])
+
+        container.onFilesPasted = nil
+        let orphan = FileManager.default.temporaryDirectory.appendingPathComponent("orphan-\(UUID().uuidString).pdf")
+        try Data([1]).write(to: orphan)
+        handler([orphan])
+        #expect(!FileManager.default.fileExists(atPath: orphan.path))
+    }
+
     #if !targetEnvironment(macCatalyst)
     @Test("Arming Ctrl preserves marked text while selecting and deleting it")
     func stickyControlDoesNotTransformPendingComposition() throws {

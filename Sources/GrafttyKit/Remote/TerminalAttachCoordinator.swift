@@ -135,8 +135,12 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
     /// Run the final ownership check and input enqueue together on the
     /// transport's event loop, after clipboard work leaves MainActor.
     private let dispatchImageCommit: @Sendable (@escaping @Sendable () -> Void) -> Void
+    /// Nil when the pane's shell cannot read this host's files (IOS-11.33).
+    private let fileStaging: HostFileStaging?
     private var imageUpload = ImagePasteUpload()
     private var imageUploadEpoch: UInt64?
+    /// The current upload's file name; nil for an image upload.
+    private var imageUploadFileName: String?
     private var pendingImageCommit: UUID?
 
     public init(
@@ -152,6 +156,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
         followDisplayGrid: @escaping @Sendable (DisplayOwnershipSnapshot) -> Void = { _ in },
         supportsImagePaste: Bool = true,
         pasteImage: (@MainActor @Sendable (Data) -> Bool)? = nil,
+        fileStaging: HostFileStaging? = HostFileStaging(),
         dispatchImageCommit: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() }
     ) {
         self.sessionName = sessionName
@@ -166,6 +171,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
         self.write = write
         self.supportsImagePaste = supportsImagePaste
         self.pasteImage = pasteImage ?? { HostImagePasteboard.write($0) }
+        self.fileStaging = fileStaging
         self.dispatchImageCommit = dispatchImageCommit
         self.registration = broadcaster.register(sessionName: sessionName, clientID: clientID) { [weak self] snapshot in
             self?.sendOwnershipSnapshot(snapshot)
@@ -205,6 +211,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                 sendText(WebControlEnvelope.grid(cols: sourceGrid.cols, rows: sourceGrid.rows).encoded())
             }
             if supportsImagePaste { sendText(WebControlEnvelope.imagePaste(.available).encoded()) }
+            if fileStaging != nil { sendText(WebControlEnvelope.imagePaste(.fileAvailable).encoded()) }
 
         case let .takeControl(protocolClientID, _, cols, rows):
             guard bindOrVerify(protocolClientID: protocolClientID) else { return }
@@ -260,15 +267,15 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
     private func handleImagePaste(_ message: ImagePasteMessage) {
         let id: UUID
         switch message {
-        case .begin(let value, _), .chunk(let value, _, _), .commit(let value), .cancel(let value):
+        case .begin(let value, _, _), .chunk(let value, _, _), .commit(let value), .cancel(let value):
             id = value
-        case .available, .result:
+        case .available, .fileAvailable, .result:
             return
         }
         do {
-            let completed: Data? = try lock.withLock {
+            let completed: (data: Data, fileName: String?)? = try lock.withLock {
                 let snapshot = ownershipStore.snapshot(sessionName: sessionName)
-                guard supportsImagePaste, !detached, attached,
+                guard !detached, attached,
                       ownershipStore.isAttachedOwner(sessionName: sessionName, clientID: clientID) else {
                     throw ImagePasteUpload.UploadError.invalidUpload
                 }
@@ -279,9 +286,13 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                 }
                 guard pendingImageCommit == nil else { throw ImagePasteUpload.UploadError.invalidUpload }
                 switch message {
-                case .begin(_, let byteCount):
+                case .begin(_, let byteCount, let fileName):
+                    guard fileName == nil ? supportsImagePaste : fileStaging != nil else {
+                        throw ImagePasteUpload.UploadError.invalidUpload
+                    }
                     try imageUpload.begin(id: id, byteCount: byteCount)
                     imageUploadEpoch = snapshot.epoch
+                    imageUploadFileName = fileName
                 case .chunk(_, let offset, let data):
                     guard imageUploadEpoch == snapshot.epoch else { throw ImagePasteUpload.UploadError.invalidUpload }
                     try imageUpload.append(id: id, offset: offset, data: data)
@@ -289,13 +300,18 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                     guard imageUploadEpoch == snapshot.epoch else { throw ImagePasteUpload.UploadError.invalidUpload }
                     let data = try imageUpload.finish(id: id)
                     pendingImageCommit = id
-                    return data
+                    return (data, imageUploadFileName)
                 default:
                     break
                 }
                 return nil
             }
             guard let completed else { return }
+            if let fileName = completed.fileName, let fileStaging {
+                stageFile(completed.data, named: fileName, id: id, in: fileStaging)
+                return
+            }
+            let image = completed.data
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let error: String? = self.lock.withLock {
@@ -306,7 +322,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                         if self.pendingImageCommit == id { self.pendingImageCommit = nil }
                         return "Pane control changed before the image could be pasted."
                     }
-                    guard self.pasteImage(completed) else {
+                    guard self.pasteImage(image) else {
                         self.pendingImageCommit = nil
                         return "The host could not put this image on its clipboard."
                     }
@@ -316,7 +332,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                     self.sendText(WebControlEnvelope.imagePaste(.result(id: id, error: error)).encoded())
                 } else {
                     self.dispatchImageCommit { [weak self] in
-                        self?.enqueueImagePaste(id: id)
+                        self?.enqueuePaste(id: id, input: Data([0x16]))
                     }
                 }
             }
@@ -328,7 +344,33 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
         }
     }
 
-    private func enqueueImagePaste(id: UUID) {
+    /// Writes an uploaded file where the pane's shell can read it, then
+    /// types its quoted path as a paste, followed by a space so a further
+    /// file's path or the user's words stay separate (IOS-11.30). The
+    /// host cannot see whether the program enabled bracketed paste; the
+    /// phone's own clipboard paste wraps unconditionally (IOS-11.9) and
+    /// this matches it.
+    private func stageFile(_ data: Data, named name: String, id: UUID, in staging: HostFileStaging) {
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let staged: URL
+            do {
+                staged = try staging.stage(data, named: name, id: id)
+            } catch {
+                guard let self else { return }
+                self.lock.withLock { if self.pendingImageCommit == id { self.pendingImageCommit = nil } }
+                self.sendText(WebControlEnvelope.imagePaste(.result(
+                    id: id, error: "The host could not save this file."
+                )).encoded())
+                return
+            }
+            let input = Data("\u{1B}[200~\(FileDropFormatter.format(paths: [staged.path])) \u{1B}[201~".utf8)
+            self?.dispatchImageCommit { [weak self] in
+                self?.enqueuePaste(id: id, input: input)
+            }
+        }
+    }
+
+    private func enqueuePaste(id: UUID, input: Data) {
         let error: String? = lock.withLock {
             defer { if pendingImageCommit == id { pendingImageCommit = nil } }
             let snapshot = ownershipStore.snapshot(sessionName: sessionName)
@@ -341,7 +383,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
         }
         // A writer may close its channel synchronously on queue overflow,
         // which re-enters detach(). Do not hold our lock across that call.
-        if error == nil { write(Data([0x16])) }
+        if error == nil { write(input) }
         // Success confirms submission to the transport's input writer.
         // The terminal protocol cannot acknowledge the CLI's clipboard read.
         sendText(WebControlEnvelope.imagePaste(.result(id: id, error: error)).encoded())

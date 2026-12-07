@@ -142,7 +142,7 @@ struct TerminalFileStagingTests {
                 continuation.resume(returning: paths)
             }
         }
-        let escaped = try #require(result)
+        let escaped = try #require(TerminalFileStaging.pathText(result))
         let path = escaped.replacingOccurrences(of: "\\ ", with: " ")
         #expect(escaped.contains("staged\\ dir/"))
         #expect(path.hasSuffix(".txt"))

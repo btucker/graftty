@@ -57,8 +57,13 @@ struct RetainedTerminalReplay {
 public final class SessionClient {
 
     public private(set) var imagePasteProgress: Double?
+    /// True while the upload in progress is a file rather than an image.
+    public private(set) var imagePasteIsFile = false
     public var imagePasteError: String?
     private var supportsImagePaste = false
+    private var supportsFilePaste = false
+    /// Files waiting their turn after the upload in progress (IOS-11.34).
+    private var pendingFileUploads: [URL] = []
     private var imagePasteID: UUID?
     private var imagePasteTask: Task<Void, Never>?
     private var imagePasteInputTask: Task<Void, Never>?
@@ -992,6 +997,47 @@ public final class SessionClient {
         startImagePaste { data }
     }
 
+    /// IOS-11.34: files a paste or drop saved on this device, sent to the
+    /// pane's host one after another. The host saves each where the shell
+    /// can read it and types its path; the device copy is removed once its
+    /// bytes are read. Typing waits behind the whole batch, as it waits
+    /// behind an image paste. IOS-11.35: a host without file uploads or a
+    /// file over the limit stops the batch before anything is sent.
+    public func sendFilePaste(_ files: [URL]) {
+        guard let first = files.first else { return }
+        func refuse(_ error: String?) {
+            Self.discardFiles(files)
+            if let error { imagePasteError = error }
+        }
+        guard role != .preview, !stopped, wsReadyTask != nil else { return refuse(nil) }
+        guard imagePasteID == nil else {
+            return refuse("Wait for the current paste to finish before pasting files.")
+        }
+        guard supportsFilePaste else {
+            return refuse("File paste requires an updated Graftty host running this pane locally.")
+        }
+        let tooLarge = files.contains { file in
+            ((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) > ImagePasteMessage.maxImageBytes
+        }
+        guard !tooLarge else { return refuse("Files must be no larger than 10 MB to paste.") }
+        pendingFileUploads = Array(files.dropFirst())
+        startFileUpload(first)
+    }
+
+    private func startFileUpload(_ file: URL) {
+        startImagePaste(fileName: file.lastPathComponent) {
+            await Task.detached(priority: .userInitiated) {
+                defer { try? FileManager.default.removeItem(at: file) }
+                return try? Data(contentsOf: file)
+            }.value
+        }
+    }
+
+    /// Removes files a paste or drop saved on this device.
+    public nonisolated static func discardFiles(_ files: [URL]) {
+        for file in files { try? FileManager.default.removeItem(at: file) }
+    }
+
     private func canStartImagePaste() -> Bool {
         guard role != .preview, !stopped, imagePasteID == nil else { return false }
         guard supportsImagePaste else {
@@ -1001,12 +1047,14 @@ public final class SessionClient {
         return true
     }
 
-    private func startImagePaste(prepare: @escaping @Sendable () async -> Data?) {
+    private func startImagePaste(fileName: String? = nil, prepare: @escaping @Sendable () async -> Data?) {
         guard let ready = wsReadyTask else { return }
         let id = UUID()
         let generation = transportGeneration
         let writeGeneration = terminalWriteGeneration
+        let noun = fileName == nil ? "Image" : "File"
         imagePasteID = id
+        imagePasteIsFile = fileName != nil
         imagePasteError = nil
         imagePasteProgress = 0
         recordActivity()
@@ -1014,7 +1062,7 @@ public final class SessionClient {
         imagePasteTimeout = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .seconds(30)) } catch { return }
             guard let self, self.imagePasteID == id else { return }
-            self.finishImagePaste(id: id, error: "Image paste was not confirmed. Check the prompt before trying again.")
+            self.finishImagePaste(id: id, error: "\(noun) paste was not confirmed. Check the prompt before trying again.")
         }
         imagePasteTask = Task { @MainActor [weak self] in
             let prepared = await prepare()
@@ -1024,17 +1072,21 @@ public final class SessionClient {
             }
             guard isCurrent() else { return }
             guard let data = prepared else {
-                self?.finishImagePaste(id: id, error: "This clipboard image could not be prepared for pasting.")
+                self?.finishImagePaste(id: id, error: fileName == nil
+                    ? "This clipboard image could not be prepared for pasting."
+                    : "\(fileName ?? "This file") could not be read for pasting.")
                 return
             }
             guard !data.isEmpty, data.count <= ImagePasteMessage.maxImageBytes else {
-                self?.finishImagePaste(id: id, error: "Clipboard images must be no larger than 10 MB as PNG.")
+                self?.finishImagePaste(id: id, error: fileName == nil
+                    ? "Clipboard images must be no larger than 10 MB as PNG."
+                    : "Files must be no larger than 10 MB to paste.")
                 return
             }
             let ws = await ready.value
             guard isCurrent() else { return }
             guard let ws else {
-                self?.finishImagePaste(id: id, error: "Image paste was interrupted. Check the connection.")
+                self?.finishImagePaste(id: id, error: "\(noun) paste was interrupted. Check the connection.")
                 return
             }
             do {
@@ -1061,7 +1113,7 @@ public final class SessionClient {
                           self?.ownershipSnapshot?.epoch == epoch else { throw CancellationError() }
                     try await ws.send(.text(WebControlEnvelope.imagePaste(message).encoded()))
                 }
-                try await send(.begin(id: id, byteCount: data.count))
+                try await send(.begin(id: id, byteCount: data.count, fileName: fileName))
                 for offset in stride(from: 0, to: data.count, by: ImagePasteMessage.chunkSize) {
                     let end = min(offset + ImagePasteMessage.chunkSize, data.count)
                     try await send(.chunk(id: id, offset: offset, data: data.subdata(in: offset..<end)))
@@ -1073,7 +1125,7 @@ public final class SessionClient {
                 // resumes. Once queued input is flushing, that acknowledgement
                 // owns completion even if the earlier send reports an error.
                 guard self?.imagePasteID == id, self?.imagePasteInputTask == nil else { return }
-                self?.finishImagePaste(id: id, error: "Image paste was interrupted. Check the connection and pane control.")
+                self?.finishImagePaste(id: id, error: "\(noun) paste was interrupted. Check the connection and pane control.")
             }
         }
     }
@@ -1084,6 +1136,15 @@ public final class SessionClient {
             guard imagePasteInputTask == nil else { return }
             imagePasteTimeout?.cancel()
             imagePasteTimeout = nil
+            // The next file goes before held typing, so every path lands
+            // ahead of what the user typed while the batch uploaded.
+            if !pendingFileUploads.isEmpty {
+                imagePasteTask?.cancel()
+                imagePasteTask = nil
+                imagePasteID = nil
+                startFileUpload(pendingFileUploads.removeFirst())
+                return
+            }
         }
         if error == nil, !imagePasteInput.frames.isEmpty, let ready = wsReadyTask {
             let generation = transportGeneration
@@ -1133,6 +1194,9 @@ public final class SessionClient {
         imagePasteEpoch = nil
         imagePasteInput.clear()
         imagePasteProgress = nil
+        imagePasteIsFile = false
+        Self.discardFiles(pendingFileUploads)
+        pendingFileUploads = []
         imagePasteError = error
         imagePasteTask?.cancel()
         imagePasteTask = nil
@@ -1144,6 +1208,7 @@ public final class SessionClient {
 
     private func resetImagePaste() {
         supportsImagePaste = false
+        supportsFilePaste = false
         if let id = imagePasteID {
             finishImagePaste(id: id, error: "The connection closed before image paste was confirmed. Check the prompt before trying again.")
         }
@@ -1484,6 +1549,8 @@ public final class SessionClient {
         switch envelope {
         case .imagePaste(.available):
             supportsImagePaste = true
+        case .imagePaste(.fileAvailable):
+            supportsFilePaste = true
         case .imagePaste(.result(let id, let error)):
             finishImagePaste(id: id, error: error)
         case .imagePaste:

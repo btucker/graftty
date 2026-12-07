@@ -1989,6 +1989,83 @@ struct SessionClientTests {
         }
     }
 
+    private func stagedFiles(_ contents: [String: Data]) throws -> [URL] {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("file-paste-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return try contents.keys.sorted().map { name in
+            let url = folder.appendingPathComponent(name)
+            try contents[name]!.write(to: url)
+            return url
+        }
+    }
+
+    private func uploadBegins(_ ws: FakeWS) -> [(id: UUID, fileName: String?)] {
+        ws.sent.compactMap { frame in
+            guard case .text(let text) = frame,
+                  case .imagePaste(.begin(let id, _, let fileName)) = try? WebControlEnvelope.parse(Data(text.utf8))
+            else { return nil }
+            return (id, fileName)
+        }
+    }
+
+    @Test("""
+    @spec IOS-11.34: When the user pastes or drops files on mobile, the application shall upload each file in turn to the pane's host under its own name and remove the copy saved on the device, holding later typing until the host has typed every file's path.
+    """)
+    func filePasteUploadsEachFileThenReleasesTyping() async throws {
+        let ws = FakeWS()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.start()
+        defer { client.stop() }
+        try await confirmOwner(client, ws: ws)
+        client.handleTextFrame(WebControlEnvelope.imagePaste(.fileAvailable).encoded())
+        let files = try stagedFiles(["a.pdf": Data("one".utf8), "b.txt": Data("two".utf8)])
+        client.sendFilePaste(files)
+        client.sendSoftwareKeyboardText("read these")
+
+        try await waitUntil("first file committed") { imageCommitID(ws) != nil }
+        let first = try #require(uploadBegins(ws).first)
+        #expect(first.fileName == "a.pdf")
+        #expect(!FileManager.default.fileExists(atPath: files[0].path))
+        client.handleTextFrame(WebControlEnvelope.imagePaste(.result(id: first.id, error: nil)).encoded())
+
+        try await waitUntil("second file begun") { uploadBegins(ws).count == 2 }
+        let second = uploadBegins(ws)[1]
+        #expect(second.fileName == "b.txt")
+        try await waitUntil("second file committed") {
+            ws.sent.contains { frame in
+                guard case .text(let text) = frame,
+                      case .imagePaste(.commit(let id)) = try? WebControlEnvelope.parse(Data(text.utf8)) else { return false }
+                return id == second.id
+            }
+        }
+        #expect(binaryFrames(ws).isEmpty)
+        client.handleTextFrame(WebControlEnvelope.imagePaste(.result(id: second.id, error: nil)).encoded())
+        try await waitUntil("held typing delivered") { binaryFrames(ws).count == 1 }
+        #expect(binaryFrames(ws) == [Data("read these".utf8)])
+        #expect(!FileManager.default.fileExists(atPath: files[1].path))
+        #expect(client.imagePasteError == nil)
+    }
+
+    @Test("""
+    @spec IOS-11.35: If the pane's host does not accept file uploads or a pasted or dropped file is larger than 10 MB, then the mobile application shall explain why, remove the device copies, and type nothing.
+    """, arguments: [false, true])
+    func filePasteRefusesWithoutTypingADevicePath(oversized: Bool) async throws {
+        let ws = FakeWS()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.start()
+        defer { client.stop() }
+        try await confirmOwner(client, ws: ws)
+        if oversized { client.handleTextFrame(WebControlEnvelope.imagePaste(.fileAvailable).encoded()) }
+        let size = oversized ? ImagePasteMessage.maxImageBytes + 1 : 3
+        let files = try stagedFiles(["a.pdf": Data(count: size)])
+        client.sendFilePaste(files)
+        #expect(client.imagePasteError?.contains(oversized ? "10 MB" : "updated Graftty host") == true)
+        #expect(client.imagePasteProgress == nil)
+        #expect(!FileManager.default.fileExists(atPath: files[0].path))
+        try await expectNever("anything sent") { !binaryFrames(ws).isEmpty || !uploadBegins(ws).isEmpty }
+    }
+
     private func imageCommitID(_ ws: FakeWS) -> UUID? {
         ws.sent.compactMap { frame -> UUID? in
             guard case .text(let text) = frame,
