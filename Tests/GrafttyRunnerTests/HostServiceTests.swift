@@ -3,6 +3,11 @@ import CryptoKit
 #else
 import Crypto
 #endif
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import GrafttyKit
 import GrafttyProtocol
@@ -127,6 +132,103 @@ struct HostServiceTests {
             throw error
         }
         await client.close(); await service.stop()
+    }
+
+    @Test("@spec TEAM-14.39: When an agent requests an unscoped roster on a headless runner, the application shall include local members and discover connected Macs' members over the team channels those Macs opened.", .timeLimit(.minutes(1)))
+    func runnerDiscoversMacRosterThroughIncomingConnection() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let service = try HostService(configuration: fixture.configuration)
+        let clientKey = Curve25519.Signing.PrivateKey()
+        let device = RemoteDeviceID(value: "test-mac")
+        let macProject = "/projects/testing"
+        let macWorktree = macProject + "/.worktrees/foo#bar"
+        let agentID = "codex-123456abcdef"
+        let remote = TeamListMember(name: "testing/foo", branch: "foo", worktreePath: macWorktree,
+            isMainWorktree: false, isRunning: true,
+            agents: [.init(id: agentID, address: macWorktree + "#" + agentID, runtime: .codex,
+                           displayName: "Tester", isReachable: true, paneSessionName: nil)],
+            projectPath: macProject, projectName: "testing")
+        let publicKey = clientKey.publicKey.rawRepresentation
+        try HostService.trust(.init(deviceID: device.value, displayName: "Test Mac", publicKey: publicKey.base64EncodedString()),
+            publicKeyData: publicKey, configuration: fixture.configuration)
+        let identity = try HostService.identity(configuration: fixture.configuration)
+        let hostKey = try RemoteIdentityPublicKey(rawRepresentation: #require(Data(base64Encoded: identity.publicKey)))
+        let client = DirectSSHHostConnection(clientKey: clientKey, expectedHostFingerprint: RemoteIdentityFingerprint(of: hostKey))
+        do {
+            let port = try await service.start()
+            let list = NotificationMessage.teamList(callerWorktree: fixture.repository.path)
+            let local = try await roster(list, fixture: fixture)
+            #expect(local.members.map(\.worktreePath) == [fixture.repository.path])
+            try await client.connect(host: "127.0.0.1", port: port)
+            let team = try await client.makeTeamClient(handler: { bytes in
+                #expect((try? JSONDecoder().decode(RemoteTeamRequest.self, from: bytes)) == .list)
+                return (try? JSONEncoder().encode(RemoteTeamResponse.members([remote]))) ?? Data()
+            }, onClose: {})
+            defer { team.close() }
+            try await team.open()
+            // A reply to the runner's roster confirms the server registered the
+            // channel before the CLI requests members in the reverse direction.
+            let request = try JSONEncoder().encode(RemoteTeamRequest.list)
+            let response = try await team.send(request)
+            guard case .members(let members) = try JSONDecoder().decode(RemoteTeamResponse.self, from: response) else {
+                throw HostRuntimeError.invalid("Expected the runner's local roster")
+            }
+            #expect(members.map(\.worktreePath) == [fixture.repository.path])
+            for command in [list, .teamMembers(callerWorktree: fixture.repository.path, worktree: nil, repo: nil)] {
+                let result = try await roster(command, fixture: fixture)
+                #expect(result.team == local.team)
+                #expect(result.members.count == 2)
+                #expect(result.members.first == local.members.first)
+                let member = try #require(result.members.first { $0.name == "Test Mac/testing/foo" })
+                #expect(member.projectName == remote.projectName)
+                #expect(member.worktreePath == (try RemoteTeamAddress(deviceID: device, worktreePath: macWorktree).rawValue))
+                #expect(member.projectPath == (try RemoteTeamAddress(deviceID: device, worktreePath: macProject).rawValue))
+                let agent = try #require(member.agents.first)
+                #expect(agent.address == (try RemoteTeamAddress(deviceID: device, worktreePath: macWorktree, suffix: agentID).rawValue))
+                #expect(agent.isReachable)
+            }
+            let scoped = try await roster(.teamMembers(callerWorktree: nil, worktree: nil, repo: fixture.repository.path),
+                                          fixture: fixture)
+            #expect(scoped.members == local.members)
+            await client.close()
+            let disconnected = try await roster(list, fixture: fixture)
+            #expect(disconnected.members == local.members)
+        } catch {
+            await client.close(); await service.stop()
+            throw error
+        }
+        await service.stop()
+    }
+
+    private func roster(_ request: NotificationMessage, fixture: Fixture) async throws -> TeamListDocument {
+        let path = fixture.configuration.socketPath
+        return try await Task.detached {
+            let fd = socket(AF_UNIX, GrafttyPOSIX.streamSocket, 0)
+            try #require(fd >= 0)
+            defer { close(fd) }
+            try #require(GrafttyPOSIX.configureNoSigPipe(fd) == 0)
+            var timeout = timeval(tv_sec: 7, tv_usec: 0)
+            try #require(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0)
+            var address = sockaddr_un()
+            address.sun_family = sa_family_t(AF_UNIX)
+            try #require(path.utf8.count < MemoryLayout.size(ofValue: address.sun_path))
+            withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
+            let connected = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    GrafttyPOSIX.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            try #require(connected == 0)
+            let payload = try JSONEncoder().encode(request)
+            try SocketIO.writeAll(fd: fd, string: String(decoding: payload, as: UTF8.self) + "\n")
+            try #require(GrafttyPOSIX.shutdown(fd, Int32(SHUT_WR)) == 0)
+            let reply = try SocketResponseDecoder.decode(SocketIO.readAll(fd: fd, cap: 1_048_576)).get()
+            guard case .teamList(let team, let members) = reply else {
+                throw HostRuntimeError.invalid("Expected a roster, received \(reply)")
+            }
+            return TeamListDocument(team: team, members: members)
+        }.value
     }
 
     @Test("@spec REMOTE-22.16: If the headless SSH listener cannot bind, then the application shall keep its readiness administration socket unavailable and clean up local control sockets.", .timeLimit(.minutes(1)))

@@ -43,6 +43,7 @@ public final class HeadlessHostRuntime {
     let agentLiveness = ClaudeSessionRegistry()
     lazy var controlPlatform = HeadlessControlPlatform(runtime: self)
     var deliveryTask: Task<Void, Never>?
+    package var remoteTeamMembers: (@MainActor @Sendable () async -> [TeamListMember])?
     public var remoteTeamSender: (@MainActor @Sendable (TeamSendRequest) async -> ResponseMessage)?
     var maintenance: HostMaintenance?
     var repositoryBranches: [String: RemoteBranchSnapshot] = [:]

@@ -101,11 +101,9 @@ final class SocketRequestRouter {
     /// Request/response path (`SocketServer.onAsyncRequest`). The shared
     /// core answers attention, recap, team, capability, and worktree
     /// create/remove messages (routing `graftty-mac:` recipients through
-    /// `remoteTeamRouter`) and hands the rest to `handlePaneRequest`; team
-    /// lists then gain remote members.
+    /// `remoteTeamRouter`) and hands the rest to `handlePaneRequest`.
     func handleRequest(_ message: NotificationMessage) async -> ResponseMessage? {
-        let response = await ControlRequestCore.handleRequest(message, platform: self)
-        return await remoteTeamRouter.includingRemoteMembers(in: response, for: message)
+        await ControlRequestCore.handleRequest(message, platform: self)
     }
 
     /// Mac-specific dispatch for requests the shared core does not own.

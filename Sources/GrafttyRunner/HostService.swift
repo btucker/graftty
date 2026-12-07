@@ -21,9 +21,10 @@ final class HostService {
     private let runtime: HeadlessHostRuntime
     private let socket: SocketServer
     private let ssh: DirectSSHHostServer
+    private let trustedPeers: TrustedPeerStore
     private let mcpBridge: MCPWorkerBridge
     private var admin: HostAdministrationServer?
-    private var peers: [RemoteDeviceID: TeamRPCSession] = [:]
+    private var peers: [RemoteDeviceID: (label: String, session: TeamRPCSession)] = [:]
     private var signalSources: [DispatchSourceSignal] = []
     private let interruptionSource: (any HostInterruptionSource)?
     private let interruptionPollInterval: Duration
@@ -92,6 +93,7 @@ final class HostService {
         runtime.origin = WorktreeOrigin(deviceID: id, deviceLabel: identity.displayName, relayDepth: 0)
         let identityStore = HostIdentityStore(directory: configuration.identityDirectory)
         let trusted = TrustedPeerStore(directory: configuration.identityDirectory)
+        trustedPeers = trusted
         mcpBridge = MCPWorkerBridge(authorize: { identity in
             guard let peer = try? trusted.get(id: identity.deviceID) else { return false }
             return peer.fingerprint == identity.fingerprint && (peer.kind == .mac || peer.kind == .linux)
@@ -174,12 +176,15 @@ final class HostService {
                 catch { return .error(String(describing: error)) }
             }
         }
+        runtime.remoteTeamMembers = { [weak self] in
+            await self?.teamMembers() ?? []
+        }
         runtime.remoteTeamSender = { [weak self] send in
             guard let self, let address = RemoteTeamAddress(rawValue: send.recipient),
-                  let session = self.peers[address.deviceID] else {
+                  let session = self.peers[address.deviceID]?.session else {
                 return .error("remote team connection is unavailable")
             }
-            guard runtime.state.worktree(forPath: send.callerWorktree) != nil else {
+            guard self.runtime.state.worktree(forPath: send.callerWorktree) != nil else {
                 return .error("caller is not registered")
             }
             do {
@@ -235,8 +240,10 @@ final class HostService {
                 guard let request = try? JSONDecoder().decode(RemoteTeamRequest.self, from: bytes) else { return Data() }
                 let response = await runtime.remoteTeam(request, deviceID: device)
                 return (try? JSONEncoder().encode(response)) ?? Data()
-            }, onConnect: { [weak self] device, session in await self?.connected(device, session: session) },
-                onDisconnect: { [weak self] device, id in await self?.disconnected(device, id: id) })
+            }, onConnect: { [weak self, trustedPeers] device, session in
+                let label = (try? trustedPeers.get(id: device))?.displayName ?? device.value
+                await self?.connected(device, label: label, session: session)
+            }, onDisconnect: { [weak self] device, id in await self?.disconnected(device, id: id) })
             await ssh.setInviteEnrollment(Self.inviteEnrollment(book: inviteBook, configuration: configuration))
             let port = try await ssh.start(host: configuration.bindAddress, port: configuration.sshPort)
             startTailcat()
@@ -311,8 +318,25 @@ final class HostService {
         }
     }
 
-    private func connected(_ device: RemoteDeviceID, session: TeamRPCSession) { peers[device] = session }
-    private func disconnected(_ device: RemoteDeviceID, id: UUID) { if peers[device]?.id == id { peers[device] = nil } }
+    private func connected(_ device: RemoteDeviceID, label: String, session: TeamRPCSession) {
+        guard !Task.isCancelled else { return }
+        peers[device] = (label, session)
+    }
+
+    private func disconnected(_ device: RemoteDeviceID, id: UUID) {
+        if peers[device]?.session.id == id { peers[device] = nil }
+    }
+
+    private func teamMembers() async -> [TeamListMember] {
+        let routes = peers.map { device, peer in
+            RemoteTeamRoster.Peer(deviceID: device, connectionID: peer.session.id, label: peer.label) { data in
+                try await peer.session.send(data)
+            }
+        }
+        return await RemoteTeamRoster.members(from: routes) { peer in
+            peers[peer.deviceID]?.session.id == peer.connectionID
+        }
+    }
 
     private func pollInterruption() async {
         guard let interruptionSource else { return }

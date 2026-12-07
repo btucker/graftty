@@ -100,6 +100,7 @@ public protocol ControlTeamPlatform: AnyObject {
 
 @MainActor
 public protocol ControlRemoteTeamRouting: AnyObject {
+    func members() async -> [TeamListMember]
     func send(callerWorktree: String, callerAgentID: String?, recipient: String,
               text: String, priority: TeamInboxPriority) async -> ResponseMessage
 }

@@ -88,6 +88,10 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
         await runtime.hostRequest(message)
     }
 
+    func members() async -> [TeamListMember] {
+        await runtime.remoteTeamMembers?() ?? []
+    }
+
     func send(callerWorktree: String, callerAgentID: String?, recipient: String,
               text: String, priority: TeamInboxPriority) async -> ResponseMessage {
         guard let sender = runtime.remoteTeamSender else { return .error("remote team connection is unavailable") }

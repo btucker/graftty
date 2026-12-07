@@ -3678,6 +3678,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEAM-14.38** While native reply sockets are available, the application shall bound their count and accepted frame size, omit system-message reply sockets, reuse an existing message binding, and reject new bindings after close.
 
+**TEAM-14.39** When an agent requests an unscoped roster on a headless runner, the application shall include local members and discover connected Macs' members over the team channels those Macs opened.
+
 ### TEAM-15.x — Native agent completion
 
 **TEAM-15.1** When a user types a percent prefix at a word boundary in a native iOS terminal, the application shall buffer the completion token locally, filter agent suggestions, and insert only the selected address without submitting terminal input.

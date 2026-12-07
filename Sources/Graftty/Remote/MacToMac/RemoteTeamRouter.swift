@@ -117,61 +117,14 @@ final class RemoteTeamRouter {
         }
     }
 
-    func includingRemoteMembers(
-        in response: ResponseMessage?,
-        for request: NotificationMessage
-    ) async -> ResponseMessage? {
-        guard case .teamList(let name, let localMembers) = response else { return response }
-        switch request {
-        case .teamList, .teamMembers(_, worktree: nil, repo: nil):
-            return .teamList(teamName: name, members: localMembers + (await members()))
-        default:
-            return response
-        }
-    }
-
     func members() async -> [TeamListMember] {
-        let selected = routes.keys.compactMap { device -> (RemoteDeviceID, Route)? in
-            preferredRoute(for: device).map { (device, $0) }
-        }
-        let responses = await withTaskGroup(of: (RemoteDeviceID, Route, [TeamListMember]).self) { group in
-            for (device, route) in selected {
-                group.addTask {
-                    do {
-                        let data = try await route.send(JSONEncoder().encode(RemoteTeamRequest.list))
-                        if case .members(let members) = try JSONDecoder().decode(RemoteTeamResponse.self, from: data) {
-                            return (device, route, members)
-                        }
-                    } catch { }
-                    return (device, route, [])
-                }
+        let selected = routes.keys.compactMap { device in
+            preferredRoute(for: device).map { route in
+                RemoteTeamRoster.Peer(deviceID: device, connectionID: route.id, label: route.label, send: route.send)
             }
-            var result: [(RemoteDeviceID, Route, [TeamListMember])] = []
-            for await response in group { result.append(response) }
-            return result
         }
-        return responses.sorted { $0.0.value < $1.0.value }.flatMap { device, route, members in
-            guard routes[device]?[route.id] != nil else { return [TeamListMember]() }
-            return members.compactMap { member in
-                guard let address = try? RemoteTeamAddress(deviceID: device, worktreePath: member.worktreePath) else { return nil }
-                return TeamListMember(
-                    name: "\(route.label)/\(member.name)",
-                    branch: member.branch,
-                    worktreePath: address.rawValue,
-                    isMainWorktree: member.isMainWorktree,
-                    isRunning: member.isRunning,
-                    agents: member.agents.compactMap { agent in
-                        guard let identity = TeamAgentIdentity(rawValue: agent.id),
-                              identity.runtime == agent.runtime,
-                              let qualified = try? RemoteTeamAddress(deviceID: device, worktreePath: member.worktreePath, suffix: agent.id) else { return nil }
-                        return TeamListAgent(id: agent.id, address: qualified.rawValue, runtime: agent.runtime, displayName: agent.displayName, isReachable: agent.isReachable, paneSessionName: agent.paneSessionName)
-                    },
-                    projectPath: member.projectPath.flatMap {
-                        try? RemoteTeamAddress(deviceID: device, worktreePath: $0).rawValue
-                    },
-                    projectName: member.projectName
-                )
-            }
+        return await RemoteTeamRoster.members(from: selected) { peer in
+            routes[peer.deviceID]?[peer.connectionID] != nil
         }
     }
 

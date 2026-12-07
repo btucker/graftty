@@ -11,6 +11,15 @@ struct ControlRequestCoreTests {
     @MainActor
     final class RecordingRouting: ControlRemoteTeamRouting {
         var sends: [(caller: String, agent: String?, recipient: String, text: String, priority: TeamInboxPriority)] = []
+        var rosterRequests = 0
+        let remoteMember = TeamListMember(name: "Studio/remote/main", branch: "main", worktreePath: "graftty-mac://studio/remote",
+            isMainWorktree: true, isRunning: true)
+
+        func members() async -> [TeamListMember] {
+            rosterRequests += 1
+            return [remoteMember]
+        }
+
         func send(callerWorktree: String, callerAgentID: String?, recipient: String,
                   text: String, priority: TeamInboxPriority) async -> ResponseMessage {
             sends.append((callerWorktree, callerAgentID, recipient, text, priority))
@@ -139,6 +148,30 @@ struct ControlRequestCoreTests {
             try teamInbox.appendAgentCompletion(teamID: repo.path, teamName: repo.displayName,
                 to: parent, completionID: completionID, body: body)
         }
+    }
+
+    @Test("@spec TEAM-14.32: When a team member query specifies a repository or worktree, the application shall preserve that scope and fetch remote members only for unscoped roster queries.")
+    func scopedMembersStayLocal() async throws {
+        let platform = try RecordingPlatform()
+        let routing = try #require(platform.routing)
+        for request in [
+            NotificationMessage.teamMembers(callerWorktree: "/repo", worktree: nil, repo: "/repo"),
+            .teamMembers(callerWorktree: "/repo", worktree: "/repo", repo: nil)
+        ] {
+            let response = await ControlRequestCore.handleRequest(request, platform: platform)
+            guard case .teamList(_, let members) = response else { Issue.record("Expected roster"); continue }
+            #expect(members.map(\.worktreePath) == ["/repo"])
+        }
+        #expect(routing.rosterRequests == 0)
+        for request in [
+            NotificationMessage.teamList(callerWorktree: "/repo"),
+            .teamMembers(callerWorktree: "/repo", worktree: nil, repo: nil)
+        ] {
+            let response = await ControlRequestCore.handleRequest(request, platform: platform)
+            guard case .teamList(_, let members) = response else { Issue.record("Expected roster"); continue }
+            #expect(members.map(\.worktreePath) == ["/repo", routing.remoteMember.worktreePath])
+        }
+        #expect(routing.rosterRequests == 2)
     }
 
     /// The hook carries no prompt text, so it cannot tell the user's prompt from a teammate's
