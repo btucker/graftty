@@ -25,9 +25,6 @@ public struct AgentChatEndpoint: Sendable, Equatable {
     }
 }
 
-/// How Chat reaches a Claude Code session. Filled in by the Claude backend.
-public struct ClaudeChatTarget: Sendable, Equatable {}
-
 public enum AgentChatResolution: Sendable, Equatable {
     case endpoint(AgentChatEndpoint)
     /// The reason is shown to the user in place of Chat.

@@ -6094,6 +6094,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.227** When the terminal answers first and the hook is cancelled, the host shall drop the request.
 
+**AGENT-6.228** When Chat opens on a Claude tab, the application shall show the transcript history and then each row Claude appends.
+
+**AGENT-6.229** When the Claude process exits, the application shall end Chat with The agent exited; when its session file names another conversation, the application shall end Chat as switched conversations.
+
+**AGENT-6.230** While a Claude tab waits on a permission its hook registered, Chat shall show it as answerable with accept and decline only; without a registration, the last unanswered tool call shall show as answerable only in the terminal.
+
+**AGENT-6.231** While a Claude tab is idle and a viewer that mirrors drafts is open, Chat shall mirror the terminal's draft, and an unreadable or pasted-content box shall mirror as no draft.
+
+**AGENT-6.232** When a Chat message is submitted to an idle Claude tab, the application shall clear the terminal draft with Ctrl-E, Ctrl-U, Backspace passes, paste the text in one bracketed paste, then send Return as a separate write.
+
 ## CLI — CLI
 
 ### CLI-1.x
