@@ -5978,7 +5978,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.186** When a user switches views with unsent input, the application shall preserve each view's draft in its original input field without submitting it.
 
-**AGENT-6.187** When a paired viewer selects Chat or Terminal, the application shall change only that viewer's presentation and preserve the session's input ownership.
+**AGENT-6.187** When a paired viewer selects Chat or Terminal, the application shall change only that viewer's presentation and preserve the terminal's display ownership.
 
 **AGENT-6.188** When the user chooses a command from the command list of an agent tab's Chat view, the application shall insert its invocation into the editable draft, close the list, and wait for the user to send it.
 
@@ -6013,6 +6013,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.203** When checking for provider exits, the host shall leave an absent lifecycle directory absent and reuse unchanged directory listings and decoded events across drains.
 
 **AGENT-6.204** While team inbox I/O is blocked, the host shall be able to read and retire provider exit files.
+
+**AGENT-6.205** When an authenticated viewer submits a message or answers an approval in agent Chat, the application shall admit the action without requiring or altering terminal display ownership.
+
+**AGENT-6.206** When agent Chat summarizes a collapsed work group, the application shall describe the actual files edited, commands run, or tools invoked without inventing counts or status.
 
 ## CLI — CLI
 

@@ -160,7 +160,7 @@ public final class AgentChatModel {
         case .busy: "The agent is working. Send this when the turn finishes."
         case .ended: "This conversation has ended."
         case .staleBinding: "The agent moved to another conversation. Reopen Chat to continue."
-        case .notController: "Another device controls this agent. Take control to send."
+        case .notController: "This device does not currently have control to send."
         case .unavailable: "The agent could not be reached. Your message was not sent."
         }
     }

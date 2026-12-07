@@ -10,6 +10,7 @@ struct MobileAgentChatView: View {
     let agent: AgentSessionInfo
     let model: AgentChatModel
     let theme: GhosttyThemeColors
+    var isPaneFocused: Bool = true
     let showTerminal: () -> Void
     @Environment(\.remoteConnectionCoordinator) private var coordinator
 
@@ -18,7 +19,7 @@ struct MobileAgentChatView: View {
             model: model, tabID: "\(agent.id)/\(agent.assignmentID ?? "")", agentName: agent.name,
             connection: coordinator?.agentChatConnection(worktreePath: worktreePath, agentID: agent.id, on: host)
                 ?? .unavailable("The host connection is unavailable."),
-            theme: theme, showTerminal: showTerminal
+            theme: theme, isPaneFocused: isPaneFocused, showTerminal: showTerminal
         )
     }
 }

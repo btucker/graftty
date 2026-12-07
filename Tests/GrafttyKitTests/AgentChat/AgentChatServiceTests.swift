@@ -12,7 +12,6 @@ struct AgentChatServiceTests {
         let path = "/repo/wt"
         let sessionName: String
         let storage: CodexAppServerSessionStorage
-        let ownership = SessionDisplayOwnershipStore()
         var state: AppState
         var agent: ManagedAgent
         let servers = Servers()
@@ -38,7 +37,7 @@ struct AgentChatServiceTests {
             let servers = servers
             service = AgentChatService(
                 host: AgentChatHost(connect: { _ in servers.make() }),
-                storage: storage, ownership: ownership, state: { [unowned self] in self.state }
+                storage: storage, state: { [unowned self] in self.state }
             )
         }
 
@@ -62,11 +61,22 @@ struct AgentChatServiceTests {
             AgentChatBinding(agentID: agent.id, assignmentID: agent.assignmentID.uuidString, conversationID: thread)
         }
 
-        func submit(_ id: String, as viewer: AgentChatViewer, thread: String = "thread-1") async -> AgentChatSubmissionResult {
+        func submit(_ id: String, thread: String = "thread-1") async -> AgentChatSubmissionResult {
             await service.submit(
                 AgentChatSubmission(binding: binding(thread), submissionID: id, text: "hello"),
-                worktreePath: path, viewer: viewer
+                worktreePath: path
             )
+        }
+
+        func answer(_ requestID: String, thread: String = "thread-1") async -> Bool {
+            await service.answer(
+                binding: binding(thread), requestID: requestID, decision: .accept,
+                worktreePath: path
+            )
+        }
+
+        func finishTurn(_ server: FakeCodexServer) {
+            server.push(#"{"method":"thread/status/changed","params":{"threadId":"thread-1","status":{"type":"idle"}}}"#)
         }
     }
 
@@ -86,69 +96,52 @@ struct AgentChatServiceTests {
         return nil
     }
 
-    @Test func theHostMacSendsWhenNobodyHasClaimedTheSession() async throws {
+    @Test func submittingStartsATurnOnTheBoundSession() async throws {
         let fixture = try Fixture()
         #expect(attached(await fixture.service.open(worktreePath: fixture.path, agentID: fixture.agent.id)) != nil)
-        #expect(await fixture.submit("s1", as: .host) == .accepted)
+        #expect(await fixture.submit("s1") == .accepted)
         #expect(fixture.servers.all.first?.sent("turn/start").count == 1)
     }
 
-    @Test func aDeviceSendsOnlyWhileItOwnsTheDisplay() async throws {
+    @Test("@spec AGENT-6.205: When an authenticated viewer submits a message or answers an approval in agent Chat, the application shall admit the action without requiring or altering terminal display ownership.")
+    func authenticatedViewersActWithoutTerminalDisplayOwnership() async throws {
         let fixture = try Fixture()
-        _ = await fixture.service.open(worktreePath: fixture.path, agentID: fixture.agent.id)
-        #expect(await fixture.submit("s1", as: .device("phone")) == .rejected(.notController))
+        let first = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id)
+        let second = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id)
+        guard case .attached(_, let updates) = await first.open(),
+              attached(await second.open()) != nil else {
+            Issue.record("Expected both viewer connections to attach"); return
+        }
+        let server = try #require(fixture.servers.all.first)
+        #expect(fixture.servers.all.count == 1)
 
-        _ = fixture.ownership.attachClient(
-            sessionName: fixture.sessionName, clientID: DisplayClientID("ssh-phone-1"), kind: .ios,
-            role: .interactive, visible: true, grid: .daemonFallback, identity: "ssh-device:phone"
-        )
-        #expect(await fixture.submit("s2", as: .host) == .rejected(.notController))
-        #expect(await fixture.submit("s3", as: .device("tablet")) == .rejected(.notController))
-        #expect(await fixture.submit("s4", as: .device("phone")) == .accepted)
-        #expect(fixture.servers.all.first?.sent("turn/start").count == 1)
+        // First viewer submits without any terminal display ownership claim.
+        #expect(await first.submit(.init(binding: fixture.binding(), submissionID: "s1", text: "from phone")) == .accepted)
+        fixture.finishTurn(server)
+        for await update in updates {
+            if case .turnState(.idle) = update.event { break }
+        }
+
+        // Second viewer submits to the same shared session without claiming display ownership.
+        #expect(await second.submit(.init(binding: fixture.binding(), submissionID: "s2", text: "from mac")) == .accepted)
+        #expect(server.sent("turn/start").count == 2)
+
+        // Pending approval can be answered by any authenticated viewer connection.
+        server.push(#"{"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"t","itemId":"i","command":"swift test"}}"#)
+        for await update in updates {
+            if case .requestOpened(let req) = update.event, req.id == "7" { break }
+        }
+        #expect(await second.answer(fixture.binding(), "7", .accept) == true)
     }
 
-    @Test func theHostMacDoesNotSendWhileAPairedMacOwnsTheDisplay() async throws {
+    @Test("@spec AGENT-6.187: When a paired viewer selects Chat or Terminal, the application shall change only that viewer's presentation and preserve the terminal's display ownership.")
+    func openingChatSendsNoTurnsAndSharesOneSession() async throws {
         let fixture = try Fixture()
-        _ = await fixture.service.open(worktreePath: fixture.path, agentID: fixture.agent.id)
-        // A paired Mac attaches as a Mac client under its own device identity.
-        _ = fixture.ownership.attachClient(
-            sessionName: fixture.sessionName, clientID: DisplayClientID("ssh-laptop-1"), kind: .mac,
-            role: .interactive, visible: true, grid: .daemonFallback, identity: "ssh-device:laptop"
-        )
-        #expect(await fixture.submit("s1", as: .host) == .rejected(.notController))
-        #expect(await fixture.submit("s2", as: .device("laptop")) == .accepted)
-        #expect(fixture.servers.all.first?.sent("turn/start").count == 1)
-    }
-
-    @Test func theHostMacSendsWhileItsOwnWindowOwnsTheDisplay() async throws {
-        let fixture = try Fixture()
-        _ = await fixture.service.open(worktreePath: fixture.path, agentID: fixture.agent.id)
-        // The host's own terminal attaches with no device identity.
-        _ = fixture.ownership.attachClient(
-            sessionName: fixture.sessionName, clientID: DisplayClientID("mac-local"), kind: .mac,
-            role: .interactive, visible: true, grid: .daemonFallback
-        )
-        #expect(await fixture.submit("s1", as: .host) == .accepted)
-    }
-
-    @Test("@spec AGENT-6.187: When a paired viewer selects Chat or Terminal, the application shall change only that viewer's presentation and preserve the session's input ownership.")
-    func aViewerThatOpensChatDoesNotTakeControl() async throws {
-        let fixture = try Fixture()
-        _ = fixture.ownership.attachClient(
-            sessionName: fixture.sessionName, clientID: DisplayClientID("ssh-phone-1"), kind: .ios,
-            role: .interactive, visible: true, grid: .daemonFallback, identity: "ssh-device:phone"
-        )
-        let before = fixture.ownership.snapshot(sessionName: fixture.sessionName)
-
-        // Another device and the host Mac both read the conversation in Chat.
-        let tablet = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id, viewer: .device("tablet"))
-        #expect(attached(await tablet.open()) != nil)
+        let viewer = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id)
+        #expect(attached(await viewer.open()) != nil)
         #expect(attached(await fixture.service.open(worktreePath: fixture.path, agentID: fixture.agent.id)) != nil)
-
-        #expect(fixture.ownership.snapshot(sessionName: fixture.sessionName) == before)
-        #expect(await fixture.submit("s1", as: .device("tablet")) == .rejected(.notController))
-        #expect(await fixture.submit("s2", as: .device("phone")) == .accepted)
+        #expect(fixture.servers.all.count == 1)
+        #expect(fixture.servers.all.first?.sent("turn/start").isEmpty == true)
     }
 
     @Test func aConversationChangedInTheTerminalRejectsTheOldDraft() async throws {
@@ -156,12 +149,12 @@ struct AgentChatServiceTests {
         _ = await fixture.service.open(worktreePath: fixture.path, agentID: fixture.agent.id)
         try fixture.switchConversation(to: "thread-2")
 
-        #expect(await fixture.submit("s1", as: .host) == .rejected(.staleBinding))
+        #expect(await fixture.submit("s1") == .rejected(.staleBinding))
         #expect(fixture.servers.all.first?.sent("turn/start").isEmpty == true)
 
         let reopened = attached(await fixture.service.open(worktreePath: fixture.path, agentID: fixture.agent.id))
         #expect(reopened?.binding == fixture.binding("thread-2"))
-        #expect(await fixture.submit("s2", as: .host, thread: "thread-2") == .accepted)
+        #expect(await fixture.submit("s2", thread: "thread-2") == .accepted)
     }
 
     @Test func aTabWithNoRegisteredServerIsUnavailable() async throws {

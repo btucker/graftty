@@ -712,10 +712,9 @@ extension GrafttyApp {
             await chromeBroker.disconnect(viewerID: viewer)
         }
         let agentChatService = services.agentChatService
-        let agentChatOpener: AgentChatChannelHandler.Opener = { deviceID, worktreePath, agentID in
+        let agentChatOpener: AgentChatChannelHandler.Opener = { _, worktreePath, agentID in
             await MainActor.run {
-                agentChatService.connection(worktreePath: worktreePath, agentID: agentID,
-                                            viewer: .device(deviceID.value))
+                agentChatService.connection(worktreePath: worktreePath, agentID: agentID)
             }
         }
 

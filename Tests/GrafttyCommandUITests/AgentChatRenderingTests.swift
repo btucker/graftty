@@ -48,7 +48,8 @@ struct AgentChatRenderingTests {
                 let editor = try #require(views.compactMap { $0 as? NSTextView }.first { $0.isEditable }?.enclosingScrollView)
                 let editorFrame = editor.convert(editor.bounds, to: host)
                 let column = min(width - 40, 760)
-                #expect(editorFrame.width >= column - 40 && editorFrame.width <= column)
+                // The single-row composer places the `/` and Send controls inline beside the editor.
+                #expect(editorFrame.width >= column - 110 && editorFrame.width <= column)
                 #expect(abs(editorFrame.midX - host.bounds.midX) < 8)
                 // A legacy scrollbar takes space inside the scroll view on some Macs.
                 let transcript = try #require(scrollViews.max { $0.bounds.height < $1.bounds.height })

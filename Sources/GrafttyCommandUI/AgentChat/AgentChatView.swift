@@ -9,6 +9,7 @@ public struct AgentChatView: View {
     private let theme: GhosttyThemeColors
     private let agentName: String
     private let connection: AgentChatConnection
+    private let isPaneFocused: Bool
     private let showTerminal: () -> Void
     @FocusState private var composerFocused: Bool
     @State private var highlighted = 0
@@ -17,15 +18,22 @@ public struct AgentChatView: View {
     /// Counts the viewer's requests to attach again after a failure.
     @State private var attempt = 0
 
+    private struct FocusTrigger: Equatable {
+        let tabID: String
+        let loaded: Bool
+        let isPaneFocused: Bool
+    }
+
     public init(
         model: AgentChatModel, tabID: String, agentName: String, connection: AgentChatConnection,
-        theme: GhosttyThemeColors, showTerminal: @escaping () -> Void
+        theme: GhosttyThemeColors, isPaneFocused: Bool = true, showTerminal: @escaping () -> Void
     ) {
         self.model = model
         self.tabID = tabID
         self.agentName = agentName
         self.theme = theme
         self.connection = connection
+        self.isPaneFocused = isPaneFocused
         self.showTerminal = showTerminal
     }
 
@@ -61,7 +69,15 @@ public struct AgentChatView: View {
         .task(id: "\(tabID)/\(attempt)") {
             await model.run(connection)
         }
-        .onAppear { composerFocused = true }
+        .onChange(
+            of: FocusTrigger(tabID: tabID, loaded: model.snapshot != nil, isPaneFocused: isPaneFocused),
+            initial: true
+        ) { _, trigger in
+            guard trigger.isPaneFocused, trigger.loaded,
+                  !model.isBrowsingCommands, model.snapshot?.endedReason == nil else { return }
+            // Defer so the TextEditor inserted by the snapshot swap is mounted before focus moves.
+            Task { composerFocused = true }
+        }
         .onChange(of: model.isDraftExpanded) { _, _ in
             // Expanding swaps in another editor. Focus it once it is on
             // screen, so the keyboard stays up.
@@ -82,58 +98,115 @@ public struct AgentChatView: View {
     }
 
     @ViewBuilder private func transcript(_ snapshot: AgentChatSnapshot) -> some View {
-        let scroll = ScrollView {
-            AgentChatTranscriptView(snapshot: snapshot, disclosureForeground: theme.chatDisclosureForeground)
-        }
-        .defaultScrollAnchor(.bottom)
         if #available(macOS 15, iOS 18, *) {
-            scroll.defaultScrollAnchor(.top, for: .alignment)
+            AgentChatModernScrollView(snapshot: snapshot, theme: theme)
+                .id(tabID)
         } else {
-            scroll
+            ScrollView {
+                AgentChatTranscriptView(
+                    snapshot: snapshot,
+                    disclosureForeground: theme.chatDisclosureForeground
+                )
+            }
+            .defaultScrollAnchor(.bottom)
+            .clipped()
+            .id(tabID)
         }
     }
 
     private func requestCard(_ request: AgentChatPendingRequest) -> some View {
         let heading = title(for: request.kind)
-        return VStack(alignment: .leading, spacing: 8) {
-            Text(heading).font(.callout.weight(.medium))
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(heading).font(.callout.weight(.semibold))
             // A request Chat cannot describe has only its heading to show.
-            if request.summary != heading {
-                Text(request.summary).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+            if Self.showsSummary(request.summary, heading: heading) {
+                Text(request.summary)
+                    .font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled)
             }
             if let detail = request.detail {
                 Text(detail).font(.callout).foregroundStyle(.secondary)
             }
             ViewThatFits(in: .horizontal) {
-                HStack { approvalButtons(request) }
-                VStack(alignment: .leading, spacing: 12) { approvalButtons(request) }
+                HStack(spacing: 8) { approvalButtons(request) }
+                VStack(alignment: .leading, spacing: 8) { approvalButtons(request) }
             }
         }
-        .padding(16)
+        .padding(14)
         .frame(maxWidth: 760, alignment: .leading)
-        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.primary.opacity(0.12)))
+        .background(AgentStatusDot.asking.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(AgentStatusDot.asking.opacity(0.7)))
         .padding(.horizontal, 20).padding(.bottom, 8)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
     }
 
+    /// Suppress generic provider fallback summaries that duplicate the card heading.
+    private static func showsSummary(_ summary: String, heading: String) -> Bool {
+        let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != heading else { return false }
+        switch trimmed {
+        case "The agent is waiting for an answer", "Apply file changes", "Run a command":
+            return false
+        default:
+            return true
+        }
+    }
+
     @ViewBuilder private func approvalButtons(_ request: AgentChatPendingRequest) -> some View {
         if request.canAnswerInChat {
-            Button("Approve") { answer(request, .accept) }
-            Button("Approve for session") { answer(request, .acceptForSession) }
-            Button("Decline") { answer(request, .decline) }
+            primaryActionButton("Approve") { answer(request, .accept) }
+            secondaryActionButton("Approve for session") { answer(request, .acceptForSession) }
+            Button {
+                answer(request, .decline)
+            } label: {
+                Text("Decline")
+                    .font(.callout)
+                    .foregroundStyle(theme.chatDisclosureForeground)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .frame(minHeight: Self.approvalButtonMinHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         } else {
             // Switching views leaves the decision pending in the terminal.
-            Button("Answer in Terminal", action: showTerminal)
+            primaryActionButton("Answer in Terminal", action: showTerminal)
         }
+    }
+
+    private func primaryActionButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.callout.weight(.medium))
+                .foregroundStyle(theme.background)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .frame(minHeight: Self.approvalButtonMinHeight)
+                .background(theme.chatDisclosureForeground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func secondaryActionButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.callout.weight(.medium))
+                .foregroundStyle(theme.chatDisclosureForeground)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .frame(minHeight: Self.approvalButtonMinHeight)
+                .background(theme.background.opacity(0.75), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(theme.chatDisclosureForeground.opacity(0.28)))
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private func title(for kind: AgentChatPendingRequest.Kind) -> String {
         switch kind {
-        case .commandApproval: "The agent wants to run a command"
-        case .fileChangeApproval: "The agent wants to change files"
-        case .other: "The agent is waiting for an answer"
+        case .commandApproval: "Run command?"
+        case .fileChangeApproval: "Apply file changes?"
+        case .other: "Agent needs an answer"
         }
     }
 
@@ -146,46 +219,66 @@ public struct AgentChatView: View {
         dismissedDraft == model.draft ? [] : model.slashMatches
     }
 
+    private var hasNonEmptyDraft: Bool {
+        !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !model.isBrowsingCommands { matchRow }
             if let notice = model.notice {
-                Text(notice).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
+                Label(notice, systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
+            } else if model.snapshot?.turnState == .active, hasNonEmptyDraft {
+                Text("Working — you can send once this turn finishes.")
+                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
             }
-            VStack(alignment: .leading, spacing: 8) {
-                compactEditor
-                HStack(spacing: 4) {
-                    if model.snapshot?.commands.isEmpty == false {
-                        Button(
-                            model.isBrowsingCommands ? "Hide Commands" : "Commands",
-                            systemImage: model.isBrowsingCommands ? "keyboard" : "square.grid.2x2"
-                        ) {
-                            model.isBrowsingCommands.toggle()
-                            composerFocused = !model.isBrowsingCommands
+            HStack(alignment: .bottom, spacing: 4) {
+                if model.snapshot?.commands.isEmpty == false {
+                    Button {
+                        model.isBrowsingCommands.toggle()
+                        composerFocused = !model.isBrowsingCommands
+                    } label: {
+                        Group {
+                            if model.isBrowsingCommands {
+                                Image(systemName: "keyboard").font(.system(size: 13, weight: .medium))
+                            } else {
+                                Text("/").font(.system(size: 15, weight: .semibold, design: .monospaced))
+                            }
                         }
-                        .labelStyle(.iconOnly)
                         .foregroundStyle(model.isBrowsingCommands ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                        .frame(width: 44, height: 44)
+                        .frame(width: Self.controlSize, height: Self.controlSize)
+                        .contentShape(Rectangle())
                     }
-                    Spacer(minLength: 0)
-                    Button("Expand Draft", systemImage: "arrow.up.left.and.arrow.down.right") {
+                    .accessibilityLabel(model.isBrowsingCommands ? "Hide Commands" : "Commands")
+                }
+                compactEditor
+                if !model.draft.isEmpty {
+                    Button {
                         model.isBrowsingCommands = false
                         model.isDraftExpanded = true
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .frame(width: Self.controlSize, height: Self.controlSize)
+                            .contentShape(Rectangle())
                     }
-                    .labelStyle(.iconOnly).font(.footnote).foregroundStyle(.secondary)
-                    .frame(width: 44, height: 44)
-                    if matches.isEmpty { sendButton }
+                    .accessibilityLabel("Expand Draft")
                 }
+                if matches.isEmpty { sendButton }
             }
-            .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 2)
-            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 22))
-            .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(.primary.opacity(0.14)))
+            .padding(.horizontal, 6).padding(.vertical, 5)
+            .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: Self.composerCornerRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Self.composerCornerRadius, style: .continuous).strokeBorder(.primary.opacity(0.14)))
             .buttonStyle(.plain)
             if model.isBrowsingCommands { commandList }
         }
         .frame(maxWidth: 760)
-        .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 16)
+        .padding(.horizontal, Self.composerHorizontalPadding)
+        .padding(.top, 6).padding(.bottom, Self.composerBottomPadding)
         .frame(maxWidth: .infinity)
+        .background(theme.background)
         .onChange(of: matches.map(\.id)) { _, _ in highlighted = 0 }
         .onChange(of: composerFocused) { _, focused in
             // Typing again brings the keyboard back in the list's place. An
@@ -194,14 +287,14 @@ public struct AgentChatView: View {
         }
     }
 
-    /// The editor at one to three lines. A hidden copy of the draft sets the
+    /// The editor at one to five lines. A hidden copy of the draft sets the
     /// height: an editor asked for its own ideal size makes UIKit lay out
     /// without end when the view opens with the keyboard.
     private var compactEditor: some View {
         // A trailing line break has no height of its own in a label.
         Text(model.draft.isEmpty || model.draft.hasSuffix("\n") ? model.draft + " " : model.draft)
             .font(.body)
-            .lineLimit(1...3)
+            .lineLimit(1...5)
             .padding(Self.editorInsets)
             .frame(maxWidth: .infinity, alignment: .leading)
             .hidden()
@@ -210,11 +303,21 @@ public struct AgentChatView: View {
     }
 
     #if os(macOS)
-    private static let editorInsets = EdgeInsets(top: 0, leading: 5, bottom: 0, trailing: 5)
-    private static let editorMargin: CGFloat = 9
+    private static let controlSize: CGFloat = 32
+    private static let approvalButtonMinHeight: CGFloat = 30
+    private static let composerCornerRadius: CGFloat = 16
+    private static let composerHorizontalPadding: CGFloat = 20
+    private static let composerBottomPadding: CGFloat = 14
+    private static let editorInsets = EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)
+    private static let editorMargin: CGFloat = 7
     #else
+    private static let controlSize: CGFloat = 44
+    private static let approvalButtonMinHeight: CGFloat = 44
+    private static let composerCornerRadius: CGFloat = 22
+    private static let composerHorizontalPadding: CGFloat = 12
+    private static let composerBottomPadding: CGFloat = 10
     /// The space UIKit's text view keeps around its text.
-    private static let editorInsets = EdgeInsets(top: 8, leading: 5, bottom: 8, trailing: 5)
+    private static let editorInsets = EdgeInsets(top: 10, leading: 4, bottom: 10, trailing: 4)
     private static let editorMargin: CGFloat = 0
     #endif
 
@@ -240,16 +343,17 @@ public struct AgentChatView: View {
             // background whatever that is.
             ZStack {
                 Circle().fill(.primary)
-                Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold)).blendMode(.destinationOut)
+                Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold)).blendMode(.destinationOut)
             }
             .compositingGroup()
-            .frame(width: 32, height: 32)
-            .frame(width: 44, height: 44)
+            .frame(width: 28, height: 28)
+            .frame(width: Self.controlSize, height: Self.controlSize)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Send")
         .disabled(!model.canSend)
-        .opacity(model.canSend ? 1 : 0.35)
+        .opacity(model.canSend ? 1 : 0.3)
     }
 
     /// One line for what the typed slash matches. Up and Down move through
@@ -343,14 +447,15 @@ public struct AgentChatView: View {
             matchRow.padding(.horizontal, 8).padding(.bottom, 6)
             if let notice = model.notice {
                 Divider().opacity(0.5)
-                Text(notice).font(.caption).foregroundStyle(.secondary)
+                Label(notice, systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14).padding(.vertical, 8)
             }
         }
-        .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.primary.opacity(0.14)))
-        .padding(.horizontal, 8).padding(.bottom, 8)
+        .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.primary.opacity(0.14)))
+        .padding(.horizontal, 12).padding(.bottom, 10)
         .onChange(of: matches.map(\.id)) { _, _ in highlighted = 0 }
     }
 
@@ -387,5 +492,60 @@ public struct AgentChatView: View {
 
     private func send() {
         Task { await model.send() }
+    }
+}
+
+@available(macOS 15, iOS 18, *)
+private struct AgentChatModernScrollView: View {
+    let snapshot: AgentChatSnapshot
+    let theme: GhosttyThemeColors
+    @State private var scrollPosition = ScrollPosition(edge: .bottom)
+    @State private var isScrolledUp = false
+
+    #if os(macOS)
+    private static let jumpHitSize: CGFloat = 32
+    #else
+    private static let jumpHitSize: CGFloat = 44
+    #endif
+
+    var body: some View {
+        ScrollView {
+            AgentChatTranscriptView(
+                snapshot: snapshot,
+                disclosureForeground: theme.chatDisclosureForeground
+            )
+        }
+        .scrollPosition($scrollPosition)
+        .defaultScrollAnchor(.bottom)
+        .defaultScrollAnchor(.top, for: .alignment)
+        .clipped()
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            let scrollableHeight = geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom
+            guard scrollableHeight > geometry.containerSize.height else { return false }
+            let remaining = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY
+            return remaining > 180
+        } action: { _, scrolledUp in
+            if isScrolledUp != scrolledUp { isScrolledUp = scrolledUp }
+        }
+        .overlay(alignment: .bottom) {
+            if isScrolledUp {
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        scrollPosition.scrollTo(edge: .bottom)
+                    }
+                } label: {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 32, height: 32)
+                        .background(theme.contextBackground, in: Circle())
+                        .overlay(Circle().strokeBorder(.primary.opacity(0.16)))
+                        .frame(width: Self.jumpHitSize, height: Self.jumpHitSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Jump to latest")
+                .padding(.bottom, 6)
+            }
+        }
     }
 }

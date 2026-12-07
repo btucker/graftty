@@ -72,7 +72,6 @@ final class AppServices {
     /// Chat for agent tabs hosted on this Mac, shared by the local window and paired viewers.
     lazy var agentChatService = AgentChatService(
         storage: CodexAppServerSessionStorage(rootDirectory: TeamPresenceStorage.defaultRoot()),
-        ownership: displayOwnershipStore,
         state: { [weak self] in self?.appStateProvider?() ?? AppState() }
     )
     let teamInbox: TeamInbox
