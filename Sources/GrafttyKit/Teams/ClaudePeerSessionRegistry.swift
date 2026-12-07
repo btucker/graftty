@@ -117,7 +117,7 @@ public struct ClaudePeerSessionRegistry: Sendable {
 
     /// The byte count of the first complete top-level JSON object in `data`,
     /// or nil when no object closes.
-    private static func leadingObjectEnd(in data: Data) -> Int? {
+    static func leadingObjectEnd(in data: Data) -> Int? {
         var depth = 0
         var inString = false
         var escaped = false

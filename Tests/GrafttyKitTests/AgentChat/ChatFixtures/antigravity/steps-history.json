@@ -1,0 +1,348 @@
+{
+ "steps": [
+  {
+   "type": "CORTEX_STEP_TYPE_USER_INPUT",
+   "status": "CORTEX_STEP_STATUS_DONE",
+   "metadata": {
+    "source": "CORTEX_STEP_SOURCE_USER_EXPLICIT",
+    "sourceTrajectoryStepInfo": {
+     "trajectoryId": "6af79105-e233-496a-aafe-e4a3a5baff6b",
+     "cascadeId": "e55b1718-a07b-4dd5-8792-4f1f6e8f30ce"
+    }
+   },
+   "userInput": {
+    "items": [
+     {
+      "text": "Reply with exactly the word PINEAPPLE and nothing else."
+     }
+    ],
+    "userResponse": "Reply with exactly the word PINEAPPLE and nothing else.",
+    "userAgentSpec": {
+     "builtinAgent": {
+      "defaultAgent": {
+       "isGoogle": false,
+       "isInteractive": true,
+       "surface": "AGENT_SURFACE_CLI"
+      }
+     }
+    }
+   }
+  },
+  {
+   "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+   "status": "CORTEX_STEP_STATUS_DONE",
+   "metadata": {
+    "source": "CORTEX_STEP_SOURCE_MODEL",
+    "sourceTrajectoryStepInfo": {
+     "trajectoryId": "6af79105-e233-496a-aafe-e4a3a5baff6b",
+     "stepIndex": 1,
+     "cascadeId": "e55b1718-a07b-4dd5-8792-4f1f6e8f30ce"
+    }
+   },
+   "plannerResponse": {
+    "response": "PINEAPPLE",
+    "messageId": "fecWa6uXIZysytMP6e-eoAk",
+    "providerAssignedMessageId": "fecWa6uXIZysytMP6e-eoAk",
+    "stopReason": "STOP_REASON_STOP_PATTERN"
+   }
+  },
+  {
+   "type": "CORTEX_STEP_TYPE_USER_INPUT",
+   "status": "CORTEX_STEP_STATUS_DONE",
+   "metadata": {
+    "source": "CORTEX_STEP_SOURCE_USER_EXPLICIT",
+    "sourceTrajectoryStepInfo": {
+     "trajectoryId": "6af79105-e233-496a-aafe-e4a3a5baff6b",
+     "stepIndex": 2,
+     "metadataIndex": 1,
+     "cascadeId": "e55b1718-a07b-4dd5-8792-4f1f6e8f30ce"
+    }
+   },
+   "userInput": {
+    "items": [
+     {
+      "text": "Write a two-sentence description of a lighthouse."
+     }
+    ],
+    "userResponse": "Write a two-sentence description of a lighthouse.",
+    "clientMessageId": "fixture-submission-1"
+   }
+  },
+  {
+   "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+   "status": "CORTEX_STEP_STATUS_DONE",
+   "metadata": {
+    "source": "CORTEX_STEP_SOURCE_MODEL",
+    "sourceTrajectoryStepInfo": {
+     "trajectoryId": "6af79105-e233-496a-aafe-e4a3a5baff6b",
+     "stepIndex": 3,
+     "metadataIndex": 1,
+     "cascadeId": "e55b1718-a07b-4dd5-8792-4f1f6e8f30ce"
+    }
+   },
+   "plannerResponse": {
+    "response": "A lighthouse is a tall coastal tower crowned with a powerful rotating lamp designed to guide ships safely past rocky shores and treacherous reefs. Standing watch through fog and storm, its steady beam serves as both a vital navigational landmark and an enduring symbol of safety at sea.",
+    "messageId": "mecWa8q_KqvHxdIP-ea4wQ4",
+    "providerAssignedMessageId": "mecWa8q_KqvHxdIP-ea4wQ4",
+    "stopReason": "STOP_REASON_STOP_PATTERN"
+   }
+  },
+  {
+   "type": "CORTEX_STEP_TYPE_USER_INPUT",
+   "status": "CORTEX_STEP_STATUS_DONE",
+   "metadata": {
+    "source": "CORTEX_STEP_SOURCE_USER_EXPLICIT",
+    "sourceTrajectoryStepInfo": {
+     "trajectoryId": "6af79105-e233-496a-aafe-e4a3a5baff6b",
+     "stepIndex": 4,
+     "metadataIndex": 2,
+     "cascadeId": "e55b1718-a07b-4dd5-8792-4f1f6e8f30ce"
+    }
+   },
+   "userInput": {
+    "items": [
+     {
+      "text": "Run this exact shell command with your command tool: curl -s -o page.html https://example.com  Then say FETCHED."
+     }
+    ],
+    "userResponse": "Run this exact shell command with your command tool: curl -s -o page.html https://example.com  Then say FETCHED.",
+    "clientMessageId": "fixture-submission-2"
+   }
+  },
+  {
+   "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+   "status": "CORTEX_STEP_STATUS_DONE",
+   "metadata": {
+    "source": "CORTEX_STEP_SOURCE_MODEL",
+    "sourceTrajectoryStepInfo": {
+     "trajectoryId": "6af79105-e233-496a-aafe-e4a3a5baff6b",
+     "stepIndex": 5,
+     "metadataIndex": 2,
+     "cascadeId": "e55b1718-a07b-4dd5-8792-4f1f6e8f30ce"
+    }
+   },
+   "plannerResponse": {
+    "thinking": "Target shell command targets an external network resource. Initial execution requires sandboxed routing, anticipating potential network restrictions that will necessitate a fallback to unrestricted execution mode.\n\n",
+    "messageId": "zecWa6GhLv3GxdIPttuD6QM",
+    "providerAssignedMessageId": "zecWa6GhLv3GxdIPttuD6QM",
+    "thinkingDuration": "6.278920s",
+    "stopReason": "STOP_REASON_STOP_PATTERN"
+   }
+  },
+  {
+   "type": "CORTEX_STEP_TYPE_RUN_COMMAND",
+   "status": "CORTEX_STEP_STATUS_DONE",
+   "metadata": {
+    "source": "CORTEX_STEP_SOURCE_MODEL",
+    "sourceTrajectoryStepInfo": {
+     "trajectoryId": "6af79105-e233-496a-aafe-e4a3a5baff6b",
+     "stepIndex": 6,
+     "metadataIndex": 2,
+     "cascadeId": "e55b1718-a07b-4dd5-8792-4f1f6e8f30ce"
+    }
+   },
+   "runCommand": {
+    "commandLine": "curl -s -o page.html https://example.com",
+    "proposedCommandLine": "curl -s -o page.html https://example.com",
+    "cwd": "/tmp/agy-sandbox",
+    "waitMsBeforeAsync": "5000",
+    "blocking": true,
+    "exitCode": 6,
+    "combinedOutput": {
+     "full": "Command exited with code 6.\n\nNo output from the command."
+    },
+    "shellName": "zsh",
+    "ranInSandbox": true
+   }
+  },
+  {
+   "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+   "status": "CORTEX_STEP_STATUS_DONE",
+   "metadata": {
+    "source": "CORTEX_STEP_SOURCE_MODEL",
+    "sourceTrajectoryStepInfo": {
+     "trajectoryId": "6af79105-e233-496a-aafe-e4a3a5baff6b",
+     "stepIndex": 7,
+     "metadataIndex": 3,
+     "cascadeId": "e55b1718-a07b-4dd5-8792-4f1f6e8f30ce"
+    }
+   },
+   "plannerResponse": {
+    "messageId": "1ucWa8eHKPGfo_UP3aHl4Q4",
+    "providerAssignedMessageId": "1ucWa8eHKPGfo_UP3aHl4Q4",
+    "stopReason": "STOP_REASON_STOP_PATTERN"
+   }
+  },
+  {
+   "type": "CORTEX_STEP_TYPE_RUN_COMMAND",
+   "status": "CORTEX_STEP_STATUS_DONE",
+   "metadata": {
+    "source": "CORTEX_STEP_SOURCE_MODEL",
+    "sourceTrajectoryStepInfo": {
+     "trajectoryId": "6af79105-e233-496a-aafe-e4a3a5baff6b",
+     "stepIndex": 8,
+     "metadataIndex": 3,
+     "cascadeId": "e55b1718-a07b-4dd5-8792-4f1f6e8f30ce"
+    }
+   },
+   "runCommand": {
+    "commandLine": "curl -s -o page.html https://example.com",
+    "proposedCommandLine": "curl -s -o page.html https://example.com",
+    "cwd": "/tmp/agy-sandbox",
+    "waitMsBeforeAsync": "5000",
+    "blocking": true,
+    "exitCode": 0,
+    "combinedOutput": {
+     "full": "Command exited with code 0.\n\nNo output from the command."
+    },
+    "shellName": "zsh"
+   }
+  },
+  {
+   "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+   "status": "CORTEX_STEP_STATUS_DONE",
+   "metadata": {
+    "source": "CORTEX_STEP_SOURCE_MODEL",
+    "sourceTrajectoryStepInfo": {
+     "trajectoryId": "6af79105-e233-496a-aafe-e4a3a5baff6b",
+     "stepIndex": 9,
+     "metadataIndex": 4,
+     "cascadeId": "e55b1718-a07b-4dd5-8792-4f1f6e8f30ce"
+    }
+   },
+   "plannerResponse": {
+    "response": "FETCHED.",
+    "messageId": "4ucWa9afDqLGxdIP6a2U8Q8",
+    "providerAssignedMessageId": "4ucWa9afDqLGxdIP6a2U8Q8",
+    "stopReason": "STOP_REASON_STOP_PATTERN"
+   }
+  },
+  {
+   "type": "CORTEX_STEP_TYPE_USER_INPUT",
+   "status": "CORTEX_STEP_STATUS_DONE",
+   "metadata": {
+    "source": "CORTEX_STEP_SOURCE_USER_EXPLICIT",
+    "sourceTrajectoryStepInfo": {
+     "trajectoryId": "6af79105-e233-496a-aafe-e4a3a5baff6b",
+     "stepIndex": 10,
+     "metadataIndex": 5,
+     "cascadeId": "e55b1718-a07b-4dd5-8792-4f1f6e8f30ce"
+    }
+   },
+   "userInput": {
+    "items": [
+     {
+      "text": "Run this exact shell command with your command tool: curl -s -o page.html https://example.com  Then say FETCHED."
+     }
+    ],
+    "userResponse": "Run this exact shell command with your command tool: curl -s -o page.html https://example.com  Then say FETCHED.",
+    "clientMessageId": "fixture-submission-2"
+   }
+  },
+  {
+   "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+   "status": "CORTEX_STEP_STATUS_DONE",
+   "metadata": {
+    "source": "CORTEX_STEP_SOURCE_MODEL",
+    "sourceTrajectoryStepInfo": {
+     "trajectoryId": "6af79105-e233-496a-aafe-e4a3a5baff6b",
+     "stepIndex": 11,
+     "metadataIndex": 5,
+     "cascadeId": "e55b1718-a07b-4dd5-8792-4f1f6e8f30ce"
+    }
+   },
+   "plannerResponse": {
+    "thinking": "Network constraints prevent external domain resolution in the current sandbox environment. Bypassing sandboxing could resolve the connectivity block, though execution policy dictates exhausting restricted attempts first.\n\n",
+    "messageId": "K-gWa8mIAsCfo_UPnLCFqQw",
+    "providerAssignedMessageId": "K-gWa8mIAsCfo_UPnLCFqQw",
+    "thinkingDuration": "4.695517s",
+    "stopReason": "STOP_REASON_STOP_PATTERN"
+   }
+  },
+  {
+   "type": "CORTEX_STEP_TYPE_RUN_COMMAND",
+   "status": "CORTEX_STEP_STATUS_DONE",
+   "metadata": {
+    "source": "CORTEX_STEP_SOURCE_MODEL",
+    "sourceTrajectoryStepInfo": {
+     "trajectoryId": "6af79105-e233-496a-aafe-e4a3a5baff6b",
+     "stepIndex": 12,
+     "metadataIndex": 5,
+     "cascadeId": "e55b1718-a07b-4dd5-8792-4f1f6e8f30ce"
+    }
+   },
+   "permissions": {
+    "permissionGrants": [
+     {
+      "allow": true,
+      "scope": "PERMISSION_SCOPE_ONCE",
+      "action": "command",
+      "target": "curl -s -o page.html https://example.com",
+      "resource": {
+       "action": "command",
+       "target": "curl -s -o page.html https://example.com"
+      }
+     }
+    ]
+   },
+   "completedInteractions": [
+    {
+     "request": {
+      "permission": {
+       "resource": {
+        "action": "command",
+        "target": "curl -s -o page.html https://example.com"
+       },
+       "persistSuggestionType": "PERSIST_SUGGESTION_TYPE_SUGGESTED",
+       "suggestedPersistPattern": "curl -s -o page.html https://example.com",
+       "actionDescription": "Download example.com page",
+       "triggerSource": {
+        "type": "TYPE_DEFAULT_FALLBACK"
+       },
+       "shellName": "zsh"
+      }
+     },
+     "response": {
+      "trajectoryId": "6af79105-e233-496a-aafe-e4a3a5baff6b",
+      "stepIndex": 12,
+      "permission": {
+       "allow": true,
+       "scope": "PERMISSION_SCOPE_ONCE"
+      }
+     }
+    }
+   ],
+   "runCommand": {
+    "commandLine": "curl -s -o page.html https://example.com",
+    "proposedCommandLine": "curl -s -o page.html https://example.com",
+    "cwd": "/tmp/agy-sandbox",
+    "waitMsBeforeAsync": "5000",
+    "blocking": true,
+    "exitCode": 0,
+    "combinedOutput": {
+     "full": "Command exited with code 0.\n\nNo output from the command."
+    },
+    "shellName": "zsh"
+   }
+  },
+  {
+   "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+   "status": "CORTEX_STEP_STATUS_DONE",
+   "metadata": {
+    "source": "CORTEX_STEP_SOURCE_MODEL",
+    "sourceTrajectoryStepInfo": {
+     "trajectoryId": "6af79105-e233-496a-aafe-e4a3a5baff6b",
+     "stepIndex": 13,
+     "metadataIndex": 6,
+     "cascadeId": "e55b1718-a07b-4dd5-8792-4f1f6e8f30ce"
+    }
+   },
+   "plannerResponse": {
+    "response": "FETCHED.",
+    "messageId": "MugWa6GlH_6-uMYPjYqp4A8",
+    "providerAssignedMessageId": "MugWa6GlH_6-uMYPjYqp4A8",
+    "stopReason": "STOP_REASON_STOP_PATTERN"
+   }
+  }
+ ]
+}

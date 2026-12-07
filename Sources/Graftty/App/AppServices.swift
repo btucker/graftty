@@ -70,9 +70,17 @@ final class AppServices {
     /// Process-wide display ownership state shared by web/iOS bridge
     /// connections and, once wired, native Mac panes.
     let displayOwnershipStore: SessionDisplayOwnershipStore
+    /// Claude permission prompts waiting on a Chat answer. The control socket
+    /// fills it from Claude's permission hook; Claude Chat sessions read it.
+    let claudeChatPermissions = ClaudeChatPermissionRegistry()
     /// Chat for agent tabs hosted on this Mac, shared by the local window and paired viewers.
     lazy var agentChatService = AgentChatService(
+        host: AgentChatHost(
+            claudePermissions: claudeChatPermissions,
+            zmx: ZmxLauncher(executable: ZmxPaths.executable, zmxDir: ZmxPaths.directory)
+        ),
         storage: CodexAppServerSessionStorage(rootDirectory: TeamPresenceStorage.defaultRoot()),
+        presence: TeamPresenceStorage(rootDirectory: TeamPresenceStorage.defaultRoot()),
         state: { [weak self] in self?.appStateProvider?() ?? AppState() }
     )
     let teamInbox: TeamInbox

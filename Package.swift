@@ -380,6 +380,8 @@ let package = Package(
                            .product(name: "NIOEmbedded", package: "swift-nio")] + cryptoDependencies,
             exclude: isLinux ? ["Apple"] + linuxPendingKitTests : [],
             resources: [
+                // Agent Chat tests read these through #filePath.
+                .copy("AgentChat/ChatFixtures"),
                 .process("Hosting/Fixtures"),
                 .copy("Web/Fixtures"),
             ],

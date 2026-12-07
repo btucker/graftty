@@ -32,7 +32,7 @@ struct WorktreePanesProjectionTests {
         #expect(row.sidebar?.id == "p:\(worktree.id.uuidString)")
     }
 
-    @Test func onlyAHostThatServesChatOffersItForARunningCodexConversation() {
+    @Test func onlyAHostThatServesChatOffersItForARunningConversation() {
         var (worktree, _) = entry(.running)
         func agent(_ provider: TeamHookRuntime, conversation: String?) -> ManagedAgent {
             var agent = ManagedAgent(name: provider.rawValue, provider: provider, parent: nil)
@@ -46,7 +46,7 @@ struct WorktreePanesProjectionTests {
         let serving = WorktreePanes(entry: worktree, repo: repo, inputs: .init(
             origin: nil, projectID: "p", displayName: "", offersChat: true))
         let headless = WorktreePanes(entry: worktree, repo: repo, inputs: .init(origin: nil, projectID: "p", displayName: ""))
-        #expect(serving.agents?.map(\.chatAvailable) == [true, nil, nil])
+        #expect(serving.agents?.map(\.chatAvailable) == [true, nil, true])
         #expect(headless.agents?.map(\.chatAvailable) == [nil, nil, nil])
     }
 

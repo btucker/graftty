@@ -6058,6 +6058,72 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.206** When agent Chat summarizes a collapsed work group, the application shall describe the actual files edited, commands run, or tools invoked without inventing counts or status.
 
+**AGENT-6.207** When an Antigravity stream frame arrives split across reads, the application shall decode it once, complete.
+
+**AGENT-6.208** When Antigravity Chat loads a conversation, the application shall show its user, agent, and command steps as Chat rows in order.
+
+**AGENT-6.209** While an Antigravity planner step is generating, the application shall show its text as an incomplete agent row and complete it when the step is done.
+
+**AGENT-6.210** When an Antigravity step waits on a permission, the application shall open a request that Chat can answer; other interaction kinds open requests that only the terminal can answer.
+
+**AGENT-6.211** When an Antigravity update carries step types or fields the application does not know, the application shall ignore them and keep the rows it knows.
+
+**AGENT-6.212** When a viewer opens Chat on an Antigravity tab, the application shall load the conversation history and follow its live updates, keeping updates that arrive while the history loads.
+
+**AGENT-6.213** When Chat sends a message to an idle Antigravity agent, the application shall send it once with the submission ID as its client message ID and reject a second message while the turn runs.
+
+**AGENT-6.214** When a viewer answers an Antigravity permission request from Chat, the application shall answer the waiting step once; a request that is already settled shall not be answered.
+
+**AGENT-6.215** When the Antigravity update stream ends, the application shall end the Chat conversation with The agent exited.
+
+**AGENT-6.216** When a viewer opens Chat on an Antigravity tab, the application shall attach only to a live agent server serving the tab's own conversation and otherwise say why Chat is unavailable.
+
+**AGENT-6.217** While a Chat viewer has not said it understands terminal drafts, the application shall send it no terminal draft and report a changed draft as busy.
+
+**AGENT-6.218** When Chat reads a Claude transcript, the application shall show the user's prompts as user rows and skip meta, subagent, attachment, and bookkeeping rows.
+
+**AGENT-6.219** When a Claude Bash tool call appears, the application shall show a command row that its tool result completes with the tail of the output.
+
+**AGENT-6.220** When a Claude tool call edits a file, the application shall show a file-change row naming the file, and other tools as tool rows.
+
+**AGENT-6.221** When another Claude session sends this agent a message, the application shall show it in Chat as a notice with the message text.
+
+**AGENT-6.222** When a Claude transcript line is written in two pieces, the application shall decode it once, after it is complete.
+
+**AGENT-6.223** While Chat follows a Claude tab, the application shall show the session file's idle, busy, and waiting status as an idle, active, and waiting-on-request turn.
+
+**AGENT-6.224** When reading the Claude input box, the application shall treat faint placeholder text as empty, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque and missing boxes as unreadable.
+
+**AGENT-6.225** When a Claude permission request is registered, the host shall release a Chat decision only to a poll carrying the same secret.
+
+**AGENT-6.226** When the Chat permission hook runs on a host without Chat, or with hooks disabled, the hook shall exit 0 at once with no output.
+
+**AGENT-6.227** When the terminal answers first and the hook is cancelled, the host shall drop the request.
+
+**AGENT-6.228** When Chat opens on a Claude tab, the application shall show the transcript history and then each row Claude appends.
+
+**AGENT-6.229** When the Claude process exits, the application shall end Chat with The agent exited; when its session file names another conversation, the application shall end Chat as switched conversations.
+
+**AGENT-6.230** While a Claude tab waits on a permission its hook registered, Chat shall show it as answerable with accept and decline only; without a registration, the last unanswered tool call shall show as answerable only in the terminal.
+
+**AGENT-6.231** While a Claude tab is idle and a viewer that mirrors drafts is open, Chat shall mirror the terminal's draft, and an unreadable or pasted-content box shall mirror as no draft.
+
+**AGENT-6.232** When a Chat message is submitted to an idle Claude tab, the application shall clear the terminal draft with Ctrl-E, Ctrl-U, Backspace passes, paste the text in one bracketed paste, then send Return as a separate write.
+
+**AGENT-6.233** While a Chat composer is untouched, the application shall follow the mirrored terminal draft; once the user edits it, the application shall keep the user's text and show that the terminal draft changed.
+
+**AGENT-6.234** When a viewer opens Chat on a Claude tab, the application shall attach only when Claude's live session file and transcript for the tab's conversation exist, and otherwise report that the session is not connected.
+
+**AGENT-6.235** When Claude's session leaves its permission dialog, or goes idle, before Chat decides, the Chat permission hook shall withdraw the request and exit with no output.
+
+**AGENT-6.236** When Claude asks permission for AskUserQuestion or ExitPlanMode, the Chat permission hook shall leave the prompt to the terminal.
+
+**AGENT-6.237** When the user runs a slash command or shell-mode command in a Claude terminal, Chat shall show it as a notice and skip its output rows.
+
+**AGENT-6.238** If the terminal's input box holds anything but the pasted Chat text, ignoring whitespace, then the application shall not press Return and shall report the send as uncertain.
+
+**AGENT-6.239** When a pending request names the decisions it accepts, Chat shall offer only those approval buttons.
+
 ## CLI — CLI
 
 ### CLI-1.x

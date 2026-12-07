@@ -106,8 +106,8 @@ struct AgentChatServiceTests {
     @Test("@spec AGENT-6.205: When an authenticated viewer submits a message or answers an approval in agent Chat, the application shall admit the action without requiring or altering terminal display ownership.")
     func authenticatedViewersActWithoutTerminalDisplayOwnership() async throws {
         let fixture = try Fixture()
-        let first = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id)
-        let second = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id)
+        let first = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id, features: .terminalDraft)
+        let second = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id, features: .terminalDraft)
         guard case .attached(_, let updates) = await first.open(),
               attached(await second.open()) != nil else {
             Issue.record("Expected both viewer connections to attach"); return
@@ -137,7 +137,7 @@ struct AgentChatServiceTests {
     @Test("@spec AGENT-6.187: When a paired viewer selects Chat or Terminal, the application shall change only that viewer's presentation and preserve the terminal's display ownership.")
     func openingChatSendsNoTurnsAndSharesOneSession() async throws {
         let fixture = try Fixture()
-        let viewer = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id)
+        let viewer = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id, features: .terminalDraft)
         #expect(attached(await viewer.open()) != nil)
         #expect(attached(await fixture.service.open(worktreePath: fixture.path, agentID: fixture.agent.id)) != nil)
         #expect(fixture.servers.all.count == 1)
@@ -163,5 +163,110 @@ struct AgentChatServiceTests {
 
         #expect(attached(await fixture.service.open(worktreePath: fixture.path, agentID: fixture.agent.id)) == nil)
         #expect(attached(await fixture.service.open(worktreePath: fixture.path, agentID: "codex-unknown")) == nil)
+    }
+
+    @Test func anAntigravityTabOpensFromItsPresenceRecord() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("graftty-agent-chat-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let slot = PaneSlotID(), pane = PaneSessionID()
+        let sessionName = ZmxLauncher.sessionName(for: pane)
+        var agent = ManagedAgent(name: "Antigravity", provider: .antigravity, parent: nil)
+        agent.paneSlotID = slot
+        agent.providerSessionID = "conv-1"
+        var worktree = WorktreeEntry(path: "/repo/wt", branch: "wt", state: .running)
+        worktree.paneSessions[slot] = pane
+        worktree.agents = [agent]
+        let state = AppState(repos: [RepoEntry(path: "/repo", displayName: "Repo", worktrees: [worktree])])
+        let presence = TeamPresenceStorage(rootDirectory: directory)
+        let pid = ProcessInfo.processInfo.processIdentifier
+        try presence.write(TeamPresenceRecord(
+            teamID: "/repo", worktree: "/repo/wt", runtime: .antigravity, paneSessionName: sessionName, pid: pid,
+            processStartTimeMicroseconds: ProcessIdentityReader.startTimeMicroseconds(ofPID: pid),
+            registeredAt: Date(), runtimeSessionID: "conv-1",
+            transport: .antigravity(port: 6100, conversationID: "conv-1", tokenPath: "/t/1.token")
+        ))
+        let opened = Targets()
+        let service = AgentChatService(
+            host: AgentChatHost(makeBackend: { endpoint in
+                opened.append(endpoint.target)
+                return AntigravityChatSession(
+                    binding: endpoint.binding, conversationID: "conv-1",
+                    rpc: FakeAntigravityRPC(history: Data(#"{"steps":[]}"#.utf8))
+                )
+            }),
+            storage: CodexAppServerSessionStorage(rootDirectory: directory), presence: presence,
+            state: { state }
+        )
+        #expect(attached(await service.open(worktreePath: "/repo/wt", agentID: agent.id)) != nil)
+        #expect(opened.all == [.antigravity(port: 6100, conversationID: "conv-1", tokenPath: "/t/1.token")])
+    }
+
+    @Test("@spec AGENT-6.234: When a viewer opens Chat on a Claude tab, the application shall attach only when Claude's live session file and transcript for the tab's conversation exist, and otherwise report that the session is not connected.")
+    func aClaudeTabOpensFromItsSessionFileAndTranscript() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-claude-\(UUID().uuidString)")
+        let worktreePath = "/repo/wt"
+        let projects = root.appendingPathComponent("projects/\(ClaudeTranscriptLocator.slug(worktreePath))")
+        let sessions = root.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let slot = PaneSlotID(), pane = PaneSessionID()
+        var agent = ManagedAgent(name: "Claude", provider: .claude, parent: nil)
+        agent.paneSlotID = slot
+        agent.providerSessionID = "session-1"
+        var worktree = WorktreeEntry(path: worktreePath, branch: "wt", state: .running)
+        worktree.paneSessions[slot] = pane
+        worktree.agents = [agent]
+        let state = AppState(repos: [RepoEntry(path: "/repo", displayName: "Repo", worktrees: [worktree])])
+        let opened = Targets()
+        let service = AgentChatService(
+            host: AgentChatHost(makeBackend: { endpoint in
+                opened.append(endpoint.target)
+                return AntigravityChatSession(
+                    binding: endpoint.binding, conversationID: "x",
+                    rpc: FakeAntigravityRPC(history: Data(#"{"steps":[]}"#.utf8))
+                )
+            }),
+            storage: CodexAppServerSessionStorage(rootDirectory: root), claudeDirectory: root,
+            state: { state }
+        )
+        let notConnected = "This Claude session is not connected to Graftty, so Chat cannot attach to it."
+
+        if case .unavailable(let reason) = await service.open(worktreePath: worktreePath, agentID: agent.id) {
+            #expect(reason == notConnected)
+        } else {
+            Issue.record("expected Chat to be unavailable without a transcript")
+        }
+
+        let transcript = projects.appendingPathComponent("session-1.jsonl")
+        try Data().write(to: transcript)
+        let pid = ProcessInfo.processInfo.processIdentifier
+        if case .unavailable(let reason) = await service.open(worktreePath: worktreePath, agentID: agent.id) {
+            #expect(reason == notConnected)
+        } else {
+            Issue.record("expected Chat to be unavailable without a live session file")
+        }
+
+        try Data(#"{"pid":\#(pid),"sessionId":"session-1","status":"idle"}"#.utf8)
+            .write(to: sessions.appendingPathComponent("\(pid).json"))
+        #expect(attached(await service.open(worktreePath: worktreePath, agentID: agent.id)) != nil)
+        guard case .claude(let target)? = opened.all.first else {
+            Issue.record("expected a Claude target")
+            return
+        }
+        #expect(target.sessionID == "session-1")
+        #expect(target.transcriptURL.standardizedFileURL.path == transcript.standardizedFileURL.path)
+        #expect(target.sessionsDirectory.standardizedFileURL.path == sessions.standardizedFileURL.path)
+        #expect(target.paneSessionName == ZmxLauncher.sessionName(for: pane))
+        #expect(target.pid == pid)
+    }
+
+    final class Targets: @unchecked Sendable {
+        private let lock = NSLock()
+        private var targets: [AgentChatEndpoint.Target] = []
+        var all: [AgentChatEndpoint.Target] { lock.withLock { targets } }
+        func append(_ target: AgentChatEndpoint.Target) { lock.withLock { targets.append(target) } }
     }
 }

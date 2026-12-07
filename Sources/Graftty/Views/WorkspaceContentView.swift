@@ -419,7 +419,9 @@ struct WorkspaceContentView: View {
         return AnyView(AgentChatView(
             model: chatModels.model(for: slot),
             tabID: "\(agent.id)/\(agent.providerSessionID ?? "")", agentName: agent.name,
-            connection: chatService.connection(worktreePath: worktree.path, agentID: agent.id),
+            connection: chatService.connection(
+                worktreePath: worktree.path, agentID: agent.id, features: .terminalDraft
+            ),
             theme: theme.core, isPaneFocused: layout.focusedSession == slot,
             showTerminal: { setView(slot, chat: false) }
         ))

@@ -13,7 +13,7 @@ public final class AgentChatModel {
     public private(set) var isSending = false
     public var draft = "" {
         didSet {
-            if !draft.utf8.elementsEqual(oldValue.utf8) {
+            if !isFollowingTerminal, !draft.utf8.elementsEqual(oldValue.utf8) {
                 pendingSend?.draftWasEdited = true
                 notice = nil
             }
@@ -39,7 +39,21 @@ public final class AgentChatModel {
     }
     private var pendingSend: PendingSend?
 
+    /// The mirrored terminal draft the composer started from. A send carries
+    /// it, so the host can refuse if the terminal's box changed since.
+    private var mirroredBase: String?
+    /// The conversation lives in a terminal whose input box Chat mirrors.
+    private var mirrorsTerminal = false
+    private var isFollowingTerminal = false
+
     public init() {}
+
+    /// AGENT-6.233: the user edited the composer and the terminal's draft
+    /// has since moved away from the text the edit started from.
+    public var terminalDraftDiverged: Bool {
+        guard let mirrored = snapshot?.terminalDraft else { return false }
+        return mirrored != (mirroredBase ?? "")
+    }
 
     public var slashMatches: [AgentChatCommand] {
         AgentChatSlashQuery(draft: draft, commands: snapshot?.commands ?? [])?.matches ?? []
@@ -70,10 +84,12 @@ public final class AgentChatModel {
                 if notice == Self.uncertainNotice { notice = nil }
             }
             observeUserRows(in: initial)
+            followTerminalDraft()
             for await update in updates {
                 if Task.isCancelled { return }
                 if transcript.apply(update) {
                     snapshot = transcript.snapshot
+                    if case .terminalDraft = update.event { followTerminalDraft() }
                     if case .item(let item) = update.event, item.kind == .user,
                        let id = item.submissionID, id == pendingSend?.submissionID {
                         observeUserRows(in: transcript.snapshot)
@@ -100,7 +116,9 @@ public final class AgentChatModel {
         let text = draft
         isSending = true
         notice = nil
-        let submission = AgentChatSubmission(binding: binding, submissionID: UUID().uuidString, text: text)
+        let submission = AgentChatSubmission(
+            binding: binding, submissionID: UUID().uuidString, text: text, expectedDraft: mirroredBase
+        )
         pendingSend = PendingSend(binding: binding, submissionID: submission.submissionID)
         let result = await connection.submit(submission)
         isSending = false
@@ -112,6 +130,9 @@ public final class AgentChatModel {
             if draft.hasPrefix(text) { draft.removeFirst(text.count) }
             if draft.isEmpty { isDraftExpanded = false }
             notice = nil
+            // The terminal's box was emptied to send; follow it from empty.
+            mirroredBase = nil
+            followTerminalDraft()
         case .uncertain:
             if pendingSend.sawEcho {
                 finishConfirmedSend(pendingSend)
@@ -120,8 +141,43 @@ public final class AgentChatModel {
             }
         case .rejected(let reason):
             self.pendingSend = nil
-            notice = Self.message(for: reason)
+            notice = rejectionMessage(reason, text: text)
+            if reason == .draftChanged {
+                // The viewer has now been shown the terminal's draft.
+                if draft == (mirroredBase ?? "") {
+                    followTerminalDraft(rebasing: true)
+                } else {
+                    mirroredBase = snapshot?.terminalDraft
+                }
+            }
         }
+    }
+
+    /// An untouched composer takes the terminal's draft; an edited one keeps
+    /// the user's text.
+    private func followTerminalDraft(rebasing: Bool = false) {
+        guard let mirrored = snapshot?.terminalDraft else { return }
+        mirrorsTerminal = true
+        guard !isSending, rebasing || draft == (mirroredBase ?? "") else { return }
+        mirroredBase = mirrored
+        guard draft != mirrored else { return }
+        isFollowingTerminal = true
+        draft = mirrored
+        isFollowingTerminal = false
+    }
+
+    private func rejectionMessage(_ reason: AgentChatRejection, text: String) -> String {
+        if reason == .draftChanged, let terminal = snapshot?.terminalDraft, !terminal.isEmpty {
+            // A phone cannot hover for the hint, so name what a resend replaces.
+            let shown = terminal.count > 60 ? terminal.prefix(60) + "…" : Substring(terminal)
+            return "The terminal now holds “\(shown)”. Send again to replace it."
+        }
+        guard reason == .unavailable, mirrorsTerminal else { return Self.message(for: reason) }
+        let leading = text.drop { $0.isWhitespace }
+        if leading.hasPrefix("/") || leading.hasPrefix("!") {
+            return "Slash commands and shell mode aren't supported from Chat."
+        }
+        return "Clear the terminal's draft to send from Chat."
     }
 
     private func observeUserRows(in snapshot: AgentChatSnapshot) {
@@ -144,6 +200,9 @@ public final class AgentChatModel {
             isDraftExpanded = false
         }
         notice = remainingNotice
+        // The terminal's box was emptied to send. The mirror may not show
+        // that yet, so rebase without following it.
+        mirroredBase = nil
     }
 
     public func answer(_ request: AgentChatPendingRequest, _ decision: AgentChatDecision) async {
@@ -162,6 +221,7 @@ public final class AgentChatModel {
         case .staleBinding: "The agent moved to another conversation. Reopen Chat to continue."
         case .notController: "This device does not currently have control to send."
         case .unavailable: "The agent could not be reached. Your message was not sent."
+        case .draftChanged: "The terminal draft changed. Review and send again."
         }
     }
 }

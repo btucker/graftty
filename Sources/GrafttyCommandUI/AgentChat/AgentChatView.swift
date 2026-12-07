@@ -153,25 +153,37 @@ public struct AgentChatView: View {
         }
     }
 
+    /// AGENT-6.239: only the answers the request accepts.
+    static func approvalDecisions(for request: AgentChatPendingRequest) -> [AgentChatDecision] {
+        [.accept, .acceptForSession, .decline].filter(request.allows)
+    }
+
     @ViewBuilder private func approvalButtons(_ request: AgentChatPendingRequest) -> some View {
         if request.canAnswerInChat {
-            primaryActionButton("Approve") { answer(request, .accept) }
-            secondaryActionButton("Approve for session") { answer(request, .acceptForSession) }
-            Button {
-                answer(request, .decline)
-            } label: {
-                Text("Decline")
-                    .font(.callout)
-                    .foregroundStyle(theme.chatDisclosureForeground)
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .frame(minHeight: Self.approvalButtonMinHeight)
-                    .contentShape(Rectangle())
+            let decisions = Self.approvalDecisions(for: request)
+            if decisions.contains(.accept) { primaryActionButton("Approve") { answer(request, .accept) } }
+            if decisions.contains(.acceptForSession) {
+                secondaryActionButton("Approve for session") { answer(request, .acceptForSession) }
             }
-            .buttonStyle(.plain)
+            if decisions.contains(.decline) { declineButton(request) }
         } else {
             // Switching views leaves the decision pending in the terminal.
             primaryActionButton("Answer in Terminal", action: showTerminal)
         }
+    }
+
+    private func declineButton(_ request: AgentChatPendingRequest) -> some View {
+        Button {
+            answer(request, .decline)
+        } label: {
+            Text("Decline")
+                .font(.callout)
+                .foregroundStyle(theme.chatDisclosureForeground)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .frame(minHeight: Self.approvalButtonMinHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func primaryActionButton(_ title: String, action: @escaping () -> Void) -> some View {
@@ -223,6 +235,13 @@ public struct AgentChatView: View {
         !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// AGENT-6.233: the user's text no longer matches what the terminal holds.
+    private var terminalDraftHint: some View {
+        Label("Terminal draft changed", systemImage: "apple.terminal")
+            .font(.caption).foregroundStyle(.secondary)
+            .help(model.snapshot?.terminalDraft ?? "")
+    }
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !model.isBrowsingCommands { matchRow }
@@ -232,6 +251,8 @@ public struct AgentChatView: View {
             } else if model.snapshot?.turnState == .active, hasNonEmptyDraft {
                 Text("Working — you can send once this turn finishes.")
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
+            } else if model.terminalDraftDiverged {
+                terminalDraftHint.padding(.horizontal, 4)
             }
             HStack(alignment: .bottom, spacing: 4) {
                 if model.snapshot?.commands.isEmpty == false {
@@ -449,6 +470,11 @@ public struct AgentChatView: View {
                 Divider().opacity(0.5)
                 Label(notice, systemImage: "exclamationmark.circle")
                     .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+            } else if model.terminalDraftDiverged {
+                Divider().opacity(0.5)
+                terminalDraftHint
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14).padding(.vertical, 8)
             }

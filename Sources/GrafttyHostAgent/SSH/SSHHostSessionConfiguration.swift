@@ -133,8 +133,8 @@ struct SSHHostSessionConfiguration: Sendable {
                         },
                         chromeTabOnDisconnect: chromeTabOnDisconnect,
                         agentChatOpener: agentChatOpener.map { opener -> AgentChatChannelHandler.Opener in
-                            { @Sendable deviceID, worktreePath, agentID in
-                                let connection = await opener(deviceID, worktreePath, agentID)
+                            { @Sendable deviceID, worktreePath, agentID, features in
+                                let connection = await opener(deviceID, worktreePath, agentID, features)
                                 // Pairing can be revoked while the channel stays open.
                                 let allowed: @Sendable () -> Bool = {
                                     peerBox.deviceID == deviceID && peerBox.terminalControlAllowed

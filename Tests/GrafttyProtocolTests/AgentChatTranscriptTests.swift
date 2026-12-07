@@ -110,4 +110,35 @@ struct AgentChatTranscriptTests {
         let data = try JSONEncoder().encode(updates)
         #expect(try JSONDecoder().decode([AgentChatUpdate].self, from: data) == updates)
     }
+
+    @Test func olderMessagesWithoutTerminalDraftFieldsStillDecode() throws {
+        let decoder = JSONDecoder()
+        let open = try decoder.decode(AgentChatClientMessage.self, from: Data(
+            #"{"open":{"worktreePath":"/repo/wt","agentID":"a1"}}"#.utf8))
+        #expect(open == .open(worktreePath: "/repo/wt", agentID: "a1", features: nil))
+        let submission = try decoder.decode(AgentChatSubmission.self, from: Data(
+            #"{"binding":{"agentID":"a","assignmentID":"A","conversationID":"c"},"submissionID":"s","text":"hi"}"#.utf8))
+        #expect(submission.expectedDraft == nil)
+        let request = try decoder.decode(AgentChatPendingRequest.self, from: Data(
+            #"{"id":"r","kind":"commandApproval","summary":"ls","canAnswerInChat":true}"#.utf8))
+        #expect(request.decisions == nil)
+        let snapshot = try decoder.decode(AgentChatSnapshot.self, from: JSONEncoder().encode(
+            AgentChatSnapshot(binding: AgentChatBinding(agentID: "a", assignmentID: "A", conversationID: "c"))))
+        #expect(snapshot.terminalDraft == nil)
+    }
+
+    @Test func terminalDraftEventsSetTheSnapshotDraft() {
+        var transcript = AgentChatTranscript(snapshot: AgentChatSnapshot(
+            binding: AgentChatBinding(agentID: "a", assignmentID: "A", conversationID: "c")))
+        transcript.apply(AgentChatUpdate(sequence: 1, event: .terminalDraft("fix the")))
+        #expect(transcript.snapshot.terminalDraft == "fix the")
+        transcript.apply(AgentChatUpdate(sequence: 2, event: .terminalDraft(nil)))
+        #expect(transcript.snapshot.terminalDraft == nil)
+    }
+
+    @Test func featureNamesRoundTrip() {
+        #expect(AgentChatFeatures(names: ["terminalDraft", "fromTheFuture"]) == .terminalDraft)
+        #expect(AgentChatFeatures(names: nil) == [])
+        #expect(AgentChatFeatures.terminalDraft.names == ["terminalDraft"])
+    }
 }

@@ -18,13 +18,12 @@ enum CodexChatTransportError: Error, Equatable {
 /// interface already uses. It joins the running thread as a second client, so
 /// both views observe the same turns and the same pending requests. It never
 /// starts a thread or a provider process.
-actor CodexChatSession {
+actor CodexChatSession: AgentChatBackend {
     private typealias Reply = Result<[String: Any], CodexChatTransportError>
 
     private let transport: any CodexChatTransport
     private let threadID: String
-    private var transcript: AgentChatTranscript
-    private var subscribers: [UUID: AsyncStream<AgentChatUpdate>.Continuation] = [:]
+    private var feed: AgentChatBroadcaster
     private var pending: [Int: (Reply) -> Void] = [:]
     private var nextRequestID = 1
     private var reader: Task<Void, Never>?
@@ -34,17 +33,16 @@ actor CodexChatSession {
     private var earlyItems: [AgentChatEvent] = []
     /// The provider's own ID for each request that Chat may still answer.
     private var answerable: [String: Any] = [:]
-    private var submissions: [String: AgentChatSubmissionResult] = [:]
     private var isAdmitting = false
     private var skills: [CodexChatDecoder.Skill] = []
 
     init(binding: AgentChatBinding, transport: any CodexChatTransport) {
         self.transport = transport
         threadID = binding.conversationID
-        transcript = AgentChatTranscript(snapshot: AgentChatSnapshot(binding: binding))
+        feed = AgentChatBroadcaster(binding: binding)
     }
 
-    var snapshot: AgentChatSnapshot { transcript.snapshot }
+    var snapshot: AgentChatSnapshot { feed.snapshot }
 
     /// Joins the running thread and loads its history.
     func start() async throws {
@@ -78,8 +76,8 @@ actor CodexChatSession {
         refreshCommands()
     }
 
-    static let agentExited = "The agent exited."
-    static let conversationChanged = "The agent moved to another conversation. Reopen Chat to continue."
+    static let agentExited = AgentChatBackendReason.agentExited
+    static let conversationChanged = AgentChatBackendReason.conversationChanged
 
     /// Ends the session for every viewer before it returns. `reason` is shown
     /// unless the conversation had already ended.
@@ -89,30 +87,24 @@ actor CodexChatSession {
         await transport.close()
     }
 
-    /// The most rows a viewer receives when it attaches. Older rows stay in
-    /// the agent's terminal scrollback.
-    static let snapshotItemLimit = 400
+    static let snapshotItemLimit = AgentChatBroadcaster.snapshotItemLimit
 
     /// The current state and every later change, with no gap between them.
-    func subscribe() -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>) {
-        let id = UUID()
-        let (stream, continuation) = AsyncStream<AgentChatUpdate>.makeStream()
-        subscribers[id] = continuation
-        continuation.onTermination = { [weak self] _ in
+    func subscribe(features: AgentChatFeatures = []) -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>) {
+        feed.subscribe(features: features) { [weak self] id in
             Task { await self?.removeSubscriber(id) }
         }
-        var snapshot = transcript.snapshot
-        if snapshot.items.count > Self.snapshotItemLimit {
-            snapshot.items.removeFirst(snapshot.items.count - Self.snapshotItemLimit)
-        }
-        return (snapshot, stream)
+    }
+
+    func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
+        await submit(submissionID: submission.submissionID, text: submission.text)
     }
 
     /// Starts one turn for `submissionID`, however often it is retried.
     func submit(submissionID: String, text: String) async -> AgentChatSubmissionResult {
-        if let earlier = submissions[submissionID] { return earlier }
-        guard transcript.snapshot.endedReason == nil else { return .rejected(.ended) }
-        guard !isAdmitting, transcript.snapshot.turnState == .idle else { return .rejected(.busy) }
+        if let earlier = feed.rememberedResult(for: submissionID) { return earlier }
+        guard !feed.isEnded else { return .rejected(.ended) }
+        guard !isAdmitting, feed.snapshot.turnState == .idle else { return .rejected(.busy) }
         isAdmitting = true
         defer { isAdmitting = false }
 
@@ -133,7 +125,7 @@ actor CodexChatSession {
             guard wasSent else { return .rejected(.unavailable) }
             result = .uncertain
         }
-        submissions[submissionID] = result
+        feed.remember(result, for: submissionID)
         return result
     }
 
@@ -222,21 +214,15 @@ actor CodexChatSession {
         pending = [:]
         handlers.forEach { $0(.failure(.closed)) }
         answerable = [:]
-        if transcript.snapshot.endedReason == nil {
-            emit(.ended(reason: reason))
-        }
-        subscribers.values.forEach { $0.finish() }
-        subscribers = [:]
+        feed.finish(reason: reason)
     }
 
     private func emit(_ event: AgentChatEvent) {
-        let update = AgentChatUpdate(sequence: transcript.snapshot.sequence + 1, event: event)
-        transcript.apply(update)
-        subscribers.values.forEach { $0.yield(update) }
+        feed.emit(event)
     }
 
     private func removeSubscriber(_ id: UUID) {
-        subscribers[id] = nil
+        feed.removeSubscriber(id)
     }
 
     // MARK: Requests

@@ -130,8 +130,16 @@ struct WorkspaceChatSwitchTests {
 
     @Test func aTabThatCannotAttachStaysInTerminal() {
         var (entry, slot) = worktree(provider: .claude)
+        entry.agents[0].providerSessionID = nil
         WorkspaceChatSwitch.setView(chat: true, slot: slot, in: &entry)
         #expect(entry.workspaceLayout?.showsChat(slot) != true)
+    }
+
+    @Test(arguments: [TeamHookRuntime.claude, .antigravity])
+    func claudeAndAntigravityTabsOfferChat(_ provider: TeamHookRuntime) {
+        var (entry, slot) = worktree(provider: provider)
+        WorkspaceChatSwitch.setView(chat: true, slot: slot, in: &entry)
+        #expect(entry.workspaceLayout?.showsChat(slot) == true)
     }
 
 }

@@ -57,7 +57,9 @@ public final class AgentChatChannelClient: @unchecked Sendable {
             return .unavailable(Self.unreachable)
         }
         continuation.onTermination = { [weak self] _ in self?.close() }
-        let reply = try? await request("open", .open(worktreePath: worktreePath, agentID: agentID))
+        let reply = try? await request("open", .open(
+            worktreePath: worktreePath, agentID: agentID, features: AgentChatFeatures.terminalDraft.names
+        ))
         switch reply {
         case .snapshot(let snapshot):
             return .attached(snapshot, stream)

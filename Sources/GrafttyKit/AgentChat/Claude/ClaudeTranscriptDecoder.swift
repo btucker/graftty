@@ -1,0 +1,149 @@
+import Foundation
+import GrafttyProtocol
+
+/// Turns Claude Code transcript rows (`~/.claude/projects/<slug>/<id>.jsonl`)
+/// into Chat events. Claude writes one row per content block. The decoder
+/// keeps the current turn and the unanswered tool calls, so feed it every
+/// line in order.
+struct ClaudeTranscriptDecoder {
+    struct ToolUse: Equatable {
+        let id: String
+        let name: String
+        let summary: String
+    }
+
+    /// Tool calls with no result yet, oldest first. A new prompt clears them.
+    private(set) var openToolUses: [ToolUse] = []
+    private var turnID: String?
+    /// The row each tool call produced, so its result can complete it.
+    private var toolRows: [String: AgentChatItem] = [:]
+
+    /// AGENT-6.237: a slash or shell-mode command typed in the terminal, as
+    /// its notice text; "" for its output rows; nil for anything else.
+    static func terminalCommand(_ text: String) -> String? {
+        func tag(_ name: String) -> String? {
+            guard let open = text.range(of: "<\(name)>"),
+                  let close = text.range(of: "</\(name)>", range: open.upperBound..<text.endIndex) else { return nil }
+            return String(text[open.upperBound..<close.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if text.hasPrefix("<command-name>"), let name = tag("command-name") {
+            let args = tag("command-args") ?? ""
+            return args.isEmpty ? name : name + " " + args
+        }
+        if text.hasPrefix("<bash-input>"), let command = tag("bash-input") { return "! " + command }
+        let outputs = ["<local-command-stdout>", "<local-command-stderr>", "<bash-stdout>", "<bash-stderr>"]
+        return outputs.contains(where: text.hasPrefix) ? "" : nil
+    }
+
+    static let crossSessionHeader = "Another Claude session sent a message:\n"
+    static let crossSessionFooter = "\n\nThis came from another Claude session"
+
+    mutating func decode(line: Data) -> [AgentChatEvent] {
+        guard let row = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+              row["isSidechain"] as? Bool != true,
+              // Claude's compaction summary is written as a user row for the
+              // model; it is not a prompt.
+              row["isCompactSummary"] as? Bool != true, row["isVisibleInTranscriptOnly"] as? Bool != true,
+              let uuid = row["uuid"] as? String else { return [] }
+        let message = row["message"] as? [String: Any]
+        switch row["type"] as? String {
+        case "user":
+            return decodeUser(row, uuid: uuid, content: message?["content"])
+        case "assistant":
+            return decodeAssistant(uuid: uuid, content: message?["content"] as? [[String: Any]] ?? [])
+        case "system" where row["subtype"] as? String == "compact_boundary":
+            return [.item(item(uuid, .notice, "Conversation compacted"))]
+        default:
+            return []
+        }
+    }
+
+    private mutating func decodeUser(_ row: [String: Any], uuid: String, content: Any?) -> [AgentChatEvent] {
+        if let text = content as? String {
+            if row["isMeta"] as? Bool == true {
+                guard text.hasPrefix(Self.crossSessionHeader) else { return [] }
+                var body = text.dropFirst(Self.crossSessionHeader.count)
+                if let footer = body.range(of: Self.crossSessionFooter) { body = body[..<footer.lowerBound] }
+                return [.item(item(uuid, .notice, "Message from another Claude session", detail: String(body)))]
+            }
+            if let command = Self.terminalCommand(text) {
+                return command.isEmpty ? [] : [.item(item(uuid, .notice, command))]
+            }
+            // A real prompt starts a turn.
+            turnID = uuid
+            openToolUses = []
+            return [.item(item(uuid, .user, text))]
+        }
+        let blocks = content as? [[String: Any]] ?? []
+        var events: [AgentChatEvent] = []
+        for block in blocks where block["type"] as? String == "tool_result" {
+            guard let id = block["tool_use_id"] as? String, var row = toolRows.removeValue(forKey: id) else { continue }
+            openToolUses.removeAll { $0.id == id }
+            row.detail = Self.resultText(block["content"]).map { String($0.suffix(CodexChatDecoder.outputLimit)) }
+            row.isComplete = true
+            events.append(.item(row))
+        }
+        let texts = blocks.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }
+        if events.isEmpty, !texts.isEmpty, row["isMeta"] as? Bool != true {
+            let text = texts.joined(separator: "\n")
+            // Claude writes some rows itself, such as an interruption.
+            if row["rowSource"] as? String == "harness" { return [.item(item(uuid, .notice, text))] }
+            turnID = uuid
+            openToolUses = []
+            return [.item(item(uuid, .user, text))]
+        }
+        return events
+    }
+
+    private mutating func decodeAssistant(uuid: String, content: [[String: Any]]) -> [AgentChatEvent] {
+        var events: [AgentChatEvent] = []
+        for (index, block) in content.enumerated() {
+            let id = "\(uuid):\(index)"
+            switch block["type"] as? String {
+            case "text":
+                guard let text = block["text"] as? String, !text.isEmpty else { continue }
+                events.append(.item(item(id, .agent, text)))
+            case "tool_use":
+                guard let toolID = block["id"] as? String else { continue }
+                let name = block["name"] as? String ?? "tool"
+                let input = block["input"] as? [String: Any] ?? [:]
+                let (kind, text) = Self.describe(name: name, input: input)
+                let row = item(id, kind, text, isComplete: false)
+                toolRows[toolID] = row
+                openToolUses.append(ToolUse(id: toolID, name: name, summary: text))
+                events.append(.item(row))
+            default:
+                continue
+            }
+        }
+        return events
+    }
+
+    private func item(
+        _ id: String, _ kind: AgentChatItem.Kind, _ text: String, detail: String? = nil, isComplete: Bool = true
+    ) -> AgentChatItem {
+        AgentChatItem(id: id, turnID: turnID, kind: kind, text: text, detail: detail, isComplete: isComplete)
+    }
+
+    /// The row kind and one-line text for a tool call.
+    static func describe(name: String, input: [String: Any]) -> (AgentChatItem.Kind, String) {
+        switch name {
+        case "Bash":
+            return (.command, input["command"] as? String ?? "")
+        case "Edit", "Write", "NotebookEdit", "MultiEdit":
+            return (.fileChange, input["file_path"] as? String ?? input["notebook_path"] as? String ?? name)
+        default:
+            let detail = ["file_path", "path", "pattern", "url", "query", "description", "command"]
+                .lazy.compactMap { input[$0] as? String }.first { !$0.isEmpty }
+            guard let detail else { return (.tool, name) }
+            let short = detail.count > 120 ? detail.prefix(119) + "…" : Substring(detail)
+            return (.tool, "\(name): \(short)")
+        }
+    }
+
+    private static func resultText(_ content: Any?) -> String? {
+        if let text = content as? String { return text }
+        let texts = (content as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }
+        return texts.isEmpty ? nil : texts.joined(separator: "\n")
+    }
+}

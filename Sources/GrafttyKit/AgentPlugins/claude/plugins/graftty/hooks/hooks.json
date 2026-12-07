@@ -20,6 +20,15 @@
             "timeout": 2
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"${GRAFTTY_DISABLE_AGENT_HOOKS:-}\" = \"1\" ] || graftty team hook claude chat-permission --skill-managed",
+            "timeout": 600
+          }
+        ]
       }
     ],
     "PreToolUse": [

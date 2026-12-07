@@ -157,4 +157,180 @@ struct AgentChatHostTests {
         #expect(unavailable(AgentChatHost.resolve(agent: claude, record: record(thread: "thread-1"),
                                                   appServerIsRunning: true)))
     }
+
+    @Test func claudeTabsOfferChatAndLocateTheirTranscript() throws {
+        var claude = ManagedAgent(name: "Claude", provider: .claude, parent: nil)
+        claude.providerSessionID = "session-1"
+        #expect(AgentChatHost.offers(claude))
+
+        #expect(ClaudeTranscriptLocator.slug("/private/tmp/a.b_c d") == "-private-tmp-a-b-c-d")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("claude-projects-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let elsewhere = root.appendingPathComponent("-somewhere-else")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try Data().write(to: elsewhere.appendingPathComponent("session-1.jsonl"))
+        #expect(ClaudeTranscriptLocator.transcript(sessionID: "session-1", worktreePath: "/repo/wt", projectsDirectory: root)
+            == elsewhere.appendingPathComponent("session-1.jsonl"))
+        #expect(ClaudeTranscriptLocator.transcript(sessionID: "session-9", worktreePath: "/repo/wt", projectsDirectory: root) == nil)
+        #expect(ClaudeTranscriptLocator.transcript(sessionID: "../x", worktreePath: "/repo/wt", projectsDirectory: root) == nil)
+    }
+
+    @Test("@spec AGENT-6.216: When a viewer opens Chat on an Antigravity tab, the application shall attach only to a live agent server serving the tab's own conversation and otherwise say why Chat is unavailable.")
+    func antigravityResolutionRequiresTheLiveServerForTheConversation() {
+        var agent = ManagedAgent(name: "Antigravity", provider: .antigravity, parent: nil)
+        agent.providerSessionID = "conv-1"
+        #expect(AgentChatHost.offers(agent))
+        let transport = TeamAgentTransport.antigravity(port: 6100, conversationID: "conv-1", tokenPath: "/t/1.token")
+
+        #expect(AgentChatHost.resolveAntigravity(agent: agent, transport: transport, serverIsRunning: true)
+            == .endpoint(AgentChatEndpoint(
+                binding: AgentChatBinding(agentID: agent.id, assignmentID: agent.assignmentID.uuidString,
+                                          conversationID: "conv-1"),
+                target: .antigravity(port: 6100, conversationID: "conv-1", tokenPath: "/t/1.token")
+            )))
+        let switched = TeamAgentTransport.antigravity(port: 6100, conversationID: "conv-2", tokenPath: "/t/1.token")
+        #expect(AgentChatHost.resolveAntigravity(agent: agent, transport: switched, serverIsRunning: true)
+            == .unavailable("The agent switched conversations. Reopen Chat once it settles."))
+        #expect(AgentChatHost.resolveAntigravity(agent: agent, transport: nil, serverIsRunning: false)
+            == .unavailable("This Antigravity session is not connected to Graftty, so Chat cannot attach to it."))
+        #expect(AgentChatHost.resolveAntigravity(agent: agent, transport: transport, serverIsRunning: false)
+            == .unavailable("This Antigravity session is not connected to Graftty, so Chat cannot attach to it."))
+    }
+
+    /// Mirrors a terminal draft and refuses sends because the draft changed.
+    private actor DraftBackend: AgentChatBackend {
+        private var feed: AgentChatBroadcaster
+        init(binding: AgentChatBinding) { feed = AgentChatBroadcaster(binding: binding) }
+        var snapshot: AgentChatSnapshot { feed.snapshot }
+        func start() async throws { feed.emit(.terminalDraft("typed in the terminal")) }
+        func subscribe(features: AgentChatFeatures) -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>) {
+            feed.subscribe(features: features)
+        }
+        func publish(_ draft: String) { feed.emit(.terminalDraft(draft)); feed.emit(.turnState(.active)) }
+        func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
+            .rejected(.draftChanged)
+        }
+        func answer(requestID: String, decision: AgentChatDecision) async -> Bool { false }
+        func stop(reason: String) async { feed.finish(reason: reason) }
+    }
+
+    @Test("@spec AGENT-6.217: While a Chat viewer has not said it understands terminal drafts, the application shall send it no terminal draft and report a changed draft as busy.")
+    func legacyViewerNeverReceivesTerminalDraft() async throws {
+        let backends = Backends()
+        let host = AgentChatHost(makeBackend: { endpoint in backends.make(endpoint.binding) })
+        let endpoint = endpoint()
+        let (legacySnapshot, legacy) = try await host.open(endpoint, features: [])
+        let (currentSnapshot, current) = try await host.open(endpoint, features: .terminalDraft)
+        #expect(legacySnapshot.terminalDraft == nil)
+        #expect(currentSnapshot.terminalDraft == "typed in the terminal")
+
+        await backends.first?.publish("typed more")
+        var legacyEvents: [AgentChatEvent] = []
+        for await update in legacy {
+            legacyEvents.append(update.event)
+            if case .turnState = update.event { break }
+        }
+        #expect(legacyEvents == [.turnState(.active)])
+        var currentEvents: [AgentChatEvent] = []
+        for await update in current {
+            currentEvents.append(update.event)
+            if case .turnState = update.event { break }
+        }
+        #expect(currentEvents == [.terminalDraft("typed more"), .turnState(.active)])
+
+        let submission = submission("s1", endpoint)
+        #expect(await host.submit(submission, current: endpoint.binding, features: []) == .rejected(.busy))
+        #expect(await host.submit(submission, current: endpoint.binding, features: .terminalDraft)
+            == .rejected(.draftChanged))
+    }
+
+    /// Starts once its gate opens, and records whether it was stopped.
+    private actor GatedBackend: AgentChatBackend {
+        private var feed: AgentChatBroadcaster
+        private let gate: Gate?
+        private(set) var stopped = false
+        init(binding: AgentChatBinding, gate: Gate?) {
+            feed = AgentChatBroadcaster(binding: binding)
+            self.gate = gate
+        }
+        var snapshot: AgentChatSnapshot { feed.snapshot }
+        func start() async throws { await gate?.wait() }
+        func subscribe(features: AgentChatFeatures) -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>) {
+            feed.subscribe(features: features)
+        }
+        func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
+            .rejected(.busy)
+        }
+        func answer(requestID: String, decision: AgentChatDecision) async -> Bool { false }
+        func stop(reason: String) async {
+            stopped = true
+            feed.finish(reason: reason)
+        }
+    }
+
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isOpen = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        var hasWaiter: Bool { lock.withLock { !waiters.isEmpty } }
+
+        func wait() async {
+            await withCheckedContinuation { continuation in
+                let now = lock.withLock { () -> Bool in
+                    if isOpen { return true }
+                    waiters.append(continuation)
+                    return false
+                }
+                if now { continuation.resume() }
+            }
+        }
+
+        func open() {
+            let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+                isOpen = true
+                defer { waiters = [] }
+                return waiters
+            }
+            waiting.forEach { $0.resume() }
+        }
+    }
+
+    private final class GatedBackends: @unchecked Sendable {
+        private let lock = NSLock()
+        private var made: [String: GatedBackend] = [:]
+        func make(_ binding: AgentChatBinding, gate: Gate?) -> GatedBackend {
+            let backend = GatedBackend(binding: binding, gate: gate)
+            lock.withLock { made[binding.conversationID] = backend }
+            return backend
+        }
+        func backend(for conversation: String) -> GatedBackend? { lock.withLock { made[conversation] } }
+    }
+
+    @Test func anOpenThatFinishesLastStopsTheSessionItReplaces() async throws {
+        let gate = Gate()
+        let backends = GatedBackends()
+        let host = AgentChatHost(makeBackend: { endpoint in
+            backends.make(endpoint.binding, gate: endpoint.binding.conversationID == "thread-1" ? gate : nil)
+        })
+        let slow = Task { try await host.open(endpoint()) }
+        for _ in 0..<400 where !gate.hasWaiter { try await Task.sleep(nanoseconds: 5_000_000) }
+        _ = try await host.open(endpoint(thread: "thread-2"))
+        gate.open()
+        _ = try await slow.value
+
+        // The slow open replaced the newer session, which must not be left running.
+        let replaced = try #require(backends.backend(for: "thread-2"))
+        #expect(await replaced.stopped)
+    }
+
+    private final class Backends: @unchecked Sendable {
+        private let lock = NSLock()
+        private var made: [DraftBackend] = []
+        var first: DraftBackend? { lock.withLock { made.first } }
+        func make(_ binding: AgentChatBinding) -> DraftBackend {
+            let backend = DraftBackend(binding: binding)
+            lock.withLock { made.append(backend) }
+            return backend
+        }
+    }
 }

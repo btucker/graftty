@@ -57,13 +57,24 @@ public struct AgentChatPendingRequest: Codable, Sendable, Equatable, Identifiabl
     public let detail: String?
     /// False when only the provider's own terminal interface can answer it.
     public let canAnswerInChat: Bool
+    /// The answers this request accepts. Nil means every decision.
+    public let decisions: [AgentChatDecision]?
 
-    public init(id: String, kind: Kind, summary: String, detail: String? = nil, canAnswerInChat: Bool) {
+    public init(
+        id: String, kind: Kind, summary: String, detail: String? = nil, canAnswerInChat: Bool,
+        decisions: [AgentChatDecision]? = nil
+    ) {
         self.id = id
         self.kind = kind
         self.summary = summary
         self.detail = detail
         self.canAnswerInChat = canAnswerInChat
+        self.decisions = decisions
+    }
+
+    /// Whether Chat may offer `decision` for this request.
+    public func allows(_ decision: AgentChatDecision) -> Bool {
+        canAnswerInChat && decisions.map { $0.contains(decision) } ?? true
     }
 }
 
@@ -125,11 +136,14 @@ public struct AgentChatSnapshot: Codable, Sendable, Equatable {
     public var sequence: Int
     /// Set once the conversation can no longer accept input from this binding.
     public var endedReason: String?
+    /// What is typed but not sent in the agent's terminal: `""` when its input
+    /// is empty, nil when unknown or for providers that do not mirror it.
+    public var terminalDraft: String?
 
     public init(
         binding: AgentChatBinding, items: [AgentChatItem] = [], turnState: AgentChatTurnState = .idle,
         requests: [AgentChatPendingRequest] = [], commands: [AgentChatCommand] = [],
-        sequence: Int = 0, endedReason: String? = nil
+        sequence: Int = 0, endedReason: String? = nil, terminalDraft: String? = nil
     ) {
         self.binding = binding
         self.items = items
@@ -138,7 +152,28 @@ public struct AgentChatSnapshot: Codable, Sendable, Equatable {
         self.commands = commands
         self.sequence = sequence
         self.endedReason = endedReason
+        self.terminalDraft = terminalDraft
     }
+}
+
+/// Optional behaviors a viewer can handle. A host sends a viewer only what it
+/// advertised, so an older viewer never receives a message it cannot decode.
+public struct AgentChatFeatures: OptionSet, Sendable, Hashable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+
+    /// The terminal's unsent input, and the `draftChanged` rejection.
+    public static let terminalDraft = AgentChatFeatures(rawValue: 1 << 0)
+
+    private static let named: [(String, AgentChatFeatures)] = [("terminalDraft", .terminalDraft)]
+
+    /// The features a viewer listed. Names this build does not know are ignored.
+    public init(names: [String]?) {
+        let names = Set(names ?? [])
+        self = AgentChatFeatures(Self.named.filter { names.contains($0.0) }.map(\.1))
+    }
+
+    public var names: [String] { Self.named.filter { contains($0.1) }.map(\.0) }
 }
 
 public enum AgentChatEvent: Codable, Sendable, Equatable {
@@ -152,6 +187,8 @@ public enum AgentChatEvent: Codable, Sendable, Equatable {
     case commands([AgentChatCommand])
     /// The provider left this conversation, for example after a resume in its terminal.
     case ended(reason: String)
+    /// The terminal's unsent input changed. Sent only to viewers with `.terminalDraft`.
+    case terminalDraft(String?)
 }
 
 public struct AgentChatUpdate: Codable, Sendable, Equatable {
@@ -212,6 +249,8 @@ public struct AgentChatTranscript: Sendable, Equatable {
             snapshot.endedReason = reason
             snapshot.requests = []
             snapshot.turnState = .idle
+        case .terminalDraft(let draft):
+            snapshot.terminalDraft = draft
         }
     }
 
@@ -235,6 +274,9 @@ public enum AgentChatRejection: String, Codable, Sendable {
     case staleBinding
     case notController
     case unavailable
+    /// The terminal's unsent input changed since the viewer last saw it.
+    /// Sent only to viewers with `AgentChatFeatures.terminalDraft`.
+    case draftChanged
 }
 
 public enum AgentChatSubmissionResult: Codable, Sendable, Equatable {
@@ -249,17 +291,22 @@ public struct AgentChatSubmission: Codable, Sendable, Equatable {
     /// Chosen by the viewer. A retry with the same ID never starts a second turn.
     public let submissionID: String
     public let text: String
+    /// The terminal draft the viewer last saw. A provider that mirrors the
+    /// terminal refuses the send if its input changed since.
+    public let expectedDraft: String?
 
-    public init(binding: AgentChatBinding, submissionID: String, text: String) {
+    public init(binding: AgentChatBinding, submissionID: String, text: String, expectedDraft: String? = nil) {
         self.binding = binding
         self.submissionID = submissionID
         self.text = text
+        self.expectedDraft = expectedDraft
     }
 }
 
 /// What a viewer sends on the agent chat channel.
 public enum AgentChatClientMessage: Codable, Sendable, Equatable {
-    case open(worktreePath: String, agentID: String)
+    /// `features` lists `AgentChatFeatures` names. Older viewers omit it.
+    case open(worktreePath: String, agentID: String, features: [String]? = nil)
     case submit(AgentChatSubmission)
     case answer(binding: AgentChatBinding, requestID: String, decision: AgentChatDecision)
 

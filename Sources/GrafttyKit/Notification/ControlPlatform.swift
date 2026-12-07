@@ -50,12 +50,15 @@ public protocol ControlPlatform: ControlTeamPlatform {
     /// Applies Attention handoff files already written, so an agent launch sees the turn that asked for it
     /// (CONTEXT-107). Returns once those files are applied (true) or applying them failed (false).
     @discardableResult func drainAttentionHandoff() async -> Bool
+    /// Claude permission requests Chat can answer; nil on a host without Chat.
+    var chatPermissions: ClaudeChatPermissionRegistry? { get }
 }
 
 public extension ControlPlatform {
     func postUserAttention(worktreePath: String, pane: PaneSlotID?, timestamp: Date) {}
     func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn? { nil }
     @discardableResult func drainAttentionHandoff() async -> Bool { true }
+    var chatPermissions: ClaudeChatPermissionRegistry? { nil }
     func publishContextSnapshot(worktree: String) {
         try? state.publishContextSnapshot(worktree: worktree)
     }
