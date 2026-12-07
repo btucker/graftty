@@ -7,16 +7,25 @@ import UIKit
 import XCTest
 @testable import GrafttyMobileKit
 
+let layoutObservationTimeout = 10
+
 @MainActor
 final class LayoutPassHost<Content: View>: UIHostingController<Content> {
     var passes = 0
     var limit = 24
+    var layoutDeadline: ContinuousClock.Instant?
+    var shouldStopAtPassLimit: (() -> Bool)?
     var onLimit: (() -> Void)?
     var onTransitionComplete: (() -> Void)?
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         passes += 1
-        if passes == limit + 1 { onLimit?() }
+        if let layoutDeadline, ContinuousClock.now >= layoutDeadline {
+            self.layoutDeadline = nil
+            onLimit?()
+        } else if passes == limit + 1, shouldStopAtPassLimit?() ?? true {
+            onLimit?()
+        }
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -103,6 +112,26 @@ final class ManualSidebarWidthDebounce {
             pending.removeValue(forKey: id)?()
         }
     }
+}
+
+/// Check the layout after UIKit's commit observers have run. The timeout
+/// bounds a missing condition while allowing delayed layout to reach it.
+@MainActor
+func awaitCommittedLayout(_ description: String, until matches: @escaping @MainActor () -> Bool) async throws {
+    let ready = XCTestExpectation(description: description)
+    let observer = CFRunLoopObserverCreateWithHandler(
+        kCFAllocatorDefault, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max
+    ) { observer, _ in
+        MainActor.assumeIsolated {
+            guard matches() else { return }
+            CFRunLoopObserverInvalidate(observer)
+            ready.fulfill()
+        }
+    }
+    CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    defer { CFRunLoopObserverInvalidate(observer) }
+    let result = await XCTWaiter.fulfillment(of: [ready], timeout: TimeInterval(layoutObservationTimeout))
+    try #require(result == .completed && matches(), "\(description)")
 }
 
 /// Sample after UIKit's ordinary commit observers. Keep a synchronous counter
