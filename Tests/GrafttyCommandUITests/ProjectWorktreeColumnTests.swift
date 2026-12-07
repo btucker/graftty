@@ -1,4 +1,5 @@
 import AppKit
+import GrafttyTestSupport
 import SwiftUI
 import Testing
 import GrafttyProtocol
@@ -24,7 +25,7 @@ struct ProjectWorktreeColumnTests {
         let hosting = NSHostingView(rootView: ProjectWorktreeColumn(onDoubleClickEmptySpace: {}) {
             Text("Worktree").frame(height: 44)
         })
-        let window = NSWindow(
+        let window = UnanimatedTestWindow(
             contentRect: NSRect(x: -10000, y: -10000, width: 240, height: 200),
             styleMask: .borderless,
             backing: .buffered,
@@ -58,7 +59,7 @@ struct ProjectWorktreeColumnTests {
                 PinnedHeaderMarker().frame(height: worktree.path == "agent" ? 30 : 40)
             }
         })
-        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 240, height: 200),
+        let window = UnanimatedTestWindow(contentRect: NSRect(x: -10000, y: -10000, width: 240, height: 200),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = hosting
         window.orderFront(nil)

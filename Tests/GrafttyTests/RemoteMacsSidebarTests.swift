@@ -5,6 +5,7 @@ import GrafttyRemoteClient
 import Testing
 import SwiftUI
 import AppKit
+import GrafttyTestSupport
 import GrafttyCommandUI
 
 @testable import Graftty
@@ -25,7 +26,7 @@ struct RemoteMacsSidebarTests {
             }
         }
         let hosting = NSHostingView(rootView: content(first))
-        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 100, height: 100), styleMask: .borderless, backing: .buffered, defer: false)
+        let window = UnanimatedTestWindow(contentRect: NSRect(x: -10000, y: -10000, width: 100, height: 100), styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = hosting
         window.orderFront(nil)
         defer { window.orderOut(nil) }
@@ -107,7 +108,7 @@ struct RemoteMacsSidebarTests {
             }.frame(width: 260)
         }.frame(height: 400).background(Color(red: 0.13, green: 0.14, blue: 0.16)).environment(\.colorScheme, .dark)
         let hosting = NSHostingView(rootView: content)
-        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 718, height: 400), styleMask: .borderless, backing: .buffered, defer: false)
+        let window = UnanimatedTestWindow(contentRect: NSRect(x: -10000, y: -10000, width: 718, height: 400), styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = hosting
         window.orderFront(nil)
         defer { window.orderOut(nil) }
@@ -143,7 +144,7 @@ struct RemoteMacsSidebarTests {
             try bitmap.representation(using: .png, properties: [:])?.write(to: url.appendingPathComponent("project-worktree-spacing.png"))
             let menuHost = NSHostingView(rootView: RemoteMacConnectionsPopover(model: model, onAddRemoteMac: {})
                 .background(Color(red: 0.13, green: 0.14, blue: 0.16)).environment(\.colorScheme, .dark))
-            let menuWindow = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 340, height: 165), styleMask: .borderless, backing: .buffered, defer: false)
+            let menuWindow = UnanimatedTestWindow(contentRect: NSRect(x: -10000, y: -10000, width: 340, height: 165), styleMask: .borderless, backing: .buffered, defer: false)
             menuWindow.contentView = menuHost
             menuWindow.orderFront(nil)
             defer { menuWindow.orderOut(nil) }

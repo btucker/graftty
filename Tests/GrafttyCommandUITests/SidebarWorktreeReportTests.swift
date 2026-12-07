@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import GrafttyTestSupport
 import SwiftUI
 import Testing
 import GrafttyProtocol
@@ -105,7 +106,7 @@ struct SidebarWorktreeReportTests {
                 .frame(width: width, height: 540).background(Color(nsColor: .windowBackgroundColor))
                 .environment(\.colorScheme, .dark)
             let host = NSHostingView(rootView: content)
-            let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: width, height: 540),
+            let window = UnanimatedTestWindow(contentRect: NSRect(x: -10000, y: -10000, width: width, height: 540),
                                   styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.contentView = host
@@ -165,7 +166,7 @@ struct SidebarWorktreeReportTests {
                     .background(background).environment(\.colorScheme, scheme)
                 let host = NSHostingView(rootView: content)
                 let size = host.fittingSize
-                let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: size.width, height: size.height),
+                let window = UnanimatedTestWindow(contentRect: NSRect(x: -10000, y: -10000, width: size.width, height: size.height),
                                       styleMask: .borderless, backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false
                 window.contentView = host

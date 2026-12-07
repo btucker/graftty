@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import GrafttyTestSupport
 import GrafttyProtocol
 import SwiftUI
 import Testing
@@ -19,7 +20,7 @@ struct WorktreeHistoryContentTests {
             .padding(20).frame(width: width).fixedSize(horizontal: false, vertical: true)
             .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, scheme)
             .environment(\.accessibilityEnabled, true))
-        let window = NSWindow(contentRect: .init(origin: NSPoint(x: -10000, y: -10000), size: host.fittingSize),
+        let window = UnanimatedTestWindow(contentRect: .init(origin: NSPoint(x: -10000, y: -10000), size: host.fittingSize),
             styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
@@ -58,7 +59,7 @@ struct WorktreeHistoryContentTests {
                 .environment(\.colorScheme, scheme)
         }
         let host = NSHostingView(rootView: content(peerText))
-        let window = NSWindow(contentRect: .init(origin: NSPoint(x: -10000, y: -10000), size: host.fittingSize), styleMask: .borderless, backing: .buffered, defer: false)
+        let window = UnanimatedTestWindow(contentRect: .init(origin: NSPoint(x: -10000, y: -10000), size: host.fittingSize), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         window.contentView = host
@@ -160,7 +161,7 @@ struct WorktreeHistoryContentTests {
         }
         add("first", "I will inspect the timeline.", final: false)
         let host = NSHostingView(rootView: content())
-        let window = NSWindow(contentRect: .init(origin: NSPoint(x: -10000, y: -10000), size: host.fittingSize),
+        let window = UnanimatedTestWindow(contentRect: .init(origin: NSPoint(x: -10000, y: -10000), size: host.fittingSize),
             styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .darkAqua)
@@ -214,7 +215,7 @@ struct WorktreeHistoryContentTests {
             secondary: .secondary, gists: gists)
             .padding(20).frame(width: width).fixedSize(horizontal: false, vertical: true)
             .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, scheme))
-        let window = NSWindow(contentRect: .init(origin: NSPoint(x: -10000, y: -10000), size: host.fittingSize),
+        let window = UnanimatedTestWindow(contentRect: .init(origin: NSPoint(x: -10000, y: -10000), size: host.fittingSize),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
@@ -276,7 +277,7 @@ struct WorktreeHistoryContentTests {
             openWorktree: { _ in true }, gists: PeerMessageGistProvider { _ in "Checked the layout." })
             .padding(20).frame(width: width).fixedSize(horizontal: false, vertical: true)
             .environment(\.accessibilityEnabled, true))
-        let window = NSWindow(contentRect: .init(origin: NSPoint(x: -10000, y: -10000), size: host.fittingSize),
+        let window = UnanimatedTestWindow(contentRect: .init(origin: NSPoint(x: -10000, y: -10000), size: host.fittingSize),
             styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -309,7 +310,7 @@ struct WorktreeHistoryContentTests {
         let host = NSHostingView(rootView: WorktreeHistoryContent(timeline: timeline, secondary: .secondary)
             .padding(20).frame(width: 320).fixedSize(horizontal: false, vertical: true)
             .environment(\.accessibilityEnabled, true))
-        let window = NSWindow(contentRect: .init(origin: NSPoint(x: -10000, y: -10000), size: host.fittingSize),
+        let window = UnanimatedTestWindow(contentRect: .init(origin: NSPoint(x: -10000, y: -10000), size: host.fittingSize),
             styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -426,7 +427,7 @@ struct WorktreeHistoryContentTests {
             if let path = ProcessInfo.processInfo.environment["GRAFTTY_HISTORY_RENDER_DIR"] {
                 let directory = URL(fileURLWithPath: path, isDirectory: true)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+                let window = UnanimatedTestWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false
                 window.appearance = NSAppearance(named: .darkAqua)
                 window.contentView = host

@@ -1874,6 +1874,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TECH-6.9** When CI creates an iOS test simulator, the workflow shall choose the newest available runtime supporting its device type within the selected SDK's major and minor version ceiling.
 
+**TECH-6.10** When the native image preview test fixture creates a window, the fixture shall disable native window animations before displaying the window.
+
+**TECH-6.11** When the file preview test fixture opens a native preview window, the fixture shall disable native window animations before displaying the window.
+
 ## ZMX — zmx Session Backing
 
 ### ZMX-1.x — Bundling

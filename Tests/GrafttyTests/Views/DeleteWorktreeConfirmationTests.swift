@@ -1,4 +1,5 @@
 import AppKit
+import GrafttyTestSupport
 import SwiftUI
 import Testing
 import GrafttyKit
@@ -15,7 +16,7 @@ struct DeleteWorktreeConfirmationTests {
             WorktreeEntry(path: selectedPath, branch: "main"),
             WorktreeEntry(path: targetPath, branch: "task")
         ])], selectedWorktreePath: selectedPath)
-        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 480, height: 300),
+        let window = UnanimatedTestWindow(contentRect: NSRect(x: -10000, y: -10000, width: 480, height: 300),
                               styleMask: .titled, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.orderFront(nil)

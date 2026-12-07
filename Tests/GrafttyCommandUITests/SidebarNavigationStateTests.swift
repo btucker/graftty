@@ -1,6 +1,7 @@
 import Foundation
 #if os(macOS)
 import AppKit
+import GrafttyTestSupport
 #endif
 import SwiftUI
 import Testing
@@ -276,7 +277,7 @@ struct SidebarNavigationStateTests {
                 .frame(height: 760).background(Color(red: 0.13, green: 0.14, blue: 0.16)).environment(\.colorScheme, .dark)
             let width = collapsed ? 64 : expandedWidth
             let hosting = NSHostingView(rootView: rail)
-            let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: width, height: 760), styleMask: .borderless, backing: .buffered, defer: false)
+            let window = UnanimatedTestWindow(contentRect: NSRect(x: -10000, y: -10000, width: width, height: 760), styleMask: .borderless, backing: .buffered, defer: false)
             window.contentView = hosting
             window.orderFront(nil)
             defer { window.orderOut(nil) }

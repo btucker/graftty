@@ -1,4 +1,5 @@
 import AppKit
+import GrafttyTestSupport
 import XCTest
 import GrafttyKit
 @testable import Graftty
@@ -6,18 +7,21 @@ import GrafttyKit
 /// Native control tracking runs in XCTest's AppKit process.
 @MainActor
 final class ImagePreviewNativeControlTests: XCTestCase {
+    /// @spec TECH-6.10: When the native image preview test fixture creates a window, the fixture shall disable native window animations before displaying the window.
+    func testPreviewFixtureDisablesWindowAnimations() {
+        XCTAssertEqual(makeWindow().animationBehavior, .none)
+    }
+
     /// @spec IMAGE-1.18: When the user clicks the native preview tray navigation or Close controls, the application shall perform that action without starting a header drag, and restore terminal focus when closing a focused preview.
     func testNativeZoomFitAndCloseTargets() throws {
         for width in [800.0, 180] { try assertNativeTargets(trayWidth: width) }
     }
 
     private func assertNativeTargets(trayWidth: CGFloat) throws {
-        _ = NSApplication.shared
         let context = try XCTUnwrap(CGContext(data: nil, width: 60, height: 30, bitsPerComponent: 8, bytesPerRow: 0,
                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
         let image = try XCTUnwrap(context.makeImage())
-        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 800, height: 600),
-                              styleMask: [.titled], backing: .buffered, defer: false)
+        let window = makeWindow()
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         let terminal = NativePreviewTerminal(frame: root.bounds)
         root.addSubview(terminal)
@@ -43,6 +47,12 @@ final class ImagePreviewNativeControlTests: XCTestCase {
         XCTAssertEqual(interactions, 0)
         XCTAssertTrue(window.firstResponder === terminal)
         XCTAssertEqual(terminal.bounds.size, NSSize(width: 800, height: 600))
+    }
+
+    private func makeWindow() -> NSWindow {
+        _ = NSApplication.shared
+        return UnanimatedTestWindow(contentRect: NSRect(x: -10000, y: -10000, width: 800, height: 600),
+                                    styleMask: [.titled], backing: .buffered, defer: false)
     }
 
     private func click(_ view: NSView, at point: NSPoint, window: NSWindow) throws {

@@ -1,5 +1,6 @@
 import AppKit
 import GrafttyKit
+import GrafttyTestSupport
 import Testing
 @testable import Graftty
 
@@ -9,11 +10,27 @@ struct FilePreviewWindowTests {
         [try FilePreviewFile(.init(filename: name, bytes: Data(name.utf8)))]
     }
 
+    private func makeWindows(history: FilePreviewHistory, inline: ImagePreviewStore) -> FilePreviewWindows {
+        FilePreviewWindows(history: history, inline: inline, windowAnimationBehavior: .none)
+    }
+
+    @Test("@spec TECH-6.11: When the file preview test fixture opens a native preview window, the fixture shall disable native window animations before displaying the window.")
+    func fixtureDisablesPreviewWindowAnimations() throws {
+        _ = NSApplication.shared
+        let history = FilePreviewHistory()
+        let windows = makeWindows(history: history, inline: ImagePreviewStore())
+        defer { windows.closeAll() }
+        let entry = history.record(files: try files("preview.txt"), pane: PaneSlotID(), worktreePath: "/a")
+        windows.show(entry, activate: false)
+        let window = try #require(windows.window(for: "/a"))
+        #expect(window.animationBehavior == .none)
+    }
+
     @Test("@spec LAYOUT-1.14: While a worktree preview is open, the header shall name that preview and allow its primary control to hide it without deleting its history.")
     func toolbarNamesAndTogglesCurrentPreview() throws {
         _ = NSApplication.shared
         let history = FilePreviewHistory(), inline = ImagePreviewStore()
-        let windows = FilePreviewWindows(history: history, inline: inline)
+        let windows = makeWindows(history: history, inline: inline)
         defer { windows.closeAll() }
         let pane = PaneSlotID()
         let entry = history.record(files: try files("plan.md"), pane: pane, worktreePath: "/a")
@@ -35,7 +52,7 @@ struct FilePreviewWindowTests {
     @Test("The preview toggle targets the focused pane and honors reassigned worktree ownership.")
     func toolbarTargetsFocusedPreview() throws {
         let history = FilePreviewHistory(), inline = ImagePreviewStore()
-        let windows = FilePreviewWindows(history: history, inline: inline)
+        let windows = makeWindows(history: history, inline: inline)
         let first = PaneSlotID(), second = PaneSlotID()
         let a = history.record(files: try files("a.md"), pane: first, worktreePath: "/a")
         let b = history.record(files: try files("b.md"), pane: second, worktreePath: "/a")
@@ -88,7 +105,7 @@ struct FilePreviewWindowTests {
         _ = NSApplication.shared
         let history = FilePreviewHistory()
         let inline = ImagePreviewStore()
-        let windows = FilePreviewWindows(history: history, inline: inline)
+        let windows = makeWindows(history: history, inline: inline)
         defer { windows.closeAll() }
         let pane = PaneSlotID(id: UUID())
         let entry = history.record(files: try files("open.txt"), pane: pane, worktreePath: "/a")
@@ -110,10 +127,10 @@ struct FilePreviewWindowTests {
         _ = NSApplication.shared
         let history = FilePreviewHistory()
         let inline = ImagePreviewStore()
-        let windows = FilePreviewWindows(history: history, inline: inline)
+        let windows = makeWindows(history: history, inline: inline)
         let pane = PaneSlotID(id: UUID())
-        let terminalWindow = NSWindow(contentRect: .init(x: 0, y: 0, width: 800, height: 600),
-                                      styleMask: [.titled], backing: .buffered, defer: false)
+        let terminalWindow = UnanimatedTestWindow(contentRect: .init(x: 0, y: 0, width: 800, height: 600),
+                                                  styleMask: [.titled], backing: .buffered, defer: false)
         terminalWindow.makeKeyAndOrderFront(nil)
         defer { terminalWindow.orderOut(nil); windows.closeAll() }
         let keyWindow = NSApp.keyWindow
@@ -151,7 +168,7 @@ struct FilePreviewWindowTests {
         _ = NSApplication.shared
         let history = FilePreviewHistory()
         let inline = ImagePreviewStore()
-        let windows = FilePreviewWindows(history: history, inline: inline)
+        let windows = makeWindows(history: history, inline: inline)
         defer { windows.closeAll() }
         let pane = PaneSlotID(id: UUID())
         let entry = history.record(files: try files("report.txt"), pane: pane, worktreePath: "/a")
@@ -172,7 +189,7 @@ struct FilePreviewWindowTests {
         _ = NSApplication.shared
         let history = FilePreviewHistory()
         let inline = ImagePreviewStore()
-        let windows = FilePreviewWindows(history: history, inline: inline)
+        let windows = makeWindows(history: history, inline: inline)
         defer { windows.closeAll() }
         let original = PaneSlotID(id: UUID()), replacement = PaneSlotID(id: UUID())
         let entry = history.record(files: try files("report.txt"), pane: original, worktreePath: "/a")
@@ -223,7 +240,7 @@ struct FilePreviewWindowTests {
     func popOutRemovesMatchingSnapshotAfterFocusChanges() throws {
         _ = NSApplication.shared
         let history = FilePreviewHistory(), inline = ImagePreviewStore()
-        let windows = FilePreviewWindows(history: history, inline: inline)
+        let windows = makeWindows(history: history, inline: inline)
         defer { windows.closeAll() }
         let origin = PaneSlotID(), docked = PaneSlotID(), focused = PaneSlotID()
         let entry = history.record(files: try files("report.txt"), pane: origin, worktreePath: "/a")
@@ -240,7 +257,7 @@ struct FilePreviewWindowTests {
     func titlebarIncludesSiblingInlinePreviewAfterEviction() throws {
         _ = NSApplication.shared
         let history = FilePreviewHistory(), inline = ImagePreviewStore()
-        let windows = FilePreviewWindows(history: history, inline: inline)
+        let windows = makeWindows(history: history, inline: inline)
         let pane = PaneSlotID(), sibling = PaneSlotID()
         let entry = history.record(files: try files("report.txt"), pane: pane, worktreePath: "/a")
         windows.showInline(entry)
@@ -257,7 +274,7 @@ struct FilePreviewWindowTests {
     func titlebarKeepsLatestRequestFirst() throws {
         _ = NSApplication.shared
         let history = FilePreviewHistory(), inline = ImagePreviewStore()
-        let windows = FilePreviewWindows(history: history, inline: inline)
+        let windows = makeWindows(history: history, inline: inline)
         defer { windows.closeAll() }
         let pane = PaneSlotID()
         let older = history.record(files: try files("older.txt"), pane: pane, worktreePath: "/a")
@@ -275,7 +292,7 @@ struct FilePreviewWindowTests {
     func historySelectionUsesSelectedOriginPane() throws {
         _ = NSApplication.shared
         let history = FilePreviewHistory(), inline = ImagePreviewStore()
-        let windows = FilePreviewWindows(history: history, inline: inline)
+        let windows = makeWindows(history: history, inline: inline)
         defer { windows.closeAll() }
         let a = PaneSlotID(), b = PaneSlotID()
         let first = history.record(files: try files("a.txt"), pane: a, worktreePath: "/a")
@@ -296,7 +313,7 @@ struct FilePreviewWindowTests {
     func returningToTerminalAllowsRegisteredPaneWithoutRenderer() throws {
         _ = NSApplication.shared
         let history = FilePreviewHistory(), inline = ImagePreviewStore()
-        let windows = FilePreviewWindows(history: history, inline: inline)
+        let windows = makeWindows(history: history, inline: inline)
         defer { windows.closeAll() }
         let pane = PaneSlotID()
         let manager = TerminalManager(socketPath: "/tmp/unused-preview-window-test.sock")
@@ -315,7 +332,7 @@ struct FilePreviewWindowTests {
     func activePreviewFollowsPaneToAnotherWorktree() throws {
         _ = NSApplication.shared
         let history = FilePreviewHistory(), inline = ImagePreviewStore()
-        let windows = FilePreviewWindows(history: history, inline: inline)
+        let windows = makeWindows(history: history, inline: inline)
         defer { windows.closeAll() }
         let pane = PaneSlotID(), session = PaneSessionID()
         let manager = TerminalManager(socketPath: "/tmp/unused-preview-pane-move-test.sock")
