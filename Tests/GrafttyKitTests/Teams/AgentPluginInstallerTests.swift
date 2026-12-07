@@ -1084,9 +1084,7 @@ struct AgentPluginInstallerTests {
         #expect(try await installer.autoInstallAntigravity(executor: disabled, timeout: .seconds(5)) == .optedOut)
         #expect(await disabled.invocations() == [Invocation(command: "agy", arguments: ["plugin", "list", "--json"])])
 
-        // GNU env names itself by path, so a Linux host reports a missing CLI
-        // as exit 127 rather than notFound (#666). Graftty's own `agy` wrapper
-        // also exits 127 when no real `agy` is on PATH.
+        // Cover typed errors, raw GNU env diagnostics, and Graftty's wrapper.
         for inventory in ["missing-cli", "missing-cli-gnu-env", "missing-cli-wrapper"] {
             let missing = AntigravityPluginCLIExecutor(inventory: inventory)
             #expect(try await installer.autoInstallAntigravity(executor: missing, timeout: .seconds(5)) == .cliNotFound)

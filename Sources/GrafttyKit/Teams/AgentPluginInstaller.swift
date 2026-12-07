@@ -385,9 +385,8 @@ public struct AgentPluginInstaller: Sendable {
         return states.isEmpty ? nil : !states.contains(false)
     }
 
-    /// GNU `env` names itself by path, so `CLIRunner` on a Linux host reports
-    /// a missing CLI as exit 127 rather than `.notFound` (#666). Graftty's
-    /// launch wrappers also exit 127 when no real CLI is on `PATH`.
+    /// Graftty's launch wrappers exit 127 when no real CLI is on `PATH`.
+    /// Also accepts the raw GNU `env` diagnostic from older executors.
     private static func isMissingCLI(_ error: Error) -> Bool {
         switch error {
         case CLIError.notFound:

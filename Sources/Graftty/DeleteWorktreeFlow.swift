@@ -17,8 +17,7 @@ import GrafttyKit
 @MainActor
 enum DeleteWorktreeFlow {
 
-    /// Shared with the headless host (GrafttyKit). `dismissed == true`
-    /// means the directory was already gone and Git's record was pruned.
+    /// Shared with the headless host.
     typealias Outcome = WorktreeRemovalOutcome
     typealias FlowError = WorktreeRemovalError
 

@@ -189,29 +189,22 @@ public extension HeadlessHostRuntime {
     }
 
     private func manageDeletion(_ path: String, force: Bool) async -> WorktreeManagementResponse {
-        guard let repo = state.repo(forWorktreePath: path) else {
+        guard let (repoIndex, worktreeIndex) = state.indices(forWorktreePath: path) else {
             return .init(removal: .failure(.notFound))
         }
+        let repo = state.repos[repoIndex]
+        let worktree = repo.worktrees[worktreeIndex]
         guard path != repo.path else {
             return .init(removal: .failure(.mainCheckoutRejected))
         }
         // REMOTE-22.60: a CLI creation's row exists before its Git task takes the lease.
-        guard state.worktree(forPath: path)?.state.isInFlight != true else {
+        guard !worktree.state.isInFlight else {
             return .init(removal: .failure(.gitFailedFinal(WorktreeRemovalError.operationInProgressMessage)))
         }
-        do {
-            try await deleteWorktree(path, force: force)
-            return .init(removal: .success(.init(dismissed: false)))
-        } catch GitWorktreeRemove.Error.gitFailed(_, let stderr) {
-            if force {
-                return .init(removal: .failure(.gitFailedFinal(stderr.isEmpty ? "git worktree remove --force failed" : stderr)))
-            }
-            return .init(removal: .failure(.gitFailedForceable(
-                stderr: stderr.isEmpty ? "git worktree remove failed" : stderr,
-                shortStatus: await GitStatusCapture.shortStatus(at: path))))
-        } catch {
-            return .init(removal: .failure(.gitFailedFinal(String(describing: error))))
+        guard !worktree.isPinned else {
+            return .init(removal: .failure(.gitFailedFinal(WorktreeRemovalError.unpinBeforeDeletionMessage)))
         }
+        return .init(removal: await controlPlatform.worktreeRemoval.removeWorktree(path, force: force))
     }
 
     /// Control-socket entry point. Attention, recap, team, capability, and

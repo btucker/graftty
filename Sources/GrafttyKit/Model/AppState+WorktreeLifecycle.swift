@@ -68,8 +68,8 @@ public enum WorktreeCreationError: Error, Equatable, Sendable {
     }
 }
 
-/// A successful worktree removal. `dismissed == true` means the directory
-/// was already gone and Git's record was pruned instead of removed.
+/// A successful worktree removal. `dismissed == true` means the app removed
+/// a vanished row after attempting a prune. Git can retain a locked registration.
 public struct WorktreeRemovalOutcome: Equatable, Sendable {
     public let dismissed: Bool
     public init(dismissed: Bool) { self.dismissed = dismissed }

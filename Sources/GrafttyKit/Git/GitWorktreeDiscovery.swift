@@ -6,11 +6,13 @@ public struct DiscoveredWorktree: Sendable {
     /// Git retains admin metadata after an external directory deletion and
     /// reports that record as `prunable`. It is not an on-disk resurrection.
     public let isPrunable: Bool
+    public let isLocked: Bool
 
-    public init(path: String, branch: String, isPrunable: Bool = false) {
+    public init(path: String, branch: String, isPrunable: Bool = false, isLocked: Bool = false) {
         self.path = path
         self.branch = branch
         self.isPrunable = isPrunable
+        self.isLocked = isLocked
     }
 }
 
@@ -26,13 +28,15 @@ public enum GitWorktreeDiscovery {
         var currentPath: String?
         var currentBranch: String?
         var currentIsPrunable = false
+        var currentIsLocked = false
 
         func appendCurrent() {
             guard let path = currentPath else { return }
             results.append(DiscoveredWorktree(
                 path: path,
                 branch: currentBranch ?? "(unknown)",
-                isPrunable: currentIsPrunable
+                isPrunable: currentIsPrunable,
+                isLocked: currentIsLocked
             ))
         }
 
@@ -42,6 +46,7 @@ public enum GitWorktreeDiscovery {
                 currentPath = String(line.dropFirst("worktree ".count))
                 currentBranch = nil
                 currentIsPrunable = false
+                currentIsLocked = false
             } else if line.hasPrefix("branch refs/heads/") {
                 currentBranch = String(line.dropFirst("branch refs/heads/".count))
             } else if line == "detached" {
@@ -50,6 +55,8 @@ public enum GitWorktreeDiscovery {
                 currentBranch = "(bare)"
             } else if line.hasPrefix("prunable") {
                 currentIsPrunable = true
+            } else if line == "locked" || line.hasPrefix("locked ") {
+                currentIsLocked = true
             }
         }
 

@@ -91,7 +91,16 @@ public extension HeadlessHostRuntime {
             throw HostRuntimeError.busy("repository operations in progress")
         }
         let generation = operationGeneration
-        let discovered = try await GitWorktreeDiscovery.discover(repoPath: path)
+        let registered = try await GitWorktreeDiscovery.discover(repoPath: path)
+        // A vanished checkout can retain its Git registration when locked.
+        // Treat it as absent so a dismissed row stays gone across refreshes.
+        let discovered = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: registered.filter {
+                    !$0.isLocked || FileManager.default.fileExists(atPath: $0.path)
+                })
+            }
+        }
         let branches = try await RemoteBranchStore.defaultList(path)
         guard generation == operationGeneration, !busyPaths.contains(where: { $0 == path || $0.hasPrefix(path + "/") }),
               !repo.worktrees.contains(where: { busyPaths.contains($0.path) }) else { throw HostRuntimeError.busy("repository changed during discovery") }

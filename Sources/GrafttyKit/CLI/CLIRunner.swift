@@ -134,15 +134,45 @@ public struct CLIRunner: CLIExecutor {
         let stdout = decode(output.stdout)
         let stderr = decode(output.stderr)
 
-        // `/usr/bin/env` exits with 127 and emits "env: <cmd>: No such file
-        // or directory" on stderr when the command is not found. The prefix
-        // discriminates env's own error from a child that exits 127 for some
-        // other reason — but since `env` itself can only exit 127 on
-        // missing-command, stderr matching is belt-and-braces (the exit code
-        // is already conclusive).
-        if output.status == 127, stderr.hasPrefix("env:") && stderr.contains("No such file") {
+        if output.status == 127, output.stdout.isEmpty,
+           Self.isMissingCommand(command, stderr: stderr, directory: directory) {
             throw CLIError.notFound(command: command)
         }
         return CLIOutput(stdout: stdout, stderr: stderr, exitCode: output.status)
+    }
+
+    private static func isMissingCommand(_ command: String, stderr: String, directory: String) -> Bool {
+        let reason = ": No such file or directory\n"
+        // Match the requested command so a nested env failure remains the
+        // child's exit status. GNU env can append a hint about shebangs.
+        if stderr == "env: \(command)\(reason)" { return true }
+        guard stderr.hasPrefix("/usr/bin/env: '") else { return false }
+        let quoted = command.utf8.map { byte in
+            // GNU env quotes the command's bytes under LC_ALL=C.
+            switch byte {
+            case 7: return "\\a"
+            case 8: return "\\b"
+            case 9: return "\\t"
+            case 10: return "\\n"
+            case 11: return "\\v"
+            case 12: return "\\f"
+            case 13: return "\\r"
+            case 39: return "\\'"
+            case 92: return "\\\\"
+            case 32...126: return String(UnicodeScalar(byte))
+            default: return String(format: "\\%03o", UInt32(byte))
+            }
+        }.joined()
+        let diagnostic = "/usr/bin/env: '\(quoted)'\(reason)"
+        let shebangHint = "/usr/bin/env: use -[v]S to pass options in shebang lines\n"
+        guard stderr == diagnostic || stderr == diagnostic + shebangHint else { return false }
+
+        // A launched wrapper can run env again with a different PATH and
+        // produce this same diagnostic for its own name.
+        let candidates = command.contains("/") ? [command] :
+            (defaultEnvironment["PATH"] ?? "").split(separator: ":").map { "\($0)/\(command)" }
+        return !candidates.contains { path in
+            FileManager.default.isExecutableFile(atPath: path.hasPrefix("/") ? path : "\(directory)/\(path)")
+        }
     }
 }

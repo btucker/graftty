@@ -37,8 +37,7 @@ private actor HostPluginExecutor: CLIExecutor {
         commands.append(command)
         if missing { throw CLIError.notFound(command: command) }
         if antigravityMissingUnderGNUEnv, command == "agy" {
-            // GNU env names itself by path, so CLIRunner on a Linux host
-            // reports a missing CLI as exit 127 rather than notFound (#666).
+            // Model an executor that forwards GNU env's raw exit status.
             throw CLIError.nonZeroExit(command: "/usr/bin/env", exitCode: 127,
                 stderr: "/usr/bin/env: 'agy': No such file or directory\n")
         }

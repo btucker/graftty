@@ -391,6 +391,41 @@ struct HeadlessWorktreeLifecycleTests {
         #expect(!FileManager.default.fileExists(atPath: path))
     }
 
+    @Test("@spec REMOTE-22.70: If Git refuses to remove a vanished worktree on a paired runner, then the application shall dismiss its row without overriding Git's lock.",
+          arguments: [false, true])
+    func pairedDeleteDismissesLockedVanishedWorktree(force: Bool) async throws {
+        let host = try await host()
+        defer { try? FileManager.default.removeItem(at: host.root) }
+        let path = try await createdWorktree(host, name: "vanished")
+        let lockReason = "retained by Graftty test"
+        try await git(["worktree", "lock", "--reason", lockReason, path], at: host.repo)
+        try FileManager.default.removeItem(atPath: path)
+        let gitRemoval = try await GitRunner.captureAll(
+            args: ["worktree", "remove"] + (force ? ["--force"] : []) + [path], at: host.repo)
+        try #require(gitRemoval.exitCode != 0 && gitRemoval.stderr.contains("locked"))
+        let registration = "worktree \(path)\n"
+        try #require(try await git(["worktree", "list", "--porcelain"], at: host.repo).contains(registration))
+
+        try await host.runtime.refreshRepository(host.repo)
+        #expect(host.runtime.snapshot().first { $0.path == path }?.state == .stale)
+        let request = WorktreeManagementRequest.delete(worktreeID: path, force: force)
+        try #require(await host.runtime.handle(.setWorktreePinned(worktreePath: path, isPinned: true)) == .ok)
+        #expect(await host.runtime.manage(request) == .error(code: "git-failed", message: "unpin the worktree before deleting it",
+            forceAllowed: false, shortStatus: nil))
+        try #require(await host.runtime.handle(.setWorktreePinned(worktreePath: path, isPinned: false)) == .ok)
+
+        let response = await host.runtime.manage(request)
+
+        #expect(response == .deleted(dismissed: true))
+        #expect(!host.runtime.snapshot().contains { $0.path == path })
+        #expect(try AppState.load(from: host.runtime.configuration.stateDirectory).worktree(forPath: path) == nil)
+        try await host.runtime.refreshRepository(host.repo)
+        #expect(!host.runtime.snapshot().contains { $0.path == path })
+        let listing = try await git(["worktree", "list", "--porcelain"], at: host.repo)
+        let lockedRegistration = try #require(listing.components(separatedBy: "\n\n").first { $0.hasPrefix(registration) })
+        #expect(lockedRegistration.split(separator: "\n").contains("locked \(lockReason)"))
+    }
+
     @Test("@spec REMOTE-22.60: If a paired client asks a headless host to delete a worktree that is still being created or removed, then the application shall reject the request and leave the row to the operation that owns it.")
     func pairedDeleteLeavesInFlightRowsAlone() async throws {
         let host = try await host()

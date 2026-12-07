@@ -4508,6 +4508,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-22.69** When maintenance replaces a custom Antigravity linked from the user's local bin directory, the application shall install the native agy executable in place of that link rather than report the custom build as replaced.
 
+**REMOTE-22.70** If Git refuses to remove a vanished worktree on a paired runner, then the application shall dismiss its row without overriding Git's lock.
+
 ### REMOTE-23.x
 
 **REMOTE-23.1** When reading Linux process identity, the application shall parse process names containing spaces and closing parentheses without shifting the parent PID or start time fields.
@@ -6069,6 +6071,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CLI-1.9** If another waiter already reaped a subprocess so that its exit status is lost, then the application shall report the lost status as an error instead of exit status 0, or report the timeout or cancellation that stopped the child.
 
 **CLI-1.10** When a running subprocess closes an output pipe, the application shall deliver its buffered output to the streaming observer before the subprocess exits.
+
+**CLI-1.11** When env cannot find the requested command, the application shall report a typed command-not-found error on macOS and Linux.
+
+**CLI-1.12** When a command runs and exits 127, the application shall preserve its exit status and stderr.
 
 ## CONTEXT — CONTEXT
 
