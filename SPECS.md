@@ -1342,6 +1342,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-1.30** When a CLI command needs app capabilities, the CLI shall check all of them with one `capabilities` request, and if the running app closes that request without a response or answers it with anything other than a capability list, then the CLI shall fall back to the single-capability probes that older apps answer.
 
+**ATTN-1.31** When a managed agent launch is retried after a lost reply, the CLI shall reuse the operation ID during transport retries and accept the same ID on a later invocation.
+
 ### ATTN-2.x — Communication Protocol
 
 **ATTN-2.1** The application shall listen on a Unix domain socket at `~/Library/Application Support/Graftty/graftty.sock`.
@@ -6497,6 +6499,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-115.x
 
 **CONTEXT-115** The application shall take launch-source words, which it renders in the user style, only from the user-typed parts of an input.
+
+### CONTEXT-116.x
+
+**CONTEXT-116** When initial prompts overlap in a worktree, the host shall exclude each launch task from human history and preserve later human input, including when the agents use the same provider.
 
 ## MEM — MEM
 

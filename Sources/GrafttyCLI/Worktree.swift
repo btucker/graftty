@@ -136,7 +136,6 @@ struct WorktreeAdd: ParsableCommand {
             operation.name = name
             operation.provider = agent.flatMap(TeamHookRuntime.init(rawValue:))
             operation.prompt = resolvedPrompt
-            operation.operationID = UUID().uuidString.lowercased()
             operation.base = base
             operation.branch = branch
             operation.existing = existing
@@ -337,10 +336,10 @@ struct WorktreeAdd: ParsableCommand {
         writeError: (String) -> Void = CLIEnv.printError
     ) throws -> ResponseMessage {
         let activity: String
-        if case .worktreeRemoveStatus = message {
-            activity = "removal"
-        } else {
-            activity = "creation"
+        switch message {
+        case .worktreeRemoveStatus: activity = "worktree removal"
+        case .agent: activity = "agent launch"
+        default: activity = "worktree creation"
         }
         var operationMayExist: Bool
         switch message {
@@ -374,7 +373,7 @@ struct WorktreeAdd: ParsableCommand {
                         continue
                     }
                     writeError(
-                        "timed out waiting for worktree \(activity); operation \(operationID) may still finish"
+                        "timed out waiting for \(activity); operation \(operationID) may still finish"
                     )
                     throw ExitCode(1)
                 case .socketTimeout, .socketClosedWithoutResponse,
@@ -385,13 +384,13 @@ struct WorktreeAdd: ParsableCommand {
                         continue
                     }
                     writeError(
-                        "timed out waiting for worktree \(activity); operation \(operationID) may still finish"
+                        "timed out waiting for \(activity); operation \(operationID) may still finish"
                     )
                     throw ExitCode(1)
                 case .socketPermissionDenied:
                     writeError(error.description)
                     if operationMayExist {
-                        writeError("worktree \(activity) operation \(operationID) may still finish")
+                        writeError("\(activity) operation \(operationID) may still finish")
                     }
                     throw ExitCode(1)
                 case .notInsideWorktree, .appNotRunning, .staleControlSocket,

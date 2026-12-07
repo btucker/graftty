@@ -940,15 +940,16 @@ struct GrafttyApp: App {
                     binding.wrappedValue.repos[index.repo].worktrees[index.worktree].recordAgentResponse(event.response)
                 case .progress(let event):
                     guard let index = binding.wrappedValue.indices(forWorktreePath: event.worktree) else { return }
-                    binding.wrappedValue.repos[index.repo].worktrees[index.worktree].recordTurnProgress(
-                        input: event.userInput, agentID: event.agentID, sessionID: event.sessionID, hookEvent: event.hookEvent)
+                    let userPrompted = binding.wrappedValue.repos[index.repo].worktrees[index.worktree].recordTurnProgress(
+                        input: event.userInput, agentID: event.agentID, sessionID: event.sessionID,
+                        hookEvent: event.hookEvent, paneSessionName: event.paneSessionName)
                     if event.clearsAttention {
                         Self.clearAgentAttention(
                             callerPath: event.worktree,
                             callerAgentID: event.agentID,
                             runtime: event.runtime,
                             sessionID: event.sessionID,
-                            userPrompted: event.userInput?.isFromUser == true,
+                            userPrompted: userPrompted,
                             progressedAt: event.progressedAt,
                             appState: binding
                         )

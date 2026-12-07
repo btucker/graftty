@@ -154,14 +154,17 @@ public final class HeadlessHostRuntime {
     }
 
     public func openWorktree(_ path: String, command: String? = nil, selectTab: Bool = true,
-                             sourcePaneSessionName: String? = nil) async throws -> String {
+                             sourcePaneSessionName: String? = nil,
+                             launchPrompt: WorktreeHistory.LaunchPrompt? = nil) async throws -> String {
         try acquire(path)
         defer { busyPaths.remove(path) }
-        return try await openUnlocked(path, command: command, selectTab: selectTab, sourcePaneSessionName: sourcePaneSessionName)
+        return try await openUnlocked(path, command: command, selectTab: selectTab,
+            sourcePaneSessionName: sourcePaneSessionName, launchPrompt: launchPrompt)
     }
 
     func openUnlocked(_ path: String, command: String? = nil, selectTab: Bool = true,
-                      sourcePaneSessionName: String? = nil) async throws -> String {
+                      sourcePaneSessionName: String? = nil,
+                      launchPrompt: WorktreeHistory.LaunchPrompt? = nil) async throws -> String {
         let initialIndex = try indices(path)
         let initialWorktree = state.repos[initialIndex.repo].worktrees[initialIndex.worktree]
         guard FileManager.default.fileExists(atPath: path) else { throw HostRuntimeError.notFound("worktree directory is missing") }
@@ -174,6 +177,8 @@ public final class HeadlessHostRuntime {
         let index = try indices(path)
         var worktree = state.repos[index.repo].worktrees[index.worktree]
         worktree.recordPaneSession(session, for: slot)
+        worktree.bindExpectedLaunch(to: session)
+        if let launchPrompt { worktree.expectLaunchPrompt(launchPrompt, in: session) }
         worktree.splitTree = SplitTree(root: .leaf(slot))
         worktree.focusedPaneSlotID = slot
         worktree.primaryPaneSlotID = slot
@@ -193,7 +198,8 @@ public final class HeadlessHostRuntime {
 
     public func splitPane(target: String, direction: PaneControlRequest.SplitDirection, command: String? = nil,
                           managedAgent: ManagedAgent? = nil, selectTab: Bool = true,
-                          sourcePaneSessionName: String? = nil) async throws -> String {
+                          sourcePaneSessionName: String? = nil,
+                          launchPrompt: WorktreeHistory.LaunchPrompt? = nil) async throws -> String {
         let (path, slot) = try resolve(target)
         try acquire(path)
         defer { busyPaths.remove(path) }
@@ -204,6 +210,7 @@ public final class HeadlessHostRuntime {
         let sourceSession = worktree.paneSessions[slot].map { launcher.sessionName(for: $0) }
         let initialSize = startupWindowSize(from: sourcePaneSessionName ?? sourceSession)
         worktree.recordPaneSession(session, for: newSlot)
+        if let launchPrompt { worktree.expectLaunchPrompt(launchPrompt, in: session) }
         let axis: SplitDirection = direction == .left || direction == .right ? .horizontal : .vertical
         worktree.splitTree = direction == .left || direction == .up
             ? worktree.splitTree.insertingBefore(newSlot, at: slot, direction: axis)

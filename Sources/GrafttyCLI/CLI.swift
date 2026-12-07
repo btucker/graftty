@@ -255,22 +255,34 @@ struct PaneAdd: ParsableCommand {
     @Flag(name: .long, help: "Read the initial agent prompt from standard input")
     var promptStdin: Bool = false
 
+    @Option(name: .customLong("operation-id"), help: AgentCLI.operationIDHelp)
+    var operationID: String?
+
     func validate() throws {
+        if operationID != nil, agent == nil { throw ValidationError("--operation-id requires --agent") }
+        try AgentCLI.validateLaunchOperationID(operationID)
         guard PaneSplit(rawValue: direction) != nil else {
             throw ValidationError("--direction must be one of: right, left, up, down")
         }
         try AgentLaunchFlags.validate(agent: agent, prompt: prompt, promptStdin: promptStdin, command: command)
     }
 
-    func request(path: String, resolvedPrompt: String?, environment: [String: String] = ProcessInfo.processInfo.environment) -> NotificationMessage {
+    func request(path: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> NotificationMessage {
         .addPane(
             path: path,
             direction: PaneSplit(rawValue: direction)!,
             command: command,
-            agentRuntime: agent.flatMap(TeamHookRuntime.init(rawValue:)),
-            agentPrompt: resolvedPrompt,
             sourcePaneSessionName: TeamRegisterPaneResolver.paneSessionName(env: environment)
         )
+    }
+
+    func launchRequest(path: String, provider: TeamHookRuntime, initialTask: String?) throws -> AgentControlRequest {
+        var request = try AgentCLI.request(.add, targetFallback: path, launchOperationID: operationID)
+        request.name = provider.displayName
+        request.worktree = path
+        request.provider = provider
+        request.prompt = initialTask
+        return request
     }
 
     func run() throws {
@@ -284,16 +296,11 @@ struct PaneAdd: ParsableCommand {
             throw ValidationError(error)
         }
         if let provider = agent.flatMap(TeamHookRuntime.init(rawValue:)) {
-            var operation = try AgentCLI.request(.add, targetFallback: path)
-            operation.name = provider.displayName
-            operation.worktree = path
-            operation.provider = provider
-            operation.prompt = resolvedPrompt
-            operation.operationID = UUID().uuidString.lowercased()
-            try AgentCLI.printRecords(AgentCLI.exchange(operation), json: false)
+            let request = try launchRequest(path: path, provider: provider, initialTask: resolvedPrompt)
+            try AgentCLI.printRecords(AgentCLI.exchange(request), json: false)
             return
         }
-        let response = try CLIEnv.sendRequest(request(path: path, resolvedPrompt: resolvedPrompt))
+        let response = try CLIEnv.sendRequest(request(path: path))
         try CLIEnv.expectOk(response, for: "pane add")
     }
 }

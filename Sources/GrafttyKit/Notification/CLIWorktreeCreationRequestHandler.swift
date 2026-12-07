@@ -215,10 +215,9 @@ public enum CLIWorktreeCreationRequestHandler {
             try? platform.stateDidChange()
         }
 
-        if request.managedAgent == nil, let agentRuntime, launch.promptFile != nil,
-           let index = platform.state.indices(forWorktreePath: worktreePath) {
+        if let prompt = launch.historyPrompt, let index = platform.state.indices(forWorktreePath: worktreePath) {
             platform.state.repos[index.repo].worktrees[index.worktree]
-                .expectLaunchPrompt(WorktreeAgentLaunchCommand.initialPrompt(agentPrompt), runtime: agentRuntime)
+                .expectLaunchPrompt(prompt, in: request.managedAgent?.paneSessionID)
         }
 
         // Persist before starting Git, so both a failed launch and a later
@@ -297,7 +296,7 @@ public enum CLIWorktreeCreationRequestHandler {
             // A background request may have no view persisting removal of
             // a failed placeholder or cancellation of its launch marker.
             if let index = platform.state.indices(forWorktreePath: worktreePath) {
-                platform.state.repos[index.repo].worktrees[index.worktree].cancelExpectedLaunch()
+                platform.state.repos[index.repo].worktrees[index.worktree].cancelExpectedLaunch(in: request.managedAgent?.paneSessionID)
             }
             try? platform.stateDidChange()
             return failure

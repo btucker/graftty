@@ -129,7 +129,24 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
     public private(set) var responses: [AgentResponse] = []
     private var launchPromptDigest: String?
     private var launchRuntime: String?
-    private var consumedLaunchInputID: UUID?
+    private var consumedLaunchInputIDs: [UUID]?
+    private var paneLaunchPrompts: [String: LaunchPrompt]?
+
+    /// The staged prompt's digest and provider, persisted without a copy of its text.
+    public struct LaunchPrompt: Codable, Sendable, Hashable {
+        fileprivate let digest: String
+        fileprivate let runtime: String
+
+        public init(_ prompt: String, runtime: String) {
+            digest = UserInput.digest(prompt)
+            self.runtime = runtime
+        }
+
+        fileprivate init(digest: String, runtime: String) {
+            self.digest = digest
+            self.runtime = runtime
+        }
+    }
     /// Pushes and other pull request landmarks, oldest first. Absent until one is seen.
     public internal(set) var forgeEvents: [ForgeEvent]?
     var forgeBaseline: ForgeBaseline?
@@ -147,9 +164,11 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case origin, inputs, responses, launchPromptDigest, launchRuntime, consumedLaunchInputID
+        case origin, inputs, responses, launchPromptDigest, launchRuntime, consumedLaunchInputIDs, paneLaunchPrompts
         case forgeEvents, forgeBaseline, forgeSawNoPullRequest
     }
+
+    private enum LegacyCodingKeys: String, CodingKey { case consumedLaunchInputID }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -158,7 +177,10 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
         responses = try values.decodeIfPresent([AgentResponse].self, forKey: .responses) ?? []
         launchPromptDigest = try values.decodeIfPresent(String.self, forKey: .launchPromptDigest)
         launchRuntime = try values.decodeIfPresent(String.self, forKey: .launchRuntime)
-        consumedLaunchInputID = try values.decodeIfPresent(UUID.self, forKey: .consumedLaunchInputID)
+        paneLaunchPrompts = try values.decodeIfPresent([String: LaunchPrompt].self, forKey: .paneLaunchPrompts)
+        let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        consumedLaunchInputIDs = try values.decodeIfPresent([UUID].self, forKey: .consumedLaunchInputIDs)
+            ?? legacy.decodeIfPresent(UUID.self, forKey: .consumedLaunchInputID).map { [$0] }
         // CONTEXT-99: a newer host may send a landmark kind or state this version does not know.
         forgeEvents = try values.decodeIfPresent([Known<ForgeEvent>].self, forKey: .forgeEvents)?.compactMap(\.value)
         forgeBaseline = (try? values.decodeIfPresent(ForgeBaseline.self, forKey: .forgeBaseline)) ?? nil
@@ -184,38 +206,74 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
     }
 
     @discardableResult
-    public mutating func expectLaunchPrompt(_ prompt: String, runtime: String) -> Bool {
-        let digest = UserInput.digest(prompt)
-        guard launchPromptDigest != digest || launchRuntime != runtime || consumedLaunchInputID != nil else { return false }
-        launchPromptDigest = digest
-        launchRuntime = runtime
-        consumedLaunchInputID = nil
+    public mutating func expectLaunchPrompt(_ prompt: LaunchPrompt, paneSessionName: String? = nil) -> Bool {
+        if let paneSessionName {
+            guard paneLaunchPrompts?[paneSessionName] != prompt else { return false }
+            var prompts = paneLaunchPrompts ?? [:]
+            prompts[paneSessionName] = prompt
+            paneLaunchPrompts = prompts
+        } else {
+            guard launchPromptDigest != prompt.digest || launchRuntime != prompt.runtime else { return false }
+            launchPromptDigest = prompt.digest
+            launchRuntime = prompt.runtime
+        }
+        return true
+    }
+
+    /// A legacy creation request has no reserved session until its first pane is allocated.
+    @discardableResult
+    public mutating func bindExpectedLaunch(to paneSessionName: String) -> Bool {
+        guard let digest = launchPromptDigest, let runtime = launchRuntime else { return false }
+        _ = cancelExpectedLaunch()
+        _ = expectLaunchPrompt(.init(digest: digest, runtime: runtime), paneSessionName: paneSessionName)
         return true
     }
 
     @discardableResult
-    public mutating func cancelExpectedLaunch() -> Bool {
+    public mutating func cancelPaneLaunchPrompts() -> Bool {
+        guard paneLaunchPrompts != nil else { return false }
+        paneLaunchPrompts = nil
+        return true
+    }
+
+    @discardableResult
+    public mutating func cancelExpectedLaunch(paneSessionName: String? = nil) -> Bool {
+        if let paneSessionName {
+            guard var prompts = paneLaunchPrompts, prompts.removeValue(forKey: paneSessionName) != nil else { return false }
+            paneLaunchPrompts = prompts.isEmpty ? nil : prompts
+            return true
+        }
         guard launchPromptDigest != nil || launchRuntime != nil else { return false }
         launchPromptDigest = nil
         launchRuntime = nil
         return true
     }
 
+    public func suppressedLaunchInput(_ id: UUID) -> Bool {
+        consumedLaunchInputIDs?.contains(id) == true
+    }
+
     @discardableResult
-    public mutating func record(_ input: UserInput) -> Bool {
-        guard input.id != consumedLaunchInputID, !inputs.contains(where: { $0.id == input.id }) else { return false }
-        let consumesLaunch = launchPromptDigest != nil && input.runtime == launchRuntime
-        if let expected = launchPromptDigest, consumesLaunch {
-            // Consume only the first prompt for the launched runtime. Later
-            // human repetitions of the same task are genuine involvement.
-            launchPromptDigest = nil
-            launchRuntime = nil
-            if input.promptDigest == expected {
-                consumedLaunchInputID = input.id
-                return true
-            }
+    public mutating func record(_ input: UserInput, paneSessionName: String? = nil) -> Bool {
+        guard !suppressedLaunchInput(input.id),
+              !inputs.contains(where: { $0.id == input.id }) else { return false }
+        let expected: String?
+        if let paneSessionName, let launch = paneLaunchPrompts?[paneSessionName] {
+            expected = input.runtime == launch.runtime ? launch.digest : nil
+            if expected != nil { _ = cancelExpectedLaunch(paneSessionName: paneSessionName) }
+        } else if input.runtime == launchRuntime {
+            expected = launchPromptDigest
+            if expected != nil { _ = cancelExpectedLaunch() }
+        } else {
+            expected = nil
         }
-        if inputs.count == 128, inputs.allSatisfy({ $0.timestamp > input.timestamp }) { return consumesLaunch }
+        // Only the first prompt in the launching session can match. A later
+        // human repetition is a separate event, including after a host restart.
+        if let expected, input.promptDigest == expected {
+            consumedLaunchInputIDs = Array(((consumedLaunchInputIDs ?? []) + [input.id]).suffix(128))
+            return true
+        }
+        if inputs.count == 128, inputs.allSatisfy({ $0.timestamp > input.timestamp }) { return expected != nil }
         inputs.append(input)
         inputs.sort { $0.timestamp < $1.timestamp }
         // Match the bounded checkpoint model without letting prompt text grow

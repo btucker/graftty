@@ -7,10 +7,41 @@ import Testing
 
 @Suite("CLI pane add agent launch")
 struct CLIPaneAgentTests {
+    @Test("@spec ATTN-1.31: When a managed agent launch is retried after a lost reply, the CLI shall reuse the operation ID during transport retries and accept the same ID on a later invocation.", arguments: [false, true])
+    func retriesReuseLaunchOperation(compatibilityCommand: Bool) throws {
+        let path = "/repo/review"
+        let task = "Review the diff"
+        let id = UUID().uuidString
+        let flags = ["--prompt", task, "--operation-id", id]
+        func parseRequest() throws -> AgentControlRequest {
+            if compatibilityCommand {
+                let command = try PaneAdd.parse([path, "--agent", "codex"] + flags)
+                return try command.launchRequest(path: path, provider: .codex, initialTask: command.prompt)
+            }
+            let command = try AgentAdd.parse(["Codex", "--worktree", path, "--provider", "codex"] + flags)
+            return try command.launchRequest(target: path, initialTask: command.prompt)
+        }
+        let first = try parseRequest()
+        let later = try parseRequest()
+        #expect(first == later)
+        #expect(first.operationID == id.lowercased())
+        #expect(first.prompt == task)
+        #expect(first.worktree == path)
+        #expect(first.provider == .codex)
+        var attempts: [NotificationMessage] = []
+        _ = try WorktreeAdd.sendRequestRetryingTimeout(.agent(first), operationID: id,
+            deadline: .distantFuture, send: { message in
+                attempts.append(message)
+                if attempts.count == 1 { throw CLIError.socketClosedWithoutResponse }
+                return .agents([])
+            }, sleep: { _ in })
+        #expect(attempts == [.agent(first), .agent(later)])
+    }
+
     @Test("@spec ZMX-9.12: When the CLI requests a new pane or worktree from a zmx terminal, the application shall carry the source pane's session identity through request encoding so startup can inherit its controlling client's dimensions.")
     func startupRequestsCarrySourcePaneIdentity() throws {
         let environment = ["ZMX_SESSION": "graftty-source"]
-        let pane = try PaneAdd.parse([]).request(path: "/repo", resolvedPrompt: nil, environment: environment)
+        let pane = try PaneAdd.parse([]).request(path: "/repo", environment: environment)
         let worktree = try WorktreeAdd.parse(["fix"]).creationRequest(callerWorktree: "/repo",
             names: ("fix", "fix"), agentRuntime: nil, resolvedPrompt: nil, environment: environment)
         for request in [pane, worktree] {
@@ -25,9 +56,12 @@ struct CLIPaneAgentTests {
     @Test("@spec ATTN-1.24: When `graftty pane add` is invoked with `--agent <codex|claude|antigravity>`, the CLI shall request an agent launch in the new pane with the initial task from `--prompt` or `--prompt-stdin`, and shall reject a prompt flag without `--agent`, both prompt flags together, `--agent` with `--command`, and an unknown runtime.")
     func agentFlagsBuildAgentRequest() throws {
         let command = try PaneAdd.parse(["review-wt", "--agent", "codex", "--prompt", "Review the diff"])
-        let request = command.request(path: "/repo/.worktrees/review-wt", resolvedPrompt: "Review the diff", environment: [:])
-        #expect(request == .addPane(path: "/repo/.worktrees/review-wt", direction: .right, command: nil,
-                                    agentRuntime: .codex, agentPrompt: "Review the diff"))
+        let path = "/repo/.worktrees/review-wt"
+        let request = try command.launchRequest(path: path, provider: .codex, initialTask: command.prompt)
+        #expect(request.worktree == path)
+        #expect(request.provider == .codex)
+        #expect(request.prompt == "Review the diff")
+        #expect(request.operationID.flatMap(UUID.init(uuidString:)) != nil)
 
         _ = try PaneAdd.parse(["--agent", "claude", "--prompt-stdin"])
         for invalid in [
@@ -36,6 +70,8 @@ struct CLIPaneAgentTests {
             ["--agent", "codex", "--prompt", "x", "--prompt-stdin"],
             ["--agent", "codex", "--command", "codex"],
             ["--agent", "gemini"],
+            ["--agent", "codex", "--operation-id", "invalid"],
+            ["--operation-id", UUID().uuidString],
         ] {
             #expect(throws: (any Error).self) { _ = try PaneAdd.parse(invalid) }
         }
@@ -80,7 +116,7 @@ struct CLIPaneAgentTests {
     @Test("A plain `pane add --command` request carries no agent fields")
     func commandRequestHasNoAgent() throws {
         let command = try PaneAdd.parse(["--command", "pnpm test"])
-        let request = command.request(path: "/wt", resolvedPrompt: nil, environment: [:])
+        let request = command.request(path: "/wt", environment: [:])
         #expect(request == .addPane(path: "/wt", direction: .right, command: "pnpm test"))
     }
 }

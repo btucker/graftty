@@ -333,6 +333,7 @@ enum AddWorktreeFlow {
         }
         let firstSessionID = appState.wrappedValue.repos[repoIdx].worktrees[wtIdx]
             .ensurePaneSession(for: firstLeaf)
+        appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].bindExpectedLaunch(to: firstSessionID)
         if terminalStartTiming == .onClientAttach {
             // The paired client's terminal channel starts zmx. Register
             // the cwd before returning the session so
