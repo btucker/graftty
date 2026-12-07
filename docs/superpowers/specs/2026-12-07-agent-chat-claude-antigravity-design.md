@@ -135,8 +135,10 @@ second client, the same way Codex Chat joins `codex app-server`.
   are pinned by fixtures.
 - **Turn state.** `CASCADE_RUN_STATUS_IDLE` maps to `.idle`. `RUNNING` or `BUSY` maps to
   `.active`, or to `.waitingOnRequest` if any step is `WAITING` with a `requestedInteraction`.
-- **Requests.** A `WAITING` step whose `requestedInteraction` is `permission`, `runCommand`, or
-  `filePermission` becomes `.requestOpened(canAnswerInChat: true)`:
+- **Requests.** A `WAITING` step whose `requestedInteraction` is `permission` becomes
+  `.requestOpened(canAnswerInChat: true)`, because only `permission` was answered over RPC in the
+  probe. `runCommand` and `filePermission` stay `canAnswerInChat: false` until a recorded fixture
+  covers them:
   - kind `.commandApproval` for a command action or `runCommand`; `.fileChangeApproval`
     otherwise;
   - summary from `actionDescription` or the target.
@@ -146,11 +148,11 @@ second client, the same way Codex Chat joins `codex app-server`.
 - **Answer.** Call `HandleCascadeUserInteraction {cascadeId, interaction{trajectoryId,
   stepIndex, <kind>{…}}}`. The decision maps as follows:
 
-  | Decision | `permission` / `filePermission` | `runCommand` |
-  |---|---|---|
-  | `accept` | `allow: true, scope: ONCE` | `confirm: true` |
-  | `acceptForSession` | `allow: true, scope: CONVERSATION` | `confirm: true` |
-  | `decline`, `cancel` | `allow: false` | `confirm: false` |
+  | Decision | `permission` |
+  |---|---|
+  | `accept` | `allow: true, scope: ONCE` |
+  | `acceptForSession` | `allow: true, scope: CONVERSATION` |
+  | `decline`, `cancel` | `allow: false` |
 
   Return false if the step is no longer waiting.
 - **Submit.** Accept only when the turn state is `.idle`, matching Codex. Otherwise return
@@ -159,6 +161,9 @@ second client, the same way Codex Chat joins `codex app-server`.
   request was written maps to `.uncertain`. The `USER_INPUT` row confirms the submission when it
   arrives; set `submissionID` on that row when its text matches the pending submission.
 - **End.** If the stream ends or errors, emit `.ended("The agent exited.")`.
+- **Platform.** The streaming transport is macOS-only (`#if os(macOS)`). `URLSession.bytes` is
+  unavailable in corelibs Foundation, and Chat is served only by the Mac app. GrafttyKit must still
+  compile on Linux.
 - **Gate.** If the start fails (connection refused, unimplemented, or decode failure), the
   service reports `.unavailable("Chat could not connect to this agent. The terminal is still
   available.")`.
@@ -219,87 +224,180 @@ If the pid dies or the file disappears, emit `.ended("The agent exited.")`. If t
 
 #### Approvals: the Chat permission handoff
 
-- **Hook.** Add a second `PermissionRequest` hook entry to the Claude plugin's `hooks.json`:
-  `graftty team hook claude chat-permission --skill-managed`, with a long `timeout` (600 s). It
-  is a separate entry because the existing attention entry keeps its 2 s timeout.
-- **The hook process:**
-  1. Reads its stdin payload (`session_id`, `tool_name`, `tool_input`,
-     `permission_suggestions`, `cwd`).
-  2. If the session is not a Graftty-managed agent, or hooks are disabled, exits 0 at once with
-     no output.
-  3. Writes a request file `<AppSupport>/Graftty/chat-permissions/<requestID>.json` atomically
-     (mode 0600, directory 0700). The file holds `requestID` (a UUID), `sessionID`, `toolName`,
-     `toolInput` (truncated), `suggestions`, `hookPID`, and `createdAt`.
-  4. Polls for `<requestID>.decision` every 250 ms.
-  5. On a decision, prints `{"hookSpecificOutput":{"hookEventName":"PermissionRequest",
-     "decision":{"behavior":"allow"|"deny", "message"?}}}`. For `acceptForSession`, it adds
-     `updatedPermissions` taken from `permission_suggestions` (session destination only), if
-     the suggestions allow.
-  6. On timeout, exits with no output, which leaves the terminal dialog in charge.
-  7. Removes its request file on every exit path. It traps SIGTERM and SIGINT, because Claude
-     cancels the hook when the terminal answers first (verified).
-- **Host side.** While a Claude Chat session is open, `ClaudeChatSession` watches that
-  directory for request files whose `sessionID` matches:
-  - A live `hookPID` → `.requestOpened(id: requestID, kind: Bash → .commandApproval, file tools
-    → .fileChangeApproval, else .other with canAnswerInChat: true, summary: command or path or
-    tool name)`.
-  - A file that disappears, or whose hook pid dies → `.requestResolved`.
-  - Answering writes `<requestID>.decision` atomically. It fails, returning false, if the
-    request file is already gone.
-- **No Chat open.** A request file can exist with no Chat open. It is cheap: one sleeping
-  process. This lets a mobile user who opens Chat later still approve.
+Verified: with `--permission-mode manual`, a `PermissionRequest` hook runs while the terminal's
+dialog is already visible.
+
+- The hook's `allow` closes the dialog and runs the tool.
+- The hook's `deny` (with `message`) never shows the dialog, and the tool result reads the
+  message.
+- A terminal answer given first cancels the hook process.
+- In auto mode, auto-approved calls did not fire the hook (2 cases). An auto-mode escalation
+  dialog was not reproduced, so the host gates on the session file's `waiting` status (below).
+
+**Plugin change.** Add a second `PermissionRequest` hook entry to the Claude plugin's
+`hooks.json`, with `timeout: 600`:
+
+```
+graftty team hook claude chat-permission --skill-managed
+```
+
+It is a separate entry so the existing attention entry keeps its 2 s timeout.
+
+**Decision channel.** Only the host may decide, so there is no decision file. Any process
+running as the user can write a file, including a background shell the agent started, so a
+file-based decision would let the agent approve itself.
+
+- **Register.** The hook reads its stdin payload and creates a random 32-byte `secret` held only
+  in memory. It sends `chatPermissionRegister {requestID, secret, sessionID, paneSessionName,
+  toolName, toolInput (truncated to 4 KB), hookPID}` over the control socket.
+- **Unsupported host.** The host answers `.unsupported` when this host has no Chat, for example
+  the headless host or an older app. The hook then exits 0 at once with no output.
+- **Poll.** Otherwise the hook polls `chatPermissionPoll {requestID, secret}` every 500 ms. Each
+  poll is a short control-socket request, handled off the main actor. The answer is `pending`,
+  `allow`, `deny(message)`, or `gone`.
+- **Decision.** On `allow` or `deny`, the hook prints
+  `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":…,
+  "message"?}}}` and exits.
+- **Exit.** On `gone`, timeout, socket failure, SIGTERM, or SIGINT, the hook exits 0 with no
+  output, which leaves the terminal dialog in charge. It best-effort sends
+  `chatPermissionWithdraw {requestID, secret}` before exiting.
+- **Pruning.** The host also drops requests whose `hookPID` is dead.
+
+**Host registry.** `ClaudeChatPermissionRegistry` is an actor shared by all Claude Chat
+sessions. It holds the pending requests by `requestID`, together with their secrets.
+
+**Showing requests.** A `ClaudeChatSession` shows a registered request for its `sessionID` only
+while the session file says `waiting`.
+
+- **Fields:** `.requestOpened(id: requestID, kind, summary, canAnswerInChat: true)`.
+  - Kind: `Bash` → `.commandApproval` with `input.command` as the summary. `Edit`, `Write`,
+    `NotebookEdit` → `.fileChangeApproval` with the path. Anything else → `.other` with
+    `canAnswerInChat: true` and the tool name.
+- **Resolution.** When the status leaves `waiting`, or the request is withdrawn or answered,
+  emit `.requestResolved`.
+- **Answering.** `answer()` records the decision in the registry, where the next poll collects
+  it. It returns false if the request is gone.
+- **No Chat open.** A request can wait with no Chat open: one sleeping hook process per prompt.
+  A mobile user who opens Chat later can still answer it.
+
+**Waiting with no request.** This covers sessions started before the plugin update,
+`AskUserQuestion`, `ExitPlanMode`, and auto-mode escalations. If the status is `waiting` with
+no registered request, derive a request with `canAnswerInChat: false`, "Answer in the terminal",
+from the last `tool_use` in the transcript that has no `tool_result`. Its ID is `tool_use.id`.
+
+**Decisions offered.** Claude requests offer only `accept` and `decline`. Claude's
+`permission_suggestions` are broad: verified ones were `addDirectories` and
+`setMode: acceptEdits`, not "allow this command". So `acceptForSession` is not offered. Add an
+optional `AgentChatPendingRequest.decisions: [AgentChatDecision]?`, where nil means all. An
+older viewer that still sends `acceptForSession` gets accept-once; `cancel` maps to deny.
 
 #### Sends: paste into the pane, with draft mirroring
 
-- **Draft reading.** The host reads the pane's current screen with
-  `zmx history <session> --vt --screen`, off the main actor, using the existing launcher. A
-  `ClaudeInputBoxParser` finds the input box:
-  - It is the last pair of full-width `─` rules with a `❯` line directly below the top rule.
-  - Its text is the `❯ ` line plus the following lines, each with the 2-column indent removed,
-    up to the bottom rule.
-  - Text drawn faint (SGR 2) is the placeholder and counts as empty.
-  - A line that fills the full width joins the next line without a newline (a soft wrap).
-  - Returns `nil` (unknown) if no box is found, for example while a dialog or selector replaces
-    it.
-- **Mirroring.** While at least one viewer is subscribed and the session is `.idle`, read the
-  draft about once a second. Emit `.terminalDraft(String?)` when it changes; empty is `""` and
-  unknown is `nil`.
-- **Composer.** For each viewer, if its composer is untouched since the last mirrored value,
-  its text follows the mirrored draft. Once the viewer edits, local text wins, and the composer
-  shows a small hint, "Terminal draft changed", whenever the mirrored draft diverges from what
-  the viewer started from. Submitting sends `expectedDraft`, the last mirrored value the
-  composer started from.
-- **Submit**, serialized per session:
-  1. If the status is not `idle`, return `.rejected(.busy)`.
-  2. Read the draft again. If it is unknown, reject `.unavailable`. If it differs from
-     `expectedDraft`, emit the new `.terminalDraft` and reject with a new rejection
-     `.draftChanged`; the viewer re-syncs.
-  3. If the draft is non-empty, send Ctrl-C (`\u{03}`). Read again until the box is empty, or
-     reject `.unavailable` after 1 s.
-  4. Write `ESC[200~` + text + `ESC[201~`, then press Return, through the same pane-input path
-     `sendPane` uses: `SurfaceHandle.writeText` + `pressReturn` with
-     `claimEngagement: false` when a surface exists, otherwise zmx. The write goes through an
-     injected `ClaudePaneInput` closure so the backend stays testable.
-  5. Return `.accepted`. The next `.user` transcript row whose text equals the submitted text
-     gets `submissionID`.
-  6. Emit `.terminalDraft("")`.
-- **Idempotency.** As for Codex, a repeated `submissionID` returns the earlier result.
-- **Turn state after accept.** Emit `.turnState(.active)` optimistically, as Codex does.
+Everything below was verified on Claude Code 2.1.337, through a PTY and through
+`zmx history --vt --screen` and `zmx send` on a sandbox zmx session.
+
+**Reading the screen.**
+
+- **Source.** `zmx history <session> --vt --screen`, which keeps SGR 2, run off the main actor
+  through the existing launcher. It encodes spaces as cursor-forward (`ESC[nC`), so the parser
+  runs the output through a minimal VT row interpreter (SGR, CUF, CR/LF, cursor position)
+  rather than stripping escapes.
+
+**`ClaudeInputBoxParser`** returns one of:
+
+| Result | When |
+|---|---|
+| `.empty` | The box shows only faint (SGR 2) text, the placeholder |
+| `.draft(String)` | The box holds ordinary text |
+| `.unreadable` | No box was found, for example while a dialog or selector replaces it |
+| `.opaque` | The box contains a `[Pasted text #N …]` or `[Image #N]` token, whose content is not on screen |
+
+How it reads the box:
+
+- **Box location.** The last pair of rules made of `─` across the full rule width, with a `❯`
+  line directly below the top rule. The width is inferred from the rule, so narrow panes work
+  (tested at 60 columns).
+- **Text.** The `❯ ` line plus each following line with its 2-column indent removed.
+- **Line breaks.** Claude wraps at word boundaries. A line break is a *soft wrap*, joined with a
+  single space, only when the next line's first word would not have fit on the previous line
+  (`len(prev) + 1 + len(firstWord(next)) > width - 2`). Otherwise it is a real newline.
+- **Mode.** The parser also reports whether `-- INSERT --` is in the status line. This is for
+  diagnostics only: paste, clear, and Return all behave the same in vim INSERT and NORMAL mode.
+
+**Mirroring.** While at least one viewer that supports drafts is subscribed, the session is
+`.idle`, and no submit is in flight, read the screen about once a second. Emit
+`.terminalDraft(String?)` when the value changes:
+
+| Parser result | Mirrored value |
+|---|---|
+| `.empty` | `""` |
+| `.draft(text)` | `text` |
+| `.unreadable` | `nil` |
+| `.opaque` | `nil` |
+
+**Composer.** For each viewer:
+
+- While its composer is untouched since the last mirrored value, the composer follows the
+  mirrored draft.
+- Once the viewer edits, the local text wins. A hint, "Terminal draft changed", shows if the
+  mirror moves away from the value the viewer started from.
+- A submit carries `expectedDraft`, the mirrored value the composer started from.
+
+**Submit**, serialized per session, mirroring paused:
+
+1. **Reject what Chat can't send safely.**
+   - The status is not `idle` → `.rejected(.busy)`.
+   - The text starts with `/` or `!` → `.rejected(.unavailable)`. The composer explains that
+     slash commands and shell mode aren't supported from Chat.
+2. **Prepare the text.** Strip ESC (U+001B) and other C0 controls except `\n` and `\t`, so the
+   text cannot end the paste early.
+3. **Check the draft.** Read the screen.
+   - `.unreadable` or `.opaque` → `.rejected(.unavailable)` ("Clear the terminal's draft to send
+     from Chat").
+   - A draft not equal to `expectedDraft` (where nil counts as `""`) → emit `.terminalDraft` and
+     return `.rejected(.draftChanged)`.
+4. **Clear.** If the draft is non-empty, repeat {Ctrl-E, Ctrl-U, Backspace}, reading the screen
+   back after each pass, until it reads `.empty`. Give up after 8 passes or 2 s →
+   `.rejected(.unavailable)`. On an empty box these keys do nothing, which is why Ctrl-C is not
+   used: it interrupts a turn, cancels a dialog, or arms exit. Deleted text stays recoverable
+   with ctrl+y.
+5. **Paste.** Write `ESC[200~` + text + `ESC[201~` with `ZmxLauncher.send`, always on the zmx
+   path. A Mac-surface write with `claimEngagement: false` is dropped while a phone owns the
+   display (`RemoteTerminalSurfaceBackend.writeWithDeliveryResult`), and that would break
+   AGENT-6.205.
+6. **Submit.** After about 150 ms, write `\r` as a separate `zmx send`.
+7. **Confirm.** Poll for up to 3 s until the box reads `.empty` and the status leaves `idle`.
+   Then return `.accepted` and emit `.turnState(.active)`. Otherwise return `.uncertain`.
+8. **Attribute.** The first `.user` transcript row appended after the paste gets the
+   `submissionID`. Matching on order, not text, survives Claude's trimming.
+
+As with Codex, a repeated `submissionID` returns the earlier result.
+
+**Transcript shapes.** Enumerated from a long real session: about 1,000 rows. Real prompts are
+`user` rows with string content and `isMeta` false. Skill bodies and hook context are
+`isMeta: true` text arrays and are skipped. `queued_command` attachments are skipped.
+`server_tool_use` / `advisor_tool_result` blocks become `.tool`. Rows with `isSidechain: true`
+are skipped. Unknown types are ignored, never fatal.
 
 ### 4. Wire protocol (`GrafttyProtocol/AgentChat.swift`)
 
-- `AgentChatSnapshot.terminalDraft: String?` (optional; absent for Codex and Antigravity).
+All additions are optional and keep older peers working:
+
+- `AgentChatSnapshot.terminalDraft: String?`.
 - `AgentChatEvent.terminalDraft(String?)`, applied by the reducer.
-- `AgentChatSubmission.expectedDraft: String?` (optional).
+- `AgentChatSubmission.expectedDraft: String?`.
+- `AgentChatPendingRequest.decisions: [AgentChatDecision]?`.
 - `AgentChatRejection.draftChanged`.
 
-**Skew.** A new enum case cannot be decoded by an older client, so the host must not send it to
-one. The builder must check how #971's channel negotiates (a version or capabilities field) and
-either use that or add one. Fallback: hosts emit `.terminalDraft` only to viewers that
-advertised support, and older viewers simply never see draft mirroring.
+**Negotiation.** The channel `agent-chat-v1@graftty.dev` has no capability negotiation today. Add
+an optional `features: [String]?` to `AgentChatClientMessage.open`; a synthesized optional
+associated value decodes as nil from older viewers. A viewer that sends `"terminalDraft"`:
 
-`.draftChanged` also cannot be decoded by an old client. The host returns `.busy` instead to a
-viewer that did not advertise support.
+- receives `.terminalDraft` events and the snapshot field;
+- may receive `.draftChanged`.
+
+Other viewers never receive the new event, and get `.busy` in place of `.draftChanged`. The Mac
+app's in-process Chat connection always supports drafts.
 
 ### 5. UI
 
@@ -321,6 +419,14 @@ New IDs extend `AGENT-6.2xx` from `AGENT-6.207`. One per behavior:
   including first-answer-wins and cleanup on cancel).
 - Input-box parsing (placeholder, wrap, missing box); mirroring; submit sequence; draft-changed
   rejection; skew behavior.
+
+## Delivery order
+
+Three slices, each independently shippable as its own PR:
+
+1. Backend refactor (no behavior change).
+2. Antigravity Chat.
+3. Claude Chat: transcript, status, approvals, sends, draft mirroring, and the wire additions.
 
 ## Left to the builder
 
