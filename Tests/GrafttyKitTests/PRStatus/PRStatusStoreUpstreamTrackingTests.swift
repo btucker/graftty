@@ -16,11 +16,6 @@ import GrafttyKitTestSupport
 @Suite("PRStatusStore — upstream-branch lookup", .serialized)
 struct PRStatusStoreUpstreamTrackingTests {
 
-    private static let listArgs = [
-        "pr", "list", "--repo", "foo/bar",
-        "--state", "all", "--limit", "100",
-        "--json", "number,title,url,state,headRefName,headRepositoryOwner,statusCheckRollup,mergeable,headRefOid",
-    ]
     private static let origin = HostingOrigin(
         provider: .github, host: "github.com", owner: "foo", repo: "bar"
     )
@@ -33,13 +28,13 @@ struct PRStatusStoreUpstreamTrackingTests {
         let fake = FakeCLIExecutor()
         fake.stub(
             command: "gh",
-            args: Self.listArgs,
+            args: GitHubPRFetcher.listArguments(origin: Self.origin),
             output: CLIOutput(
-                stdout: """
+                stdout: gitHubPRResponse("""
                 [
-                  {"number":77,"title":"Pull","url":"https://github.com/foo/bar/pull/77","state":"OPEN","headRefName":"feature/foo","headRepositoryOwner":{"login":"foo"},"statusCheckRollup":[],"mergeable":"MERGEABLE"}
+                  {"number":77,"title":"Pull","url":"https://github.com/foo/bar/pull/77","state":"OPEN","headRefName":"feature/foo","headRepositoryOwner":{"login":"foo"},"mergeable":"MERGEABLE","headRefOid":"test-head-77","commits":{"nodes":[]}}
                 ]
-                """,
+                """),
                 stderr: "", exitCode: 0
             )
         )

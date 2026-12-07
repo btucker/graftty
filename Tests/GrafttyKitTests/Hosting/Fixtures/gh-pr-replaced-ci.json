@@ -1,0 +1,121 @@
+{
+  "data": {
+    "repository": {
+      "pullRequests": {
+        "nodes": [
+          {
+            "number": 978,
+            "title": "CI rollup regression",
+            "url": "https://github.com/btucker/graftty/pull/978",
+            "state": "OPEN",
+            "headRefName": "mobile-layout-settling",
+            "headRefOid": "244fd7b68ff91f211323ad97e69fc2aafe724120",
+            "mergeable": "MERGEABLE",
+            "headRepositoryOwner": {
+              "login": "btucker"
+            },
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "oid": "244fd7b68ff91f211323ad97e69fc2aafe724120",
+                    "statusCheckRollup": {
+                      "contexts": {
+                        "pageInfo": {
+                          "hasNextPage": false
+                        },
+                        "nodes": [
+                          {"status":"COMPLETED","conclusion":"CANCELLED","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJzG0Jw"},"name":"linux-build-and-test / build (ubuntu-24.04, x86_64)"},
+                          {"status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJ0Acfg"},"name":"linux-build-and-test / build (ubuntu-24.04, x86_64)"},
+                          {"status":"COMPLETED","conclusion":"CANCELLED","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJzG0Jw"},"name":"linux-build-and-test / build (ubuntu-24.04-arm, aarch64)"},
+                          {"status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJ0Acfg"},"name":"linux-build-and-test / build (ubuntu-24.04-arm, aarch64)"},
+                          {"status":"COMPLETED","conclusion":"CANCELLED","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJzG0Jw"},"name":"linux-build-and-test / smoke"},
+                          {"status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJ0Acfg"},"name":"linux-build-and-test / smoke (ubuntu-24.04, x86_64)"},
+                          {"status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJ0Acfg"},"name":"linux-build-and-test / smoke (ubuntu-24.04-arm, aarch64)"},
+                          {"status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJzG0Jw"},"name":"verify-web"},
+                          {"status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJ0Acfg"},"name":"verify-web"},
+                          {"status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJzG0Jw"},"name":"verify-specs"},
+                          {"status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJ0Acfg"},"name":"verify-specs"},
+                          {"status":"COMPLETED","conclusion":"CANCELLED","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJzG0Jw"},"name":"native-deps"},
+                          {"status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJ0Acfg"},"name":"native-deps"},
+                          {"status":"COMPLETED","conclusion":"CANCELLED","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJzG0Jw"},"name":"macos-build-and-test"},
+                          {"status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJ0Acfg"},"name":"macos-build-and-test"},
+                          {"status":"COMPLETED","conclusion":"CANCELLED","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJzG0Jw"},"name":"ios-test (${{ matrix.shard }})"},
+                          {"status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJ0Acfg"},"name":"ios-test (all)"},
+                          {"status":"COMPLETED","conclusion":"FAILURE","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJzG0Jw"},"name":"ios-build-and-test"},
+                          {"status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"CS_kwDOSEywcs8AAAAeJ0Acfg"},"name":"ios-build-and-test"}
+                        ]
+                      },
+                      "state": "FAILURE"
+                    },
+                    "checkSuites": {
+                      "nodes": [
+                        {
+                          "id": "CS_kwDOSEywcs8AAAAeJt6GUA",
+                          "status": "QUEUED",
+                          "conclusion": null,
+                          "app": {
+                            "id": "MDM6QXBwMTQ2NTg="
+                          },
+                          "workflowRun": null
+                        },
+                        {
+                          "id": "CS_kwDOSEywcs8AAAAeJt6Isw",
+                          "status": "QUEUED",
+                          "conclusion": null,
+                          "app": {
+                            "id": "A_kwHOBIuudM4AEt7e"
+                          },
+                          "workflowRun": null
+                        },
+                        {
+                          "id": "CS_kwDOSEywcs8AAAAeJt6KpQ",
+                          "status": "QUEUED",
+                          "conclusion": null,
+                          "app": {
+                            "id": "MDM6QXBwMTE3MDg0"
+                          },
+                          "workflowRun": null
+                        },
+                        {
+                          "id": "CS_kwDOSEywcs8AAAAeJzG0Jw",
+                          "status": "COMPLETED",
+                          "conclusion": "CANCELLED",
+                          "app": {
+                            "id": "MDM6QXBwMTUzNjg="
+                          },
+                          "workflowRun": {
+                            "runNumber": 2736,
+                            "event": "pull_request",
+                            "workflow": {
+                              "id": "W_kwDOSEywcs4PpWdf"
+                            }
+                          }
+                        },
+                        {
+                          "id": "CS_kwDOSEywcs8AAAAeJ0Acfg",
+                          "status": "COMPLETED",
+                          "conclusion": "SUCCESS",
+                          "app": {
+                            "id": "MDM6QXBwMTUzNjg="
+                          },
+                          "workflowRun": {
+                            "runNumber": 2738,
+                            "event": "pull_request",
+                            "workflow": {
+                              "id": "W_kwDOSEywcs4PpWdf"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

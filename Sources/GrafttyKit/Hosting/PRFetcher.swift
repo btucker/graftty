@@ -26,21 +26,15 @@ public struct RepoPRSnapshot: Sendable, Equatable {
     }
 }
 
-/// Fetches the PR/MR snapshot for an entire repo in (ideally) one
-/// host-CLI call. Replaces the previous per-branch fetcher so the
-/// poller dispatches one fetch per repo per tick instead of one
-/// fetch per worktree per tick — `gh pr list --json statusCheckRollup`
-/// already returns CI rollup + mergeable for every PR in the repo
-/// in a single network round-trip.
+/// Fetches a PR/MR snapshot for an entire repo. The GitHub GraphQL
+/// batch includes head checks and mergeability in one request.
 ///
 /// `branchesOfInterest` is a hint: when a provider's list endpoint
 /// doesn't include CI status (GitLab's merge request list is the
 /// motivating case — pipeline status only ships in the per-MR
 /// detail payload), the implementation may restrict secondary
 /// fetches to the provided branches so a repo with 100 MRs and 5
-/// worktrees doesn't trigger 100 pipeline calls per tick. GitHub's
-/// `gh pr list --json statusCheckRollup` already returns checks in
-/// the listing, so its implementation ignores the hint.
+/// worktrees doesn't trigger 100 pipeline calls per tick.
 ///
 /// @spec PR-8.13
 public protocol PRFetcher: Sendable {
@@ -51,8 +45,8 @@ public protocol PRFetcher: Sendable {
 }
 
 public extension PRFetcher {
-    /// Subprocess timeout for the poll-driven host CLI calls (`gh pr
-    /// list`, `glab api`). Kept below the PR poller's 30s
+    /// Subprocess timeout for the poll-driven host CLI calls (`gh api
+    /// graphql`, `glab api`). Kept below the PR poller's 30s
     /// in-flight cap (PR-8.17) so a wedged `gh`/`glab` is SIGTERMed and
     /// surfaces as a failure that feeds the backoff, instead of leaking a
     /// hung subprocess on every supersession.

@@ -610,8 +610,8 @@ extension PRStatusStore {
         .seconds(20)
     }
 
-    /// Per-repo polling eligibility floor. Base value 60s: `gh pr list
-    /// --json statusCheckRollup,mergeable` is a GraphQL query (counted
+    /// Per-repo polling eligibility floor. Base value 60s: `gh api
+    /// graphql` is counted
     /// against the 5,000-point/hour GraphQL budget, separate from
     /// REST), and PR/CI/merge state changes on a minute scale, so a
     /// tighter cadence only burns quota — a 5s cadence exhausted the
