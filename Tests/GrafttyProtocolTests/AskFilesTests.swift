@@ -17,6 +17,10 @@ struct AskFilesTests {
         #expect(!ask(files: ["a", "b", "c", "d", "e"]).isValid)
     }
 
+    @Test func rejectsAnEmptyFileList() {
+        #expect(!ask(files: []).isValid)
+    }
+
     @Test func rejectsOverlongOrBlankPaths() {
         #expect(ask(files: [String(repeating: "a", count: 200)]).isValid)
         #expect(!ask(files: [String(repeating: "a", count: 201)]).isValid)

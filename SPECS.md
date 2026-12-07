@@ -6432,6 +6432,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-114** While a worktree has reported revisions newer than where the user left on this device, the Purpose block shall show them under the label Since you've been gone, revisions before extensions, each with its author.
 
+### CONTEXT-115.x
+
+**CONTEXT-115** The application shall take launch-source words, which it renders in the user style, only from the user-typed parts of an input.
+
 ## MEM — MEM
 
 ### MEM-1.x

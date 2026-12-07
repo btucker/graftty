@@ -199,7 +199,8 @@ struct LaunchSourceTests {
         #expect(older.launchSource == nil)
     }
 
-    @Test func userWordsKeepsOnlyUserParts() throws {
+    @Test("@spec CONTEXT-115: The application shall take launch-source words, which it renders in the user style, only from the user-typed parts of an input.")
+    func userWordsKeepsOnlyUserParts() throws {
         let shown = HarnessTimelinePresentation(kind: .voiceInput, items: [.init(value: "a")])
         let input = WorktreeHistory.UserInput(text: "a b c", at: .now, parts: [
             .init(source: .user, text: "a", presentation: shown),
