@@ -120,6 +120,8 @@ receiving `tool_name`, `tool_input`, and `permission_suggestions`, was tested th
 | Hook waits, then returns `{"decision":{"behavior":"allow"}}` | The dialog closed and the tool ran |
 | Terminal answers **No** while the hook is still waiting | The tool did not run, and the hook process was cancelled mid-sleep |
 
+> **Correction (2026-12-07, during implementation):** answering **Yes** in the terminal does not cancel the waiting hook. Claude 2.1.337 closed the hook's stdin and kept it running, so Graftty's hook watches the session status instead (AGENT-6.235).
+
 So **the first answer wins in both directions, and the terminal is never blocked.** That gives
 Codex-style shared approvals: a Graftty plugin hook waits on the host for a Chat decision.
 

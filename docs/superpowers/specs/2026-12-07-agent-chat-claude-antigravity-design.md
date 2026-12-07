@@ -230,7 +230,7 @@ dialog is already visible.
 - The hook's `allow` closes the dialog and runs the tool.
 - The hook's `deny` (with `message`) never shows the dialog, and the tool result reads the
   message.
-- A terminal answer given first cancels the hook process.
+- A terminal answer given first does not reliably cancel the hook process: a **Yes** in the terminal left it running (Claude 2.1.337, observed during implementation). The hook therefore watches the session status and withdraws once the dialog has been answered (AGENT-6.235).
 - In auto mode, auto-approved calls did not fire the hook (2 cases). An auto-mode escalation
   dialog was not reproduced, so the host gates on the session file's `waiting` status (below).
 

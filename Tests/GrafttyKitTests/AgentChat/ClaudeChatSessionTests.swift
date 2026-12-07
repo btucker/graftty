@@ -238,7 +238,7 @@ struct ClaudeChatSessionTests {
         #expect(items.first?.submissionID == nil)
     }
 
-    @Test("@spec AGENT-6.238: If the terminal's input box does not hold exactly the pasted Chat text, then the application shall not press Return and shall report the send as uncertain.")
+    @Test("@spec AGENT-6.238: If the terminal's input box holds anything but the pasted Chat text, ignoring whitespace, then the application shall not press Return and shall report the send as uncertain.")
     func returnWaitsForThePasteAlone() async throws {
         let pane = FakePane([try screen("empty-placeholder")])
         let statuses = Replay<ClaudeSessionStatus?>([status(.idle)])
@@ -267,6 +267,24 @@ struct ClaudeChatSessionTests {
         long.screens.set([try screen("empty-placeholder"), try screen("pasted-token"), try screen("empty-placeholder")])
         longStatus.set([status(.idle), status(.busy)])
         #expect(await folded.submit(submission("Run the tests", id: "sub-3"), features: .terminalDraft) == .accepted)
+    }
+
+    /// Recorded from Claude 2.1.337: it wraps a long line at word breaks,
+    /// breaks an unbroken token mid-word, draws a tab as spaces, and drops a
+    /// trailing space, so the box never reads back the paste character for character.
+    @Test(arguments: [
+        ("paste-long-line", "Reply with only OK. " + Array(repeating: "lorem ipsum dolor sit amet", count: 9).joined(separator: " ")),
+        ("paste-long-token", "Reply with only OK. /tmp/" + String(repeating: "abcdefghij", count: 18)),
+        ("paste-whitespace", "Reply with only OK.\ta  b \nend"),
+    ])
+    func aRenderedPasteCountsAsLanded(_ fixture: String, _ text: String) async throws {
+        let pane = FakePane([try screen("empty-placeholder")])
+        let statuses = Replay<ClaudeSessionStatus?>([status(.idle)])
+        let session = try await started(pane: pane, statuses: statuses)
+        pane.screens.set([try screen("empty-placeholder"), try screen(fixture), try screen("empty-placeholder")])
+        statuses.set([status(.idle), status(.busy)])
+        #expect(await session.submit(submission(text), features: .terminalDraft) == .accepted)
+        #expect(pane.sent.last == "\r")
     }
 
     @Test func draftChangedRejectsWithoutTyping() async throws {

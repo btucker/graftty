@@ -203,17 +203,19 @@ actor ClaudeChatSession: AgentChatBackend {
         return .uncertain
     }
 
-    /// Waits for the box to show exactly `text`, or Claude's token for a long
-    /// paste. Anything else means someone else's keys are in the box too.
+    /// Waits for the box to show `text`, or Claude's token for a long paste.
+    /// Anything else means someone else's keys are in the box too. Claude
+    /// re-wraps lines, breaks long tokens and draws tabs as spaces, so the
+    /// comparison ignores whitespace.
     private func pasteLanded(_ text: String) async -> Bool {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = Self.ignoringWhitespace(text)
         for attempt in 0..<Self.pasteAttempts {
             if attempt > 0 { await sleep(.milliseconds(100)) }
             guard let vt = try? await pane.readScreen() else { return false }
             switch ClaudeInputBoxParser.parse(vt: vt) {
             case .opaque: return true
             case .draft(let shown):
-                let shown = shown.trimmingCharacters(in: .whitespacesAndNewlines)
+                let shown = Self.ignoringWhitespace(shown)
                 if shown == text { return true }
                 // Still rendering; anything else is someone else's keys.
                 guard text.hasPrefix(shown) else { return false }
@@ -221,6 +223,10 @@ actor ClaudeChatSession: AgentChatBackend {
             }
         }
         return false
+    }
+
+    static func ignoringWhitespace(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.filter { !$0.properties.isWhitespace }))
     }
 
     /// The box's text, "" when empty, or nil when Chat cannot read or
