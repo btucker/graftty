@@ -1,0 +1,174 @@
+import Foundation
+import GrafttyProtocol
+
+/// Maps Antigravity trajectory steps to Chat rows and requests. Field names
+/// come from the protobuf descriptors embedded in `agy` and are pinned by
+/// the recorded fixtures; unknown step types and fields are ignored.
+enum AntigravityChatDecoder {
+    typealias Step = [String: Any]
+
+    /// What one `StreamAgentStateUpdates` message changed.
+    struct StreamUpdate {
+        var trajectoryID: String?
+        var runStatus: String?
+        var steps: [(index: Int, step: Step)] = []
+    }
+
+    static func streamUpdate(_ message: Data) -> StreamUpdate {
+        guard let object = try? JSONSerialization.jsonObject(with: message) as? [String: Any],
+              let update = object["update"] as? [String: Any] else { return StreamUpdate() }
+        var result = StreamUpdate(
+            trajectoryID: update["trajectoryId"] as? String, runStatus: update["status"] as? String
+        )
+        let stepsUpdate = (update["mainTrajectoryUpdate"] as? [String: Any])?["stepsUpdate"] as? [String: Any]
+        if let indices = stepsUpdate?["indices"] as? [Int], let steps = stepsUpdate?["steps"] as? [Step] {
+            result.steps = zip(indices, steps).map { ($0, $1) }
+        }
+        return result
+    }
+
+    /// A `GetCascadeTrajectorySteps` reply. Its steps are numbered from 0.
+    static func history(_ reply: [String: Any]) -> (trajectoryID: String?, steps: [(index: Int, step: Step)]) {
+        let steps = reply["steps"] as? [Step] ?? []
+        let trajectoryID = steps.lazy.compactMap {
+            (($0["metadata"] as? [String: Any])?["sourceTrajectoryStepInfo"] as? [String: Any])?["trajectoryId"]
+                as? String
+        }.first
+        return (trajectoryID, steps.enumerated().map { ($0.offset, $0.element) })
+    }
+
+    static func itemID(trajectoryID: String, index: Int) -> String { "\(trajectoryID):\(index)" }
+
+    static func row(step: Step, index: Int, trajectoryID: String) -> AgentChatItem? {
+        let id = itemID(trajectoryID: trajectoryID, index: index)
+        let complete = isSettled(step)
+        func make(_ kind: AgentChatItem.Kind, _ text: String, detail: String? = nil, submissionID: String? = nil) -> AgentChatItem {
+            AgentChatItem(id: id, turnID: nil, kind: kind, text: text, detail: detail,
+                          submissionID: submissionID, isComplete: complete)
+        }
+        switch stepType(step) {
+        case "USER_INPUT":
+            guard let input = step["userInput"] as? [String: Any] else { return nil }
+            let items = (input["items"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }
+            let text = input["userResponse"] as? String ?? items.joined(separator: "\n")
+            guard !text.isEmpty else { return nil }
+            return make(.user, text, submissionID: input["clientMessageId"] as? String)
+        case "PLANNER_RESPONSE":
+            guard let response = (step["plannerResponse"] as? [String: Any])?["response"] as? String,
+                  !response.isEmpty else { return nil }
+            return make(.agent, response)
+        case "RUN_COMMAND":
+            guard let command = step["runCommand"] as? [String: Any] else { return nil }
+            let line = command["commandLine"] as? String ?? command["proposedCommandLine"] as? String ?? ""
+            let output = ((command["combinedOutput"] as? [String: Any])?["full"] as? String)
+                .map { String($0.suffix(CodexChatDecoder.outputLimit)) }
+            return make(.command, line, detail: output)
+        case "GENERIC":
+            let args = (step["generic"] as? [String: Any])?["args"] as? [String: Any] ?? [:]
+            if let line = args["CommandLine"] as? String { return make(.command, line) }
+            return make(.tool, args["toolSummary"] as? String ?? "Used a tool")
+        case "CODE_ACTION":
+            let action = step["codeAction"] as? [String: Any] ?? [:]
+            return make(.fileChange, action["description"] as? String ?? "Edited files")
+        case "MCP_TOOL":
+            let tool = step["mcpTool"] as? [String: Any] ?? [:]
+            let name = (tool["toolCall"] as? [String: Any])?["name"] as? String ?? "tool"
+            let server = tool["serverName"] as? String
+            return make(.tool, server.map { "\($0): \(name)" } ?? name)
+        case "SEARCH_WEB":
+            return make(.tool, labeled("Searched the web", (step["searchWeb"] as? [String: Any])?["query"]))
+        case "GREP_SEARCH":
+            return make(.tool, labeled("Searched", (step["grepSearch"] as? [String: Any])?["query"]))
+        case "FIND":
+            return make(.tool, labeled("Found files", (step["find"] as? [String: Any])?["pattern"]))
+        case "READ_URL_CONTENT":
+            return make(.tool, labeled("Read", (step["readUrlContent"] as? [String: Any])?["url"]))
+        case "VIEW_FILE":
+            return make(.tool, labeled("Read", (step["viewFile"] as? [String: Any])?["absolutePathUri"]))
+        case "ERROR_MESSAGE":
+            let message = step["errorMessage"] as? [String: Any] ?? [:]
+            guard message["shouldShowUser"] as? Bool != false else { return nil }
+            let error = message["error"] as? [String: Any] ?? [:]
+            return make(.notice, error["userErrorMessage"] as? String ?? error["shortError"] as? String
+                ?? "The agent reported an error.")
+        default:
+            return nil
+        }
+    }
+
+    /// The decision a `WAITING` step asks for. Only `permission` has been
+    /// answered over RPC; other kinds stay with the terminal.
+    static func request(step: Step, index: Int, trajectoryID: String) -> AgentChatPendingRequest? {
+        guard isWaiting(step), let interaction = step["requestedInteraction"] as? [String: Any] else { return nil }
+        let id = itemID(trajectoryID: trajectoryID, index: index)
+        if let permission = interaction["permission"] as? [String: Any] {
+            let resource = permission["resource"] as? [String: Any] ?? [:]
+            let target = resource["target"] as? String
+            return AgentChatPendingRequest(
+                id: id,
+                kind: resource["action"] as? String == "command" ? .commandApproval : .fileChangeApproval,
+                summary: permission["actionDescription"] as? String ?? target ?? "Approve an action",
+                detail: target, canAnswerInChat: true
+            )
+        }
+        if let command = interaction["runCommand"] as? [String: Any] {
+            return AgentChatPendingRequest(
+                id: id, kind: .commandApproval, summary: command["commandLine"] as? String ?? "Run a command",
+                detail: nil, canAnswerInChat: false
+            )
+        }
+        if let file = interaction["filePermission"] as? [String: Any] {
+            return AgentChatPendingRequest(
+                id: id, kind: .fileChangeApproval, summary: file["path"] as? String ?? "Change a file",
+                detail: nil, canAnswerInChat: false
+            )
+        }
+        return AgentChatPendingRequest(
+            id: id, kind: .other, summary: "The agent is waiting for an answer.", detail: nil, canAnswerInChat: false
+        )
+    }
+
+    static func turnState(runStatus: String?, steps: [Int: Step]) -> AgentChatTurnState {
+        switch runStatus {
+        case "CASCADE_RUN_STATUS_RUNNING", "CASCADE_RUN_STATUS_BUSY":
+            let waiting = steps.values.contains { isWaiting($0) && $0["requestedInteraction"] != nil }
+            return waiting ? .waitingOnRequest : .active
+        default:
+            return .idle
+        }
+    }
+
+    /// The `interaction` of a `HandleCascadeUserInteraction` request.
+    static func interaction(stepIndex: Int, trajectoryID: String, decision: AgentChatDecision) -> [String: Any] {
+        let permission: [String: Any] = switch decision {
+        case .accept: ["allow": true, "scope": "PERMISSION_SCOPE_ONCE"]
+        case .acceptForSession: ["allow": true, "scope": "PERMISSION_SCOPE_CONVERSATION"]
+        case .decline, .cancel: ["allow": false, "scope": "PERMISSION_SCOPE_ONCE"]
+        }
+        return ["trajectoryId": trajectoryID, "stepIndex": stepIndex, "permission": permission]
+    }
+
+    static func isWaiting(_ step: Step) -> Bool {
+        step["status"] as? String == "CORTEX_STEP_STATUS_WAITING"
+    }
+
+    private static func stepType(_ step: Step) -> String? {
+        (step["type"] as? String).map { $0.replacingOccurrences(of: "CORTEX_STEP_TYPE_", with: "") }
+    }
+
+    /// A step still in progress keeps its row open.
+    private static func isSettled(_ step: Step) -> Bool {
+        switch step["status"] as? String {
+        case "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_WAITING",
+             "CORTEX_STEP_STATUS_GENERATING":
+            false
+        default:
+            true
+        }
+    }
+
+    private static func labeled(_ label: String, _ value: Any?) -> String {
+        guard let value = value as? String, !value.isEmpty else { return label }
+        return "\(label): \(value)"
+    }
+}

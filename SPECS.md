@@ -6054,6 +6054,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.207** When an Antigravity stream frame arrives split across reads, the application shall decode it once, complete.
 
+**AGENT-6.208** When Antigravity Chat loads a conversation, the application shall show its user, agent, and command steps as Chat rows in order.
+
+**AGENT-6.209** While an Antigravity planner step is generating, the application shall show its text as an incomplete agent row and complete it when the step is done.
+
+**AGENT-6.210** When an Antigravity step waits on a permission, the application shall open a request that Chat can answer; other interaction kinds open requests that only the terminal can answer.
+
+**AGENT-6.211** When an Antigravity update carries step types or fields the application does not know, the application shall ignore them and keep the rows it knows.
+
 ## CLI — CLI
 
 ### CLI-1.x
