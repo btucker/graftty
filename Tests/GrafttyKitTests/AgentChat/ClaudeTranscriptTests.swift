@@ -45,6 +45,8 @@ struct ClaudeTranscriptTests {
         #expect(items[9].turnID == "u-2")
         #expect(!items.contains { $0.text.contains("Subagent prompt") })
         #expect(!items.contains { $0.text.contains("local-command-stdout") })
+        // A compaction summary is Claude's own note, not a prompt.
+        #expect(!items.contains { $0.text.hasPrefix("This session is being continued") })
     }
 
     @Test("@spec AGENT-6.219: When a Claude Bash tool call appears, the application shall show a command row that its tool result completes with the tail of the output.")

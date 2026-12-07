@@ -150,9 +150,11 @@ struct ClaudeChatPermissionHookTests {
         "tool_input": ["command": String(repeating: "y", count: 5_000), "timeout": 30],
     ]
 
-    private func hook(_ socket: FakeSocket, clock: (() -> Date)? = nil, parent: (() -> Int32)? = nil) -> ClaudeChatPermissionHook {
+    private func hook(_ socket: FakeSocket, clock: (() -> Date)? = nil, parent: (() -> Int32)? = nil,
+                      status: (() -> ClaudeSessionStatus.Status?)? = nil) -> ClaudeChatPermissionHook {
         ClaudeChatPermissionHook(
-            send: socket.send, sleep: { _ in }, now: clock ?? Date.init, parentPID: parent ?? { 77 }
+            send: socket.send, sleep: { _ in }, now: clock ?? Date.init, parentPID: parent ?? { 77 },
+            parentStatus: status ?? { .unknown }
         )
     }
 
@@ -251,5 +253,35 @@ struct ClaudeChatPermissionHookTests {
         }
         #expect(run(failing) == nil)
         #expect(failing.withdrew)
+    }
+
+    @Test("@spec AGENT-6.235: When Claude's session leaves its permission dialog, or goes idle, before Chat decides, the Chat permission hook shall withdraw the request and exit with no output.")
+    func aDialogAnsweredInTheTerminalEndsTheHook() {
+        // Claude 2.1.337 does not cancel the hook when the terminal answers.
+        var statuses: [ClaudeSessionStatus.Status?] = [.busy, .waiting, .waiting, .busy]
+        let answered = FakeSocket { _ in .chatPermission(.pending) }
+        let output = hook(answered, status: { statuses.count > 1 ? statuses.removeFirst() : statuses[0] }).run(
+            payload: payload, environment: environment, paneSessionName: nil, hookPID: 9)
+        #expect(output == nil)
+        #expect(answered.withdrew)
+        #expect(answered.polls == 3)
+
+        let idle = FakeSocket { _ in .chatPermission(.pending) }
+        #expect(hook(idle, status: { .idle }).run(
+            payload: payload, environment: environment, paneSessionName: nil, hookPID: 9) == nil)
+        #expect(idle.withdrew)
+        #expect(idle.polls == 0)
+
+        // A busy session that never showed the dialog, or an unreadable one, keeps waiting on Chat.
+        var polls = 0
+        let unread = FakeSocket { message in
+            guard case .chatPermissionPoll = message else { return .chatPermission(.pending) }
+            polls += 1
+            return .chatPermission(polls < 4 ? .pending : .allow)
+        }
+        var mixed: [ClaudeSessionStatus.Status?] = [.busy, nil, .unknown, .busy]
+        #expect(hook(unread, status: { mixed.count > 1 ? mixed.removeFirst() : mixed[0] }).run(
+            payload: payload, environment: environment, paneSessionName: nil, hookPID: 9) != nil)
+        #expect(!unread.withdrew)
     }
 }

@@ -24,6 +24,9 @@ struct ClaudeTranscriptDecoder {
     mutating func decode(line: Data) -> [AgentChatEvent] {
         guard let row = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
               row["isSidechain"] as? Bool != true,
+              // Claude's compaction summary is written as a user row for the
+              // model; it is not a prompt.
+              row["isCompactSummary"] as? Bool != true, row["isVisibleInTranscriptOnly"] as? Bool != true,
               let uuid = row["uuid"] as? String else { return [] }
         let message = row["message"] as? [String: Any]
         switch row["type"] as? String {

@@ -2,9 +2,13 @@ import Foundation
 import GrafttyProtocol
 
 /// The `graftty team hook claude chat-permission` loop. It registers the tool
-/// call with the host, then polls until Chat decides, the terminal answers
-/// (which cancels the hook), or time runs out. Every outcome but a decision
-/// prints nothing, which leaves the terminal's dialog in charge.
+/// call with the host, then polls until Chat decides, the terminal answers,
+/// or time runs out. Every outcome but a decision prints nothing, which
+/// leaves the terminal's dialog in charge.
+///
+/// Claude does not cancel the hook when its dialog is answered in the
+/// terminal, so the hook watches the parent's session status: once it has
+/// shown the dialog (`waiting`) and moved on, or gone idle, the request is moot.
 public struct ClaudeChatPermissionHook {
     static let pollInterval: TimeInterval = 0.5
     /// Under the 600 s timeout in the plugin's hooks.json.
@@ -15,17 +19,27 @@ public struct ClaudeChatPermissionHook {
     private let sleep: (TimeInterval) -> Void
     private let now: () -> Date
     private let parentPID: () -> Int32
+    private let parentStatus: () -> ClaudeSessionStatus.Status?
 
-    public init(
+    /// The hook's parent is the Claude process that asked.
+    public init(send: @escaping (NotificationMessage) throws -> ResponseMessage) {
+        self.init(send: send, parentStatus: {
+            ClaudeSessionStatus.read(pid: getppid(), in: ClaudePeerSessionRegistry.defaultDirectory())?.status
+        })
+    }
+
+    init(
         send: @escaping (NotificationMessage) throws -> ResponseMessage,
         sleep: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
         now: @escaping () -> Date = Date.init,
-        parentPID: @escaping () -> Int32 = { getppid() }
+        parentPID: @escaping () -> Int32 = { getppid() },
+        parentStatus: @escaping () -> ClaudeSessionStatus.Status?
     ) {
         self.send = send
         self.sleep = sleep
         self.now = now
         self.parentPID = parentPID
+        self.parentStatus = parentStatus
     }
 
     public static func isEnabled(environment: [String: String]) -> Bool {
@@ -80,9 +94,13 @@ public struct ClaudeChatPermissionHook {
         guard (try? send(.chatPermissionRegister(request))) == .chatPermission(.pending) else { return nil }
         let parent = parentPID()
         let deadline = now().addingTimeInterval(Self.timeout)
+        var dialogShown = false
         while true {
             sleep(Self.pollInterval)
             guard now() < deadline, parentPID() == parent else { break }
+            let status = parentStatus()
+            if status == .idle || (dialogShown && status == .busy) { break }
+            if status == .waiting { dialogShown = true }
             guard case .chatPermission(let state)? = try? send(
                 .chatPermissionPoll(requestID: request.requestID, secret: request.secret)
             ) else { break }
