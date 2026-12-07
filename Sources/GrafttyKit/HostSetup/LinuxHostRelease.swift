@@ -16,7 +16,6 @@ public struct LinuxHostRelease: Sendable, Equatable {
         LinuxHostSetup.validVersion(value) && !["dev", "nightly", "ci"].contains(where: { value.lowercased().contains($0) })
     }
 
-    /// @spec REMOTE-21.37
     /// The setup sheet's initial release version: the app's own version when a
     /// release could publish it, otherwise blank for the latest published release.
     public static func setupDefaultVersion(appVersion: String?) -> String {

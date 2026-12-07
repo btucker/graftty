@@ -2,7 +2,6 @@
 """Exercise the curl | bash runner bootstrap against a fake release server."""
 import hashlib
 import io
-import os
 import socket
 from pathlib import Path
 import subprocess
@@ -60,6 +59,8 @@ import hashlib, sys
 expected, name = sys.stdin.read().split()
 sys.exit(0 if hashlib.sha256(open(name, 'rb').read()).hexdigest() == expected else 1)
 """)
+        # CI runs as root in a container; the installer must see a normal user.
+        executable(self.bin / "id", f"#!/bin/sh\ncase \"$1\" in -u) cat {self.root / 'uid'} 2>/dev/null || echo 1000;; -un) echo dev;; esac\n")
         executable(self.bin / "flock", "#!/bin/sh\nexit 0\n")
         executable(self.bin / "git", "#!/bin/sh\nexit 0\n")
         executable(self.bin / "systemctl", f"#!/bin/sh\necho \"systemctl $*\" >> {self.log}\n")
@@ -125,8 +126,7 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"curl {RELEASES}/download/v0.9.1/graftty-linux-0.9.1-x86_64.tar.gz", self.calls("curl"))
         self.assertEqual(self.calls("install"), ["install --bind-address 127.0.0.1 stdin=0"])
-        self.assertIn("loginctl --no-ask-password enable-linger -- " + os.environ.get("USER", subprocess.getoutput("id -un")),
-                      self.calls("loginctl"))
+        self.assertIn("loginctl --no-ask-password enable-linger -- dev", self.calls("loginctl"))
         self.assertIn("graftty remote add 'graftty-invite-1:secret'", result.stdout)
         self.assertEqual(len(self.calls("runner invite")) - 1, 3)  # --help, then three attempts
         self.assertEqual(list((self.home / ".local/share/graftty/releases").iterdir()), [])
@@ -157,6 +157,15 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("sudo loginctl enable-linger", result.stderr)
         self.assertEqual(self.calls("install"), [])
+
+    def test_refuses_root(self):
+        """Covered by DIST-4.21."""
+        (self.root / "uid").write_text("0\n")
+        self.publish("0.9.0")
+        result = self.run_installer("--version", "0.9.0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not root", result.stderr)
+        self.assertEqual(self.calls("curl"), [])
 
     def test_no_invite_installs_without_issuing_one(self):
         """Covered by DIST-4.20."""

@@ -58,7 +58,11 @@ public struct LinuxHostSetup: Sendable {
         let platform = try LinuxHostPlatform.parse(try await remote(plan.destination, operation: "Checking SSH destination and Linux dependencies", command: LinuxHostScripts.detect).stdout)
         if plan.archive == .latestRelease {
             await progress(.init(message: "Finding the latest published Linux release", completed: 0, total: total))
-            guard let release = try LinuxHostRelease.select(from: await releases(), architecture: platform.architecture) else {
+            let records: [LinuxHostRelease.Record]
+            do { records = try await releases() }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw LinuxHostSetupError.invalidPlan("Could not load published Graftty releases from GitHub. Check this Mac's network access, or enter a release version.") }
+            guard let release = try LinuxHostRelease.select(from: records, architecture: platform.architecture) else {
                 throw LinuxHostSetupError.invalidPlan("No published Graftty release has a Linux archive for \(platform.architecture). Choose a development archive instead.")
             }
             version = release.version

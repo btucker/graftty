@@ -71,8 +71,7 @@ user service bound to loopback. It then prints a one-time invite; add it as
 described in [Add a runner with an invite](#add-a-runner-with-an-invite).
 Options go after `bash -s --`: `--version 1.2.3` installs a specific release,
 and `--no-invite` skips the invite for unattended setup. Run
-`~/.local/bin/graftty-runner invite` later to get one. Rerun the script to
-upgrade. It does not import projects or install agent CLIs; create worktrees on
+`~/.local/bin/graftty-runner invite` later to get one. It does not import projects or install agent CLIs; create worktrees on
 the runner from the Mac or run `claude` and `codex` installers yourself.
 
 ## Set up from the Mac CLI

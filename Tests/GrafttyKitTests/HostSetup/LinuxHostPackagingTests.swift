@@ -81,6 +81,11 @@ struct LinuxHostPackagingTests {
         #expect(try runBootstrapTest("test_no_invite_installs_without_issuing_one") == 0)
     }
 
+    @Test("@spec DIST-4.21: If the runner bootstrap script runs as root, then it shall stop before downloading and name the command that runs it as the user who will own the runner.")
+    func bootstrapRefusesRoot() throws {
+        #expect(try runBootstrapTest("test_refuses_root") == 0)
+    }
+
     private func runBootstrapTest(_ name: String) throws -> Int32 {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")

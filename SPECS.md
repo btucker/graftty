@@ -2074,6 +2074,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIST-4.20** When the runner bootstrap script runs with --no-invite, it shall install the runner without issuing an invite and print the command that issues one, so unattended setup leaves no unused secret.
 
+**DIST-4.21** If the runner bootstrap script runs as root, then it shall stop before downloading and name the command that runs it as the user who will own the runner.
+
 ## WEB — Web Access
 
 ### WEB-1.x — Binding
