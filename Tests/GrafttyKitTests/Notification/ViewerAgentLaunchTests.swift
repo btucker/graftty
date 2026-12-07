@@ -34,7 +34,7 @@ struct ViewerAgentLaunchTests {
     @Test("@spec AGENT-5.33: When the application creates a worktree and launches Antigravity in it, the application shall grant workspace trust to the exact new checkout for that launch only.")
     func trustsOnlyTheNewAntigravityCheckout() async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
-        let repo = platform.root.appendingPathComponent("repo with '\" $ quotes")
+        let repo = platform.root.appendingPathComponent("repo with '\" $ quotes, \\025, and \u{15}\u{7f}7")
         let checkouts = platform.root.appendingPathComponent("linked '\" $ checkouts")
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: repo, withIntermediateDirectories: true)
@@ -61,7 +61,9 @@ struct ViewerAgentLaunchTests {
         let stdout = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.currentDirectoryURL = checkout
-        process.arguments = ["-c", try #require(plan?.initialCommand)]
+        let command = try #require(plan?.initialCommand)
+        #expect(command.utf8.allSatisfy { $0 >= 0x20 && $0 != 0x7f })
+        process.arguments = ["-c", command]
         process.environment = ["PATH": platform.root.path]
         process.standardOutput = stdout
         try process.run()

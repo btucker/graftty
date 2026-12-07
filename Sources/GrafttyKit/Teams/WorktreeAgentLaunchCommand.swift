@@ -165,8 +165,9 @@ public enum WorktreeAgentLaunchCommand {
             if agent == .antigravity, let newWorktreePath {
                 // Give Antigravity the same logical path for cwd lookup and session trust, even through a symlink.
                 let settings = try JSONEncoder().encode(["trustedWorkspaces": [newWorktreePath]])
-                providerCommand = "/usr/bin/env \(shellLiteral("PWD=" + newWorktreePath)) \(agent.executable)"
-                    + " --settings=" + shellLiteral(String(decoding: settings, as: UTF8.self))
+                let workingDirectory = shellArgumentForTerminalInput("PWD=" + newWorktreePath)
+                let override = shellArgumentForTerminalInput("--settings=" + String(decoding: settings, as: UTF8.self))
+                providerCommand = "/usr/bin/env \(workingDirectory) \(agent.executable) \(override)"
             } else {
                 providerCommand = agent.executable
             }
@@ -232,6 +233,21 @@ public enum WorktreeAgentLaunchCommand {
 
     public static func shellLiteral(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// Rebuild control bytes inside the shell so terminal line editing can't consume them.
+    /// The worktree path and JSON arguments both end in printable characters.
+    private static func shellArgumentForTerminalInput(_ value: String) -> String {
+        guard value.utf8.contains(where: { $0 < 0x20 || $0 == 0x7f }) else {
+            return shellLiteral(value)
+        }
+        let escaped = value.unicodeScalars.map { scalar in
+            switch scalar.value {
+            case 0..<0x20, 0x5c, 0x7f: String(format: "\\0%03o", scalar.value)
+            default: String(scalar)
+            }
+        }.joined()
+        return "\"$(/usr/bin/printf '%b' \(shellLiteral(escaped)))\""
     }
 
     /// Recovery for files orphaned by an app crash. Call this during app
