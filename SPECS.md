@@ -3002,6 +3002,22 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.28** When the system pastes into the terminal while the clipboard holds an image, such as from the keyboard's photo suggestion, the application shall send the image to the pane's host as the Paste menu does, instead of typing the path of a file saved on the device.
 
+**IOS-11.29** When a pasted or dropped file is transferred, the application shall name the file in the upload's begin message and the host shall advertise file uploads separately from image uploads, leaving the image upload's wire form unchanged.
+
+**IOS-11.30** When a file upload completes for the controlling client, the host shall write the file into a fresh private folder under its staging directory and send that client's pane the file's shell-quoted host path and a space as a bracketed paste, without touching the clipboard.
+
+**IOS-11.31** If an uploaded file's name carries path separators, control characters, a leading dot, or no usable characters, then the host shall reduce it to one safe name inside that upload's folder.
+
+**IOS-11.32** When the host stages a file upload, it shall first remove staged uploads older than 24 hours.
+
+**IOS-11.33** If a pane's shell cannot read the host's files, such as a pane relayed from another machine or one running in a dev container, then the host shall not advertise file uploads and shall reject one without writing a file or typing a path.
+
+**IOS-11.34** When the user pastes or drops files on mobile, the application shall upload each file in turn to the pane's host under its own name and remove the copy saved on the device, holding later typing until the host has typed every file's path.
+
+**IOS-11.35** If the pane's host does not accept file uploads or a pasted or dropped file is larger than 10 MB, then the mobile application shall explain why, remove the device copies, and type nothing.
+
+**IOS-11.36** When a paste or drop on the mobile terminal saves files on the device, the application shall hand them to the pane's host instead of typing their device paths, discarding them when no host takes them.
+
 ### IOS-12.x
 
 **IOS-12.1** When graftty open offers a regular file, the application shall retain a bounded temporary snapshot scoped to the caller's worktree and allow paired clients to retrieve only that offered snapshot in bounded chunks.

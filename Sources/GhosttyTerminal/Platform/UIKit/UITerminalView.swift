@@ -33,6 +33,12 @@
             var fontZoom: FontZoomState = .init()
         #endif
 
+        /// Set by a host whose shell cannot read this device's files, such as
+        /// one running on another machine. Files a paste or drop staged go
+        /// here instead of being typed as device paths; the host owns them
+        /// from then on, including their removal.
+        public var onStagedFiles: (@MainActor ([URL]) -> Void)?
+
         lazy var selectionContextMenuInteraction = UIContextMenuInteraction(delegate: self)
         lazy var inputHandler = TerminalTextInputHandler(view: self)
 

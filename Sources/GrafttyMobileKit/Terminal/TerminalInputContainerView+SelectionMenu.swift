@@ -74,7 +74,7 @@ extension TerminalInputContainerView {
     func performPaste(for menuGeneration: UInt) {
         cancelPendingApplicationScroll()
         terminalView.commitAndResetTextContext()
-        onPasteRequested?()
+        requestPaste()
         guard menuGeneration == longPressMenuGeneration else { return }
         pendingPasteRefocusGeneration = menuGeneration
         refocusKeyboardAfterEditMenuDismissalIfReady(for: menuGeneration)
@@ -92,7 +92,7 @@ extension TerminalInputContainerView {
         terminalView.dismissTouchSelection()
         cancelPendingApplicationScroll()
         terminalView.commitAndResetTextContext()
-        onPasteRequested?()
+        requestPaste()
         guard hadFocus else { return }
         terminalView.performAfterTouchMenuDismissal { [weak self] in
             // Leave UIKit's dismissal-completion turn before asking its
@@ -215,7 +215,19 @@ extension TerminalInputContainerView: UIEditMenuInteractionDelegate {
     }
 
     static var pasteboardHasContent: Bool {
-        UIPasteboard.general.hasStrings || UIPasteboard.general.hasImages
+        UIPasteboard.general.hasStrings || UIPasteboard.general.hasImages || TerminalPasteboardContent.hasFiles()
+    }
+
+    /// A clipboard image or text goes to ``onPasteRequested``; document
+    /// data with no text beside it, such as a copied PDF, takes the
+    /// terminal's own paste, which saves it and hands it to
+    /// ``onFilesPasted`` (IOS-11.36).
+    private func requestPaste() {
+        if !UIPasteboard.general.hasImages, TerminalPasteboardContent.hasFiles() {
+            terminalView.paste(nil)
+        } else {
+            onPasteRequested?()
+        }
     }
 }
 #endif

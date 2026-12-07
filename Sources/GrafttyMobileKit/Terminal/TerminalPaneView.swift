@@ -105,6 +105,9 @@ public struct TerminalPaneView: UIViewRepresentable {
     /// `RootView` wires this to read `UIPasteboard.general.string` and
     /// forward to `SessionClient.sendPaste(_:)`. (IOS-11.8)
     public let onPasteRequested: (() -> Void)?
+    /// Files a paste or drop saved on this device, for the pane's host
+    /// (IOS-11.36). Nil discards them rather than typing their device paths.
+    public let onFilesPasted: (([URL]) -> Void)?
     public let onBackRequested: (() -> Void)?
     /// Captures the live `TerminalInputContainerView` so the SwiftUI
     /// layer can call `cancelActiveSelectionIfAny()` from elsewhere
@@ -138,6 +141,7 @@ public struct TerminalPaneView: UIViewRepresentable {
         onFontSizeChange: ((Float) -> Void)? = nil,
         preferredInterfaceStyle: UIUserInterfaceStyle = .unspecified,
         onPasteRequested: (() -> Void)? = nil,
+        onFilesPasted: (([URL]) -> Void)? = nil,
         onBackRequested: (() -> Void)? = nil,
         captureContainer: ((TerminalInputContainerView) -> Void)? = nil,
         retainedContainer: TerminalInputContainerView? = nil,
@@ -164,6 +168,7 @@ public struct TerminalPaneView: UIViewRepresentable {
         self.onFontSizeChange = onFontSizeChange
         self.preferredInterfaceStyle = preferredInterfaceStyle
         self.onPasteRequested = onPasteRequested
+        self.onFilesPasted = onFilesPasted
         self.onBackRequested = onBackRequested
         self.captureContainer = captureContainer
         self.retainedContainer = retainedContainer
@@ -228,6 +233,7 @@ public struct TerminalPaneView: UIViewRepresentable {
             onChange: onFontSizeChange
         )
         view.onPasteRequested = onPasteRequested
+        view.onFilesPasted = onFilesPasted
         view.onBackRequested = onBackRequested
         view.openURL = onOpenURL ?? { _ in }
         view.linkContext = linkContext

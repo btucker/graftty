@@ -243,6 +243,10 @@ public final class TerminalInputContainerView: UIView,
     /// Called when the user taps the Paste action in the long-press
     /// menu — the SwiftUI layer wires this to `SessionClient.sendPaste`.
     public var onPasteRequested: (() -> Void)?
+    /// Files a system paste or a drop saved on this device. The pane's
+    /// shell runs on the host, so they go there; with no handler they are
+    /// discarded rather than typed as device paths (IOS-11.36).
+    public var onFilesPasted: (([URL]) -> Void)?
     /// Called on any touch that begins on the terminal surface — powers
     /// render-pace promotion back to `.full` (local scrolling renders
     /// without host output, so a finger on the surface must count as
@@ -514,6 +518,12 @@ public final class TerminalInputContainerView: UIView,
         addInteraction(longPressMenu)
         terminalView.selectionMenuItems = { [weak self] context in
             self?.selectionMenuElements(for: context, hasPasteContent: Self.pasteboardHasContent) ?? []
+        }
+        terminalView.onStagedFiles = { [weak self] files in
+            guard let self, let onFilesPasted else { return SessionClient.discardFiles(files) }
+            cancelPendingApplicationScroll()
+            terminalView.commitAndResetTextContext()
+            onFilesPasted(files)
         }
         terminalView.onImagePaste = { [weak self] in
             guard let self else { return }

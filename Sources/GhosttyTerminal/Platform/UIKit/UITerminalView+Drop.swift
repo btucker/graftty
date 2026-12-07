@@ -10,7 +10,8 @@
     /// Drag and drop onto the terminal, on iOS and Mac Catalyst alike.
     ///
     /// Files and images are copied into ``TerminalFileStaging/directory``
-    /// and their shell-escaped paths are pasted — the drop's own
+    /// and their shell-escaped paths are pasted, or the files go to
+    /// ``UITerminalView/onStagedFiles`` when the host set it — the drop's own
     /// representation is gone the moment the drop completes, and a shell
     /// that is not the app's user could not have read it anyway. A dropped
     /// folder, link, or text pastes as text: a folder is a path the shell
@@ -41,13 +42,12 @@
             }
             if !files.isEmpty {
                 TerminalDebugLog.log(.input, "drop staging \(files.count) file(s)")
-                TerminalFileStaging.stage(files) { [weak self] paths in
-                    guard let self, let paths else {
+                TerminalFileStaging.stage(files) { [weak self] staged in
+                    guard let self, !staged.isEmpty else {
                         TerminalDebugLog.log(.input, "drop skipped: no file could be staged")
                         return
                     }
-                    TerminalDebugLog.log(.input, "drop files bytes=\(paths.utf8.count)")
-                    _ = surface?.pasteWithProtection(text: paths)
+                    deliverStagedFiles(staged, protected: true)
                 }
                 return
             }

@@ -611,7 +611,8 @@ struct SingleSessionView: View {
                 if let client, isPaneFocused {
                     if let progress = client.imagePasteProgress {
                         VStack(spacing: 6) {
-                            Text(progress < 1 ? "Uploading image…" : "Pasting image…")
+                            let noun = client.imagePasteIsFile ? "file" : "image"
+                            Text(progress < 1 ? "Uploading \(noun)…" : "Pasting \(noun)…")
                             ProgressView(value: progress)
                         }
                         .padding(12)
@@ -624,7 +625,7 @@ struct SingleSessionView: View {
                             Button { client.imagePasteError = nil } label: {
                                 Image(systemName: "xmark.circle.fill")
                             }
-                            .accessibilityLabel("Dismiss image paste error")
+                            .accessibilityLabel("Dismiss paste error")
                         }
                         .padding(12)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
@@ -1408,6 +1409,10 @@ struct SingleSessionView: View {
             preferredInterfaceStyle: preferredStyle,
             onPasteRequested: { [weak client] in
                 client?.pasteFromClipboard()
+            },
+            onFilesPasted: { [weak client] files in
+                guard let client else { return SessionClient.discardFiles(files) }
+                client.sendFilePaste(files)
             },
             onBackRequested: terminalBackSwipeAction,
             captureContainer: { [paneContainerBox, client, hostID = step.host.id] view in

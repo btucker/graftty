@@ -93,8 +93,8 @@
                 return surface?.pasteWithProtection(text: text) ?? false
             case let .image(type):
                 guard let (data, utType) = Self.encodedImage(in: pasteboard, type: type) else { return false }
-                TerminalFileStaging.stage(data: data, name: "image", type: utType) { [weak self] path in
-                    guard let self, let path else {
+                TerminalFileStaging.stage(data: data, name: "image", type: utType) { [weak self] files in
+                    guard let self, let path = TerminalFileStaging.pathText(files) else {
                         TerminalDebugLog.log(.input, "drop skipped: the image could not be staged")
                         return
                     }

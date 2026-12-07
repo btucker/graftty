@@ -9,8 +9,8 @@ import UniformTypeIdentifiers
 /// Files the terminal writes on the host's behalf so a program gets a path
 /// it can open: image or document data pasted with no path of its own, and
 /// anything dropped on the view. The pasteboard and drop readers hand it
-/// item providers or bytes; it hands back shell-escaped paths, space-joined,
-/// ready for the text path.
+/// item providers or bytes; it hands back the staged files, which
+/// ``pathText(_:)`` turns into shell-escaped paths for the text path.
 ///
 /// Lifetime: a staged file belongs to the shell that received its path, and
 /// nothing here can know when that shell is done with it. So a file stays
@@ -90,19 +90,19 @@ public enum TerminalFileStaging {
     // MARK: - Staging
 
     /// Writes every provider's file representation under ``directory`` and
-    /// completes on the main queue with the escaped, space-joined paths, or
-    /// `nil` when none could be written. Every load is requested before this
+    /// completes on the main queue with the staged files, empty when none
+    /// could be written. Every load is requested before this
     /// returns — a drop session's providers only answer within the
     /// `performDrop` call that handed them over — and the copying happens
     /// in each load's completion, off the main thread.
     @MainActor
     static func stage(
         _ items: [Item],
-        completion: @escaping @MainActor (String?) -> Void,
+        completion: @escaping @MainActor ([URL]) -> Void,
     ) {
         let directory = directory
         guard prepareDirectory(directory, staleAge: staleFileAge) else {
-            completion(nil)
+            completion([])
             return
         }
         let group = DispatchGroup()
@@ -134,32 +134,38 @@ public enum TerminalFileStaging {
             let resolved = paths.resolved
             TerminalDebugLog.log(.input, "staged \(resolved.count)/\(items.count) file(s)")
             terminalRunOnMain {
-                completion(resolved.isEmpty ? nil : resolved.map(TerminalShellEscape.escape).joined(separator: " "))
+                completion(resolved.map { URL(fileURLWithPath: $0) })
             }
         }
     }
 
     /// Writes raw bytes as one staged file named for `type` and completes on
-    /// the main queue with its escaped path, or `nil` when the write failed.
+    /// the main queue with it, or with nothing when the write failed.
     @MainActor
     static func stage(
         data: Data,
         name: String,
         type: UTType,
-        completion: @escaping @MainActor (String?) -> Void,
+        completion: @escaping @MainActor ([URL]) -> Void,
     ) {
         let directory = directory
         let staleAge = staleFileAge
         DispatchQueue.global(qos: .userInitiated).async {
             guard prepareDirectory(directory, staleAge: staleAge) else {
-                terminalRunOnMain { completion(nil) }
+                terminalRunOnMain { completion([]) }
                 return
             }
             let path = store(name: name, extension: type.preferredFilenameExtension ?? "bin", in: directory) {
                 try data.write(to: $0, options: .atomic)
             }
-            terminalRunOnMain { completion(path.map(TerminalShellEscape.escape)) }
+            terminalRunOnMain { completion(path.map { [URL(fileURLWithPath: $0)] } ?? []) }
         }
+    }
+
+    /// Staged files as the text a paste types: shell-escaped paths,
+    /// space-joined, or `nil` when there are none.
+    static func pathText(_ files: [URL]) -> String? {
+        files.isEmpty ? nil : files.map { TerminalShellEscape.escape($0.path) }.joined(separator: " ")
     }
 
     // MARK: - Rules
@@ -218,6 +224,30 @@ public enum TerminalFileStaging {
             counter += 1
         }
         return candidate
+    }
+
+    /// The name a staged file had before ``uniqueURL(name:extension:in:)``
+    /// added its time and counter: `Report-1733500000-2.pdf` is
+    /// `Report.pdf`. A name staging did not produce comes back as it is.
+    public static func originalName(of staged: URL) -> String {
+        let fileExtension = staged.pathExtension
+        var parts = staged.deletingPathExtension().lastPathComponent
+            .split(separator: "-", omittingEmptySubsequences: false)
+        func isDigits(_ part: Substring, atLeast count: Int) -> Bool {
+            part.count >= count && part.allSatisfy { $0.isASCII && $0.isNumber }
+        }
+        // The stamp is the time in seconds, ten digits until 2286; a
+        // counter only ever follows one.
+        if parts.count >= 2, isDigits(parts[parts.count - 1], atLeast: 10) {
+            parts.removeLast()
+        } else if parts.count >= 3, isDigits(parts[parts.count - 1], atLeast: 1),
+                  isDigits(parts[parts.count - 2], atLeast: 10) {
+            parts.removeLast(2)
+        } else {
+            return staged.lastPathComponent
+        }
+        let stem = parts.joined(separator: "-")
+        return fileExtension.isEmpty ? stem : "\(stem).\(fileExtension)"
     }
 
     /// Serialises name choice and write: provider completions arrive on

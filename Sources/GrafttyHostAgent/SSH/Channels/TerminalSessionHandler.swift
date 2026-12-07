@@ -508,6 +508,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                 }
             },
             supportsImagePaste: stream.usesHostClipboard,
+            fileStaging: stream.sharesHostFileSystem ? HostFileStaging() : nil,
             dispatchImageCommit: { action in loop.execute(action) }
         )
         self.coordinator = coordinator

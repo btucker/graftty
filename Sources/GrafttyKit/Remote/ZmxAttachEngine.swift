@@ -49,6 +49,7 @@ import Glibc
 /// while the daemon survives.
 public final class ZmxAttachEngine: TerminalByteStream, TerminalSizeReporting, TerminalSyncResizing, @unchecked Sendable {
     public var usesHostClipboard: Bool { true }
+    public var sharesHostFileSystem: Bool { config.spawnConfiguration?.sharesHostFileSystem ?? true }
 
     public struct Config {
         public let zmxExecutable: URL

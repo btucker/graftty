@@ -1,15 +1,31 @@
 import Foundation
 
-/// Image bytes travel on the control carrier, never through the PTY.
+/// Image and file bytes travel on the control carrier, never through the PTY.
 /// A chunk's base64 JSON remains below both transports' frame limits.
+///
+/// An image upload goes to the host's clipboard. A file upload names its
+/// file in `begin`; the host writes it where the pane's shell can read it
+/// and types its path.
+///
+/// @spec IOS-11.29
+/// When a pasted or dropped file is transferred, the application shall name
+/// the file in the upload's begin message and the host shall advertise file
+/// uploads separately from image uploads, leaving the image upload's wire
+/// form unchanged.
 public enum ImagePasteMessage: Codable, Equatable, Sendable {
     // NIO's WebSocket upgrader accepts 16 KiB frames. Four KiB also
     // fits when every base64 slash is JSON-escaped.
     public static let chunkSize = 4 * 1024
     public static let maxImageBytes = 10 * 1024 * 1024
 
+    /// The host accepts image uploads.
     case available
-    case begin(id: UUID, byteCount: Int)
+    /// The host accepts file uploads. Older phones fail to decode this case
+    /// and ignore the frame.
+    case fileAvailable
+    /// `fileName` is nil for an image. Synthesized coding omits a nil
+    /// optional, so an image `begin` keeps its original wire form.
+    case begin(id: UUID, byteCount: Int, fileName: String? = nil)
     case chunk(id: UUID, offset: Int, data: Data)
     case commit(id: UUID)
     case cancel(id: UUID)

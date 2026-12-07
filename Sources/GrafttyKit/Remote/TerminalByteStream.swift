@@ -10,6 +10,10 @@ public protocol TerminalIO: Sendable {
     /// Relays to another machine must not replace the intermediary clipboard.
     var usesHostClipboard: Bool { get }
 
+    /// True only when this stream's shell reads this host's file system,
+    /// so a path the host writes is one the shell can open (IOS-11.33).
+    var sharesHostFileSystem: Bool { get }
+
     /// Send bytes to the underlying PTY (keystrokes from the remote
     /// client).
     func send(_ bytes: Data) async throws
@@ -36,6 +40,7 @@ public protocol TerminalIO: Sendable {
 
 public extension TerminalIO {
     var usesHostClipboard: Bool { false }
+    var sharesHostFileSystem: Bool { false }
     func sendOwnerInput(_ bytes: Data) async throws { try await send(bytes) }
     func resize(cols: Int, rows: Int) async {}
 }

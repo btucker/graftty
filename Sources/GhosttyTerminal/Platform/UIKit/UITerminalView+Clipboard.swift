@@ -53,21 +53,45 @@
         /// protection weighs (no line breaks, no control characters), and a
         /// program's own clipboard read must never write a file — so that
         /// work belongs to the host's button, not the callback.
+        ///
+        /// When ``onStagedFiles`` is set, the shell cannot read this device's
+        /// files, so a pasteboard carrying file data goes to staging even
+        /// when it also offers the file's URL: that URL's path would mean
+        /// nothing to the shell.
         func pasteFromPasteboard() {
             dismissTouchSelection()
             if inputHandler.hasMarkedText {
                 inputHandler.unmarkText()
             }
-            if TerminalPasteboardContent.text() != nil {
+            let filesLeaveDevice = onStagedFiles != nil && TerminalPasteboardContent.hasFiles()
+            if !filesLeaveDevice, TerminalPasteboardContent.text() != nil {
                 _ = surface?.performBindingAction("paste_from_clipboard")
                 return
             }
-            TerminalPasteboardContent.files { [weak self] paths in
-                guard let self, let paths else {
+            TerminalPasteboardContent.files { [weak self] files in
+                guard let self, !files.isEmpty else {
                     TerminalDebugLog.log(.input, "paste skipped: pasteboard has nothing pasteable")
                     return
                 }
-                TerminalDebugLog.log(.input, "paste files bytes=\(paths.utf8.count)")
+                deliverStagedFiles(files, protected: false)
+            }
+        }
+
+        /// Staged files from a paste or drop: handed to ``onStagedFiles``
+        /// when the host set it, else typed as escaped local paths. A drop
+        /// passes paste protection; a host-driven paste of a path does not
+        /// need to, since a path carries nothing protection weighs.
+        func deliverStagedFiles(_ files: [URL], protected: Bool) {
+            if let onStagedFiles {
+                TerminalDebugLog.log(.input, "staged files handed to host count=\(files.count)")
+                onStagedFiles(files)
+                return
+            }
+            guard let paths = TerminalFileStaging.pathText(files) else { return }
+            TerminalDebugLog.log(.input, "staged files bytes=\(paths.utf8.count)")
+            if protected {
+                _ = surface?.pasteWithProtection(text: paths)
+            } else {
                 surface?.paste(text: paths)
             }
         }

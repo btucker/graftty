@@ -21,6 +21,21 @@ struct TerminalFileStagingTests {
     }
 
     @Test
+    func `a staged file's original name drops the time and counter staging added`() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = TerminalFileStaging.uniqueURL(name: "My Report", extension: "pdf", in: directory)
+        try Data().write(to: first)
+        let second = TerminalFileStaging.uniqueURL(name: "My Report", extension: "pdf", in: directory)
+        #expect(second != first)
+        #expect(TerminalFileStaging.originalName(of: first) == "My Report.pdf")
+        #expect(TerminalFileStaging.originalName(of: second) == "My Report.pdf")
+        let numbered = TerminalFileStaging.uniqueURL(name: "build-1234567890", extension: "log", in: directory)
+        #expect(TerminalFileStaging.originalName(of: numbered) == "build-1234567890.log")
+        #expect(TerminalFileStaging.originalName(of: URL(fileURLWithPath: "/tmp/notes.txt")) == "notes.txt")
+    }
+
+    @Test
     func `only images and documents count as files`() {
         #expect(TerminalFileStaging.fileType(among: [UTType.fileURL.identifier, UTType.png.identifier]) == .png)
         #expect(TerminalFileStaging.fileType(among: [UTType.pdf.identifier]) == .pdf)
@@ -111,38 +126,35 @@ struct TerminalFileStagingTests {
 
     @Test
     @MainActor
-    func `remove all deletes the directory and tolerates its absence`() throws {
+    func `remove all deletes the directory and tolerates its absence`() async throws {
         let directory = try makeDirectory()
-        let previous = TerminalFileStaging.directory
-        defer { TerminalFileStaging.directory = previous }
-        TerminalFileStaging.directory = directory
-        try Data().write(to: directory.appendingPathComponent("a.png"))
-        TerminalFileStaging.removeAllFiles()
-        #expect(!FileManager.default.fileExists(atPath: directory.path))
-        TerminalFileStaging.removeAllFiles()
+        try await StagingDirectoryOverride.with(directory) {
+            try Data().write(to: directory.appendingPathComponent("a.png"))
+            TerminalFileStaging.removeAllFiles()
+            #expect(!FileManager.default.fileExists(atPath: directory.path))
+            TerminalFileStaging.removeAllFiles()
+        }
     }
 
     @Test
     @MainActor
     func `staging copies a provider's file and returns its escaped path`() async throws {
         let directory = try makeDirectory()
-        let previous = TerminalFileStaging.directory
-        defer {
-            TerminalFileStaging.directory = previous
-            try? FileManager.default.removeItem(at: directory)
-        }
-        TerminalFileStaging.directory = directory.appendingPathComponent("staged dir", isDirectory: true)
-
+        defer { try? FileManager.default.removeItem(at: directory) }
         let source = directory.appendingPathComponent("My File.txt")
         try Data("dropped".utf8).write(to: source)
         let provider = try #require(NSItemProvider(contentsOf: source))
 
-        let result = await withCheckedContinuation { continuation in
-            TerminalFileStaging.stage([TerminalFileStaging.Item(provider: provider, type: .plainText)]) { paths in
-                continuation.resume(returning: paths)
+        let result = await StagingDirectoryOverride.with(
+            directory.appendingPathComponent("staged dir", isDirectory: true)
+        ) {
+            await withCheckedContinuation { continuation in
+                TerminalFileStaging.stage([TerminalFileStaging.Item(provider: provider, type: .plainText)]) { paths in
+                    continuation.resume(returning: paths)
+                }
             }
         }
-        let escaped = try #require(result)
+        let escaped = try #require(TerminalFileStaging.pathText(result))
         let path = escaped.replacingOccurrences(of: "\\ ", with: " ")
         #expect(escaped.contains("staged\\ dir/"))
         #expect(path.hasSuffix(".txt"))

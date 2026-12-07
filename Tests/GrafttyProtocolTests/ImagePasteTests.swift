@@ -47,4 +47,21 @@ struct ImagePasteTests {
         try upload.append(id: id, offset: 0, data: Data([1]))
         #expect(throws: (any Error).self) { try upload.finish(id: id) }
     }
+
+    @Test("""
+    @spec IOS-11.29: When a pasted or dropped file is transferred, the application shall name the file in the upload's begin message and the host shall advertise file uploads separately from image uploads, leaving the image upload's wire form unchanged.
+    """)
+    func fileUploadNamesTheFileAndKeepsImageWireForm() throws {
+        let id = UUID()
+        let file = WebControlEnvelope.imagePaste(.begin(id: id, byteCount: 3, fileName: "Report.pdf"))
+        #expect(try WebControlEnvelope.parse(Data(file.encoded().utf8)) == file)
+        let available = WebControlEnvelope.imagePaste(.fileAvailable)
+        #expect(try WebControlEnvelope.parse(Data(available.encoded().utf8)) == available)
+
+        let image = WebControlEnvelope.imagePaste(.begin(id: id, byteCount: 3))
+        #expect(!image.encoded().contains("fileName"))
+        // The form an older phone sends still decodes as an image upload.
+        let legacy = "{\"type\":\"imagePaste\",\"message\":{\"begin\":{\"id\":\"\(id.uuidString)\",\"byteCount\":3}}}"
+        #expect(try WebControlEnvelope.parse(Data(legacy.utf8)) == image)
+    }
 }

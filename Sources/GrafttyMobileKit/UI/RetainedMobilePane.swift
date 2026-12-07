@@ -65,6 +65,7 @@ final class RetainedMobilePane: PanePreviewClienting {
         container?.onUserInteraction = nil
         container?.onApplicationScrollRequested = nil
         container?.onPasteRequested = nil
+        container?.onFilesPasted = nil
         container?.onBackRequested = nil
         container?.detachBrowserControls()
         container?.onPhysicalViewportReady = nil

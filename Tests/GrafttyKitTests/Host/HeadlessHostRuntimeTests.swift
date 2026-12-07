@@ -879,6 +879,11 @@ struct HeadlessHostRuntimeTests {
         let restored = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake())
         let spawned = restored.spawn(session: PaneSessionID(), path: intent.worktreePath)
         #expect((spawned.env["GRAFTTY_INITIAL_COMMAND"] ?? spawned.argv.joined(separator: " ")).contains(environment.containerID))
+        // IOS-11.33: the container's shell cannot open a path the host writes.
+        let engineConfig = ZmxAttachEngine.Config(zmxExecutable: URL(fileURLWithPath: "/usr/bin/false"),
+            zmxDir: root, sessionName: spawned.sessionName, spawnConfiguration: spawned)
+        #expect(!ZmxAttachEngine(config: engineConfig).sharesHostFileSystem)
+        #expect(!PagedZmxAttachEngine(config: engineConfig).sharesHostFileSystem)
         let custom = restored.spawn(session: PaneSessionID(), path: intent.worktreePath, command: "printf 'project command'")
         let customCommand = custom.env["GRAFTTY_INITIAL_COMMAND"] ?? custom.argv.joined(separator: " ")
         #expect(customCommand.contains(environment.containerID) && customCommand.contains("project command"))
