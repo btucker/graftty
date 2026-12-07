@@ -125,6 +125,7 @@ public enum WorktreeAgentLaunchCommand {
         prompt: String?,
         exactCommand: String?,
         managedAgent: ManagedAgent? = nil,
+        newWorktreePath: String? = nil,
         promptDirectory: URL = AppState.defaultDirectory
             .appendingPathComponent("agent-launch-prompts", isDirectory: true),
         fileManager: FileManager = .default
@@ -160,6 +161,16 @@ public enum WorktreeAgentLaunchCommand {
             case .antigravity: "agy --conversation=\(argument)"
             }
         } else {
+            let providerCommand: String
+            if agent == .antigravity, let newWorktreePath {
+                // Give Antigravity the same logical path for cwd lookup and session trust, even through a symlink.
+                let settings = try JSONEncoder().encode(["trustedWorkspaces": [newWorktreePath]])
+                let workingDirectory = shellArgumentForTerminalInput("PWD=" + newWorktreePath)
+                let override = shellArgumentForTerminalInput("--settings=" + String(decoding: settings, as: UTF8.self))
+                providerCommand = "/usr/bin/env \(workingDirectory) \(agent.executable) \(override)"
+            } else {
+                providerCommand = agent.executable
+            }
             let file = promptDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("prompt")
             let imageFiles = managedAgent?.promptImageSet?.files(in: promptDirectory) ?? []
             guard managedAgent?.promptImageSet == nil || (!imageFiles.isEmpty && imageFiles.allSatisfy({
@@ -196,7 +207,7 @@ public enum WorktreeAgentLaunchCommand {
                 : ""
             let promptArgument = agent == .antigravity ? "--prompt-interactive=" : "-- "
             let invocation = (managedAgent?.paneSessionID == nil ? "exec " : "")
-                + "\(agent.executable)\(imageArguments) \(promptArgument)\"$_graftty_agent_prompt\""
+                + "\(providerCommand)\(imageArguments) \(promptArgument)\"$_graftty_agent_prompt\""
             // The sentinel preserves trailing newlines stripped by command substitution.
             loader = "_graftty_agent_prompt_file=\(shellLiteral(file.path)); _graftty_agent_prompt=\"$(/bin/cat \"$_graftty_agent_prompt_file\"; _graftty_status=$?; /usr/bin/printf x; exit \"$_graftty_status\")\" && /bin/rm -f \"$_graftty_agent_prompt_file\" && _graftty_agent_prompt=\"${_graftty_agent_prompt%x}\" && \(invocation)"
         }
@@ -222,6 +233,21 @@ public enum WorktreeAgentLaunchCommand {
 
     public static func shellLiteral(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// Rebuild control bytes inside the shell so terminal line editing can't consume them.
+    /// The worktree path and JSON arguments both end in printable characters.
+    private static func shellArgumentForTerminalInput(_ value: String) -> String {
+        guard value.utf8.contains(where: { $0 < 0x20 || $0 == 0x7f }) else {
+            return shellLiteral(value)
+        }
+        let escaped = value.unicodeScalars.map { scalar in
+            switch scalar.value {
+            case 0..<0x20, 0x5c, 0x7f: String(format: "\\0%03o", scalar.value)
+            default: String(scalar)
+            }
+        }.joined()
+        return "\"$(/usr/bin/printf '%b' \(shellLiteral(escaped)))\""
     }
 
     /// Recovery for files orphaned by an app crash. Call this during app

@@ -706,10 +706,11 @@ struct SessionClientTests {
         }
 
         func receive() async throws -> WebSocketFrame {
-            lock.withLock { receiveCallCount += 1 }
-            return try await withCheckedThrowingContinuation { continuation in
+            try await withCheckedThrowingContinuation { continuation in
                 lock.withLock {
                     receiveContinuation = continuation
+                    // Tests deliver frames as soon as this call is visible.
+                    receiveCallCount += 1
                 }
             }
         }

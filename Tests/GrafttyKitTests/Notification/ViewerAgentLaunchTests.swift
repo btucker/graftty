@@ -31,6 +31,57 @@ struct ViewerAgentLaunchTests {
         #expect(plans.first?.initialCommand?.contains(agent.id) == true)
     }
 
+    @Test("@spec AGENT-5.33: When the application creates a worktree and launches Antigravity in it, the application shall grant workspace trust to the exact new checkout for that launch only.")
+    func trustsOnlyTheNewAntigravityCheckout() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let repo = platform.root.appendingPathComponent("repo with '\" $ quotes, \\025, and \u{15}\u{7f}7")
+        let checkouts = platform.root.appendingPathComponent("linked '\" $ checkouts")
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: repo, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: checkouts, withIntermediateDirectories: true)
+        try fileManager.createSymbolicLink(at: repo.appendingPathComponent(".worktrees"), withDestinationURL: checkouts)
+        let repoPath = CanonicalPath.canonicalize(repo.path)
+        platform.state = AppState(repos: [RepoEntry(path: repoPath, displayName: "repo", worktrees: [
+            WorktreeEntry(path: repoPath, branch: "main", state: .running)
+        ])])
+        var plan: CLIWorktreeCreationPlan?
+        platform.finishCreation = { plan = $0; return nil }
+        let result = await ViewerAgentLaunch.create(repository: repoPath, name: "feature", branch: "feature",
+            existingSource: nil, agent: .init(taskDescription: "Fix the tests."), platform: platform,
+            configuredProvider: { .antigravity })
+        guard case .created(let path, _) = result else { Issue.record("Expected worktree creation: \(result)"); return }
+        #expect(path == repoPath + "/.worktrees/feature")
+        let checkout = checkouts.appendingPathComponent("feature")
+        try fileManager.createDirectory(at: checkout, withIntermediateDirectories: false)
+        let executable = platform.root.appendingPathComponent("agy")
+        try "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n".write(to: executable, atomically: true, encoding: .utf8)
+        try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+
+        let process = Process()
+        let stdout = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.currentDirectoryURL = checkout
+        let command = try #require(plan?.initialCommand)
+        #expect(command.utf8.allSatisfy { $0 >= 0x20 && $0 != 0x7f })
+        process.arguments = ["-c", command]
+        process.environment = ["PATH": platform.root.path]
+        process.standardOutput = stdout
+        try process.run()
+        let output = stdout.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+
+        #expect(process.terminationStatus == 0)
+        let arguments = output.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+        #expect(arguments.count == 3)
+        #expect(arguments.first == path)
+        #expect(arguments.last?.hasPrefix("--prompt-interactive=") == true)
+        let settingsFlag = "--settings="
+        let settingsArgument = try #require(arguments.first { $0.hasPrefix(settingsFlag) })
+        let settings = try JSONDecoder().decode([String: [String]].self,
+            from: Data(settingsArgument.dropFirst(settingsFlag.count).utf8))
+        #expect(settings == ["trustedWorkspaces": [path]])
+    }
+
     @Test(arguments: [TeamHookRuntime.codex, .claude])
     func pastedImageReachesProviderLaunch(provider: TeamHookRuntime) async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
