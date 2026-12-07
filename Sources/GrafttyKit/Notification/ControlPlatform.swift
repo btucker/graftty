@@ -105,6 +105,10 @@ public protocol ControlRemoteTeamRouting: AnyObject {
               text: String, priority: TeamInboxPriority) async -> ResponseMessage
 }
 
+public extension ControlRemoteTeamRouting {
+    func members() async -> [TeamListMember] { [] }
+}
+
 public struct TeamHookDeliveryPolicy: Sendable {
     public typealias Owner = @Sendable (
         _ teamID: String, _ worktree: String, _ runtime: TeamHookRuntime, _ paneSessionName: String?
