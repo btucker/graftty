@@ -1,250 +1,244 @@
-# Agent Chat for Claude Code and Antigravity — deep dive
+# Agent Chat for Claude Code and Antigravity: deep dive
 
 Status: research, 2026-12-07. Probed Claude Code 2.1.337 and Antigravity (`agy`) 1.5.25 on macOS.
-All experiments ran against throwaway sessions launched in a scratch directory. No live user
-session, socket, or token was touched.
+Every experiment ran against a throwaway session launched in a scratch directory. No live user
+session, socket, or token was touched, and a grep of Graftty's state directory found no trace
+of the sandbox sessions.
 
 ## TL;DR
 
-| Provider | Route | Restart needed? | Parity with Codex Chat |
+| Provider | Best route found | Restart? | Result |
 |---|---|---|---|
-| Codex (today) | Second client on the tab's `codex app-server` socket | No | — |
-| **Antigravity** | Second client on `agy`'s local Connect-RPC language server | **No** | Full: history, live steps, real user turns, approvals, cancel (verified) |
-| **Claude Code** | Hand the session off: stop the TUI, drive `claude -p --resume <id>` over stream-json, relaunch the TUI with `claude --resume <id>` on the way back | **Yes** | Full while in Chat (verified), but Chat and Terminal become mutually exclusive |
+| Codex (today) | Second client on the tab's `codex app-server` socket | No | (baseline) |
+| **Antigravity** | Second client on `agy`'s local Connect-RPC language server | **No** | Parity: history, live steps, real user turns, and approvals all verified |
+| **Claude Code**, option A | **Attach**: transcript JSONL + session status file + a waiting `PermissionRequest` hook + sends typed into the pane | **No** | Near parity: approvals verified, first answer wins. No text deltas, no command list. Sends share the TUI's input box |
+| **Claude Code**, option B | **Handoff**: stop the TUI, drive `claude -p --resume <id>` over stream-json, resume the TUI afterwards | **Yes** | Full fidelity while in Chat (verified), but Chat and Terminal become mutually exclusive, and every switch costs state and cache |
 
-The stop/resume hunch is correct for Claude and wrong for Antigravity. Antigravity
-already runs the Codex architecture: its TUI is a client of a local server that any
-other client can join.
+The stop/resume idea is not needed for Antigravity. For Claude it is one of two workable
+options. It is not the only one, because the attach route can answer approvals, which was the
+open question. The Claude choice is a product decision, laid out below.
 
 ## What is provider-specific today
 
-Only two types know about Codex:
+Only two places know about Codex:
 
-- `AgentChatHost` (`Sources/GrafttyKit/AgentChat/AgentChatHost.swift`): `offers()` and
-  `resolve()` require `.codex`, and it builds a `CodexChatSession` over a
-  `CodexAppServerProxyTransport`.
+- `AgentChatHost`: `offers()` and `resolve()` require `.codex`, and it builds a
+  `CodexChatSession` over `CodexAppServerProxyTransport`.
 - `AgentChatService.resolve`, which reads the `CodexAppServerSessionRecord`.
 
-Everything above them is already provider-neutral: the `GrafttyProtocol/AgentChat.swift`
-wire types (`AgentChatEvent`, `AgentChatItem.Kind`, `AgentChatPendingRequest`,
-`AgentChatDecision`, `AgentChatTurnState`), the transcript reducer, the Mac
-`GrafttyCommandUI/AgentChat` views, `MobileAgentChatView`, and the paired-viewer channel.
-Adding a provider therefore means one new backend behind a small protocol. The UI and
-the wire protocol stay as they are.
+Everything above them is already provider-neutral:
+
+- the wire types in `GrafttyProtocol/AgentChat.swift` (`AgentChatEvent`, `Item.Kind`,
+  `PendingRequest`, `Decision`, `TurnState`) and the transcript reducer;
+- the Mac views in `GrafttyCommandUI/AgentChat`;
+- `MobileAgentChatView`;
+- the paired-viewer channel.
+
+So each new provider is one backend behind a small protocol:
 
 ```swift
 protocol AgentChatBackend: Actor {
-    var snapshot: AgentChatSnapshot { get }
     func start() async throws                 // join + load history
     func subscribe() -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>)
     func submit(submissionID: String, text: String) async -> AgentChatSubmissionResult
     func answer(requestID: String, decision: AgentChatDecision) async -> Bool
     func stop(reason: String) async
 }
-// CodexChatSession, AntigravityChatSession, ClaudeChatSession conform.
 ```
 
-`CodexChatSession` already owns the subscriber fan-out, the `emit()` sequencing,
-submission idempotency, and the `earlyItems` buffering. Those should move into a shared
-base type (or a `ChatFeed` helper) that each backend feeds events into, so the three
-backends do not copy it.
+`CodexChatSession` already contains the subscriber fan-out, `emit()` sequencing, submission
+idempotency, and `earlyItems` buffering. Move these into a shared feed core that every backend
+feeds events into, so no backend copies them.
 
-## Antigravity — attach live, no restart
+## Antigravity: attach live, no restart
 
-Every `agy` process serves `exa.language_server_pb.LanguageServerService` over
-Connect-RPC on loopback, authenticated by the `x-codeium-csrf-token` header. Graftty's
-`agy` wrapper already chooses that token, and `AntigravityServerBinder` already finds
-the port and stores `TeamAgentTransport.antigravity(port:conversationID:tokenPath:)`.
-Team delivery uses `SendAgentMessage`; Chat needs a few more RPCs on the same server.
+Every `agy` process serves `exa.language_server_pb.LanguageServerService` over Connect-RPC on
+loopback, authenticated by `x-codeium-csrf-token`. Graftty's `agy` wrapper already chooses that
+token. `AntigravityServerBinder` already finds the port and stores
+`TeamAgentTransport.antigravity(port:conversationID:tokenPath:)`, and team delivery already uses
+`SendAgentMessage`. Chat needs a few more RPCs on the same server.
 
-Request and response shapes come from the protobuf descriptors embedded in the binary,
-not guesswork. The JSON field names are those descriptors' `json_name`s.
+The shapes below come from the protobuf descriptors embedded in the binary. JSON field names are
+the descriptors' `json_name`s.
 
-| Chat need | RPC | Verified |
+| Chat need | RPC | Status |
 |---|---|---|
 | History | `GetCascadeTrajectorySteps {cascadeId, trajectoryVerbosity: PROD_UI}` → `steps[]` (`CORTEX_STEP_TYPE_USER_INPUT`, `…PLANNER_RESPONSE`, `…RUN_COMMAND`, …) | ✅ |
-| Live rows and turn state | `StreamAgentStateUpdates {conversationId, subscriberId}`, server-streaming. Each frame is `update{status: CASCADE_RUN_STATUS_IDLE/RUNNING/…, mainTrajectoryUpdate.stepsUpdate{indices[], steps[]}}`, and a step moves `GENERATING → DONE` | ✅ |
-| Submit a real user turn | `SendUserCascadeMessage {cascadeId, items:[{text}], clientMessageId}` creates a `USER_INPUT` step with source `CORTEX_STEP_SOURCE_USER_EXPLICIT`. The TUI renders it as its own `> prompt` | ✅ |
-| Idempotent retry | `clientMessageId`, the same role as Codex's `clientUserMessageId` | field exists, not retried |
-| Pending approval | The step is `CORTEX_STEP_STATUS_WAITING` with `requestedInteraction.permission{resource{action,target}, actionDescription}`. Other kinds: `runCommand`, `filePermission`, `askQuestion`, `elicitation`, `mcp`, … | ✅ |
-| Answer an approval | `HandleCascadeUserInteraction {cascadeId, interaction{trajectoryId, stepIndex, permission{allow, scope: PERMISSION_SCOPE_ONCE/CONVERSATION/…}}}`. The command ran and the TUI's dialog closed by itself | ✅ |
-| Interrupt | `CancelCascadeInvocation {cascadeId}` | descriptor only |
-| Commands / skills | No obvious list RPC found yet | open |
-| Conversation ended or changed | The stream closes; the binder already tracks conversation ID changes through hooks | inferred |
+| Live rows and turn state | `StreamAgentStateUpdates {conversationId, subscriberId}` (server-streaming) → `update{status: CASCADE_RUN_STATUS_IDLE/RUNNING/…, mainTrajectoryUpdate.stepsUpdate{indices[], steps[]}}`; steps move `GENERATING → DONE` | ✅ |
+| Real user turn | `SendUserCascadeMessage {cascadeId, items:[{text}], clientMessageId}` → a `USER_INPUT` step with source `USER_EXPLICIT`; the TUI renders it as its own `> prompt` | ✅ |
+| Idempotent retry | `clientMessageId` | field exists; retry not tested |
+| Pending approval | The step goes `WAITING` with `requestedInteraction.permission{resource{action,target}, actionDescription}`. Other kinds: `runCommand`, `filePermission`, `askQuestion`, `elicitation`, `mcp` | ✅ |
+| Answer an approval | `HandleCascadeUserInteraction {cascadeId, interaction{trajectoryId, stepIndex, permission{allow, scope: PERMISSION_SCOPE_ONCE/CONVERSATION/…}}}`. The command ran and the TUI's own dialog closed by itself | ✅ |
+| Interrupt | `CancelCascadeInvocation {cascadeId}` | descriptor only; not called |
+| Command list | No list RPC found | open |
+| Ended or conversation changed | The stream closes; the binder already follows conversation changes through hooks | inferred |
 
-Mapping to Chat: `USER_INPUT` → `.user`; `PLANNER_RESPONSE.response` → `.agent` (a
-`GENERATING` status is a streaming row); `RUN_COMMAND` → `.command`;
-`CODE_ACTION` → `.fileChange`; `MCP_TOOL`, `SEARCH_WEB`, `GREP_SEARCH`, … → `.tool`;
-`WAITING` + `requestedInteraction` → `.requestOpened`. `AgentChatDecision` maps onto
-`allow` + `scope` (`acceptForSession` ↔ `PERMISSION_SCOPE_CONVERSATION`).
+How steps become Chat rows:
+
+| Step | Chat row |
+|---|---|
+| `USER_INPUT` | `.user` |
+| `PLANNER_RESPONSE.response` | `.agent`, still streaming while `GENERATING` |
+| `RUN_COMMAND` | `.command` |
+| `CODE_ACTION` | `.fileChange` |
+| `MCP_TOOL`, `SEARCH_WEB`, … | `.tool` |
+| `WAITING` + `requestedInteraction` | `.requestOpened` |
+
+The item ID is `"\(trajectoryId):\(index)"`. The decision `acceptForSession` maps to
+`PERMISSION_SCOPE_CONVERSATION`.
 
 Implementation notes:
 
-- Server streaming over Connect needs envelope framing: `Content-Type:
-  application/connect+json`, then a 1-byte flag and a 4-byte big-endian length per
-  message. The unary calls in `AntigravityAgentClient` don't need it. `URLSession.bytes`
-  handles this. The probe client was 20 lines.
-- Updates are deltas keyed by step index. Keep a `[index: Step]` map and re-emit
-  `.item` for each changed index, which fits the reducer's upsert-by-ID. Use
-  `"\(trajectoryId):\(index)"` as the item ID.
-- The stream is chatty: an event per hook and a status heartbeat. Emit only on a step
-  or status change.
-- Risk: these are undocumented internals. `SendAgentMessage` was verified on 1.5.13, and
-  all of the above on 1.5.25. Gate on a version probe and fall back to "Use Terminal".
-  Add a contract test that replays recorded frames, as `CodexChatDecoder` is pinned to
-  codex-cli 0.171.0.
-- Note: the sandbox `agy` loaded the user-level Graftty hooks
-  (`jsonhook__graftty-session_*` appeared in the stream). With the `GRAFTTY_*`
-  environment stripped they should have done nothing, but this is worth knowing for
-  future probes.
+- **Framing.** Connect server-streaming needs envelope framing: `application/connect+json`, then
+  a 1-byte flag and a 4-byte big-endian length before each message. `URLSession.bytes` can read
+  it, and the probe client was about 20 lines.
+- **Updates.** Updates are deltas keyed by step index. Keep a `[index: Step]` map and upsert.
+  The stream also sends an event per hook and status heartbeats, so emit only when a step or the
+  status changes.
+- **Risk.** These are undocumented internals. `SendAgentMessage` was verified on 1.5.13 and the
+  rest on 1.5.25. Gate Chat on a version probe, fall back to "Use Terminal", and pin a
+  frame-replay contract test, as `CodexChatDecoder` is pinned to codex-cli 0.171.0.
 
-## Claude Code — why it needs a handoff
+## Claude Code
 
-### Attaching to the live TUI does not reach parity (verified)
+### Probe results
 
-A running interactive session exposes:
+**Surfaces a running TUI exposes.** All were verified on the sandbox.
 
-- `~/.claude/sessions/<pid>.json` with `sessionId`, `status: busy|idle`,
-  `messagingSocketPath` (`/tmp/cc-socks/<pid>.sock`), and `peerProtocol: 1`.
-- The transcript `~/.claude/projects/<slug>/<sessionId>.jsonl`, appended live.
+- `~/.claude/sessions/<pid>.json`: `sessionId`, `status`, `messagingSocketPath`, and
+  `peerProtocol: 1`. `status` is `busy`, `idle`, or **`waiting` while a permission dialog is
+  open**.
+- `~/.claude/projects/<slug>/<sessionId>.jsonl`, appended live, one row per content block. The
+  pending `tool_use` (id + input) is written before the dialog appears.
 
-What breaks:
+**Approvals on the attach route.** A `PermissionRequest` hook, supplied through `--settings` and
+receiving `tool_name`, `tool_input`, and `permission_suggestions`, was tested three ways.
 
-1. **No real user turns.** Even a frame with no `<cross-session-message>` wrapper,
-   written to the messaging socket, is rewrapped by Claude as *"Another Claude session
-   sent a message … not typed by your user … act on it within this session's own
-   permission settings"* (`isMeta: true`). The model treats Chat input as a teammate's
-   request. That is the wrong trust level and the wrong UI.
-2. **No approvals.** Permission prompts exist only inside the TUI. The only outside path
-   is a blocking `PermissionRequest` hook. That would take approvals away from the
-   terminal while Chat is open and would race the TUI dialog. Not tested.
-3. **No streaming.** The JSONL gets whole assistant blocks only, with no deltas.
+| Case | What happened |
+|---|---|
+| Hook waits 5 s and returns nothing | The TUI dialog was already visible and answerable while the hook ran. After the hook exited, the dialog stayed, and a keystroke in the PTY answered it |
+| Hook waits, then returns `{"decision":{"behavior":"allow"}}` | The dialog closed and the tool ran |
+| Terminal answers **No** while the hook is still waiting | The tool did not run, and the hook process was cancelled mid-sleep |
 
-So attaching gives read-only Chat plus a "message as teammate" box. It works as a
-fallback, but it is not the Chat users now have for Codex.
+So **the first answer wins in both directions, and the terminal is never blocked.** That gives
+Codex-style shared approvals: a Graftty plugin hook waits on the host for a Chat decision.
 
-### Headless resume (verified)
+**Sends on the attach route.** There are two ways, each with a cost:
 
-```
-claude -p --resume <sessionId> \
-  --input-format stream-json --output-format stream-json --verbose \
-  --include-partial-messages --replay-user-messages \
-  --permission-prompt-tool stdio
-```
+- **Typed into the pane** (Graftty owns the PTY). This lands as an ordinary user turn: verified,
+  with a plain `user` row and no wrapper. But Chat then shares the TUI's input box. Half-typed
+  text, an open dialog, vim mode, or someone typing at the Mac would collide with it. This is
+  also the direction #971 moved away from by decoupling sends from PTY ownership. To be safe,
+  send only while `status == idle` and no local keystrokes arrived in the last few seconds, as
+  one bracketed paste followed by Enter.
+- **Peer messaging socket.** Even an unwrapped frame is rewrapped by Claude as *"Another Claude
+  session sent a message … not typed by your user"* (`isMeta: true`). The model treats Chat as a
+  teammate, not the user, so the trust level is wrong.
 
-Results:
-
-- **Same session ID**, appended to the same JSONL, and the prompt cache survived
-  (63k cache-read tokens on the first turn).
-- `{"type":"control_request","request":{"subtype":"initialize"}}` returns `commands[]`
-  (name, description, argumentHint), which feeds `.commands` directly.
-- A user turn is `{"type":"user","message":{"role":"user","content":"…"}}`, and it is a
-  real user turn.
-- Live `stream_event`s (`content_block_delta`) map to `.textDelta`. Whole `assistant` /
-  `user(tool_result)` messages map to rows. `system/status` and `result` map to turn
-  state.
-- **Approvals:** `control_request{subtype:"can_use_tool", tool_name, input,
-  permission_suggestions}` is answered with
-  `control_response{behavior:"allow"|"deny", updatedInput}`. The command ran.
-  `permission_suggestions` gives "allow for session".
-- Interrupt: the control protocol's `interrupt` subtype (not exercised).
-- Afterwards, `claude --resume <id>` in a TUI showed the Chat turns, including the tool
-  call.
-
-### The hazard: Claude does not stop two writers (verified)
-
-Running `claude -p --resume <id>` while the TUI still had the session open **ran without
-complaint**. The TUI's next turn then parented past the headless turn, so the
-conversation **forked**: the headless turn became an orphaned branch the TUI never saw.
-`--bg` mentions starting "a copy" when a session is already running, but plain
-`--resume` has no guard. **Graftty must enforce exclusivity itself.**
-
-### Handoff design
-
-A per-agent ownership state, owned by the host so Mac and every paired viewer see one
-answer:
+**Headless `-p --resume` (the handoff route).** Run as:
 
 ```
-enum ClaudeChatOwnership { case terminal, handingToChat, chat(pid), handingToTerminal }
+claude -p --resume <id> --input-format stream-json --output-format stream-json --verbose \
+  --include-partial-messages --replay-user-messages --permission-prompt-tool stdio
 ```
 
-- **Terminal → Chat** (a viewer presses Chat): allowed only while
-  `sessions/<pid>.json` says `idle` and no permission prompt is pending. Otherwise show
-  "Claude is busy; Chat opens when this turn finishes". Exit the TUI gracefully (send
-  `/exit` through the pane, or SIGINT then SIGTERM with a deadline), confirm the PID is
-  gone, then spawn the headless process with the captured launch flags. The pane shows a
-  placeholder: "This agent is in Chat · Return to Terminal".
-- **Chat → Terminal**: allowed while the headless process is idle. Close stdin, wait for
-  exit, then relaunch through the existing resume path
-  (`ManagedAgent.resumingSessionID` → `WorktreeAgentLaunchCommand` emits
-  `claude --resume <id>`).
-- **Who may switch:** a mobile viewer opening Chat would kill the Mac user's live TUI.
-  Either require the pane's controller (Graftty already has
-  `AgentChatRejection.notController` and PTY ownership), or make the switch an explicit
-  "Move to Chat" action rather than a side effect of opening the tab.
+What it gives:
 
-What a handoff costs (each one should be visible in the UI):
+- The **same session ID and JSONL**.
+- `initialize` returns `commands[]`.
+- Real user turns.
+- `content_block_delta` text deltas.
+- `can_use_tool` approvals, answered with `control_response{behavior}`. The command ran.
+- An `interrupt` control request (not exercised).
 
-- An in-flight turn cannot be handed off, so switching is idle-only.
-- In-process state is lost: background Bash shells, `Monitor` watchers, running
-  subagents, `/loop` and cron jobs, MCP server processes (they restart), and in-memory
-  "allow for session" grants unless they were persisted.
-- Launch flags (`--model`, `--permission-mode`, `--add-dir`, plugins, the Graftty
-  `--settings`) must be captured at launch and replayed on both sides.
-- The PID changes. Presence, `ClaudeHookSessionBinder`, and `ClaudePeerSessionRegistry`
-  bindings key on it, and the peer socket path changes with it. Team delivery while in
-  Chat should go through the headless process's stdin as a user message, or queue until
-  the handoff back.
-- Hooks still fire in `-p` mode, so attention reports keep working. This needs a check
-  with the real Graftty plugin; the probe used `--safe-mode`.
+Afterwards, `claude --resume <id>` in a TUI showed the Chat turns.
 
-### No-regret piece
+**Claude has no guard against two writers.** `-p --resume` ran while the TUI had the session
+open. The TUI's next turn then parented past the headless turn, which forked the conversation,
+and the headless turn became an orphan branch. Graftty would have to enforce exclusivity itself.
 
-Claude history comes from the JSONL whichever way the live half works. A
-`ClaudeTranscriptDecoder` (JSONL rows → `AgentChatItem`) is needed for:
+**Prompt cache across a handoff** (from the sandbox JSONL usage):
 
-- the snapshot when headless Chat opens,
-- a **read-only Chat while the TUI owns the session**, refreshed by tailing the file,
-  with turn state from `sessions/<pid>.json`. This is a useful first milestone with no
-  restarts.
+- **TUI → headless:** read 29,197 cached tokens, which is the TUI's full prior prefix of
+  24,977 + 4,220. The cache was kept.
+- **Headless → TUI:** used a different `api-request-shape` hash and re-wrote 10,915 tokens.
+- **Long conversations:** the size of that re-write on a long conversation is **unmeasured**.
+  Worst case it is the whole conversation, on every switch back.
 
-## Capability matrix
+### Capability matrix
 
-✅ verified in this probe · ◐ inferred or documented but not exercised · ✕ not available · ⚠ undocumented internal
+✅ verified · ◐ partial, inferred, or untested · ✕ not available · ⚠ undocumented internal
 
-| | Codex app-server | Antigravity RPC | Claude attach (peer socket + JSONL) | Claude headless (`-p` stream-json) |
+| | Codex app-server | Antigravity RPC | Claude attach | Claude handoff (`-p`) |
 |---|---|---|---|---|
-| History | ✅ | ✅ ⚠ | ✅ JSONL ⚠ | ✅ (JSONL) |
-| Live rows | ✅ | ✅ ⚠ | ◐ JSONL tail, per block | ✅ |
-| Text deltas | ✅ | ◐ step text grows while `GENERATING` | ✕ | ✅ |
-| Real user turn | ✅ | ✅ ⚠ | ✕ arrives as teammate message | ✅ |
-| Busy / idle | ✅ | ✅ ⚠ | ✅ `sessions/<pid>.json` ⚠ | ✅ |
-| Answer approvals | ✅ | ✅ ⚠ | ✕ (blocking hook only) | ✅ |
-| Commands list | ✅ skills | open | ✕ | ✅ `initialize` |
+| History | ✅ | ✅ ⚠ | ✅ JSONL ⚠ | ✅ JSONL |
+| Live rows | ✅ | ✅ ⚠ | ◐ JSONL tail, one row per block | ✅ |
+| Text deltas | ✅ | ◐ step text grows while generating | ✕ | ✅ |
+| Real user turn | ✅ | ✅ ⚠ | ✅ via PTY (shared input box) · ✕ via peer socket | ✅ |
+| Busy / idle / waiting | ✅ | ✅ ⚠ | ✅ `sessions/<pid>.json` ⚠ | ✅ |
+| Answer approvals | ✅ | ✅ ⚠ | ✅ `PermissionRequest` hook, first answer wins | ✅ |
+| Interrupt | ✅ | ◐ RPC exists | ◐ Esc through the PTY | ◐ control request |
+| Command list | ✅ skills | open | ✕ (would need to scan skills and commands dirs) | ✅ `initialize` |
 | Terminal stays live | ✅ | ✅ | ✅ | ✕ exclusive |
-| Concurrency guard | provider | provider | — | ✕ **Graftty must enforce** |
 
-## Suggested sequencing
+### Option B, the handoff, in more detail
 
-1. **Refactor:** extract an `AgentChatBackend` protocol and a shared feed core from
-   `CodexChatSession`. Make `AgentChatHost.offers/resolve` provider-aware. No behavior
-   change.
-2. **Antigravity Chat:** an `AntigravityChatSession` over the existing binder transport
-   (history + stream + submit + approvals), plus a replay contract test and a version
-   gate. This is the biggest win for the least risk.
-3. **Claude read-only Chat:** `ClaudeTranscriptDecoder`, a JSONL tail, and idle/busy
-   from the session file. No restarts. The composer is disabled with "Move to Chat to
-   send".
-4. **Claude handoff:** ownership state, idle-gated switch, captured launch flags, a pane
-   placeholder, presence rebinding, and controller-only switching. This is where the
-   remaining product questions sit.
+If the handoff is chosen, either alone or as an upgrade on top of attach, Graftty-side work is
+needed beyond the backend:
 
-## Open questions
+- **Not the existing resume path.** `ManagedAgent.restartConversation()` requires `.closed` and
+  calls `resetConversationAssignment()`. That mints a new assignment, which changes
+  `AgentChatBinding` and archives the old one. A handoff needs a new state on the agent, for
+  example `chatOwned(pid)`, that keeps the assignment.
+- **The exit must not look like the agent ending.** The TUI's exit publishes an
+  `AgentLifecycleEvent` from the pane shell. Unless it is suppressed for a handoff, the agent
+  goes `.closed`/`.interrupted`, and `AgentChatHost.offers()` (which requires running or waiting)
+  drops Chat mid-switch.
+- **Process ownership.** The headless process belongs to the host app, not zmx, so an app quit or
+  update kills it mid-turn. On launch it needs a recovery rule, such as "chat-owned and no live
+  pid: resume the TUI in the pane". It also needs a pane placeholder while Chat owns the session.
+- **Who may switch.** Switching only when idle is mandatory. Without a rule, a mobile viewer
+  opening Chat ends the Mac user's TUI. Require the pane controller (`notController` already
+  exists) or an explicit "Move to Chat" action.
+- **What is lost on every switch:** background shells, `Monitor` watchers, running subagents,
+  `/loop` and cron jobs, MCP server processes, in-memory "allow for session" grants, and possibly
+  the prompt cache (above). Launch flags must be captured and replayed. The pid changes, so
+  presence, `ClaudeHookSessionBinder`, and peer-socket bindings must re-bind.
 
-- In step 4, should opening Chat on a Claude tab hand off automatically when idle, or
-  only after an explicit "Move to Chat"? An explicit action is safer because of the
-  mobile-kills-Mac-TUI problem.
-- Is an auto-return to the terminal wanted when the user focuses the pane, or should the
-  pane stay a placeholder until they choose to return?
-- Antigravity: is there a commands/skills list RPC (`GetAgentScripts`,
-  `GetAvailableCascadePlugins`?) worth wiring, or should the commands menu stay empty?
+### Not investigated
+
+These were noted but not probed, to avoid touching the user's shared supervisor:
+
+- **`claude --bg` / `claude attach` / `claude agents`.** These run a session under the user's
+  shared daemon. `claude logs` "prints recent terminal output", which suggests a PTY-level
+  attach, not a structured protocol. `--bg --resume` is the one documented path that detects an
+  already-running session.
+- **`--remote-control`.** Lets claude.ai drive a local TUI through Anthropic's cloud. Not a local
+  API.
+
+## Recommendation and sequencing
+
+1. **Refactor (no behavior change).** Extract an `AgentChatBackend` protocol and a shared feed
+   core from `CodexChatSession`, and make `offers()`/`resolve()` provider-aware.
+2. **Antigravity Chat.** Build `AntigravityChatSession` on the existing binder transport,
+   gated on a version probe and pinned by a frame-replay test. This is the biggest win for the
+   least risk.
+3. **Claude attach.** In order:
+   - a `ClaudeTranscriptDecoder` that turns JSONL rows into `AgentChatItem`s, tailed live, with
+     turn state from `sessions/<pid>.json`;
+   - a Graftty-plugin `PermissionRequest` hook that waits on the host, so Chat can answer
+     approvals;
+   - sending by guarded paste into the pane.
+
+   The decoder is needed under either option, so it is safe to start first. Ship it read-only
+   if the send path is still being decided.
+4. **Claude handoff, only if needed.** Use it if deltas, the command list, or interference-free
+   sends turn out to matter more than a live terminal. Build it as an explicit "Move to Chat"
+   action with the lifecycle work above.
+
+## Open questions for the user
+
+- **Claude send path.** Is a paste into the pane acceptable (real turns, but it shares the input
+  box with someone typing at the Mac)? Or are sends worth the stop/resume handoff?
+- **Antigravity command menu.** Leave it empty, or dig for a list RPC (`GetAgentScripts`,
+  `GetAvailableCascadePlugins`)?
