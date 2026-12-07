@@ -10,8 +10,10 @@ extension AgentLaunchSource {
         let worktreeName = SidebarWorktreeLabel.text(for: callerTree, inRepoAtPath: repo.path,
             siblingPaths: repo.worktrees.map(\.path), defaultBranch: repo.defaultBranchHint)
         let fallbackName = callerTree.branch.isEmpty ? URL(fileURLWithPath: callerTree.path).lastPathComponent : callerTree.branch
+        // Before its native identity binds, the launcher may be any agent in the caller's worktree.
+        let candidates = launcher.map { [$0] } ?? callerTree.agents
         let input = turnIsCurrent ? callerTree.activeTurnInput(for: callerAgentID)
-            .flatMap { launcher?.isLaunchPrompt($0) == true ? nil : $0 } : nil
+            .flatMap { input in candidates.contains { $0.isLaunchPrompt(input) } ? nil : input } : nil
         let words = input.flatMap(userWords(from:))
         var proposal: String?
         // Only the launcher's own session answered the short reply; another agent's response is not its context.

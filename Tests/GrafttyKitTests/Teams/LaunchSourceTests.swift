@@ -139,6 +139,17 @@ struct LaunchSourceTests {
             #expect(try #require(source).words == nil)
         }
 
+        @Test func unresolvedLauncherLaunchPromptIsNeverUserWords() async throws {
+            // The caller's native identity is not yet bound to its managed agent, so no owner resolves.
+            let (source, _) = try await base.launch(prepareOwner: { owner in
+                owner.initialPrompt = "Investigate the flaky upload test"
+                owner.nativeAgentID = nil
+            }, stage: LaunchSourceTests.launchPromptTurn)
+            let launch = try #require(source)
+            #expect(launch.words == nil)
+            #expect(launch.inputID == nil)
+        }
+
         @Test func failedDrainBindsNoWords() async throws {
             let (source, drains) = try await base.launch(drainSucceeds: false, stage: LaunchSourceTests.userTurn("keep it small"))
             let launch = try #require(source)
