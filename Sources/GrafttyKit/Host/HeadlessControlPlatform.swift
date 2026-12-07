@@ -26,6 +26,10 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
     var instructionsDirectory: URL { runtime.configuration.stateDirectory }
 
     func stateDidChange() throws { try runtime.save() }
+    func drainAttentionHandoff() async {
+        guard let handoff = runtime.maintenance?.handoff else { return }
+        try? runtime.consumeAttentionActivities(handoff: handoff)
+    }
     func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn? {
         runtime.worktreeStats[path]?.measuredCodeChurn
     }
@@ -107,6 +111,10 @@ final class HeadlessWorktreeLifecycle: CLIWorktreeCreationPlatform, CLIWorktreeR
     }
 
     func stateDidChange() throws { try runtime.save() }
+    func drainAttentionHandoff() async {
+        guard let handoff = runtime.maintenance?.handoff else { return }
+        try? runtime.consumeAttentionActivities(handoff: handoff)
+    }
     func saveStateNow() throws { try runtime.save() }
     func creationDestinationError(worktreePath: String, repo: RepoEntry) -> String? {
         runtime.creationDestinationError(worktreePath: worktreePath, repo: repo)

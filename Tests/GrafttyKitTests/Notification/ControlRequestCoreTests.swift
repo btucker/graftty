@@ -55,6 +55,13 @@ struct ControlRequestCoreTests {
         var beforeAgentClose: (@MainActor () async -> Void)?
         var beforeCompletionAppend: (@MainActor () async throws -> Void)?
         var controlCapabilities: Set<ControlCapability> = [.worktreeBase]
+        var drainCalls = 0
+        /// Stands in for pending handoff files the host applies before launching an agent (CONTEXT-107).
+        var onDrainAttentionHandoff: (@MainActor () -> Void)?
+        func drainAttentionHandoff() async {
+            drainCalls += 1
+            onDrainAttentionHandoff?()
+        }
 
         init() throws {
             root = FileManager.default.temporaryDirectory.appendingPathComponent("control-core-\(UUID().uuidString)")

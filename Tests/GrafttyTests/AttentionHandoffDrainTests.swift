@@ -91,4 +91,32 @@ struct AttentionHandoffDrainTests {
 
         #expect(applied == 1, "the batch was applied again while its save was in flight")
     }
+    /// An agent launch must see a turn-start file written while another pass was mid-save (CONTEXT-107).
+    @Test func drainAndWaitReturnsOnlyAfterTheFollowUpPassApplies() async throws {
+        let (handoff, root) = try makeHandoff()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let save = GatedSave()
+        var applied = 0
+        let drain = AttentionHandoffDrain(handoff: handoff, apply: { _ in applied += 1 }, persist: { await save.save() })
+
+        let first = Task { await drain.drain() }
+        await waitUntil { save.started == 1 }
+        try handoff.progress(worktree: "/repo", agentID: "codex-2", runtime: .codex, sessionID: nil)
+        var waited = false
+        let launch = Task {
+            await drain.drainAndWait()
+            waited = true
+        }
+        for _ in 0..<5 { await Task.yield() }
+        #expect(!waited, "the waiter returned while a pass was still saving")
+        save.finishAll()
+        await waitUntil { save.started == 2 }
+        #expect(!waited, "the waiter returned before the follow-up pass saved")
+        #expect(applied == 2)
+        save.finishAll()
+        await first.value
+        await launch.value
+        #expect(waited)
+        #expect(try handoff.takeActivities { _ in }.isEmpty)
+    }
 }

@@ -78,6 +78,14 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
     public var nativeAgentID: String?
     public var nativeBindingDate: Date?
     public var parentManagedAgentID: String?
+    /// Who launched this agent and the user's words that asked for it. Set once at launch;
+    /// restart, retry and resume keep it (CONTEXT-108).
+    public private(set) var launchSource: AgentLaunchSource?
+
+    public mutating func bindLaunchSource(_ source: AgentLaunchSource) {
+        guard launchSource == nil else { return }
+        launchSource = source
+    }
     /// What this agent says it is here to do, and the roles that one replaced (AGENT-3.53).
     public private(set) var role: String?
     public private(set) var previousRoles: [AgentRole]?

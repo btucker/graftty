@@ -1,0 +1,163 @@
+import Foundation
+import GrafttyProtocol
+import Testing
+@testable import GrafttyKit
+
+@MainActor
+struct LaunchSourceTests {
+    static let caller = "codex-123456789abc"
+
+    /// A caller agent named Planner in `/repo`, with `stage` applied as a pending handoff the add must drain first.
+    private func launch(launcherSource: AgentLaunchSource? = nil,
+                        stage: @escaping @MainActor (inout WorktreeEntry) -> Void) async throws -> (AgentLaunchSource?, Int) {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        platform.controlCapabilities.insert(.paneAgent)
+        var owner = ManagedAgent(name: "Planner", provider: .codex, parent: nil, status: .running)
+        owner.nativeAgentID = Self.caller
+        if let launcherSource { owner.bindLaunchSource(launcherSource) }
+        platform.state.repos[0].worktrees[0].agents = [owner]
+        platform.onDrainAttentionHandoff = { stage(&platform.state.repos[0].worktrees[0]) }
+        let response = await ControlRequestCore.handleRequest(.agent(.init(action: .add, callerWorktree: "/repo",
+            callerAgentID: Self.caller, name: "Uploader", worktree: "/repo", provider: .claude)), platform: platform)
+        guard case .agents = response else {
+            Issue.record("Expected agent launch, got \(String(describing: response))")
+            return (nil, platform.drainCalls)
+        }
+        let child = try #require(platform.state.repos[0].worktrees[0].agents.first { $0.name == "Uploader" })
+        return (child.launchSource, platform.drainCalls)
+    }
+
+    private static func userTurn(_ text: String, at date: Date = .now) -> (inout WorktreeEntry) -> Void {
+        { $0.recordTurnProgress(input: .init(text: text, at: date), agentID: caller, sessionID: "s1", hookEvent: .userPromptSubmit) }
+    }
+
+    @Suite("@spec CONTEXT-107: When an agent launches another agent, the host shall apply pending handoff events first and record the launch source, including the launching turn's user-typed words only when that turn's active input is from the user.")
+    @MainActor
+    struct Binding {
+        let base = LaunchSourceTests()
+
+        @Test func userStartedTurnRecordsWords() async throws {
+            let (source, drains) = try await base.launch(stage: LaunchSourceTests.userTurn("keep it small"))
+            let launch = try #require(source)
+            #expect(drains == 1)
+            #expect(launch.words == "keep it small")
+            #expect(launch.wordsTruncated == false)
+            #expect(launch.launcherName == "Planner")
+            #expect(launch.launcherWorktreePath == "/repo")
+            #expect(launch.inputID != nil)
+            #expect(launch.answeredProposal == nil)
+            #expect(launch.viaChain == nil)
+        }
+
+        @Test func peerStartedTurnRecordsNoWords() async throws {
+            let (source, _) = try await base.launch { row in
+                LaunchSourceTests.userTurn("keep it small")(&row)
+                let peer = WorktreeHistory.UserInput(text: "<graftty-peer-message from=\"peer\">hello</graftty-peer-message>",
+                                                     at: .now.addingTimeInterval(1), runtime: "codex")
+                row.recordTurnProgress(input: peer, agentID: LaunchSourceTests.caller, sessionID: "s1", hookEvent: .userPromptSubmit)
+            }
+            let launch = try #require(source)
+            #expect(launch.words == nil)
+            #expect(launch.inputID == nil)
+            #expect(launch.launcherName == "Planner")
+        }
+
+        @Test func mixedInputWithoutPartsFailsClosed() async throws {
+            let text = "<graftty-peer-message agent=\"reviewer\">\nLooks good.\n</graftty-peer-message>\n\nkeep it small"
+            let mixed = WorktreeHistory.UserInput(text: text, at: .now, runtime: "codex")
+            try #require(mixed.source == nil && mixed.parts == nil && mixed.isFromUser)
+            let (source, _) = try await base.launch {
+                $0.recordTurnProgress(input: mixed, agentID: LaunchSourceTests.caller, sessionID: "s1", hookEvent: .userPromptSubmit)
+            }
+            let launch = try #require(source)
+            #expect(launch.inputID == mixed.id)
+            #expect(launch.words == nil)
+            #expect(launch.answeredProposal == nil)
+        }
+
+        @Test func shortReplyRecordsTheProposalItAnswered() async throws {
+            let asked = Date.now
+            let (source, _) = try await base.launch { row in
+                row.recordAgentResponse(.init(id: "r0", text: "Something older", at: asked.addingTimeInterval(-5), runtime: "codex"))
+                row.recordAgentResponse(.init(id: "r1", text: "I'll add an upload channel", at: asked, runtime: "codex"))
+                LaunchSourceTests.userTurn("yes, do that", at: asked.addingTimeInterval(2))(&row)
+                row.recordAgentResponse(.init(id: "r2", text: "Later reply", at: asked.addingTimeInterval(3), runtime: "codex"))
+            }
+            #expect(source?.answeredProposal == "I'll add an upload channel")
+        }
+
+        @Test func longReplyRecordsNoProposal() async throws {
+            let asked = Date.now
+            let (source, _) = try await base.launch { row in
+                row.recordAgentResponse(.init(id: "r1", text: "I'll add an upload channel", at: asked, runtime: "codex"))
+                LaunchSourceTests.userTurn("please add the upload channel and keep the old path working", at: asked.addingTimeInterval(2))(&row)
+            }
+            #expect(source?.answeredProposal == nil)
+        }
+
+        @Test func launcherWithItsOwnSourceExtendsTheChain() async throws {
+            let lead = AgentLaunchSource(launcherName: "Lead", launcherWorktreePath: "/repo/main", launcherWorktreeName: "main",
+                launchedAt: .now, viaChain: [.init(name: "Scout", worktreeName: "scouting")])
+            let (source, _) = try await base.launch(launcherSource: lead, stage: LaunchSourceTests.userTurn("go"))
+            #expect(source?.viaChain == [.init(name: "Scout", worktreeName: "scouting"), .init(name: "Lead", worktreeName: "main")])
+        }
+    }
+
+    @Test("@spec CONTEXT-108: The application shall keep an agent's launch source unchanged across restart, retry and resume.")
+    func launchSourceSurvivesRestartRetryAndResume() throws {
+        let source = AgentLaunchSource(launcherName: "Planner", launcherWorktreePath: "/repo", launcherWorktreeName: "main",
+            launchedAt: Date(timeIntervalSinceReferenceDate: 1000), inputID: UUID(),
+            inputAt: Date(timeIntervalSinceReferenceDate: 990), words: "keep it small", wordsTruncated: false)
+
+        var closed = ManagedAgent(name: "Uploader", provider: .claude, parent: nil, status: .closed)
+        closed.bindLaunchSource(source)
+        closed.providerSessionID = "conversation"
+        try closed.restartConversation()
+        #expect(closed.launchSource == source)
+
+        var failed = ManagedAgent(name: "Uploader", provider: .claude, parent: nil, status: .starting)
+        failed.bindLaunchSource(source)
+        failed.launchFailed(reason: "boom")
+        try failed.retryLaunch()
+        #expect(failed.launchSource == source)
+
+        var waiting = ManagedAgent(name: "Uploader", provider: .claude, parent: nil, status: .awaitingCleanup)
+        waiting.bindLaunchSource(source)
+        try waiting.resume()
+        #expect(waiting.launchSource == source)
+
+        let other = AgentLaunchSource(launcherName: "Other", launcherWorktreePath: "/x", launcherWorktreeName: "x", launchedAt: .now)
+        waiting.bindLaunchSource(other)
+        #expect(waiting.launchSource == source, "a launch source is set once")
+
+        let restored = try JSONDecoder().decode(ManagedAgent.self, from: JSONEncoder().encode(waiting))
+        #expect(restored.launchSource == source)
+        let older = try JSONDecoder().decode(ManagedAgent.self, from: JSONEncoder().encode(
+            ManagedAgent(name: "Old", provider: .codex, parent: nil)))
+        #expect(older.launchSource == nil)
+    }
+
+    @Test func userWordsKeepsOnlyUserParts() throws {
+        let shown = HarnessTimelinePresentation(kind: .voiceInput, items: [.init(value: "a")])
+        let input = WorktreeHistory.UserInput(text: "a b c", at: .now, parts: [
+            .init(source: .user, text: "a", presentation: shown),
+            .init(source: .agent("peer"), text: "b"),
+            .init(source: .user, text: "c"),
+        ])
+        let words = try #require(AgentLaunchSource.userWords(from: input))
+        #expect(words.text == "a\n…\nc")
+        #expect(words.truncated == false)
+    }
+
+    @Test func projectionCarriesTheLaunchSource() throws {
+        let source = AgentLaunchSource(launcherName: "Planner", launcherWorktreePath: "/repo", launcherWorktreeName: "main",
+            launchedAt: Date(timeIntervalSinceReferenceDate: 1000), words: "keep it small", wordsTruncated: false)
+        var agent = ManagedAgent(name: "Uploader", provider: .claude, parent: nil)
+        agent.bindLaunchSource(source)
+        var entry = WorktreeEntry(path: "/repo", branch: "main", state: .running)
+        entry.agents = [agent]
+        let repo = RepoEntry(path: "/repo", displayName: "repo", worktrees: [entry])
+        let info = WorktreePanes(entry: entry, repo: repo, inputs: .init(origin: nil, projectID: "/repo", displayName: "main"))
+        #expect(info.agents?.first?.launchSource == source)
+    }
+}

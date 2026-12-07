@@ -15,6 +15,7 @@ final class AttentionHandoffDrain {
     private let persist: @MainActor () async throws -> Void
     private var isDraining = false
     private var drainAgain = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
 
     init(
         handoff: AttentionFileHandoff,
@@ -26,13 +27,26 @@ final class AttentionHandoffDrain {
         self.persist = persist
     }
 
+    /// Returns once every event file written before the call is applied, or a pass failed. A pass
+    /// in flight may have read the directory before those files existed, so wait for its follow-up.
+    func drainAndWait() async {
+        guard isDraining else { return await drain() }
+        drainAgain = true
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
     func drain() async {
         guard !isDraining else {
             drainAgain = true
             return
         }
         isDraining = true
-        defer { isDraining = false }
+        defer {
+            isDraining = false
+            let resumed = waiters
+            waiters = []
+            resumed.forEach { $0.resume() }
+        }
         repeat {
             drainAgain = false
             do {

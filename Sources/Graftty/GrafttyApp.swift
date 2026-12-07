@@ -980,6 +980,7 @@ struct GrafttyApp: App {
                 await attentionHandoff.finishContextWrites()
             }
         )
+        services.attentionDrain = attentionDrain
         do {
             try attentionObserver.start {
                 Task { @MainActor in await attentionDrain.drain() }
