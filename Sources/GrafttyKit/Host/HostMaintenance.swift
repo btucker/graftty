@@ -188,12 +188,13 @@ public extension HeadlessHostRuntime {
                     recap: stop.recap, stoppedAt: stop.stoppedAt, recapReportedAt: stop.recapReportedAt, turnID: stop.turnID, platform: controlPlatform)
             case .progress(let progress):
                 guard let index = state.indices(forWorktreePath: progress.worktree) else { return }
-                state.repos[index.repo].worktrees[index.worktree].recordTurnProgress(
-                    input: progress.userInput, agentID: progress.agentID, sessionID: progress.sessionID, hookEvent: progress.hookEvent)
+                let userPrompted = state.repos[index.repo].worktrees[index.worktree].recordTurnProgress(
+                    input: progress.userInput, agentID: progress.agentID, sessionID: progress.sessionID,
+                    hookEvent: progress.hookEvent, paneSessionName: progress.paneSessionName ?? progress.inputPaneSessionName)
                 if progress.clearsAttention {
                     state.clearAgentAttention(callerPath: progress.worktree, callerAgentID: progress.agentID,
                         runtime: progress.runtime, sessionID: progress.sessionID,
-                        userPrompted: progress.userInput?.isFromUser == true, progressedAt: progress.progressedAt)
+                        userPrompted: userPrompted, progressedAt: progress.progressedAt)
                 }
             }
             try save()

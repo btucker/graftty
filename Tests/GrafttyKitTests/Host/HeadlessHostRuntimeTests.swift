@@ -107,6 +107,82 @@ private actor HostDevContainerFake: CLIExecutor {
 
 @Suite @MainActor
 struct HeadlessHostRuntimeTests {
+    @Test("@spec CONTEXT-116: When initial prompts overlap in a worktree, the host shall exclude each launch task from human history and preserve later human input, including when the agents use the same provider.", arguments: [TeamHookRuntime.codex, .claude], [true, false])
+    func overlappingManagedLaunchPromptsAreNotHuman(secondProvider: TeamHookRuntime, managedSplit: Bool) async throws {
+        let (root, configuration, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
+        _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid",
+            "commit", "--allow-empty", "-m", "initial"], at: root.path)
+        let installer = AgentPluginInstaller(grafttyCLIPath: "/test/graftty",
+            codexConfigurationURL: root.appendingPathComponent("codex-config.toml"),
+            claudeSettingsURL: root.appendingPathComponent("claude-settings.json"))
+        let terminal = HostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: terminal, initialState: state,
+            agentSetup: HostAgentSetup(configuration: configuration, executor: HostPluginExecutor(), installer: installer))
+
+        let firstTask = "Implement the change"
+        let creationID = UUID().uuidString
+        let create = NotificationMessage.agent(.init(action: .add, callerWorktree: root.path, name: "feature",
+            provider: .codex, prompt: firstTask, operationID: creationID, launchOrigin: .cliAgentAdd))
+        guard case .agents(let created) = await runtime.handle(create) else {
+            Issue.record("Expected the primary launch")
+            return
+        }
+        let path = try #require(created.first?.worktree)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while runtime.worktreeCreations.status(operationID: creationID)?.state == .pending && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(runtime.worktreeCreations.status(operationID: creationID)?.state == .ready)
+
+        let secondTask = "Review the change"
+        if managedSplit {
+            // Both CLI commands for adding an agent to an existing worktree submit this request.
+            let add = NotificationMessage.agent(.init(action: .add, callerWorktree: path, name: secondProvider.displayName,
+                worktree: path, provider: secondProvider, prompt: secondTask, operationID: UUID().uuidString,
+                launchOrigin: .cliAgentAdd))
+            guard case .agents(let first) = await runtime.handle(add),
+                  case .agents(let retried) = await runtime.handle(add) else {
+                Issue.record("Expected the accepted launch and its replay")
+                return
+            }
+            #expect(retried.first?.agent.id == first.first?.agent.id)
+        } else {
+            let add = NotificationMessage.addPane(path: path, direction: .right, command: nil,
+                agentRuntime: secondProvider, agentPrompt: secondTask)
+            #expect(await runtime.handle(add) == .ok)
+        }
+
+        try #require(terminal.starts.count == 2)
+        let promptDirectory = root.appendingPathComponent("agent-launch-prompts")
+        let files = try FileManager.default.contentsOfDirectory(at: promptDirectory, includingPropertiesForKeys: nil)
+        let staged = try files.filter { $0.pathExtension == "prompt" }.map { try String(contentsOf: $0, encoding: .utf8) }
+        let firstPrompt = try #require(staged.first { $0.hasPrefix(firstTask) })
+        let secondPrompt = try #require(staged.first { $0.hasPrefix(secondTask) })
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("test-handoff"))
+        let firstID = TeamAgentIdentity(runtime: .codex, nativeSessionID: "first").rawValue
+        let secondID = TeamAgentIdentity(runtime: secondProvider, nativeSessionID: "second").rawValue
+        try handoff.progress(worktree: path, agentID: firstID, runtime: .codex, sessionID: "first",
+            userPrompt: firstPrompt, paneSessionName: terminal.starts[0].sessionName, hookEvent: .userPromptSubmit)
+        try runtime.consumeAttentionActivities(handoff: handoff)
+        #expect(runtime.state.worktree(forPath: path)?.activeTurnInput(for: firstID) == nil)
+
+        // Even an exact copy typed in the first pane belongs to the human.
+        try handoff.progress(worktree: path, agentID: firstID, runtime: .codex, sessionID: "first",
+            userPrompt: secondPrompt, paneSessionName: terminal.starts[0].sessionName, hookEvent: .userPromptSubmit)
+        let secondSession = terminal.starts[1].sessionName
+        try handoff.progress(worktree: path, agentID: secondID, runtime: secondProvider, sessionID: "second",
+            userPrompt: secondPrompt, paneSessionName: managedSplit ? secondSession : nil, hookEvent: .userPromptSubmit,
+            inputPaneSessionName: managedSplit ? nil : secondSession)
+        try runtime.consumeAttentionActivities(handoff: handoff)
+
+        let row = try #require(runtime.state.worktree(forPath: path))
+        #expect(row.history?.inputs.map(\.agentID) == [firstID])
+        #expect(row.activeTurnInput(for: firstID)?.text.contains(secondTask) == true)
+        #expect(row.activeTurnInput(for: secondID) == nil)
+    }
+
     @Test("@spec ZMX-9.13: When the headless host starts a new pane from a session with an attached display owner, the application shall give the new zmx shell that owner's grid before startup.")
     func newHeadlessPaneInheritsControllingGrid() async throws {
         let (root, config, state) = try fixture()

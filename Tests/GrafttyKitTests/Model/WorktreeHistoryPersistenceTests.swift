@@ -272,6 +272,29 @@ struct WorktreeHistoryReviewTests {
         #expect(worktree.history?.inputs.count == 1)
     }
 
+    @Test func queuedLaunchPromptSurvivesPaneTeardownAndReopen() throws {
+        var row = WorktreeEntry(path: "/task", branch: "task")
+        let pane = PaneSlotID()
+        let session = PaneSessionID()
+        let name = ZmxLauncher.sessionName(for: session)
+        let task = "Review the change"
+        let launch = WorktreeHistory.UserInput(text: task, at: .now.addingTimeInterval(-1), runtime: "codex")
+        row.recordPaneSession(session, for: pane)
+        row.expectLaunchPrompt(.init(task, runtime: "codex"), in: session)
+        row.clearPaneSession(for: pane)
+        row.recordPaneSession(session, for: pane)
+        row = try JSONDecoder().decode(WorktreeEntry.self, from: JSONEncoder().encode(row))
+
+        let human = WorktreeHistory.UserInput(text: task, at: .now.addingTimeInterval(1), runtime: "codex")
+        let recordedHuman = row.recordTurnProgress(input: human, agentID: "new", sessionID: "s2",
+            hookEvent: .userPromptSubmit, paneSessionName: name)
+        let recordedLaunchAsHuman = row.recordTurnProgress(input: launch, agentID: "old", sessionID: "s1",
+            hookEvent: .userPromptSubmit, paneSessionName: name)
+        #expect(recordedHuman)
+        #expect(!recordedLaunchAsHuman)
+        #expect(row.history?.inputs.map(\.id) == [human.id])
+    }
+
     @Test func failedLaunchDoesNotHideAManuallyEnteredTask() {
         var worktree = WorktreeEntry(path: "/task", branch: "task")
         worktree.expectLaunchPrompt("fix this", runtime: .codex)

@@ -342,10 +342,31 @@ public enum AgentControl {
         }
         guard let repoIndex = platform.state.repos.firstIndex(where: { $0.path == repoPath }) else { throw AgentControlError.unknownAgent }
         let repo = platform.state.repos[repoIndex]
-        if let operation = request.operationID,
-           let worktree = repo.worktrees.first(where: { $0.agents.contains { $0.launchOperationID == operation } }),
-           let agent = worktree.agents.first(where: { $0.launchOperationID == operation }) {
-            return .agents([.init(worktree: agent.launchTargetWorktree ?? worktree.path, agent: agent.summary(), operationID: operation)])
+        if let operation = request.operationID {
+            let uuid = UUID(uuidString: operation)
+            for worktree in repo.worktrees {
+                guard let agent = worktree.agents.first(where: {
+                    guard let recorded = $0.launchOperationID else { return false }
+                    return recorded == operation || (uuid != nil && UUID(uuidString: recorded) == uuid)
+                }) else { continue }
+                let target = agent.launchTargetWorktree ?? worktree.path
+                if let requested = request.worktree, requested != target {
+                    return .error("This launch operation ID belongs to a different worktree.")
+                }
+                if let provider = request.provider, provider != agent.provider {
+                    return .error("This launch operation ID belongs to a different provider.")
+                }
+                // Resume and observed continuation can clear the original task.
+                let taskRetained = agent.initialPrompt != nil
+                    || (agent.launchOrigin != .resumedSession && agent.launchOrigin != .observedSession)
+                if taskRetained, agent.initialPrompt != request.prompt {
+                    return .error("This launch operation ID belongs to a different initial task.")
+                }
+                if request.worktree != nil, agent.status == .failed, let reason = agent.failure {
+                    return .error(reason)
+                }
+                return .agents([.init(worktree: target, agent: agent.summary(), operationID: agent.launchOperationID)])
+            }
         }
         AgentPreference.migrate()
         let provider = try AgentPreference.resolve(explicit: request.provider, configured: AgentPreference.provider())

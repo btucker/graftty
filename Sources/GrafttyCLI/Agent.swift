@@ -41,12 +41,15 @@ struct AgentAdd: ParsableCommand {
     @Option(name: .long, help: "Git revision for a new worktree") var base: String?
     @Flag(name: .long, help: "Wait until a new worktree accepts the launch") var wait = false
     @Option(name: .long, help: "Seconds to wait for launch") var timeout = 300
+    @Option(name: .customLong("operation-id"), help: AgentCLI.operationIDHelp) var operationID: String?
     @Flag(name: .long, help: "Print structured agent records") var json = false
 
     func validate() throws {
         if let provider, TeamHookRuntime(rawValue: provider) == nil { throw ValidationError("--provider must be one of: codex, claude, antigravity") }
         if prompt != nil && promptStdin { throw ValidationError("Use --prompt or --prompt-stdin, not both") }
         if worktree != nil && base != nil { throw ValidationError("--base applies only to a new worktree") }
+        if operationID != nil, worktree == nil { throw ValidationError("--operation-id requires --worktree") }
+        try AgentCLI.validateLaunchOperationID(operationID)
         guard timeout > 0 else { throw ValidationError("--timeout must be positive") }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ValidationError("An agent name is required") }
     }
@@ -59,10 +62,7 @@ struct AgentAdd: ParsableCommand {
         }
         let initialTask = try promptStdin ? WorktreeAdd.readPromptFromStdin() : prompt
         if let error = WorktreeAgentLaunchCommand.validationError(prompt: initialTask) { throw ValidationError(error) }
-        var request = try AgentCLI.request(.add, targetFallback: target)
-        request.name = name; request.worktree = target; request.selectTab = selectTab
-        request.provider = provider.flatMap(TeamHookRuntime.init(rawValue:))
-        request.prompt = initialTask; request.operationID = UUID().uuidString.lowercased(); request.base = base
+        let request = try launchRequest(target: target, initialTask: initialTask)
         let deadline = Date().addingTimeInterval(TimeInterval(timeout))
         var records = try AgentCLI.exchange(request, deadline: deadline)
         if wait, target == nil, let operation = records.first?.operationID {
@@ -74,6 +74,17 @@ struct AgentAdd: ParsableCommand {
             records = try AgentCLI.exchange(refresh, deadline: deadline)
         }
         try AgentCLI.printRecords(records, json: json)
+    }
+
+    func launchRequest(target: String?, initialTask: String?) throws -> AgentControlRequest {
+        var request = try AgentCLI.request(.add, targetFallback: target, launchOperationID: operationID)
+        request.name = name
+        request.worktree = target
+        request.selectTab = selectTab
+        request.provider = provider.flatMap(TeamHookRuntime.init(rawValue:))
+        request.prompt = initialTask
+        request.base = base
+        return request
     }
 }
 
@@ -223,12 +234,20 @@ enum AgentCLI {
         return record
     }
 
-    static func request(_ action: AgentControlRequest.Action, targetFallback: String? = nil) throws -> AgentControlRequest {
+    static let operationIDHelp: ArgumentHelp = "Launch UUID. Reuse it when retrying the same launch in an existing worktree."
+
+    static func validateLaunchOperationID(_ id: String?) throws {
+        if let id, UUID(uuidString: id) == nil { throw ValidationError("--operation-id must be a UUID") }
+    }
+
+    static func request(_ action: AgentControlRequest.Action, targetFallback: String? = nil,
+                        launchOperationID: String? = nil) throws -> AgentControlRequest {
         let caller = try callerWorktree(targetFallback: targetFallback)
+        let operation = action == .add ? (launchOperationID ?? UUID().uuidString).lowercased() : nil
         return .init(action: action, callerWorktree: caller,
             callerAgentID: TeamMessageInput.currentAgentID(worktreePath: caller),
             paneSessionName: TeamRegisterPaneResolver.paneSessionName(env: ProcessInfo.processInfo.environment),
-            launchOrigin: action == .add ? .cliAgentAdd : nil)
+            operationID: operation, launchOrigin: action == .add ? .cliAgentAdd : nil)
     }
     static func callerWorktree(targetFallback: String? = nil, state: AppState? = nil,
                                paneSessionName: String? = TeamRegisterPaneResolver.paneSessionName(env: ProcessInfo.processInfo.environment),

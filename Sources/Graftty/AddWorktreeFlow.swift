@@ -179,9 +179,13 @@ enum AddWorktreeFlow {
                 && appState.wrappedValue.repos[repo].worktrees[worktree].creationProgress?.operationID == operationID
         }
         var succeeded = false
+        var launchedSession: PaneSessionID?
         var failureMessage = "Creation did not finish. See Git and hook output for details."
         defer {
             if creationIsCurrent() {
+                if !succeeded, let launchedSession, let index = appState.wrappedValue.indices(forWorktreePath: worktreePath) {
+                    appState.wrappedValue.repos[index.repo].worktrees[index.worktree].endExpectedLaunch(in: launchedSession)
+                }
                 appState.wrappedValue.transitionCreation(at: worktreePath,
                     to: succeeded ? .ready : .failed, error: succeeded ? nil : failureMessage, operationID: operationID)
             }
@@ -333,6 +337,8 @@ enum AddWorktreeFlow {
         }
         let firstSessionID = appState.wrappedValue.repos[repoIdx].worktrees[wtIdx]
             .ensurePaneSession(for: firstLeaf)
+        launchedSession = firstSessionID
+        appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].bindExpectedLaunch(to: firstSessionID)
         if terminalStartTiming == .onClientAttach {
             // The paired client's terminal channel starts zmx. Register
             // the cwd before returning the session so

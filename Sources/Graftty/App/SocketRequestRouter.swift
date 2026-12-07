@@ -491,9 +491,14 @@ extension SocketRequestRouter {
             await abandonLaunch()
             return .error("split failed")
         }
-        if let managedAgent, let index = appState.wrappedValue.indices(forWorktreePath: path),
-           let ai = appState.wrappedValue.repos[index.repo].worktrees[index.worktree].agents.firstIndex(where: { $0.id == managedAgent.id }) {
-            appState.wrappedValue.repos[index.repo].worktrees[index.worktree].agents[ai].paneSlotID = newPaneID
+        if let index = appState.wrappedValue.indices(forWorktreePath: path), agentRuntime != nil {
+            if let prompt = launch.historyPrompt,
+               let session = appState.wrappedValue.repos[index.repo].worktrees[index.worktree].paneSessions[newPaneID] {
+                appState.wrappedValue.repos[index.repo].worktrees[index.worktree].expectLaunchPrompt(prompt, in: session)
+            }
+            if let managedAgent, let ai = appState.wrappedValue.repos[index.repo].worktrees[index.worktree].agents.firstIndex(where: { $0.id == managedAgent.id }) {
+                appState.wrappedValue.repos[index.repo].worktrees[index.worktree].agents[ai].paneSlotID = newPaneID
+            }
             do { try GrafttyApp.persistAppStateSynchronously(appState.wrappedValue) }
             catch {
                 PaneCommands.removeEndedPane(appState: appState, terminalManager: terminalManager, targetID: newPaneID, userInitiated: true)
@@ -540,12 +545,6 @@ extension SocketRequestRouter {
            let session = appState.wrappedValue.worktree(forPath: path)?.paneSessions[newPaneID] {
             AgentNotificationActivation.shared.enqueue(.init(runtime: agentRuntime, worktreePath: path,
                 sessionID: managedAgent?.id ?? "", paneSessionName: ZmxLauncher.sessionName(for: session), attentionTimestamp: Date()))
-        }
-        if managedAgent == nil, let agentRuntime, let index = appState.wrappedValue.indices(forWorktreePath: path) {
-            appState.wrappedValue.repos[index.repo].worktrees[index.worktree]
-                .expectLaunchPrompt(WorktreeAgentLaunchCommand.initialPrompt(agentPrompt), runtime: agentRuntime)
-            // As in `createWorktree`: no window may be observing state.
-            try? GrafttyApp.persistAppStateSynchronously(appState.wrappedValue)
         }
         return .ok
     }

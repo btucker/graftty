@@ -809,6 +809,7 @@ final class TerminalManager: ObservableObject {
             terminalID: terminalID,
             app: app,
             worktreePath: surfaceWorktreePath,
+            paneSessionID: paneSessionID,
             socketPath: socketPath,
             zmxSpawnConfiguration: zmxSpawnConfiguration,
             extraInitialInput: waitsForShellReady || zmxSpawnConfiguration?.runsInitialCommand == true ? nil : extraInitialInput,

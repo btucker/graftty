@@ -285,7 +285,8 @@ struct TeamHook: ParsableCommand {
                 startsTurn: effectiveEvent == .sessionStart || effectiveEvent == .userPromptSubmit,
                 paneSessionName: paneSessionName,
                 hookEvent: effectiveEvent,
-                attentionReason: attentionReason
+                attentionReason: attentionReason,
+                inputPaneSessionName: environment["GRAFTTY_DIRECT_PANE_SESSION"]
             )
         }
         if runtime == .claude,

@@ -355,8 +355,20 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         updateHistory { $0.expectLaunchPrompt(prompt, runtime: runtime.rawValue) }
     }
 
+    public mutating func expectLaunchPrompt(_ prompt: WorktreeHistory.LaunchPrompt, in session: PaneSessionID?) {
+        updateHistory { $0.expectLaunchPrompt(prompt, paneSessionName: session.map(ZmxLauncher.sessionName(for:))) }
+    }
+
+    public mutating func bindExpectedLaunch(to session: PaneSessionID) {
+        updateHistory { $0.bindExpectedLaunch(to: ZmxLauncher.sessionName(for: session)) }
+    }
+
     public mutating func cancelExpectedLaunch() {
         updateHistory { $0.cancelExpectedLaunch() }
+    }
+
+    public mutating func endExpectedLaunch(in session: PaneSessionID) {
+        updateHistory { $0.endExpectedLaunches(in: [ZmxLauncher.sessionName(for: session)], at: Date()) }
     }
 
     public mutating func recordUserInput(_ input: WorktreeHistory.UserInput) {
@@ -365,12 +377,25 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
 
     /// Records a progress event's input with its agent and session (CONTEXT-106). A user prompt marks that
     /// agent's active turn; a prompt without input, or not from the user, ends it. Transcript-only input has no agent.
+    @discardableResult
     public mutating func recordTurnProgress(input: WorktreeHistory.UserInput?, agentID: String?, sessionID: String?,
-                                            hookEvent: TeamHookEvent?) {
-        let attributed = input?.attributed(agentID: agentID, sessionID: sessionID)
-        if let attributed { recordUserInput(attributed) }
-        guard let agentID, hookEvent == .userPromptSubmit else { return }
-        setActiveTurn(attributed?.isFromUser == true ? attributed?.id : nil, for: agentID)
+                                            hookEvent: TeamHookEvent?, paneSessionName: String? = nil) -> Bool {
+        var userInputID: UUID?
+        if let attributed = input?.attributed(agentID: agentID, sessionID: sessionID) {
+            let boundPane = paneSessionName ?? agents.first { agent in
+                agent.provider.rawValue == attributed.runtime && agent.status != .closed
+                    && ((agentID != nil && agent.nativeAgentID == agentID)
+                        || (sessionID != nil && agent.providerSessionID == sessionID))
+            }?.paneSessionID.map(ZmxLauncher.sessionName(for:))
+            updateHistory { $0.record(attributed, paneSessionName: boundPane) }
+            if attributed.isFromUser, history?.suppressedLaunchInput(attributed.id) != true {
+                userInputID = attributed.id
+            }
+        }
+        if let agentID, hookEvent == .userPromptSubmit {
+            setActiveTurn(userInputID, for: agentID)
+        }
+        return userInputID != nil
     }
 
     public mutating func recordTurnStop(agentID: String?) {
@@ -577,7 +602,9 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     }
 
     public mutating func clearPaneSession(for slot: PaneSlotID) {
-        paneSessions[slot] = nil
+        if let session = paneSessions.removeValue(forKey: slot) {
+            endExpectedLaunch(in: session)
+        }
     }
 
     @discardableResult
@@ -600,7 +627,9 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     }
 
     public mutating func clearAllPaneSessions() {
+        let sessions = Set(paneSessions.values.map(ZmxLauncher.sessionName(for:)))
         paneSessions.removeAll()
+        updateHistory { $0.endExpectedLaunches(in: sessions, at: Date()) }
     }
 
     /// Return the persisted primary pane when it is still part of the

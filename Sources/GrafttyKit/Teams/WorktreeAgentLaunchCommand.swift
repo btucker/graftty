@@ -4,10 +4,12 @@ import GrafttyProtocol
 public struct PreparedWorktreeAgentLaunch {
     public let command: String?
     public let promptFile: URL?
+    public let historyPrompt: WorktreeHistory.LaunchPrompt?
 
-    public init(command: String?, promptFile: URL?) {
+    public init(command: String?, promptFile: URL?, historyPrompt: WorktreeHistory.LaunchPrompt? = nil) {
         self.command = command
         self.promptFile = promptFile
+        self.historyPrompt = historyPrompt
     }
 
     public func discardPromptFile(fileManager: FileManager = .default) {
@@ -147,6 +149,7 @@ public enum WorktreeAgentLaunchCommand {
         try securePromptDirectory(promptDirectory, fileManager: fileManager)
 
         let promptFile: URL?
+        let historyPrompt: WorktreeHistory.LaunchPrompt?
         let loader: String
         if let conversation = managedAgent?.resumingSessionID {
             guard !conversation.isEmpty, !conversation.utf8.contains(0), !conversation.hasPrefix("-") else {
@@ -154,6 +157,7 @@ public enum WorktreeAgentLaunchCommand {
             }
             // Resume the saved conversation without adding a synthetic user turn.
             promptFile = nil
+            historyPrompt = nil
             let argument = shellLiteral(conversation)
             loader = switch agent {
             case .claude: "claude --resume \(argument)"
@@ -202,6 +206,7 @@ public enum WorktreeAgentLaunchCommand {
                 throw error
             }
             promptFile = file
+            historyPrompt = .init(initialTask, runtime: agent.rawValue)
             let imageArguments = usesImageArguments
                 ? imageFiles.map { " --image " + shellLiteral($0.path) }.joined()
                 : ""
@@ -228,7 +233,7 @@ public enum WorktreeAgentLaunchCommand {
             "export GRAFTTY_MANAGED_AGENT_ID=\(shellLiteral($0.id)) GRAFTTY_ASSIGNMENT_ID=\(shellLiteral($0.assignmentID.uuidString)); "
         } ?? ""
         let command = "/bin/sh -c \(shellLiteral(identity + observer + loader))"
-        return PreparedWorktreeAgentLaunch(command: command, promptFile: promptFile)
+        return PreparedWorktreeAgentLaunch(command: command, promptFile: promptFile, historyPrompt: historyPrompt)
     }
 
     public static func shellLiteral(_ value: String) -> String {
