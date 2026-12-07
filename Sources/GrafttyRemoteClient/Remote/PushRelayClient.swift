@@ -47,6 +47,41 @@ public struct PushRelayClient: Sendable {
         self.transport = transport
     }
 
+    public struct SignInStart: Decodable, Sendable {
+        public let authorizeURL: URL
+        public let state: String
+        enum CodingKeys: String, CodingKey { case authorizeURL = "authorize_url", state }
+    }
+
+    public func startSignIn(returnURL: URL) async throws -> SignInStart {
+        var components = URLComponents(url: baseURL.appendingPathComponent("v1/auth/github/start"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [.init(name: "return_to", value: returnURL.absoluteString)]
+        var request = URLRequest(url: components.url!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await transport(request)
+        guard (200..<300).contains(response.statusCode) else { throw Failure.httpStatus(response.statusCode) }
+        let result = try JSONDecoder().decode(SignInStart.self, from: data)
+        guard result.authorizeURL.scheme == "https", result.authorizeURL.host == "github.com",
+              result.authorizeURL.user == nil, result.authorizeURL.password == nil,
+              result.authorizeURL.port == nil, result.authorizeURL.fragment == nil,
+              result.authorizeURL.path == "/login/oauth/authorize", !result.state.isEmpty,
+              URLComponents(url: result.authorizeURL, resolvingAgainstBaseURL: false)?.queryItems?
+                .filter({ $0.name == "state" }) == [.init(name: "state", value: result.state)]
+        else { throw Failure.invalidResponse }
+        return result
+    }
+
+    private func devicePath(_ deviceID: String) throws -> String {
+        guard !deviceID.isEmpty, deviceID.utf8.allSatisfy({
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45
+        }) else { throw Failure.invalidResponse }
+        return "v1/devices/" + deviceID
+    }
+
+    public func revoke(deviceID: String, deviceToken: String) async throws {
+        _ = try await execute(method: "DELETE", path: devicePath(deviceID), token: deviceToken, body: nil)
+    }
+
     public func register(enrollmentToken: String, kind: DeviceKind, displayName: String,
                          apnsToken: String? = nil, publicKey: Data? = nil) async throws -> Registration {
         struct Body: Encodable {
@@ -65,14 +100,22 @@ public struct PushRelayClient: Sendable {
 
     public func updatePhone(deviceID: String, deviceToken: String, apnsToken: String,
                             publicKey: Data) async throws {
-        // IDs are opaque path components; reject path/query delimiters rather
-        // than allowing a compromised response to choose a different endpoint.
-        guard !deviceID.isEmpty, deviceID.utf8.allSatisfy({
-            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45
-        }) else { throw Failure.invalidResponse }
-        struct Body: Encodable { let apns_token: String; let hpke_pub: Data }
+        try await setPhoneRegistration(deviceID: deviceID, deviceToken: deviceToken,
+                                       apnsToken: apnsToken, publicKey: publicKey)
+    }
+
+    /// Remove the recipient key from the relay's active recipient list. The
+    /// existing PATCH API ignores a null APNs token, but stores empty key bytes.
+    public func disablePhone(deviceID: String, deviceToken: String) async throws {
+        try await setPhoneRegistration(deviceID: deviceID, deviceToken: deviceToken,
+                                       apnsToken: nil, publicKey: Data())
+    }
+
+    private func setPhoneRegistration(deviceID: String, deviceToken: String, apnsToken: String?,
+                                      publicKey: Data) async throws {
+        struct Body: Encodable { let apns_token: String?; let hpke_pub: Data }
         let data = try JSONEncoder().encode(Body(apns_token: apnsToken, hpke_pub: publicKey))
-        _ = try await execute(method: "PATCH", path: "v1/devices/" + deviceID, token: deviceToken, body: data)
+        _ = try await execute(method: "PATCH", path: devicePath(deviceID), token: deviceToken, body: data)
     }
 
     public func status(deviceToken: String) async throws -> AccountStatus {

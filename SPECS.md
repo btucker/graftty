@@ -1674,7 +1674,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **NOTIF-1.12** When a mobile client receives a new, unacknowledged stopped turn that requests input, the application shall notify once with the request, deduplicate repeated and older snapshots across reconnects and relaunches, and keep hosts distinct. Routine and acknowledged stops shall remain silent.
 
-**NOTIF-1.13** When an agent requests input while GrafttyMobile is suspended or terminated, the application shall receive a native push notification through Graftty-server and APNs and route activation to its authenticated host and worktree.
+**NOTIF-1.13** When an agent requests input while GrafttyMobile is suspended or terminated, the application shall send an encrypted APNs alert through Graftty-server to the paired device and route activation to its authenticated host, worktree, and pane.
 
 **NOTIF-1.14** When an agent requests permission or input on mobile, the application shall deliver a native notification once per new request, suppress command-finished markers, and suppress an older prompt superseded by a stop at the same pane.
 
@@ -1709,6 +1709,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **NOTIF-1.29** When an agent request is dismissed or superseded while native notification authorization or identity lookup is pending, the application shall suppress its obsolete notification before submission.
 
 **NOTIF-1.30** When the user navigates elsewhere or a connection for a remote notification fails, the Mac application shall discard that pending activation.
+
+**NOTIF-1.31** When receiving an encrypted mobile push, the application shall reveal its content and route only after verifying the current paired host key and device identity.
+
+**NOTIF-1.32** When mobile push authorization changes or Apple issues a new token, the application shall synchronize the latest authorized token, ignore late callbacks after authorization is withdrawn, and disable its relay registration.
+
+**NOTIF-1.33** When an enrolled mobile device receives an agent event through its authenticated connection, the application shall use a single system alert path for that occurrence and keep local alerts for events outside the active push enrollment.
+
+**NOTIF-1.34** When relay sign-in fails, the application shall distinguish a canceled sign-in, an unavailable sign-in window, an unverifiable callback, and a relay connection failure without showing credentials.
+
+**NOTIF-1.35** When a notification's authenticated worktree snapshot fails during reconnect, the application shall retry a transient read once while the tap remains current.
+
+**NOTIF-1.36** When a Mac prepares an encrypted push, the application shall accept recipient keys signed by a currently paired mobile device and reject unsigned or substituted keys.
 
 ### NOTIF-2.x — Attention Badge Auto-Population
 

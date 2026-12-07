@@ -5,7 +5,7 @@ import Testing
 
 struct MobileNotificationDeduplicationTests {
     private func row(_ time: Double, owner: String = "origin-mac", relayed: Bool = false,
-                     question: String = "Approve the result?", unseen: Bool = true) -> WorktreePanes {
+                     question: String = "Approve the result?", unseen: Bool = true, push: PushDeliveryScope? = nil) -> WorktreePanes {
         let stop = SidebarAgentStop(agentName: "Codex",
             stoppedAt: Date(timeIntervalSinceReferenceDate: time),
             recap: .init(title: "Notification routing", completed: "Tests passed.", next: "Review.", need: question),
@@ -15,7 +15,7 @@ struct MobileNotificationDeduplicationTests {
             repoDisplayName: "Project", displayBranch: "task", state: .running,
             isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
             layout: .leaf(sessionName: session, title: "Agent", attentionText: nil, isBusy: false, attentionSource: nil),
-            origin: .init(deviceID: .init(value: owner), deviceLabel: "Origin Mac", relayDepth: relayed ? 1 : 0),
+            origin: .init(deviceID: .init(value: owner), deviceLabel: "Origin Mac", relayDepth: relayed ? 1 : 0, pushDelivery: push),
             sidebar: .init(id: "stable-worktree", projectID: "stable-project", paneIDs: [session: "agent-slot"],
                 unseenAgentStop: unseen ? stop : nil, lastAgentStop: stop))
     }
@@ -34,6 +34,23 @@ struct MobileNotificationDeduplicationTests {
         #expect(restored.receive([row(20, relayed: true)], hostID: relay).isEmpty)
         #expect(restored.receive([row(20, owner: "another-mac")], hostID: UUID()).count == 1)
         #expect(restored.receive([row(21, question: "Approve the new result?")], hostID: UUID()).count == 1)
+    }
+
+    @Test func apnsOwnsAnEnrolledOccurrenceAcrossReconnect() throws {
+        let mac = PushDeliveryScope(account: "test-account", enabledAt: Date(timeIntervalSinceReferenceDate: 10))
+        let phone = PushDeliveryScope(account: "test-account", enabledAt: Date(timeIntervalSinceReferenceDate: 20))
+        let pinned: Set<RemoteDeviceID> = [.init(value: "origin-mac")]
+        var ledger = MobileStopNotificationLedger()
+        let old = try #require(ledger.receive([row(18, push: mac)], hostID: UUID()).first)
+        #expect(!old.selectsPush(for: phone, pinnedHosts: pinned))
+        let current = try #require(ledger.receive([row(22, push: mac)], hostID: UUID()).first)
+        #expect(current.selectsPush(for: phone, pinnedHosts: pinned))
+        #expect(!current.selectsPush(for: phone, pinnedHosts: []))
+        #expect(!current.selectsPush(for: nil, pinnedHosts: pinned))
+
+        let encoded = try JSONEncoder().encode(ledger)
+        var restored = try JSONDecoder().decode(MobileStopNotificationLedger.self, from: encoded)
+        #expect(restored.receive([row(22, relayed: true, push: mac)], hostID: UUID()).isEmpty)
     }
 
     @Test func acknowledgedQuestionStaysSilentOnAStaleRelay() throws {

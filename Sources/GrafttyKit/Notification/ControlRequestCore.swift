@@ -29,9 +29,12 @@ public enum ControlRequestCore {
             platform.providerActivity(path: request.callerWorktree, paneSessionName: request.paneSessionName,
                                       sessionID: request.sessionID, activity: request.activity, runtime: request.runtime)
         case .notify(let path, let text, let clearAfter, let paneSessionName):
+            let timestamp = Date()
             let autoClear = platform.state.applyUserNotify(path: path, text: text, clearAfter: clearAfter,
-                                                              paneSessionName: paneSessionName)
+                                                              paneSessionName: paneSessionName, now: timestamp)
             try? platform.stateDidChange()
+            let pane = autoClear?.pane ?? paneSessionName.flatMap { platform.state.worktree(forPath: path)?.paneSlot(forSessionName: $0) }
+            platform.postUserAttention(worktreePath: autoClear?.worktreePath ?? path, pane: pane, timestamp: timestamp)
             if let autoClear {
                 // Fix the deadline on arrival, as `asyncAfter(deadline:)` did:
                 // the task below can start late while the main actor is busy.

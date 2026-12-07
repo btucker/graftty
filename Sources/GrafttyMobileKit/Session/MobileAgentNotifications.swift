@@ -9,6 +9,7 @@ import os
 final class MobileAgentNotifications: NSObject, UNUserNotificationCenterDelegate {
     static let shared = MobileAgentNotifications()
     private(set) var pendingRoute: MobileStopNotificationRoute?
+    private(set) var pendingPush: RemoteNotificationEvent?
     private var center: UNUserNotificationCenter?
     private let defaults: UserDefaults
     private let prepareRequest: (UNNotificationRequest) -> UNNotificationRequest
@@ -56,13 +57,20 @@ final class MobileAgentNotifications: NSObject, UNUserNotificationCenterDelegate
         let previous = ledger
         let notifications = ledger.receive(rows, hostID: hostID)
         if ledger != previous { defaults.set(try? JSONEncoder().encode(ledger), forKey: Self.storageKey) }
+        guard !notifications.isEmpty else { return }
+        let hasPushOrigins = notifications.contains { $0.pushDelivery != nil }
+        let scope = hasPushOrigins ? await MobilePushNotifications.service.phoneDeliveryScope() : nil
+        let pinnedIDs = scope == nil ? Set<RemoteDeviceID>()
+            : Set(((try? MobilePushNotifications.pinnedHosts()) ?? []).map(\.deviceID))
         for notification in notifications {
+            if notification.selectsPush(for: scope, pinnedHosts: pinnedIDs) { continue }
             do {
                 let request = prepareRequest(Self.request(for: notification))
                 try await center.add(request)
                 didSubmitRequest?(request)
+            } catch {
+                Self.logger.error("Stop notification submission failed")
             }
-            catch { Self.logger.error("Stop notification failed: \(error.localizedDescription, privacy: .public)") }
         }
     }
 
@@ -82,28 +90,50 @@ final class MobileAgentNotifications: NSObject, UNUserNotificationCenterDelegate
         if pendingRoute == route { pendingRoute = nil }
     }
 
+    func restorePush(_ event: RemoteNotificationEvent, hostID: UUID?) {
+        guard pendingPush == event else { return }
+        pendingPush = nil
+        guard let hostID else { return }
+        pendingRoute = .init(hostID: hostID, worktreePath: "", worktreeID: event.worktreeID,
+            originDeviceID: event.origin.deviceID, paneID: nil, paneSlotID: event.paneID,
+            originFingerprint: event.originFingerprint)
+    }
+
+    func discardPendingPush() { pendingPush = nil }
+
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        let options: UNNotificationPresentationOptions = notification.request.content.userInfo["kind"] as? String == "mobile_agent_stop" ? [.banner, .sound] : []
-        let identifier = notification.request.identifier
-        Task { @MainActor in self.didReceivePresentationRequest?(identifier, options.rawValue) }
-        completionHandler(options)
+        let request = notification.request
+        let isLocal = request.content.userInfo["kind"] as? String == "mobile_agent_stop"
+        Task { @MainActor in
+            let visible = isLocal || MobilePushNotifications.open(request.content.userInfo) != nil
+            let options: UNNotificationPresentationOptions = visible ? [.banner, .sound] : []
+            didReceivePresentationRequest?(request.identifier, options.rawValue)
+            completionHandler(options)
+        }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
-        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-           response.notification.request.content.userInfo["kind"] as? String == "mobile_agent_stop",
-           let encoded = response.notification.request.content.userInfo["route"] as? String,
-           let data = Data(base64Encoded: encoded),
-           let route = try? JSONDecoder().decode(MobileStopNotificationRoute.self, from: data) {
-            let identifier = response.notification.request.identifier
-            Task { @MainActor in
-                self.pendingRoute = route
-                self.didReceiveResponse?(identifier, route)
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else {
+            completionHandler()
+            return
+        }
+        let request = response.notification.request
+        Task { @MainActor in
+            defer { completionHandler() }
+            if request.content.userInfo["kind"] as? String == "mobile_agent_stop",
+               let encoded = request.content.userInfo["route"] as? String,
+               let data = Data(base64Encoded: encoded),
+               let route = try? JSONDecoder().decode(MobileStopNotificationRoute.self, from: data) {
+                pendingPush = nil
+                pendingRoute = route
+                didReceiveResponse?(request.identifier, route)
+            } else if let event = MobilePushNotifications.open(request.content.userInfo) {
+                pendingRoute = nil
+                pendingPush = event
             }
         }
-        completionHandler()
     }
 }
 #endif

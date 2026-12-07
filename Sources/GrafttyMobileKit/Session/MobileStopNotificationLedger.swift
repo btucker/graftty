@@ -9,6 +9,7 @@ struct MobileStopNotificationRoute: Codable, Equatable, Sendable {
     let originDeviceID: RemoteDeviceID?
     let paneID: String?
     var paneSlotID: String? = nil
+    var originFingerprint: RemoteIdentityFingerprint? = nil
 
     func matches(_ row: WorktreePanes) -> Bool {
         if let worktreeID, let originDeviceID {
@@ -39,23 +40,38 @@ enum MobileNotificationActivation {
     @MainActor static func resolve(_ route: MobileStopNotificationRoute,
         fetch: () async throws -> [WorktreePanes], reopen: (String) async throws -> Void,
         isCurrent: () -> Bool,
+        retryFetchFailure: (Error) -> Bool = { _ in false },
+        waitBeforeRetry: () async throws -> Void = { try await Task.sleep(for: .seconds(1)) },
         pause: () async throws -> Void = WorktreeLayoutAwait.pauseBetweenSnapshots
     ) async throws -> Target {
         func checkCurrent() throws {
             try Task.checkCancellation()
             guard isCurrent() else { throw CancellationError() }
         }
+        var mayRetry = true
+        func fetchSnapshot() async throws -> [WorktreePanes] {
+            do {
+                return try await fetch()
+            } catch {
+                guard mayRetry, retryFetchFailure(error) else { throw error }
+                mayRetry = false
+                try checkCurrent()
+                try await waitBeforeRetry()
+                try checkCurrent()
+                return try await fetch()
+            }
+        }
         try checkCurrent()
-        var rows = try await fetch()
+        var rows = try await fetchSnapshot()
         try checkCurrent()
         guard let original = rows.first(where: route.matches), original.state.hasOnDiskWorktree
         else { throw Failure.worktreeUnavailable }
         if original.state == .closed {
             try await reopen(original.path)
             try checkCurrent()
-            rows = try await fetch()
+            rows = try await fetchSnapshot()
         }
-        let target = try await WorktreeLayoutAwait.poll(rows: rows, fetch: fetch, checkCurrent: checkCurrent,
+        let target = try await WorktreeLayoutAwait.poll(rows: rows, fetch: fetchSnapshot, checkCurrent: checkCurrent,
                                                         pause: pause) { rows -> Target? in
             guard let row = rows.first(where: route.matches), row.state.hasOnDiskWorktree
             else { throw Failure.worktreeUnavailable }
@@ -70,10 +86,17 @@ enum MobileNotificationActivation {
 
 struct MobileStopNotification: Sendable {
     let identifier: String
+    let pushDelivery: PushDeliveryScope?
+    let timestamp: Date
     let title: String
     let subtitle: String
     let body: String
     let route: MobileStopNotificationRoute
+
+    func selectsPush(for scope: PushDeliveryScope?, pinnedHosts: Set<RemoteDeviceID>) -> Bool {
+        guard let origin = route.originDeviceID, pinnedHosts.contains(origin) else { return false }
+        return pushDelivery?.selectsPush(for: scope, occurredAt: timestamp) == true
+    }
 }
 
 /// Durable high-water marks prevent polling, transport reconnects, and view recreation from replaying stops.
@@ -124,8 +147,9 @@ struct MobileStopNotificationLedger: Codable, Equatable {
                     title: stop.title, occurrence: stop.occurrence, isBusy: false, agentStop: stop)
                 return SidebarProjection.attentionPaneRoute(for: item, in: row)
             }
-            func notification(title: String?, body: String, paneID: String?, paneSlotID: String? = nil) -> MobileStopNotification {
-                .init(identifier: "mobile-agent-stop:" + identity,
+            func notification(title: String?, body: String, paneID: String?,
+                              paneSlotID: String?, timestamp: Date) -> MobileStopNotification {
+                .init(identifier: "mobile-agent-stop:" + identity, pushDelivery: row.origin?.pushDelivery, timestamp: timestamp,
                     title: row.sidebar?.brief?.title ?? title ?? row.displayName,
                     subtitle: [row.effectiveEmoji, row.repoDisplayName, row.displayName].compactMap { $0 }.joined(separator: " · "),
                     body: body, route: .init(hostID: hostID, worktreePath: row.path,
@@ -141,11 +165,12 @@ struct MobileStopNotificationLedger: Codable, Equatable {
                    isNew, row.sidebar?.unseenAgentStop?.occurrence == stop.occurrence {
                     notifications.append(notification(title: stop.recap?.title,
                         body: question, paneID: stopPane,
-                        paneSlotID: stop.paneSlotID))
+                        paneSlotID: stop.paneSlotID, timestamp: stop.stoppedAt))
                 }
             }
             for item in activity where item.agentStop == nil && item.occurrence?.source == .agentStop {
-                guard let time = item.occurrence?.timestamp?.timeIntervalSinceReferenceDate else { continue }
+                guard let timestamp = item.occurrence?.timestamp else { continue }
+                let time = timestamp.timeIntervalSinceReferenceDate
                 let key = identity + ":input:" + item.id
                 if time == timestamps[key] { _ = rememberInput(item, time: time, row: row) }
                 guard time > (timestamps[key] ?? -.infinity) else { continue }
@@ -153,7 +178,8 @@ struct MobileStopNotificationLedger: Codable, Equatable {
                 let paneID = SidebarProjection.attentionPaneRoute(for: item, in: row)
                 if let stop, time <= stop.timestamp, paneID == stopPane { continue }
                 guard rememberInput(item, time: time, row: row) else { continue }
-                notifications.append(notification(title: nil, body: item.title, paneID: paneID))
+                notifications.append(notification(title: nil, body: item.title, paneID: paneID,
+                    paneSlotID: item.paneID.flatMap { row.sidebar?.paneIDs?[$0] }, timestamp: timestamp))
             }
         }
         return notifications

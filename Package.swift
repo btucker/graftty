@@ -133,7 +133,7 @@ let linuxPendingKitTests = [
 ]
 let appleTargets: Set<String> = ["GhosttyKit", "GhosttyTerminal", "GhosttyTerminalTests", "libghostty", "AppcastUpdater", "appcast-updater", "AppcastUpdaterTests", "Graftty", "GrafttyCommandUI", "GrafttyCommandUITests", "GrafttyMobileKit",
                                "GrafttyMobileKitTests", "GrafttyTests", "OwnershipModelTests", "GrafttyRemoteClientTests",
-                               "GrafttyRemoteTestSupport"]
+                               "GrafttyRemoteTestSupport", "GrafttyPush", "GrafttyPushReceiver", "GrafttyPushTests"]
 
 let package = Package(
     name: "Graftty",
@@ -157,12 +157,13 @@ let package = Package(
         .library(name: "GrafttyWindowsTerminal", targets: ["GrafttyWindowsTerminal"]),
         .library(name: "GrafttyRemoteClient", targets: ["GrafttyRemoteClient"]),
         .library(name: "GrafttyCommandUI", targets: ["GrafttyCommandUI"]),
+        .library(name: "GrafttyPushReceiver", targets: ["GrafttyPushReceiver"]),
         .library(name: "GrafttyMobileKit", targets: ["GrafttyMobileKit"]),
         .library(name: "GrafttyWatchKit", targets: ["GrafttyWatchKit"]),
         // Test-only: the iOS test bundles (Apps/GrafttyMobile/project.yml)
         // can link a package product, not a bare target.
         .library(name: "GrafttyRemoteTestSupport", targets: ["GrafttyRemoteTestSupport"]),
-    ] as [Product]).filter { !isLinux || !["appcast-updater", "Graftty", "GrafttyCommandUI", "GrafttyMobileKit", "GrafttyRemoteTestSupport"].contains($0.name) },
+    ] as [Product]).filter { !isLinux || !["appcast-updater", "Graftty", "GrafttyCommandUI", "GrafttyMobileKit", "GrafttyRemoteTestSupport", "GrafttyPushReceiver"].contains($0.name) },
     dependencies: [
         .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0"..<"5.0.0"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.3.0"),
@@ -275,6 +276,9 @@ let package = Package(
             ] + cryptoDependencies + tailcatDependencies,
             swiftSettings: strictWarnings
         ),
+        .target(name: "GrafttyPushReceiver", dependencies: ["GrafttyProtocol"], swiftSettings: strictWarnings),
+        .target(name: "GrafttyPush", dependencies: ["GrafttyProtocol", "GrafttyRemoteClient"], swiftSettings: strictWarnings),
+        .testTarget(name: "GrafttyPushTests", dependencies: ["GrafttyPush"], swiftSettings: strictWarnings),
         .executableTarget(
             name: "Graftty",
             dependencies: [
@@ -282,6 +286,7 @@ let package = Package(
                 "GrafttyHostAgent",
                 "GrafttyRemoteClient",
                 "GrafttyProtocol",
+                "GrafttyPush",
                 "GrafttyCommandUI",
                 "GhosttyKit",
                 .product(name: "Sparkle", package: "Sparkle"),
@@ -414,6 +419,8 @@ let package = Package(
                 "GrafttyWatchKit",
                 "GrafttyRemoteClient",
                 "GrafttyProtocol",
+                "GrafttyPush",
+                "GrafttyPushReceiver",
                 "GrafttyCommandUI",
                 .product(name: "NIO", package: "swift-nio"),
                 "GhosttyTerminal",

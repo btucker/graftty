@@ -7,17 +7,20 @@ public struct AgentStopNotificationContent: Sendable, Equatable {
     public let body: String
     public let userInfo: [String: String]
     public let identifier: String?
+    public let stoppedTurn: SidebarAgentStop?
     public var identityImage: Data?
     public var identityProject: SidebarProject? = nil
     public var identityProjectPath: String? = nil
 
-    public init(title: String, subtitle: String? = nil, body: String, userInfo: [String: String], identifier: String? = nil, identityImage: Data? = nil) {
+    public init(title: String, subtitle: String? = nil, body: String, userInfo: [String: String],
+                identifier: String? = nil, identityImage: Data? = nil, stoppedTurn: SidebarAgentStop? = nil) {
         self.title = title
         self.subtitle = subtitle
         self.body = body
         self.userInfo = userInfo
         self.identifier = identifier
         self.identityImage = identityImage
+        self.stoppedTurn = stoppedTurn
     }
 }
 
@@ -83,7 +86,7 @@ public enum AgentStopNotification {
             body: text,
             userInfo: payloadMetadata(runtime: runtime, worktreePath: worktreePath, sessionID: sessionID,
                                       paneSessionName: paneSessionName, timestamp: stop.stoppedAt),
-            identifier: "agent-attention:\(worktreePath)"
+            identifier: "agent-attention:\(worktreePath)", stoppedTurn: stop
         )
     }
 

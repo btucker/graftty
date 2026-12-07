@@ -121,11 +121,14 @@ public struct WorktreeOrigin: Codable, Sendable, Hashable {
     public let deviceID: RemoteDeviceID
     public let deviceLabel: String
     public let relayDepth: Int
+    public let pushDelivery: PushDeliveryScope?
 
-    public init(deviceID: RemoteDeviceID, deviceLabel: String, relayDepth: Int) {
+    public init(deviceID: RemoteDeviceID, deviceLabel: String, relayDepth: Int,
+                pushDelivery: PushDeliveryScope? = nil) {
         self.deviceID = deviceID
         self.deviceLabel = deviceLabel
         self.relayDepth = max(0, relayDepth)
+        self.pushDelivery = pushDelivery
     }
 }
 

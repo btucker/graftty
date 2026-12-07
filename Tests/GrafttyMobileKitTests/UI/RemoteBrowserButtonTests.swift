@@ -268,7 +268,7 @@ struct RemoteBrowserButtonTests {
 
     @Test func nativeStopNotificationHasSoundAndActivationRoute() throws {
         let route = MobileStopNotificationRoute(hostID: UUID(), worktreePath: "/task", worktreeID: "task", originDeviceID: nil, paneID: "pane")
-        let request = MobileAgentNotifications.request(for: .init(identifier: "stop", title: "Worktree context",
+        let request = MobileAgentNotifications.request(for: .init(identifier: "stop", pushDelivery: nil, timestamp: .distantPast, title: "Worktree context",
             subtitle: "graftty · rethink-notifications", body: "Built the drawer.", route: route))
         #expect(request.identifier == "stop")
         #expect(request.content.sound != nil)

@@ -145,7 +145,8 @@ final class RemoteWorktreeRelayRouter {
                     origin: WorktreeOrigin(
                         deviceID: depth == 0 ? remoteMac.id : worktree.origin!.deviceID,
                         deviceLabel: depth == 0 ? remoteMac.label : worktree.origin!.deviceLabel,
-                        relayDepth: depth + 1
+                        relayDepth: depth + 1,
+                        pushDelivery: worktree.origin?.pushDelivery
                     ),
                     route: WorktreeRoute(
                         repositoryID: repositoryAlias,

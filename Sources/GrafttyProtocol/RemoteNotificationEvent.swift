@@ -1,14 +1,12 @@
 import Foundation
 
-/// Ephemeral macOS notification and activation payload synthesized when a
-/// directly connected Mac's durable `WorktreePanes` attention changes.
-/// Keeping activation metadata separate lets reconnect collapse newly observed
-/// offline attention into one actionable summary instead of replaying every
-/// pane as a fresh system alert.
+/// Agent alert content and its authenticated worktree and pane identity.
+/// Connected Mac notifications also use this shape for reconnect summaries.
 public struct RemoteNotificationEvent: Codable, Sendable, Hashable, Identifiable {
     public enum Kind: String, Codable, Sendable, Hashable {
         case userNotify = "user_notify"
         case agentStop = "agent_stop"
+        case agentInput = "agent_input"
         case reconnectSummary = "reconnect_summary"
     }
 
