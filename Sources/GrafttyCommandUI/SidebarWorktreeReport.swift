@@ -256,7 +256,7 @@ public struct WorkspaceInputRequest: View {
                             .accessibilityHidden(true)
                     }
                 } else {
-                    banner(question, paneID: context.questionPaneID) {
+                    banner(question, paneID: context.questionPaneID, context: context) {
                         showsQuestion = false
                         if let retainedDismissals { retainedDismissals.dismiss(request) }
                         else { locallyDismissedRequest = request }
@@ -275,7 +275,8 @@ public struct WorkspaceInputRequest: View {
         .onDisappear { showsQuestion = false }
     }
 
-    private func banner(_ question: String, paneID: String?, dismiss: @escaping () -> Void) -> some View {
+    private func banner(_ question: String, paneID: String?, context: SidebarWorktreeContext,
+                        dismiss: @escaping () -> Void) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "hand.raised").foregroundStyle(.orange).accessibilityHidden(true)
             Button(question) { showsQuestion = true }
@@ -285,8 +286,15 @@ public struct WorkspaceInputRequest: View {
                 .help(question)
                 .popover(isPresented: $showsQuestion) {
                     ScrollView {
-                        Text(question).font(.body).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(question).font(.body.weight(.semibold)).textSelection(.enabled)
+                            // The banner stays one line; this view carries the files and words (CONTEXT-112).
+                            if let evidence = AgentAskEvidenceView(files: context.questionFiles,
+                                source: AgentAskEvidence.launchSource(context: context, session: paneID), secondary: .secondary) {
+                                evidence
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(16)
                     }.frame(width: 300, height: 220)
                         .presentationCompactAdaptation(.popover)
                 }

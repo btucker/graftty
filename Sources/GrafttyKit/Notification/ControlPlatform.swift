@@ -47,11 +47,15 @@ public protocol ControlPlatform: ControlTeamPlatform {
     func appendAgentCompletion(repo: RepoEntry, parent: TeamInboxEndpoint, completionID: UUID, body: String) async throws
     /// Latest cached worktree code churn for stamping incremental checkpoint diffs (CONTEXT-102).
     func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn?
+    /// Applies Attention handoff files already written, so an agent launch sees the turn that asked for it
+    /// (CONTEXT-107). Returns once those files are applied (true) or applying them failed (false).
+    @discardableResult func drainAttentionHandoff() async -> Bool
 }
 
 public extension ControlPlatform {
     func postUserAttention(worktreePath: String, pane: PaneSlotID?, timestamp: Date) {}
     func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn? { nil }
+    @discardableResult func drainAttentionHandoff() async -> Bool { true }
     func publishContextSnapshot(worktree: String) {
         try? state.publishContextSnapshot(worktree: worktree)
     }

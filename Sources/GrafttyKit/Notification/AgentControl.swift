@@ -333,6 +333,8 @@ public enum AgentControl {
         }
         if let error = WorktreeAgentLaunchCommand.validationError(prompt: request.prompt) { return .error(error) }
         let repoPath = platform.state.repos[repoIndex].path
+        // The caller's turn-start event may still be a pending handoff file (CONTEXT-107). Only a caller's turn is read.
+        let drained = request.callerAgentID == nil ? true : await platform.drainAttentionHandoff()
         if let caller = request.callerAgentID, let provider = TeamAgentIdentity(rawValue: caller)?.runtime,
            request.paneSessionName != nil {
             _ = try await sessionContext(path: request.callerWorktree, agentID: caller,
@@ -367,6 +369,11 @@ public enum AgentControl {
         agent.initialPrompt = request.prompt
         agent.launchOperationID = request.operationID ?? UUID().uuidString.lowercased()
         agent.parentManagedAgentID = owner?.id
+        if let caller = request.callerAgentID, let callerTree {
+            // A failed drain may leave a stopped or replaced turn bound, so it binds no words.
+            agent.bindLaunchSource(.launch(by: owner, callerAgentID: caller, in: callerTree, repo: repo,
+                                           turnIsCurrent: drained))
+        }
         if let target = request.worktree {
             guard let index = platform.state.indices(forWorktreePath: target), index.repo == repoIndex,
                   let state = platform.state.worktree(forPath: target)?.state, [.running, .closed].contains(state) else {

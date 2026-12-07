@@ -72,6 +72,10 @@ struct WorktreeContextAsk: View {
 
     let context: SidebarWorktreeContext
     let secondary: Color
+    /// The files the question names, directly beneath it (CONTEXT-112).
+    var files: [String] = []
+    /// What started the agent, after the answer controls: supporting context (CONTEXT-112).
+    var evidence: AgentAskEvidenceView?
     @Environment(\.worktreeContextActions) private var actions
     @State private var model = WorktreeContextAskModel()
     @State private var reply = ""
@@ -84,6 +88,7 @@ struct WorktreeContextAsk: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Waiting for you").font(.caption).fontWeight(.semibold).foregroundStyle(.orange)
                     Text(question).font(.title3).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
+                    if !files.isEmpty { AgentAskFilesLine(files: files, secondary: secondary) }
                 }
                 if !ask.options.isEmpty {
                     VStack(spacing: 8) {
@@ -121,6 +126,9 @@ struct WorktreeContextAsk: View {
                     .disabled(!model.acceptsAnswer)
                 }
                 status(ask)
+                if let evidence {
+                    evidence.padding(.top, 2)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .contain)

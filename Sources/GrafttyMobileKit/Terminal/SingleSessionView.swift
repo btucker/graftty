@@ -315,7 +315,16 @@ struct SingleSessionView: View {
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY + $0.safeAreaInsets.bottom } action: { windowBottom = $0 }
         .modifier(MobileWorktreeContextDrawer(theme: terminalTheme, sidebar: compactWorkspace.map { workspace in
             { close in AnyView(compactSidebar(workspace, close: close)) }
-        }))
+        }, departureKey: phoneDepartureKey))
+        // A visit begun by the sidebar or the request banner ends when the phone leaves the worktree
+        // or the app leaves the foreground (CONTEXT-113).
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active, let key = phoneDepartureKey { WorktreeDepartureStore.shared.left(key) }
+        }
+        .onChange(of: compactWorkspace?.path) { previous, _ in
+            if let previous { WorktreeDepartureStore.shared.left(step.host.departureKey(worktreePath: previous)) }
+        }
+        .onDisappear { if let key = phoneDepartureKey { WorktreeDepartureStore.shared.left(key) } }
         .task(id: isCompactShellRoute) {
             guard isCompactShellRoute, let workspace = compactWorkspace else { return }
             terminalSheetWorktree = workspace
@@ -395,6 +404,9 @@ struct SingleSessionView: View {
         guard sessionAgent?.provider == "codex", let paging = client?.paging, paging.status == .available else { return nil }
         return { Task { await paging.loadIfNeeded(prefetch: true) } }
     }
+
+    /// The phone's worktree for where the user left it; nil for iPad panes and the terminal sheet.
+    private var phoneDepartureKey: String? { compactWorkspace.map { step.host.departureKey(worktreePath: $0.path) } }
 
     private var compactWorkspace: WorktreePanes? {
         guard isFullScreen else { return nil }
@@ -865,7 +877,11 @@ struct SingleSessionView: View {
                 remoteOpenControls.fixedSize()
             }
             WorkspaceInputRequest(context: worktreeContext, selectedSession: step.sessionName,
-                                  reservesSpaceWhenDismissed: true, onSelect: selectWorkspaceSession)
+                                  reservesSpaceWhenDismissed: true, onSelect: { session in
+                                      // Going to the question acts in this worktree (CONTEXT-113).
+                                      WorktreeDepartureStore.shared.acted(in: step.host.departureKey(worktreePath: workspace.path))
+                                      selectWorkspaceSession(session)
+                                  })
             if let chip = CompactAgentBar.askingChip(worktree: workspace,
                 context: worktreeContext ?? SidebarWorktreeContext(worktree: workspace), session: step.sessionName) {
                 Button { selectWorkspaceSession(chip.session) } label: {

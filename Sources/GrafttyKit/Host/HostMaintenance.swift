@@ -153,15 +153,15 @@ public extension HeadlessHostRuntime {
                 guard let index = state.indices(forWorktreePath: response.worktree) else { return }
                 state.repos[index.repo].worktrees[index.worktree].recordAgentResponse(response.response)
             case .stop(let stop):
-                guard state.worktree(forPath: stop.worktree) != nil else { return }
+                guard let index = state.indices(forWorktreePath: stop.worktree) else { return }
+                state.repos[index.repo].worktrees[index.worktree].recordTurnStop(agentID: stop.agentID)
                 ControlRequestCore.recordStoppedTurn(callerPath: stop.worktree, runtime: stop.runtime,
                     callerAgentID: stop.agentID, sessionID: stop.sessionID, paneSessionName: stop.paneSessionName,
                     recap: stop.recap, stoppedAt: stop.stoppedAt, recapReportedAt: stop.recapReportedAt, turnID: stop.turnID, platform: controlPlatform)
             case .progress(let progress):
                 guard let index = state.indices(forWorktreePath: progress.worktree) else { return }
-                if let input = progress.userInput {
-                    state.repos[index.repo].worktrees[index.worktree].recordUserInput(input)
-                }
+                state.repos[index.repo].worktrees[index.worktree].recordTurnProgress(
+                    input: progress.userInput, agentID: progress.agentID, sessionID: progress.sessionID, hookEvent: progress.hookEvent)
                 if progress.clearsAttention {
                     state.clearAgentAttention(callerPath: progress.worktree, callerAgentID: progress.agentID,
                         runtime: progress.runtime, sessionID: progress.sessionID,

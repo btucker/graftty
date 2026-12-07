@@ -62,3 +62,23 @@ struct WorktreePurposeBlockTests {
         #expect(all.hidden == 0 && all.changes.count == 5)
     }
 }
+
+struct WorktreePurposeBlockLineageTests {
+    private static let since = Date(timeIntervalSinceReferenceDate: 800_000_000)
+
+    @Test func lineageNamesThePrimaryAgentsLauncherAndChain() {
+        var lead = AgentSessionInfo(id: "lead", name: "lead", provider: "claude", status: "running", sessionName: "lead")
+        lead.isPrimary = true
+        lead.launchSource = AgentLaunchSource(launcherName: "planner", launcherWorktreePath: "/repo/main", launcherWorktreeName: "main",
+            launchedAt: Self.since, viaChain: [.init(name: "triage", worktreeName: "inbox"), .init(name: "scout", worktreeName: "main")])
+        var helper = AgentSessionInfo(id: "helper", name: "helper", provider: "claude", status: "running", sessionName: "helper")
+        helper.launchSource = AgentLaunchSource(launcherName: "lead", launcherWorktreePath: "/repo/feature", launcherWorktreeName: "feature",
+            launchedAt: Self.since)
+        #expect(WorktreePurposeBlock.lineage(agents: [helper, lead]) == "Started by planner from main via triage → scout")
+
+        lead.launchSource = AgentLaunchSource(launcherName: "planner", launcherWorktreePath: "/repo/main", launcherWorktreeName: "main",
+            launchedAt: Self.since, viaChain: [])
+        #expect(WorktreePurposeBlock.lineage(agents: [lead]) == "Started by planner from main")
+        #expect(WorktreePurposeBlock.lineage(agents: [helper]) == nil)
+    }
+}

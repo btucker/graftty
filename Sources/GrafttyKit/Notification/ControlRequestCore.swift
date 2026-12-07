@@ -326,6 +326,10 @@ public enum ControlRequestCore {
             case .alreadyRecorded:
                 return .teamHookOutput("{}")
             case .record(let recap):
+                // The file handoff's stop clears the turn when it applies; this socket fallback must too (CONTEXT-106).
+                if let index = platform.state.indices(forWorktreePath: callerPath) {
+                    platform.state.repos[index.repo].worktrees[index.worktree].recordTurnStop(agentID: callerAgentID)
+                }
                 recordStoppedTurn(callerPath: callerPath, runtime: runtime, callerAgentID: callerAgentID,
                                   sessionID: sessionID, paneSessionName: paneSessionName, recap: recap,
                                   stoppedAt: Date(), recapReportedAt: reportedAt, turnID: turnID, platform: platform)

@@ -68,6 +68,10 @@ public struct AgentSessionInfo: Codable, Sendable, Hashable, Identifiable {
     public var suggestedName: String?
     /// Whether this agent owns the worktree's context and edits its checkout. Absent from older hosts.
     public var isPrimary: Bool?
+    /// Who launched this agent and the user's words that asked for it (CONTEXT-107). Absent from older hosts.
+    public var launchSource: AgentLaunchSource?
+    /// Facts this agent reported revising or extending, oldest first (CONTEXT-111). Absent from older hosts.
+    public var revisions: [ReportedRevision]?
 
     public init(id: String, name: String, provider: String, status: String, sessionName: String?,
                 assignmentID: String? = nil, completionID: String? = nil, result: String? = nil, previousResults: [String]? = nil,

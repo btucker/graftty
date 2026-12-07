@@ -146,6 +146,10 @@ public struct AttentionRecap: Codable, Sendable, Hashable {
     public static let maxCatchUpLength = 600
     /// Choices the user can pick to answer `need`; only valid with it.
     public var options: [Option]?
+    /// Files `need` is about; only valid with it (CONTEXT-109).
+    public var files: [String]?
+    public static let maxFileCount = 4
+    public static let maxFilePathLength = 200
     /// Present only on sparse authoring receipts, never on composed UI snapshots.
     public var contextUpdate: WorktreeContextUpdate?
     /// A result to acknowledge, without answer controls.
@@ -217,13 +221,20 @@ public struct AttentionRecap: Codable, Sendable, Hashable {
             }
     }
 
+    /// True when `files` is absent, or holds one to four brief paths for a report that asks a question.
+    public var hasValidFiles: Bool {
+        guard let files else { return true }
+        return need != nil && (1...Self.maxFileCount).contains(files.count)
+            && files.allSatisfy { Self.validText($0, limit: Self.maxFilePathLength) }
+    }
+
     public var isValid: Bool {
         let updateValid = contextUpdate?.isValid ?? true
         let requiredValid = [(title, 100), (completed, 300)].allSatisfy { text, limit in Self.validText(text, limit: limit) }
             && (next.isEmpty || Self.validText(next, limit: 300))
         let contextValid = context.map { Self.validText($0, limit: 200) } ?? true
         let needValid = need.map { Self.validText($0, limit: 300) } ?? true
-        let noticeValid = notice.map { Self.validText($0, limit: 300) && need == nil && options == nil } ?? true
+        let noticeValid = notice.map { Self.validText($0, limit: 300) && need == nil && options == nil && files == nil } ?? true
         // A catch-up lays out choices, so a line break must not reject the whole report.
         let catchUpValid = catchUp.map { Self.validText($0.replacingOccurrences(of: "\n", with: " "), limit: Self.maxCatchUpLength) } ?? true
         let candidates = proposedEmojis
@@ -239,7 +250,7 @@ public struct AttentionRecap: Codable, Sendable, Hashable {
         let iconValid = icon.map { $0.utf8.count <= Self.maxIconBytes } ?? true
         let iconDescriptionValid = iconDescription.map { Self.validText($0, limit: Self.maxIconDescriptionLength) } ?? true
         return updateValid && requiredValid && contextValid && needValid && noticeValid && catchUpValid && emojiValid && checkpointValid && decisionsValid && historyValid
-            && iconValid && iconDescriptionValid && hasValidOptions
+            && iconValid && iconDescriptionValid && hasValidOptions && hasValidFiles
     }
 }
 

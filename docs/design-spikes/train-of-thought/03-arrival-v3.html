@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Train of thought · 03 Arrival v3</title>
+<style>
+:root{color-scheme:dark;--page:#141617;--panel:#1d2022;--insp:#23272b;--term:#282c34;--chrome:#242729;--fg:#e2e5e7;--muted:#a3aaae;--dim:#6c7479;--line:#383e42;--accent:#a8c9e9;--green:#a6c9a4;--amber:#e8bd88;--red:#e39a9a;--you:#f3e3c7;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--serif:'New York',ui-serif,Georgia,serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--fg);font:13px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;-webkit-font-smoothing:antialiased}
+h1,h2,h3,p{margin:0}
+h1{font-size:29px;letter-spacing:-.8px;line-height:1.2;font-weight:620}
+h2{font-size:19px;font-weight:620;letter-spacing:-.3px}
+h3{font-size:13px;font-weight:600}
+main{max-width:1180px;margin:auto;padding:36px 28px 60px}
+.kicker{font-size:11px;color:var(--muted);margin-bottom:9px;text-transform:uppercase;letter-spacing:.6px}
+.lede{max-width:820px;color:var(--muted);margin-top:10px;font-size:14px}
+.lede b{color:var(--fg);font-weight:600}
+section{margin-top:42px}
+.rule{border-top:1px solid var(--line);padding-top:26px}
+.cap{font-size:11.5px;color:var(--muted);margin-top:8px;max-width:860px}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin-top:16px;font-size:12.5px;color:#c4ccd0}
+.box b{color:var(--fg)}
+.box ul{margin:6px 0 0;padding-left:18px}
+.box li{margin-bottom:3px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:22px;margin-top:16px}
+
+/* mac */
+.stage{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:22px;margin-top:18px;align-items:start}
+.mac{background:var(--chrome);border:1px solid #464d51;border-radius:10px;overflow:hidden;box-shadow:0 18px 40px rgba(0,0,0,.35)}
+.titlebar{height:28px;display:flex;align-items:center;gap:6px;padding:0 10px;border-bottom:1px solid #31373a}
+.titlebar i{width:10px;height:10px;border-radius:50%;background:#4a5156;display:block}
+.titlebar .t{margin-left:10px;font-size:11px;color:var(--muted)}
+.body{display:grid;grid-template-columns:188px minmax(0,1fr) 230px;height:600px}
+.side{background:#1b1e20;border-right:1px solid #31373a;padding:8px 6px;overflow:hidden;position:relative}
+.side .proj{font-size:10px;color:var(--dim);padding:4px 8px 6px;text-transform:uppercase;letter-spacing:.5px}
+.wt{padding:5px 8px;border-radius:6px;margin-bottom:2px;position:relative}
+.wt.sel{background:#2c3236}
+.wt .top{display:flex;align-items:center;gap:7px}
+.wt svg{width:27px;height:18px;flex-shrink:0}
+.wt b{font-size:10.5px;font-weight:600;letter-spacing:.2px;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wt small{display:block;color:var(--muted);font-size:10px;margin-left:34px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wt small.q{color:var(--amber)}
+.lineage{margin:4px 0 4px 6px;border-left:2px solid #4b5560;border-radius:0 0 0 6px;background:rgba(129,162,190,.07);padding:2px 0 2px 4px}
+.lineage .wt{padding-left:6px}
+.term{background:var(--term);position:relative;overflow:hidden;font:10.5px/1.55 var(--mono);color:#d7dbe0;padding:12px 26px 12px 14px}
+.term .ln{white-space:pre-wrap}
+.term .ag::before{content:'⏺ ';color:#8abeb7}
+.term .ok{color:#b5bd68}.term .bad{color:#cc6666}.term .acc{color:#f0c674}.term .mut{color:#80878c}
+.rail{position:absolute;right:7px;top:10px;bottom:10px;width:8px;border-radius:4px;background:rgba(255,255,255,.04)}
+.rail .mk{position:absolute;left:0;width:8px;height:3px;border-radius:2px;background:#8d9da8}
+.rail .mk.you{background:var(--amber)}
+.rail .mk.pr{height:1px;left:-3px;width:14px;background:var(--red)}
+.rail .here{position:absolute;left:-9px;width:24px;height:2px;background:var(--accent)}
+.rail .here::after{content:'you left here';position:absolute;right:26px;top:-6px;font:9px -apple-system,sans-serif;color:var(--accent);white-space:nowrap}
+.insp{background:var(--insp);border-left:1px solid #33393d;overflow:hidden;padding:11px 10px}
+
+/* purpose block (existing) with new rows */
+.pb{background:rgba(255,255,255,.06);border-radius:8px;padding:9px 10px}
+.pb .title{font-size:13.5px;font-weight:600;line-height:1.3}
+.pb .now{font-size:11px;color:#bfc5c9;margin-top:3px}
+.pb .next{font-size:11px;color:var(--accent);margin-top:3px}
+.pills{display:flex;gap:5px;margin-top:6px;flex-wrap:wrap}
+.pill{font:500 9.5px var(--mono);padding:1px 6px;border-radius:9px;background:rgba(255,255,255,.08);color:#c4ccd0}
+.pill .i{color:var(--green)}.pill .d{color:var(--red)}
+.pill.fail{color:var(--red)}
+.new{font-size:9px;font-weight:600;color:#1d1f21;background:var(--accent);border-radius:3px;padding:0 3px;margin-right:4px;letter-spacing:.2px}
+.since{margin-top:7px;padding-top:6px;border-top:1px solid rgba(255,255,255,.08);font-size:10.5px;color:var(--muted)}
+.since b{color:#d6e6f5;font-weight:550}
+.since .more{color:var(--accent);display:block;margin-top:3px}
+.rev{margin-top:4px;color:#dfe3e6;font-size:10.5px;line-height:1.4}
+.rev .tag{font-size:8.5px;font-weight:600;text-transform:uppercase;letter-spacing:.3px;color:#1d1f21;background:var(--amber);border-radius:3px;padding:0 3px;margin-right:4px}
+.rev .tag.ext{background:#6c7c88}
+.rev .was{display:block;color:var(--dim);text-decoration:line-through;text-decoration-color:#5b6266}
+.rev .turn{display:block;color:var(--accent);font-size:9.5px}
+.origin{margin-top:7px;padding-top:6px;border-top:1px solid rgba(255,255,255,.08);font-size:10px;color:var(--muted)}
+.crumb{display:flex;align-items:center;flex-wrap:wrap;gap:3px;margin-top:3px}
+.crumb svg{width:19px;height:12px}
+.crumb .c{display:inline-flex;align-items:center;gap:3px;padding:1px 5px 1px 3px;border-radius:5px;background:#30363b;font-size:9.5px;color:#c4ccd0}
+.crumb .sep{color:var(--dim)}
+
+/* agent card with ask + evidence */
+.lbl{font-size:10px;color:var(--muted);font-weight:500;margin:11px 0 5px}
+.card{border:1px solid #3a4248;border-radius:8px;padding:8px 8px;font-size:11px;background:#262a2e}
+.card.asking{border-color:#6b5a40;background:#2b2822}
+.card .h{display:flex;justify-content:space-between;align-items:center}
+.card .h b{font-size:11px}
+.card .st{font-size:9.5px;color:var(--amber)}
+.card .qq{font-size:11.5px;font-weight:550;margin-top:5px;line-height:1.35}
+.ev{margin-top:6px;display:flex;flex-wrap:wrap;gap:4px}
+.chip{font:10px var(--mono);padding:1px 5px;border-radius:4px;background:#353b40;color:#d7dbe0;white-space:nowrap}
+.chip.newc{box-shadow:inset 2px 0 0 var(--accent)}
+.chip.fail{color:var(--red)}
+.ctx{margin-top:6px;font-size:10px;color:var(--muted);line-height:1.4}
+.ctx .you{font-family:var(--serif);color:var(--you);font-size:11px;display:block;border-left:2px solid var(--amber);padding-left:6px;margin-top:2px}
+.ctx .ag{display:block;color:#aab2b7;border-left:2px solid #4b5560;padding-left:6px;margin-top:2px}
+.opt{display:flex;justify-content:space-between;gap:6px;font-size:10.5px;padding:4px 6px;border-radius:5px;background:#33383d;margin-top:4px}
+.opt i{font-style:normal;color:var(--muted);font-size:9.5px;text-align:right}
+.card.quiet{margin-top:6px}
+.card.quiet .r{color:var(--muted);margin-top:2px}
+
+/* peek */
+.peek{position:absolute;left:150px;top:150px;width:210px;background:#2a2f33;border:1px solid #4a535a;border-radius:9px;padding:9px 10px;box-shadow:0 12px 30px rgba(0,0,0,.5);font-size:10.5px;z-index:2}
+.peek .ph{display:flex;align-items:center;gap:6px}
+.peek .ph svg{width:30px;height:20px}
+.peek .ph b{font-size:10.5px;text-transform:uppercase}
+.peek .qq{margin-top:5px;font-weight:550;font-size:11px}
+
+/* phone */
+.phone{width:250px;height:560px;border-radius:38px;border:7px solid #0d0f10;background:var(--term);position:relative;overflow:hidden;box-shadow:0 18px 40px rgba(0,0,0,.35);justify-self:center;font:9.5px/1.5 var(--mono);color:#d7dbe0}
+.phone .island{width:84px;height:22px;border-radius:12px;background:#000;position:absolute;top:8px;left:50%;transform:translateX(-50%)}
+.phone .tb{padding:38px 12px 6px;display:flex;align-items:center;gap:6px;font:600 10.5px -apple-system,sans-serif;border-bottom:1px solid #353b42;background:#23272b}
+.phone .tb svg{width:26px;height:17px}
+.phone .tt{padding:8px 11px}
+.banner{position:absolute;left:8px;right:8px;top:72px;background:#2b2822;border:1px solid #6b5a40;border-radius:11px;padding:8px 10px;font:11px/1.4 -apple-system,sans-serif;color:var(--fg);box-shadow:0 8px 20px rgba(0,0,0,.45)}
+.banner .k{font-size:9.5px;color:var(--amber);display:flex;justify-content:space-between}
+.banner .qq{font-weight:600;margin-top:2px}
+.banner .ev{margin-top:5px}
+.banner .go{margin-top:6px;font-size:10px;color:var(--accent)}
+
+table{border-collapse:collapse;width:100%;margin-top:14px;font-size:12px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:500}
+td{color:#c4ccd0}
+td a{color:var(--accent)}
+.str{font-size:11px;white-space:nowrap}
+.str.s{color:var(--green)}.str.m{color:var(--amber)}.str.w{color:var(--red)}
+.notes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-top:16px}
+.notes h3{font-size:12px;color:var(--muted);font-weight:500;margin-bottom:5px}
+.notes ul{margin:0;padding-left:16px;color:#c4ccd0;font-size:12px}
+.notes li{margin-bottom:4px}
+.have{color:var(--green)}.add{color:var(--amber)}
+@media (max-width:980px){
+ .notes,.two,.stage{grid-template-columns:1fr}
+ .body{grid-template-columns:1fr;height:auto}
+ .side,.term{display:none}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+ <defs>
+  <symbol id="i-compass" viewBox="0 0 96 64"><g stroke="#1d1f21" stroke-width="3" stroke-linejoin="round"><circle cx="48" cy="32" r="26" fill="#81a2be"/><path d="M48 12l8 20-8 20-8-20Z" fill="#eaeaea"/><path d="M48 12l8 20H40Z" fill="#cc6666"/></g></symbol>
+  <symbol id="i-magnet" viewBox="0 0 96 64"><g stroke="#1d1f21" stroke-width="3" stroke-linejoin="round"><path d="M28 8h14v26a6 6 0 0 0 12 0V8h14v26a20 20 0 0 1-40 0Z" fill="#b294bb"/><path d="M28 8h14v9H28ZM54 8h14v9H54Z" fill="#eaeaea"/></g></symbol>
+  <symbol id="i-parcel" viewBox="0 0 96 64"><g stroke="#1d1f21" stroke-width="3" stroke-linejoin="round"><path d="M20 22l28-12 28 12v26L48 58 20 48Z" fill="#f0c674"/><path d="M20 22l28 12 28-12M48 34v24" fill="none"/><path d="M62 14l-6 12 10 2" fill="none" stroke="#cc6666"/></g></symbol>
+  <symbol id="i-key" viewBox="0 0 96 64"><g stroke="#1d1f21" stroke-width="3" stroke-linejoin="round"><circle cx="30" cy="32" r="14" fill="#8abeb7"/><circle cx="30" cy="32" r="5" fill="#1d1f21"/><path d="M44 28h38v8h-6v8h-8v-8H44Z" fill="#8abeb7"/></g></symbol>
+  <symbol id="i-clock" viewBox="0 0 96 64"><g stroke="#1d1f21" stroke-width="3" stroke-linecap="round"><circle cx="48" cy="32" r="26" fill="#b5bd68"/><path d="M48 44V20m0 15c0-6 11-4 11-11" fill="none"/><circle cx="59" cy="24" r="3.5" fill="#cc6666"/></g></symbol>
+  <symbol id="i-boat" viewBox="0 0 96 64"><g stroke="#1d1f21" stroke-width="3" stroke-linejoin="round"><path d="M48 4v30" fill="none"/><path d="M48 8l-22 26h22Z" fill="#eaeaea"/><path d="M14 40h68l-12 16H26Z" fill="#cc6666"/></g></symbol>
+ </defs>
+</svg>
+<main>
+<div class="kicker">Design sprint · Train of thought · 03 Arrival v3 · sample data · supersedes 02</div>
+<h1>Answer with the evidence in view</h1>
+<p class="lede">When you switch into a worktree, often one another agent started, the ask should arrive <b>with the thing you need to judge it</b>: the files it touched and the check that failed, not a count. What you knew that is now different (a revised plan, scope or decision) shows in the Purpose block under "Since you've been gone"; code activity is not on that list. Who started the worktree is a fact; your own words appear only when Graftty can tie them to the launch.</p>
+
+<div class="box"><b>What changed from 02, after two reviews.</b>
+<ul>
+ <li><b>No new block.</b> The catch-up line and the lineage go into the existing Purpose block; the ask stays in the asking agent's card, which now carries its evidence. Nothing is shown twice. Drawn at the real 220 pt column.</li>
+ <li><b>Revisions, not activity.</b> "Since you've been gone" lists only things you knew that the agent has revised or extended, each marked by the agent when it makes it, with what it was. Files and checks are evidence for the ask, not changes.</li>
+ <li><b>Evidence, not counts.</b> Changed-file chips (those touched since you've been gone marked) and the failing check, beside the options.</li>
+ <li><b>Lineage as fact.</b> "Started by lead in main" is always shown. Your words show only if you typed them in the same turn that launched this agent, or you pinned them. A short reply like "yes, do that" comes with the proposal it answered.</li>
+ <li><b>No marks inside the terminal.</b> Only a rail marker, and only when your last-visit position resolves to a message.</li>
+ <li><b>iPhone gets an arrival banner</b> over the terminal, since the Context drawer is closed on arrival.</li>
+ <li><b>Research claims cut back</b> to what each source shows; the table says which choices are hypotheses.</li>
+</ul></div>
+
+<section class="rule">
+<h2>Mac: arriving at an asking worktree</h2>
+<div class="stage">
+ <div>
+ <div class="mac">
+  <div class="titlebar"><i></i><i></i><i></i><span class="t">graftty · paste-upload-channel</span></div>
+  <div class="body">
+   <div class="side">
+    <div class="proj">graftty</div>
+    <div class="wt"><div class="top"><svg><use href="#i-compass"/></svg><b>main</b></div><small>lead</small></div>
+    <div class="wt"><div class="top"><svg><use href="#i-magnet"/></svg><b>mobile-paste-inv…</b></div><small>Waiting on 2 children</small></div>
+    <div class="lineage">
+     <div class="wt sel"><div class="top"><svg><use href="#i-parcel"/></svg><b>paste-upload-ch…</b></div><small class="q">Mac drops too?</small></div>
+     <div class="wt"><div class="top"><svg><use href="#i-key"/></svg><b>paste-path-check</b></div><small>Tests passing</small></div>
+    </div>
+    <div class="wt"><div class="top"><svg><use href="#i-clock"/></svg><b>branch-dates</b></div><small>Parsing committer dates</small></div>
+    <div class="wt"><div class="top"><svg><use href="#i-boat"/></svg><b>appcast-v0.9</b></div><small>Merged</small></div>
+   </div>
+   <div class="term">
+    <div class="ln ag">Plan: 1. upload channel  2. host staging</div>
+    <div class="ln ag">      3. leave Mac drops as they are</div>
+    <div class="ln mut">  PasteUploadTests ...... 9 passed</div>
+    <div class="ln"> </div>
+    <div class="ln ag">Revised plan: 3. route Mac drops through</div>
+    <div class="ln">      the same channel, for consistency.</div>
+    <div class="ln mut">  StagedFileUpload.swift <span class="ok">+144</span> <span class="bad">−6</span></div>
+    <div class="ln mut">  MacPasteHandler.swift  <span class="ok">+22</span> <span class="bad">−9</span></div>
+    <div class="ln mut">  PR #971 checks ........ <span class="bad">failing</span></div>
+    <div class="ln"> </div>
+    <div class="ln acc">? Should Mac drops also use the upload channel?</div>
+    <div class="ln">  1. Yes, unify both paths</div>
+    <div class="ln">  2. No, phone only</div>
+    <div class="rail">
+     <div class="mk you" style="top:3%"></div><div class="mk" style="top:10%"></div><div class="mk" style="top:20%"></div>
+     <div class="here" style="top:30%"></div>
+     <div class="mk" style="top:45%"></div><div class="mk pr" style="top:62%"></div><div class="mk" style="top:74%"></div><div class="mk" style="top:92%;background:var(--amber)"></div>
+    </div>
+   </div>
+   <div class="insp">
+    <div class="pb">
+     <div class="title">Upload pasted files to the host</div>
+     <div class="now">Routing Mac drops through the channel.</div>
+     <div class="pills"><span class="pill"><span class="i">+166</span> <span class="d">−15</span></span><span class="pill fail">#971 ✕</span></div>
+     <div class="since"><b>Since you've been gone</b> · 42 min<div class="rev"><span class="tag">revised</span> Route Mac drops through the channel.<span class="was">was: leave Mac drops as they are</span></div><div class="rev"><span class="tag ext">added</span> Host staging cleans up after 1 hour.</div><span class="more">2 more ›</span></div>
+     <div class="origin">Started by <b style="color:#c4ccd0">investigate</b>, from the lead in main
+      <div class="crumb"><span class="c"><svg><use href="#i-compass"/></svg>main</span><span class="sep">›</span><span class="c"><svg><use href="#i-magnet"/></svg>investigate</span><span class="sep">›</span><span class="c" style="background:#2c3a46">here</span></div>
+     </div>
+    </div>
+    <div class="lbl">Agents</div>
+    <div class="card asking">
+     <div class="h"><b>agent 3</b><span class="st">asking you</span></div>
+     <div class="qq">Should Mac drops also use the upload channel?</div>
+     <div class="ev"><span class="chip newc">MacPasteHandler.swift</span><span class="chip">StagedFileUpload.swift</span><span class="chip fail">✕ macOS tests</span></div>
+     <div class="ctx">Your words, same turn as the launch · 2:14 PM<span class="you">…but don't change how Mac paste works.</span></div>
+     <div class="opt"><span>Yes, unify</span><i>changes Mac paste</i></div>
+     <div class="opt"><span>No, phone only</span><i>keeps Mac as is</i></div>
+    </div>
+    <div class="card quiet"><div class="h"><b>reviewer</b><span class="st" style="color:var(--muted)">waiting</span></div><div class="r">Reviews each round before push</div></div>
+   </div>
+  </div>
+ </div>
+ <p class="cap">The ask is where it was, in the asking agent's card, which is now the first thing under Purpose. Beside the options: the files it touched (the accent edge marks files touched since you've been gone) and the failing check, each opening the file's diff or the check log. The options carry their consequence. Your words show here because you typed them in the same turn that launched the investigation; otherwise this line would read "Open the lead's conversation at launch ›". The rail shows one marker where you left; the terminal itself is untouched.</p>
+ </div>
+ <div class="phone">
+  <div class="island"></div>
+  <div class="tb"><svg><use href="#i-parcel"/></svg>paste-upload-channel</div>
+  <div class="tt">
+   <div>⏺ Revised plan: 3. route Mac</div><div>  drops through the same channel</div><div style="color:#80878c">  MacPasteHandler.swift +22 −9</div><div style="color:#80878c">  PR #971 checks … <span style="color:#cc6666">failing</span></div><div> </div><div style="color:#f0c674">? Should Mac drops also use</div><div style="color:#f0c674">  the upload channel?</div><div>  1. Yes, unify both paths</div><div>  2. No, phone only</div>
+  </div>
+  <div class="banner">
+   <div class="k"><span>agent 3 is asking</span><span>1 revision since you left</span></div>
+   <div class="qq">Should Mac drops also use the upload channel?</div>
+   <div class="ev"><span class="chip newc">MacPasteHandler.swift</span><span class="chip fail">✕ checks</span></div>
+   <div class="go">Open with evidence and options ›</div>
+  </div>
+ </div>
+</div>
+<p class="cap">iPhone: the Context drawer is closed when you arrive, so a banner floats over the terminal for the first seconds of a switch, only if there is an ask or a revision since you've been gone (as this device knows it). Tapping it opens the drawer scrolled to the asking card. Swiping it away keeps the terminal.</p>
+</section>
+
+<section class="rule">
+<h2>Since you've been gone: revisions, not activity</h2>
+<div class="two">
+ <div class="insp" style="border:1px solid var(--line);border-radius:9px">
+  <div class="pb">
+   <div class="title">Upload pasted files to the host</div>
+   <div class="since" style="border:0;padding:0;margin:0"><b>Since you've been gone</b> · 42 min</div>
+   <div style="font-size:10.5px;margin-top:6px;line-height:1.45">
+    <div class="rev"><span class="tag">revised</span> Route Mac drops through the channel.<span class="was">was: leave Mac drops as they are</span><span class="turn">2:41 PM · turn ›</span></div>
+    <div class="rev"><span class="tag">revised</span> Scope: phone and Mac paste.<span class="was">was: phone paste only</span><span class="turn">2:41 PM · turn ›</span></div>
+    <div class="rev"><span class="tag ext">added</span> Host staging cleans up after 1 hour.<span class="turn">2:30 PM · turn ›</span></div>
+    <div class="rev"><span class="tag ext">added</span> Decision: uploads capped at 50 MB.<span class="turn">2:22 PM · turn ›</span></div>
+    <div style="color:var(--dim);font-size:9.5px;margin-top:6px">3 confirmations hidden ›</div>
+   </div>
+  </div>
+ </div>
+ <div>
+  <p style="color:#c4ccd0;max-width:460px">This line answers one question: <b style="color:var(--fg)">what did I know that is no longer true?</b> Revisions come first, each with what it replaced, because a change you notice helps you update and one that slips past interferes. Additions follow. Confirmations are hidden. Each entry links to the turn where the agent made it, so you can check it against the conversation.</p>
+  <p style="color:#c4ccd0;max-width:460px;margin-top:8px">The agent marks a revision when it makes one, through an optional field in the context update it already sends each turn: what it revises and the new value. Graftty does not infer revisions. Files and checks are not in this list; they appear as evidence beside the ask.</p>
+  <p class="cap" style="max-width:460px">The point you left moves forward only when you leave after at least ten seconds, or after you answer or type, and not if you come back within two minutes. A quick detour doesn't erase the "since you've been gone" summary you were reading.</p>
+ </div>
+</div>
+</section>
+
+<section class="rule">
+<h2>Spatial: moved to its own exploration</h2>
+<p class="cap" style="font-size:13px;color:#c4ccd0">The sidebar keeps its recent-activity order. Spatial orientation across worktrees is being explored as a possible new UI, a world-model view, in the <code>world-model-spatial</code> worktree.</p>
+</section>
+
+<section class="rule">
+<h2>What it needs</h2>
+<div class="notes">
+ <div><h3>Exists today</h3><ul><li><span class="have">One replyable ask</span> per worktree, in the asking card (CONTEXT-61).</li><li><span class="have">Purpose block</span> with title, now, next, branch churn, PR badge.</li><li><span class="have">PR check rollup</span> (one state, not per check).</li><li><span class="have">Rail</span> with message landmarks (CONTEXT-34, 95).</li><li><span class="have">Parent agent</span> on launch, same repository; manual and recent-activity sidebar order.</li></ul></div>
+ <div><h3>New</h3><ul><li><span class="add">Changed files</span> per worktree from the host (name and line counts against base), and since a visit's commit.</li><li><span class="add">Revision field</span> in the context update: what it revises, the new value, kind (revise or extend); kept with its turn.</li><li><span class="add">Where you left</span> per device: time, commit, field values, check state, message ID.</li><li><span class="add">Launch lineage</span> kept across restarts; same-turn input ID when there is one; agent ID on stored inputs, resolved from session ID for transcript-only capture.</li><li><span class="add">Pin as intent</span> on one of your messages.</li><li><span class="add">iPhone arrival banner.</span></li></ul></div>
+ <div><h3>Not in this version</h3><ul><li>Several replyable asks per worktree (other asks show as text, as today).</li><li>Per-check dots.</li><li>Turn counts.</li><li>Any tint or divider inside the terminal.</li><li>Quotes inferred from timing alone.</li><li>Revisions inferred by Graftty, and code activity in the change list.</li></ul></div>
+</div>
+</section>
+
+<section class="rule">
+<h2>Research, with its limits</h2>
+<table>
+ <tr><th>Design choice</th><th>What the source shows</th><th>Strength here</th></tr>
+ <tr><td>Evidence beside the ask: real files and checks, not counts</td><td>Restoring real artifacts helped resumption (this is why files and checks are evidence, not changes): cue views (chronological code snippets, or aggregated symbols) gave 7 successful resumptions each against 4 with notes (<a href="https://www.microsoft.com/en-us/research/publication/evaluating-cues-for-resuming-interrupted-programming-tasks/">Parnin &amp; DeLine 2010</a>; chronology and code were bundled). TaskSnap's artifact restoration cut combined edit lag from 6.10 to 4.81 min in a lab study, three mechanisms bundled (<a href="https://hasel.dev/wp-content/uploads/2026/03/TaskSnap_One_Task_at_a_Time_With_Snapshots_deSouza_.pdf">de Souza et al. 2026</a>). Screenshots of real work brought back <i>why</i> in 47% of responses (<a href="https://www.interruptions.net/literature/Rule-HumComputInteract17.pdf">Rule et al. 2017</a>, small exploratory study).</td><td class="str m">Resumption, not supervision</td></tr>
+ <tr><td>Ask first, with each option's consequence</td><td>Situation awareness has three levels: perception, comprehension, and projection of what happens next (<a href="https://doi.org/10.1518/001872095779049543">Endsley 1995</a>). It doesn't prescribe a screen order. Putting the ask first is a product choice; the evidence chips supply perception and the option costs supply projection. In multi-UAV simulation, lost awareness was the largest modelled source of vehicle wait time (<a href="https://dspace.mit.edu/entities/publication/05f9f963-85ca-420f-b982-c87107c4262d">Cummings &amp; Mitchell 2008</a>).</td><td class="str w">Hypothesis</td></tr>
+ <tr><td>"Since you've been gone" lists revisions to what you knew, each with what it replaced</td><td>Here "change" means a fact you had learned being replaced, as in the brief's updates that confirm, extend or revise. In word-pair studies, a change that was noticed and later recalled helped memory for the new pair; one that went unnoticed interfered (<a href="https://www.larryjacoby.ca/images/wahlheim%20%26%20jacoby%20%282012%29.pdf">Wahlheim &amp; Jacoby 2013</a>). Reminding people of the old pair can enhance <i>or impair</i> updating (<a href="https://libres.uncg.edu/ir/uncg/f/C_Wahlheim_Reminders_2019.pdf">Wahlheim, Smith &amp; Delaney 2019</a>). Hence revisions first, the old value struck and dimmed, activity left out so it doesn't hide them. This research does not cover code activity.</td><td class="str m">Lab, extrapolated</td></tr>
+ <tr><td>Your words only when tied to the launch; context for short replies</td><td>People misremember who had an idea after mixed human–AI work: 64% correct for their own ideas elaborated by AI, one week later (<a href="https://arxiv.org/html/2509.11851v2">Zindulka et al. 2026</a>). A quote styled as yours but chosen by timing could mislead the same way. Overhearers understand less than the people in the exchange (<a href="https://web.stanford.edu/~clark/1980s/Schober.Clark.89.pdf">Schober &amp; Clark 1989</a>), so "yes, do that" needs what it answered. The styling itself is untested.</td><td class="str w">Hypothesis</td></tr>
+ <tr><td>Your words next to the decision</td><td>In a simulation with written orders and a back-brief, 11 of 32 responses strictly matched intent once conditions changed (17 judged a match by commanders). Successful officers consulted the intent statement (<a href="https://coloradofirecamp.com/safety-drill/commanders-intent-study.htm">Shattuck 2000</a>).</td><td class="str m">Simulation, other domain</td></tr>
+ <tr><td>Visible cues for the ask (banner)</td><td>Mostly visible windows were returned to sooner, a field association (<a href="https://erichorvitz.com/CHI_2007_Iqbal_Horvitz.pdf">Iqbal &amp; Horvitz 2007</a>).</td><td class="str m">Association</td></tr>
+ 
+ <tr><td>Measure correctness, not speed</td><td>Designs that reduced overreliance on AI were liked less (<a href="https://doi.org/10.1145/3449287">Buçinca et al. 2021</a>). A faster answer beside a "suggested" label can mean more rubber-stamping.</td><td class="str s">Direct, AI decisions</td></tr>
+</table>
+</section>
+
+<section class="rule">
+<h2>How we'd know it works</h2>
+<table>
+ <tr><th>Measure</th><th>How</th></tr>
+ <tr><td>Correct decisions</td><td>Answers later reversed, answers outside your stated scope, and answers sent to the wrong agent.</td></tr>
+ <tr><td>Time to first correct steering action</td><td>From switch to the first answer or keystroke that is not later reversed.</td></tr>
+ <tr><td>Deliberate deferrals</td><td>Switches where you leave without answering and come back; not a failure.</td></tr>
+ <tr><td>Freeze probe (study)</td><td>Five seconds after a switch, hide the screen; ask what the agent needs, why it exists, and what constraint applies. Score against the transcript.</td></tr>
+ <tr><td>Conditions</td><td>Today's cards; v3 arrival. Scenarios: siblings, an amended instruction, a "yes, do that" origin, two simultaneous asks, a switch with nothing to answer.</td></tr>
+</table>
+</section>
+</main>
+</body>
+</html>

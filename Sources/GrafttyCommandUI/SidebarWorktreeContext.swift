@@ -14,6 +14,8 @@ public struct SidebarWorktreeContext: Equatable {
     public let questionCatchUp: String?
     /// The choices the agent offered for `question`; empty unless it stopped with them.
     public let questionOptions: [AttentionRecap.Option]
+    /// The files the agent named for `question`; empty unless it stopped with them.
+    public let questionFiles: [String]
     /// The request an answer targets, so the host can refuse a stale one.
     public var questionOccurrence: SidebarAttentionOccurrence? { question == nil ? nil : questionItem?.occurrence }
     /// True when `question` came from a stopped turn, so the agent is at its
@@ -131,6 +133,7 @@ public struct SidebarWorktreeContext: Equatable {
         self.questionItem = stoppedQuestion != nil ? stopRequest : providerRequest
         self.questionCatchUp = stopRequest?.agentStop?.recap?.catchUp
         self.questionOptions = stopRequest?.agentStop?.recap?.options ?? []
+        self.questionFiles = stopRequest?.agentStop?.recap?.files ?? []
     }
 
     /// The sidebar and workspace tabs derive input state from the same live requests.

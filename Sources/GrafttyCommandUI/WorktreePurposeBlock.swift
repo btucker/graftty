@@ -12,14 +12,29 @@ public struct WorktreePurposeBlock: View {
     let stats: WorktreeWireStats?
     let prBadge: PRBadge?
     let showsNowSummary: Bool
+    let agents: [AgentSessionInfo]
+    /// Where the user last left this worktree on this device (CONTEXT-113).
+    let since: Date?
     @State private var showsAll = false
     @State private var showsMore = false
     @Environment(\.colorScheme) private var colorScheme
 
     public init(brief: WorktreeBrief, foreground: Color, stats: WorktreeWireStats? = nil,
-                prBadge: PRBadge? = nil, showsNowSummary: Bool = true) {
+                prBadge: PRBadge? = nil, showsNowSummary: Bool = true,
+                agents: [AgentSessionInfo] = [], since: Date? = nil) {
         self.brief = brief; self.foreground = foreground
         self.stats = stats; self.prBadge = prBadge; self.showsNowSummary = showsNowSummary
+        self.agents = agents; self.since = since
+    }
+
+    /// Who started the worktree's primary agent, and from where.
+    static func lineage(agents: [AgentSessionInfo]) -> String? {
+        guard let source = agents.first(where: { $0.isPrimary == true })?.launchSource else { return nil }
+        var line = "Started by \(source.launcherName) from \(source.launcherWorktreeName)"
+        if let chain = source.viaChain, !chain.isEmpty {
+            line += " via " + chain.map(\.name).joined(separator: " → ")
+        }
+        return line
     }
 
     /// The evolution worth showing: nothing until the purpose has changed at least once.
@@ -113,6 +128,13 @@ public struct WorktreePurposeBlock: View {
             }
             .accessibilityElement(children: .combine)
 
+            if let since {
+                let changed = SinceYouveBeenGone.entries(agents: agents, since: since)
+                if !changed.isEmpty {
+                    SinceYouveBeenGoneSection(entries: changed, since: since, foreground: foreground)
+                }
+            }
+
             if totalChurn != nil || prBadge != nil {
                 HStack(spacing: 6) {
                     if let churn = totalChurn {
@@ -132,6 +154,14 @@ public struct WorktreePurposeBlock: View {
                     }
                 }
                 .worktreeHeaderWashText()
+            }
+
+            if let lineage = Self.lineage(agents: agents) {
+                // Where this came from: background, with the folded details.
+                Text(lineage)
+                    .font(.system(size: 11)).foregroundStyle(foreground.opacity(ink(0.5)))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .worktreeHeaderWashText()
             }
 
             if let more = Self.moreLabel(in: brief) {

@@ -11,7 +11,7 @@ struct Context: ParsableCommand {
 
 struct ContextUpdate: ParsableCommand {
     static let configuration = CommandConfiguration(commandName: "update", abstract: "Publish changed context groups or explicit attention")
-    @Flag(name: .long, help: "Read JSON with optional purpose, now, decisions, historyEntry, attention, emoji, icon, or unchanged")
+    @Flag(name: .long, help: "Read JSON with optional purpose, now, decisions, historyEntry, revisions, attention, emoji, icon, or unchanged")
     var stdin = false
 
     func run() throws {
@@ -49,7 +49,7 @@ struct ContextUpdate: ParsableCommand {
 
     static func decodeUpdate(_ data: Data) throws -> AttentionRecap {
         let allowed: Set<String> = ["purpose", "now", "decisions", "historyEntry", "attention", "unchanged",
-                                    "emoji", "emojiAlternatives", "icon", "iconDescription", "role"]
+                                    "emoji", "emojiAlternatives", "icon", "iconDescription", "role", "revisions"]
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw ValidationError("expected a context update JSON object")
         }
@@ -64,7 +64,7 @@ struct ContextUpdate: ParsableCommand {
             }
         }
         guard update.isValid else {
-            throw ValidationError("supply changed context groups, an ask (question and optional background/options), a notice (message), or unchanged: true by itself; fields must be brief and valid")
+            throw ValidationError("supply changed context groups, an ask (question and optional background, options, and up to four files of at most 200 characters), a notice (message), or unchanged: true by itself; fields must be brief and valid")
         }
         return AttentionRecap(update: update)
     }

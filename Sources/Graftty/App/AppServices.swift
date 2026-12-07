@@ -57,6 +57,7 @@ final class AppServices {
 
     let socketServer: SocketServer
     var attentionFileObserver: AttentionFileHandoffObserver?
+    var attentionDrain: AttentionHandoffDrain?
     let worktreeMonitor: WorktreeMonitor
     let statsStore: WorktreeStatsStore
     let remoteBranchStore: RemoteBranchStore

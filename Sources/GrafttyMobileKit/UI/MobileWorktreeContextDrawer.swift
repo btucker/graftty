@@ -7,6 +7,13 @@ private struct OpenWorktreeContextKey: EnvironmentKey {
     static let defaultValue: (() -> Void)? = nil
 }
 
+extension Host {
+    /// The owning host and the worktree's path, for where the user left it on this phone (CONTEXT-113).
+    func departureKey(worktreePath: String) -> String {
+        WorktreeDepartureStore.key(host: remoteDeviceID?.value ?? id.uuidString, worktreePath: worktreePath)
+    }
+}
+
 extension EnvironmentValues {
     var openWorktreeContext: (() -> Void)? {
         get { self[OpenWorktreeContextKey.self] }
@@ -19,12 +26,16 @@ struct MobileWorktreeContextDrawer: ViewModifier {
     var theme: GhosttyThemeColors = .fallback
     /// The phone's sidebar of the worktree's panel and agent cards. It receives the drawer's close action.
     var sidebar: ((@escaping () -> Void) -> AnyView)? = nil
+    /// Opening the sidebar is an arrival in this worktree and closing it a departure (CONTEXT-113).
+    var departureKey: String? = nil
     @Environment(\.biometricGate) private var gate
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openWorktreeContext) private var inheritedOpen
     @Environment(\.worktreeContextActions) private var contextActions
     @State private var isPresented = false
+    /// The worktree the open sidebar's visit belongs to, so closing ends that visit.
+    @State private var openedDepartureKey: String?
     @State private var width: CGFloat = 0
 
     func body(content: Content) -> some View {
@@ -86,17 +97,27 @@ struct MobileWorktreeContextDrawer: ViewModifier {
                     close()
                     return true
                 }
-            }, answerQuestion: actions.answerQuestion, dismissNotice: actions.dismissNotice)
+            }, answerQuestion: actions.answerQuestion.map { answer in
+                { [key = openedDepartureKey ?? departureKey] request in
+                    // Answering counts the visit (CONTEXT-113).
+                    if let key { WorktreeDepartureStore.shared.acted(in: key) }
+                    return await answer(request)
+                }
+            }, dismissNotice: actions.dismissNotice)
         }
     }
 
     private func open() {
         guard gate?.state != .locked else { return }
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        openedDepartureKey = departureKey
+        if let departureKey { WorktreeDepartureStore.shared.arrived(at: departureKey) }
         withAnimation(.easeInOut(duration: reduceMotion ? 0 : 0.22)) { isPresented = true }
     }
 
     private func close() {
+        if isPresented, let openedDepartureKey { WorktreeDepartureStore.shared.left(openedDepartureKey) }
+        openedDepartureKey = nil
         withAnimation(.easeInOut(duration: reduceMotion ? 0 : 0.22)) { isPresented = false }
     }
 }

@@ -71,12 +71,24 @@ public struct AgentCardRequest: View {
         .accessibilityIdentifier("worktree.context.review.open")
     }
 
+    /// Beneath this agent's question: the files it named and the words that started it (CONTEXT-112).
+    private func evidence(files: [String], secondary: Color) -> AgentAskEvidenceView? {
+        let agent = AgentAskEvidence.agent(context: context, session: session)
+        // The card already says who started its agent.
+        return AgentAskEvidenceView(files: files, source: agent?.launchSource, secondary: secondary,
+                                    showsStartedBy: agent?.startedBy?.isEmpty ?? true)
+    }
+
     private var full: some View {
         let secondary = foreground.opacity(ink(0.6))
         return VStack(alignment: .leading, spacing: 10) {
             switch Self.content(context: context, session: session) {
-            case .ask: WorktreeContextAsk(context: context, secondary: secondary)
-            case .question(let text): Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+            case .ask:
+                WorktreeContextAsk(context: context, secondary: secondary, files: context.questionFiles,
+                                   evidence: evidence(files: [], secondary: secondary))
+            case .question(let text):
+                Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                evidence(files: [], secondary: secondary)
             case nil: EmptyView()
             }
             if Self.hasNotice(context: context, session: session) {

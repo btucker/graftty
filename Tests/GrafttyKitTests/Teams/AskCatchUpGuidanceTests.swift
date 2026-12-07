@@ -40,3 +40,18 @@ struct AskCatchUpGuidanceTests {
         }
     }
 }
+
+/// CONTEXT-109 accepts files on an ask; agents only send them when the skill teaches the field.
+@Suite("The graftty skill teaches agents to name files on an ask")
+struct AskFilesSkillGuidanceTests {
+    @Test func skillsTeachAskFiles() throws {
+        for provider in ["claude", "codex"] {
+            let text = try skill(provider)
+            let attention = try #require(text.components(separatedBy: "## Explicit attention").last)
+            #expect(attention.contains("`files`"), "The ask guidance names the field")
+            #expect(attention.contains("four"), "The guidance states the path limit")
+            #expect(attention.contains("200 characters"))
+            #expect(attention.contains("\"files\":[\""), "The ask example shows the field")
+        }
+    }
+}

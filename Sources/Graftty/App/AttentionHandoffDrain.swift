@@ -15,6 +15,7 @@ final class AttentionHandoffDrain {
     private let persist: @MainActor () async throws -> Void
     private var isDraining = false
     private var drainAgain = false
+    private var waiters: [CheckedContinuation<Bool, Never>] = []
 
     init(
         handoff: AttentionFileHandoff,
@@ -26,13 +27,29 @@ final class AttentionHandoffDrain {
         self.persist = persist
     }
 
-    func drain() async {
+    /// Returns once every event file written before the call is applied (true), or a pass failed (false). A
+    /// pass in flight may have read the directory before those files existed, so wait for its follow-up.
+    func drainAndWait() async -> Bool {
+        guard isDraining else { return await drain() }
+        drainAgain = true
+        return await withCheckedContinuation { waiters.append($0) }
+    }
+
+    /// False when a pass failed; true when it applied everything or another drain is already running.
+    @discardableResult
+    func drain() async -> Bool {
         guard !isDraining else {
             drainAgain = true
-            return
+            return true
         }
         isDraining = true
-        defer { isDraining = false }
+        var succeeded = true
+        defer {
+            isDraining = false
+            let resumed = waiters
+            waiters = []
+            resumed.forEach { $0.resume(returning: succeeded) }
+        }
         repeat {
             drainAgain = false
             do {
@@ -47,8 +64,10 @@ final class AttentionHandoffDrain {
                 try await OffMainIO.run { [handoff] in try handoff.remove(handled) }
             } catch {
                 NSLog("[Graftty] Attention file handoff failed: %@", String(describing: error))
-                return
+                succeeded = false
+                return false
             }
         } while drainAgain
+        return succeeded
     }
 }

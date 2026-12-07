@@ -18,6 +18,8 @@ extension SocketRequestRouter: ControlPlatform {
 
     func stateDidChange() { GrafttyApp.persistAppState(appState.wrappedValue) }
 
+    func drainAttentionHandoff() async -> Bool { await drainPendingAttention() }
+
     func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn? {
         statsStore.stats[path]?.toWire().measuredCodeChurn
     }

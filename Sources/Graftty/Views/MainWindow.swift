@@ -366,9 +366,22 @@ struct MainWindow: View {
                 terminalManager.view(for: target.pane)?.window?.makeKeyAndOrderFront(nil)
             })
         }
-        .onChange(of: currentNavigationTarget, initial: true) { _, target in
+        .onChange(of: currentNavigationTarget, initial: true) { previous, target in
             worktreeHistory.record(target)
+            if let previous, previous != target { WorktreeDepartureStore.shared.left(previous.departureKey) }
+            if let target { WorktreeDepartureStore.shared.arrived(at: target.departureKey) }
             if selectedRemoteWorktreePath == nil { workspaceWindow.remotePaneID = nil }
+        }
+        // Leaving the app or closing its window leaves the worktree; the two-minute rule absorbs a quick switch (CONTEXT-113).
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            if let target = currentNavigationTarget { WorktreeDepartureStore.shared.left(target.departureKey) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if let target = currentNavigationTarget { WorktreeDepartureStore.shared.arrived(at: target.departureKey) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { event in
+            guard let window = event.object as? NSWindow, workspaceWindow.window === window else { return }
+            if let target = currentNavigationTarget { WorktreeDepartureStore.shared.left(target.departureKey) }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeMainNotification)) { event in
             guard let window = event.object as? NSWindow, workspaceWindow.window === window else { return }
@@ -547,7 +560,13 @@ struct MainWindow: View {
             openContextWorktree(path, remoteIdentity: identity)
         }, revealInTerminal: { [identity = selectedRemoteIdentity] request in
             await revealInTerminal(request, remoteIdentity: identity)
-        }, answerQuestion: contextAnswer, dismissNotice: contextNoticeDismissal)
+        }, answerQuestion: contextAnswer.map { answer in
+            { [key = currentNavigationTarget?.departureKey] request in
+                // Answering counts the visit (CONTEXT-113).
+                if let key { WorktreeDepartureStore.shared.acted(in: key) }
+                return await answer(request)
+            }
+        }, dismissNotice: contextNoticeDismissal)
     }
 
     /// Answers go to this Mac's own pane, or through the selected remote Mac.

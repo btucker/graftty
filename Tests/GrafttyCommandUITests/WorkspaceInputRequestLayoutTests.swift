@@ -107,6 +107,46 @@ struct WorkspaceInputRequestLayoutTests {
         #expect(state.bannerHeight > 0, "An undated question must reappear after its host clears and repeats it")
     }
 
+    @Test func filesAndWordsLeaveTheBannerOneLine() async throws {
+        _ = NSApplication.shared
+        func height(evidence: Bool) async throws -> CGFloat {
+            var recap = AttentionRecap(title: "T", completed: "C", next: "N", need: "Pick an approach?")
+            if evidence { recap.files = ["Sources/App/Parser.swift", "Sources/App/Lexer.swift", "README.md"] }
+            let stop = SidebarAgentStop(agentName: "Claude", stoppedAt: Date(timeIntervalSinceReferenceDate: 100), recap: recap,
+                                        paneSlotID: "slot", providerSessionKey: "agent")
+            var agent = AgentSessionInfo(id: "a", name: "a", provider: "claude", status: "running", sessionName: "asking")
+            if evidence {
+                agent.launchSource = AgentLaunchSource(launcherName: "lead", launcherWorktreePath: "/wt", launcherWorktreeName: "wt",
+                    launchedAt: Date(), inputID: UUID(), inputAt: Date(),
+                    words: String(repeating: "Split the parser out first, then the lexer. ", count: 8))
+            }
+            let context = SidebarWorktreeContext(worktree: .init(path: "/task", displayName: "Task", repoDisplayName: "Project",
+                displayBranch: "task", state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+                layout: .leaf(sessionName: "asking", title: "Claude", attentionText: nil, isBusy: false, attentionSource: nil),
+                sidebar: .init(id: "/task", projectID: "p", paneIDs: ["asking": "slot"], unseenAgentStop: stop, lastAgentStop: stop),
+                agents: [agent]))
+            try #require(context.question == "Pick an approach?")
+            #expect(evidence == !context.questionFiles.isEmpty)
+            let state = HeightState()
+            let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 380, height: 400),
+                styleMask: .borderless, backing: .buffered, defer: false)
+            window.contentView = NSHostingView(rootView: Color.clear.frame(width: 380, height: 400)
+                .overlay(alignment: .top) { WorkspaceInputRequest(context: context, selectedSession: "asking", onSelect: { _ in }) }
+                .onPreferenceChange(WorkspaceInputRequestHeightKey.self) { state.height = $0 })
+            window.orderFront(nil)
+            defer { window.orderOut(nil); window.contentView = nil }
+            try await Task.sleep(for: .milliseconds(50))
+            return state.height
+        }
+        let plain = try await height(evidence: false)
+        let withEvidence = try await height(evidence: true)
+        #expect(plain > 0)
+        #expect(withEvidence == plain, "Files and words belong in the full question view, not the banner")
+        #expect(withEvidence <= 44)
+    }
+
+    @MainActor private final class HeightState { var height: CGFloat = 0 }
+
     private func accessibilityContains(_ label: String, in element: NSObject) -> Bool {
         for name in ["accessibilityLabel", "accessibilityValue"] {
             let selector = NSSelectorFromString(name)

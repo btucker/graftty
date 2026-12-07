@@ -51,9 +51,20 @@ struct AttentionHandoffDrainTests {
         struct DiskFull: Error {}
         let drain = AttentionHandoffDrain(handoff: handoff, apply: { _ in }, persist: { throw DiskFull() })
 
-        await drain.drain()
+        #expect(await drain.drain() == false)
 
         #expect(try handoff.takeActivities { _ in }.count == 1, "the event was deleted although its save failed")
+    }
+
+    /// CONTEXT-107: a launch must not bind the caller's turn from a state the failed drain left stale.
+    @Test func drainAndWaitReportsAFailedPass() async throws {
+        let (handoff, root) = try makeHandoff()
+        defer { try? FileManager.default.removeItem(at: root) }
+        struct DiskFull: Error {}
+        let failing = AttentionHandoffDrain(handoff: handoff, apply: { _ in }, persist: { throw DiskFull() })
+        #expect(await failing.drainAndWait() == false)
+        let working = AttentionHandoffDrain(handoff: handoff, apply: { _ in }, persist: {})
+        #expect(await working.drainAndWait() == true)
     }
 
     @Test func aSuccessfulSaveRemovesTheEvent() async throws {
@@ -75,7 +86,7 @@ struct AttentionHandoffDrainTests {
         var applied = 0
         let drain = AttentionHandoffDrain(handoff: handoff, apply: { _ in applied += 1 }, persist: { await save.save() })
 
-        let first = Task { await drain.drain() }
+        let first = Task { _ = await drain.drain() }
         await waitUntil { save.started == 1 }
         // The observer fires again (file write or its 1 s timer) mid-save.
         var secondReturned = false
@@ -90,5 +101,34 @@ struct AttentionHandoffDrainTests {
         await second.value
 
         #expect(applied == 1, "the batch was applied again while its save was in flight")
+    }
+    /// An agent launch must see a turn-start file written while another pass was mid-save (CONTEXT-107).
+    @Test func drainAndWaitReturnsOnlyAfterTheFollowUpPassApplies() async throws {
+        let (handoff, root) = try makeHandoff()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let save = GatedSave()
+        var applied = 0
+        let drain = AttentionHandoffDrain(handoff: handoff, apply: { _ in applied += 1 }, persist: { await save.save() })
+
+        let first = Task { _ = await drain.drain() }
+        await waitUntil { save.started == 1 }
+        try handoff.progress(worktree: "/repo", agentID: "codex-2", runtime: .codex, sessionID: nil)
+        var waited = false
+        let launch = Task {
+            let succeeded = await drain.drainAndWait()
+            waited = true
+            return succeeded
+        }
+        for _ in 0..<5 { await Task.yield() }
+        #expect(!waited, "the waiter returned while a pass was still saving")
+        save.finishAll()
+        await waitUntil { save.started == 2 }
+        #expect(!waited, "the waiter returned before the follow-up pass saved")
+        #expect(applied == 2)
+        save.finishAll()
+        await first.value
+        #expect(await launch.value)
+        #expect(waited)
+        #expect(try handoff.takeActivities { _ in }.isEmpty)
     }
 }

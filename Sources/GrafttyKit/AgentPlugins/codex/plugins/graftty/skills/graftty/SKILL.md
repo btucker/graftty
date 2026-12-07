@@ -50,6 +50,15 @@ Omitted groups stay unchanged. A supplied group replaces that whole group.
   decision, changed request, or major outcome worth remembering. Omit it for
   routine updates. Keep headlines about 60 characters and use plain words.
   Say what changed and why. Distinguish proposals from decisions.
+- `revisions`: up to three facts the user may know that you changed. Send a
+  `revise` when you reverse or narrow the plan, scope, or a decision the user
+  may know, with `was` holding the old value. Send an `extend` when you add
+  one, without `was`. Each has a `subject` of at most 60 characters and a
+  `now` of at most 200. Never send them for routine progress.
+
+  ```json
+  {"revisions":[{"kind":"revise","subject":"Mac drops","now":"Route through the upload channel","was":"Leave as they are"}]}
+  ```
 - `emoji` and up to three distinct `emojiAlternatives`: task-specific single
   glyphs for initial identity. Omit them once identity is assigned.
 - `role`: one line of at most 80 characters saying what you are here to do
@@ -85,10 +94,11 @@ An ask requires an answer. Send it only when input is needed. Include enough
 background for someone who has forgotten the worktree to answer. When there
 are clear choices, give 2 to 4 options with a short label, a few words of cost
 when useful, and `suggested: true` on your pick. Labels must not start with
-`!` or `/`.
+`!` or `/`. When the question is about specific files, list them in `files`:
+up to four repository paths of at most 200 characters each.
 
 ```json
-{"attention":{"kind":"ask","question":"Ship now or wait for CI?","background":"The regression test passed; the suite is running.","options":[{"label":"Wait","cost":"About 15 minutes","suggested":true},{"label":"Ship now","cost":"Full-suite result unknown"}]}}
+{"attention":{"kind":"ask","question":"Ship now or wait for CI?","background":"The regression test passed; the suite is running.","options":[{"label":"Wait","cost":"About 15 minutes","suggested":true},{"label":"Ship now","cost":"Full-suite result unknown"}],"files":["Sources/App/Parser.swift"]}}
 ```
 
 An ask becomes actionable when its turn stops. It expires when that agent

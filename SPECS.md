@@ -6456,6 +6456,46 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-105** When a running host creates a linked worktree, the application shall publish its initial context snapshot before launching the first pane so the agent can report its drawing.
 
+### CONTEXT-106.x
+
+**CONTEXT-106** When a user-prompt hook records input from the user for an agent, the host shall record that input's agent and session and mark it as that agent's active turn input until the agent stops or starts a turn not from the user.
+
+### CONTEXT-107.x
+
+**CONTEXT-107** When an agent launches another agent, the host shall apply pending handoff events first and record the launch source, including the launching turn's user-typed words only when that turn's active input is from the user.
+
+### CONTEXT-108.x
+
+**CONTEXT-108** The application shall keep an agent's launch source unchanged across restart, retry and resume.
+
+### CONTEXT-109.x
+
+**CONTEXT-109** When an ask names files, the application shall accept at most four paths of at most 200 characters each and carry them with the question.
+
+### CONTEXT-110.x
+
+**CONTEXT-110** When a context update carries revisions, the application shall accept at most three, each with a 1 to 60 character subject and 1 to 200 character now, require was for a revision and forbid it for an extension, and treat a revisions-only update as a change.
+
+### CONTEXT-111.x
+
+**CONTEXT-111** When an agent reports revisions, the host shall retain them on that agent with their time, keep the newest 32, and ignore a repeat with the same receipt, subject and now.
+
+### CONTEXT-112.x
+
+**CONTEXT-112** While an agent asks with files, its card and the full question view of the iPhone request banner shall list the file names beneath the question, and show the launch source words only when they were verified.
+
+### CONTEXT-113.x
+
+**CONTEXT-113** When the user leaves a worktree after a counted visit and does not return within two minutes, the application shall record where the user left on that device.
+
+### CONTEXT-114.x
+
+**CONTEXT-114** While a worktree has reported revisions newer than where the user left on this device, the Purpose block shall show them under the label Since you've been gone, revisions before extensions, each with its author.
+
+### CONTEXT-115.x
+
+**CONTEXT-115** The application shall take launch-source words, which it renders in the user style, only from the user-typed parts of an input.
+
 ## MEM — MEM
 
 ### MEM-1.x

@@ -55,6 +55,16 @@ struct ControlRequestCoreTests {
         var beforeAgentClose: (@MainActor () async -> Void)?
         var beforeCompletionAppend: (@MainActor () async throws -> Void)?
         var controlCapabilities: Set<ControlCapability> = [.worktreeBase]
+        var drainCalls = 0
+        /// Stands in for pending handoff files the host applies before launching an agent (CONTEXT-107).
+        var onDrainAttentionHandoff: (@MainActor () -> Void)?
+        /// False stands in for a drain whose apply or save failed.
+        var drainSucceeds = true
+        func drainAttentionHandoff() async -> Bool {
+            drainCalls += 1
+            onDrainAttentionHandoff?()
+            return drainSucceeds
+        }
 
         init() throws {
             root = FileManager.default.temporaryDirectory.appendingPathComponent("control-core-\(UUID().uuidString)")
@@ -174,6 +184,34 @@ struct ControlRequestCoreTests {
         #expect(result == .teamHookOutput("{}"))
         #expect(platform.state.worktree(forPath: "/repo")?.unseenAgentStop?.recap?.need == "Approve?")
         #expect(platform.notifications.count == 1)
+    }
+
+    /// CONTEXT-107: only an agent's launch reads its caller's turn, so a launch with no caller agent skips the drain.
+    @Test("A launch without a caller agent does not wait for the Attention handoff")
+    func callerlessLaunchSkipsTheHandoffDrain() async throws {
+        let platform = try RecordingPlatform()
+        platform.controlCapabilities.insert(.paneAgent)
+        let response = await ControlRequestCore.handleRequest(.agent(.init(action: .add, callerWorktree: "/repo",
+            name: "Uploader", worktree: "/repo", provider: .claude)), platform: platform)
+        guard case .agents = response else {
+            Issue.record("Expected agent launch, got \(String(describing: response))")
+            return
+        }
+        #expect(platform.drainCalls == 0)
+    }
+
+    /// CONTEXT-106: a stop that reaches the host through the socket fallback ends the agent's turn too.
+    @Test("A socket Stop ends the agent's active turn")
+    func socketStopEndsActiveTurn() async throws {
+        let platform = try RecordingPlatform()
+        let recap = AttentionRecap(title: "Fix", completed: "Tested.", next: "Review.")
+        _ = await ControlRequestCore.handleRequest(.attentionReport(callerWorktree: "/repo", callerAgentID: "codex-a", recap: recap), platform: platform)
+        platform.state.repos[0].worktrees[0].recordTurnProgress(input: .init(text: "fix it", at: .now), agentID: "codex-a",
+                                                                 sessionID: "s", hookEvent: .userPromptSubmit)
+        try #require(platform.state.repos[0].worktrees[0].activeTurnInput(for: "codex-a") != nil)
+        let result = await ControlRequestCore.handleRequest(.teamHook(callerWorktree: "/repo", callerAgentID: "codex-a", runtime: .codex, event: .stop, sessionID: "s", paneSessionName: nil, turnID: "turn"), platform: platform)
+        #expect(result == .teamHookOutput("{}"))
+        #expect(platform.state.repos[0].worktrees[0].activeTurnInput(for: "codex-a") == nil)
     }
 
     @Test("Completing an earlier report preserves a newer brief and does not repeat its history entry")

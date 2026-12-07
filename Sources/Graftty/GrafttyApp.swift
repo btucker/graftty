@@ -940,9 +940,8 @@ struct GrafttyApp: App {
                     binding.wrappedValue.repos[index.repo].worktrees[index.worktree].recordAgentResponse(event.response)
                 case .progress(let event):
                     guard let index = binding.wrappedValue.indices(forWorktreePath: event.worktree) else { return }
-                    if let input = event.userInput {
-                        binding.wrappedValue.repos[index.repo].worktrees[index.worktree].recordUserInput(input)
-                    }
+                    binding.wrappedValue.repos[index.repo].worktrees[index.worktree].recordTurnProgress(
+                        input: event.userInput, agentID: event.agentID, sessionID: event.sessionID, hookEvent: event.hookEvent)
                     if event.clearsAttention {
                         Self.clearAgentAttention(
                             callerPath: event.worktree,
@@ -955,7 +954,8 @@ struct GrafttyApp: App {
                         )
                     }
                 case .stop(let event):
-                    guard binding.wrappedValue.worktree(forPath: event.worktree) != nil else { return }
+                    guard let index = binding.wrappedValue.indices(forWorktreePath: event.worktree) else { return }
+                    binding.wrappedValue.repos[index.repo].worktrees[index.worktree].recordTurnStop(agentID: event.agentID)
                     Self.recordStoppedTurn(
                         callerPath: event.worktree, runtime: event.runtime,
                         callerAgentID: event.agentID, sessionID: event.sessionID,
@@ -980,6 +980,7 @@ struct GrafttyApp: App {
                 await attentionHandoff.finishContextWrites()
             }
         )
+        services.attentionDrain = attentionDrain
         do {
             try attentionObserver.start {
                 Task { @MainActor in await attentionDrain.drain() }

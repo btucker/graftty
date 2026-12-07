@@ -97,7 +97,9 @@ struct WorkspaceContentView: View {
                 AnyView(WorktreePurposeBlock(brief: $0, foreground: theme.foreground,
                                              stats: attentionContext?.worktree.stats,
                                              prBadge: attentionContext?.worktree.prBadge,
-                                             showsNowSummary: WorktreePurposeBlock.showsStatus(leadIsShown: leadIsShown)))
+                                             showsNowSummary: WorktreePurposeBlock.showsStatus(leadIsShown: leadIsShown),
+                                             agents: attentionContext?.worktree.agents ?? [],
+                                             since: WorktreeDepartureStore.shared.leftAt(WorktreeNavigationTarget.local(worktree.path).departureKey)))
             },
             notices: WorktreeUnroutedNotices(context: attentionContext, cardSessions: Set(tiles.compactMap(\.session)),
                                              foreground: theme.foreground).map { AnyView($0) },

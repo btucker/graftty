@@ -78,6 +78,14 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
     public var nativeAgentID: String?
     public var nativeBindingDate: Date?
     public var parentManagedAgentID: String?
+    /// Who launched this agent and the user's words that asked for it. Set once at launch;
+    /// restart, retry and resume keep it (CONTEXT-108).
+    public private(set) var launchSource: AgentLaunchSource?
+
+    public mutating func bindLaunchSource(_ source: AgentLaunchSource) {
+        guard launchSource == nil else { return }
+        launchSource = source
+    }
     /// What this agent says it is here to do, and the roles that one replaced (AGENT-3.53).
     public private(set) var role: String?
     public private(set) var previousRoles: [AgentRole]?
@@ -129,6 +137,23 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
         milestones = list
     }
 
+    /// Facts this agent reported revising or extending, oldest first (CONTEXT-111).
+    public private(set) var revisions: [ReportedRevision]?
+
+    public mutating func recordRevisions(_ revisions: [ContextRevision], receiptID: UUID?, at date: Date) {
+        guard !revisions.isEmpty else { return }
+        var list = self.revisions ?? []
+        for revision in revisions where !list.contains(where: {
+            $0.receiptID == receiptID && $0.subject == revision.subject && $0.now == revision.now
+        }) {
+            list.append(ReportedRevision(receiptID: receiptID, timestamp: date.timeIntervalSinceReferenceDate, revision: revision))
+        }
+        // Stable sort keeps the reported order of one update's entries.
+        list = list.enumerated().sorted { ($0.element.timestamp, $0.offset) < ($1.element.timestamp, $1.offset) }.map(\.element)
+        if list.count > 32 { list.removeFirst(list.count - 32) }
+        self.revisions = list
+    }
+
     /// The first sentence of the prompt this agent was launched with, as a role until it reports one.
     public var launchRole: String? {
         guard let prompt = initialPrompt, !prompt.hasPrefix(WorktreeAgentLaunchCommand.bootstrapPrompt),
@@ -176,6 +201,18 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
         self.launchAssignmentID = self.assignmentID
         self.status = status
         self.results = []
+    }
+
+    /// Whether `input` is the prompt Graftty launched this agent with (or retried it with). Compared as
+    /// history stores it, trimmed and bounded, by the task prefix that the session instructions follow.
+    /// Graftty follows the task only with a line break and its image list or session instructions, so
+    /// text that merely begins with the task is the user's.
+    func isLaunchPrompt(_ input: WorktreeHistory.UserInput) -> Bool {
+        let task = WorktreeHistory.UserInput(text: WorktreeAgentLaunchCommand.initialPrompt(initialPrompt),
+                                             at: .distantPast, runtime: input.runtime)
+        guard !task.text.isEmpty, input.text.hasPrefix(task.text) else { return false }
+        let rest = input.text.dropFirst(task.text.count)
+        return rest.isEmpty || input.wasTruncated || rest.first?.isNewline == true || rest.contains("Managed agent \(id),")
     }
 
     public func launchPrompt(_ task: String?) -> String {

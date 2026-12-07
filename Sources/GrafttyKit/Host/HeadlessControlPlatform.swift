@@ -26,6 +26,16 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
     var instructionsDirectory: URL { runtime.configuration.stateDirectory }
 
     func stateDidChange() throws { try runtime.save() }
+    func drainAttentionHandoff() async -> Bool {
+        guard let handoff = runtime.maintenance?.handoff else { return true }
+        do {
+            try runtime.consumeAttentionActivities(handoff: handoff)
+            return true
+        } catch {
+            NSLog("[Graftty] Attention file handoff failed: %@", String(describing: error))
+            return false
+        }
+    }
     func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn? {
         runtime.worktreeStats[path]?.measuredCodeChurn
     }
