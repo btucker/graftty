@@ -662,8 +662,19 @@ struct AgentPluginInstallerTests {
                 let handlers = groups.flatMap { group in
                     (group["hooks"] as? [[String: Any]]) ?? []
                 }
-                #expect(!handlers.isEmpty)
-                #expect(handlers.allSatisfy { $0["timeout"] as? Int == 2 })
+                // AGENT-6.226: the Chat permission handler waits for Chat's answer.
+                let attention = handlers.filter { ($0["command"] as? String)?.contains("chat-permission") != true }
+                #expect(!attention.isEmpty)
+                #expect(attention.allSatisfy { $0["timeout"] as? Int == 2 })
+            }
+            if provider == "claude" {
+                let handlers = (hooks["PermissionRequest"] as? [[String: Any]] ?? [])
+                    .flatMap { ($0["hooks"] as? [[String: Any]]) ?? [] }
+                let chat = try #require(handlers.first {
+                    ($0["command"] as? String)?.contains("graftty team hook claude chat-permission") == true
+                })
+                #expect(chat["timeout"] as? Int == 600)
+                #expect((chat["command"] as? String)?.hasPrefix(#"[ "${GRAFTTY_DISABLE_AGENT_HOOKS:-}" = "1" ] ||"#) == true)
             }
             let stop = try #require(hooks["Stop"] as? [[String: Any]])
             let stopCommands = stop.flatMap { group in
@@ -744,7 +755,7 @@ struct AgentPluginInstallerTests {
             let hooks = try String(contentsOf: destination
                 .appendingPathComponent(provider)
                 .appendingPathComponent("plugins/graftty/hooks/hooks.json"))
-            let expectedHookCount = provider == "claude" ? 7 : 5
+            let expectedHookCount = provider == "claude" ? 8 : 5
             #expect(hooks.components(separatedBy: "GRAFTTY_DISABLE_AGENT_HOOKS").count - 1 == expectedHookCount)
             #expect(hooks.contains("/Applications/Graftty.app/Contents/Helpers/graftty team hook"))
         }

@@ -31,4 +31,9 @@ struct TeamLegacyHookCompatibilityTests {
         #expect(legacy.event == plugin.event)
         #expect(!TeamHook.helpMessage().contains("--skill-managed"))
     }
+
+    @Test func chatPermissionIsAClaudeHookEvent() throws {
+        _ = try TeamHook.parse(["claude", "chat-permission", "--skill-managed"])
+        #expect(throws: (any Error).self) { try TeamHook.parse(["claude", "chat-permissions"]) }
+    }
 }

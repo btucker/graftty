@@ -194,7 +194,7 @@ struct TeamHook: ParsableCommand {
         guard TeamHookRuntime(rawValue: runtime) != nil else {
             throw ValidationError("runtime must be one of: codex, claude, antigravity")
         }
-        guard TeamHookEvent(rawValue: event) != nil else {
+        guard TeamHookEvent(rawValue: event) != nil || event == Self.chatPermissionEvent else {
             throw ValidationError(
                 "event must be one of: session-start, user-prompt-submit, pre-tool-use, post-tool-use, post-tool-use-failure, permission-request, stop"
             )
@@ -209,6 +209,10 @@ struct TeamHook: ParsableCommand {
         // `session_id`, which we prefer over the env-var fallback.
         let stdinData = FileHandle.standardInput.readDataToEndOfFile()
         let stdinPayload = (try? JSONSerialization.jsonObject(with: stdinData) as? [String: Any]) ?? [:]
+        if event == Self.chatPermissionEvent {
+            if runtime == TeamHookRuntime.claude.rawValue { Self.runChatPermission(payload: stdinPayload) }
+            return
+        }
         let stdinSessionID = stdinPayload["session_id"] as? String
         let runtime = TeamHookRuntime(rawValue: runtime)!
         let event = TeamHookEvent(rawValue: event)!
@@ -398,6 +402,35 @@ struct TeamHook: ParsableCommand {
     /// receives, so keep it when the app is unreachable, busy, or failing —
     /// but only inside a Graftty terminal. The plugins are user-global, and
     /// agents started elsewhere must not get Graftty's worktree rules.
+    /// A second Claude `PermissionRequest` hook that offers the tool call to
+    /// Chat. It is not a `TeamHookEvent`: it carries no attention signal.
+    static let chatPermissionEvent = "chat-permission"
+
+    /// AGENT-6.226: prints a decision only when Chat makes one; every other
+    /// outcome exits 0 silently and leaves the terminal dialog in charge.
+    static func runChatPermission(payload: [String: Any]) {
+        let environment = ProcessInfo.processInfo.environment
+        guard ClaudeChatPermissionHook.isEnabled(environment: environment),
+              let request = ClaudeChatPermissionHook.request(
+                  payload: payload, paneSessionName: TeamRegisterPaneResolver.paneSessionName(env: environment),
+                  hookPID: getpid()
+              ) else { return }
+        let hook = ClaudeChatPermissionHook(send: { try SocketClient.sendExpectingResponse($0) })
+        // Claude cancels the hook when the terminal answers first.
+        let signals = [SIGTERM, SIGINT, SIGHUP].map { number -> DispatchSourceSignal in
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+            source.setEventHandler {
+                hook.withdraw(request)
+                Foundation.exit(0)
+            }
+            source.resume()
+            return source
+        }
+        defer { signals.forEach { $0.cancel() } }
+        if let output = hook.run(request) { print(output) }
+    }
+
     static func unrenderedHookOutput(
         runtime: TeamHookRuntime,
         event: TeamHookEvent,

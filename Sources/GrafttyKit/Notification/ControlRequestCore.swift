@@ -63,6 +63,8 @@ public enum ControlRequestCore {
             return nil
         case .agent(let request):
             return await AgentControl.handle(request, platform: platform)
+        case .chatPermissionRegister, .chatPermissionPoll, .chatPermissionWithdraw:
+            return await chatPermission(message, registry: platform.chatPermissions)
         case .attentionReport(let callerPath, let callerAgentID, let recap):
             guard recap.isValid, platform.state.worktree(forPath: callerPath) != nil else {
                 return .error("invalid attention recap or unknown worktree")
@@ -157,6 +159,24 @@ public enum ControlRequestCore {
              .mcpConnection, .mcpBridge, .remoteSkills, .remotePlacement, .listRemoteHosts,
              .linuxSetupIdentity, .completeLinuxSetup, .addInvitedRunner:
             return await platform.handlePlatformRequest(message)
+        }
+    }
+
+    /// AGENT-6.225: the registry is an actor, so the decision bookkeeping runs
+    /// off the main actor; a host without Chat answers `.unsupported`.
+    static func chatPermission(_ message: NotificationMessage,
+                               registry: ClaudeChatPermissionRegistry?) async -> ResponseMessage {
+        guard let registry else { return .chatPermission(.unsupported) }
+        switch message {
+        case .chatPermissionRegister(let request):
+            return .chatPermission(await registry.register(request))
+        case .chatPermissionPoll(let requestID, let secret):
+            return .chatPermission(await registry.poll(requestID: requestID, secret: secret))
+        case .chatPermissionWithdraw(let requestID, let secret):
+            await registry.withdraw(requestID: requestID, secret: secret)
+            return .chatPermission(.gone)
+        default:
+            return .error("not a chat permission message")
         }
     }
 

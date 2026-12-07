@@ -138,6 +138,10 @@ public enum NotificationMessage: Sendable, Equatable {
     case worktreePinCapability
     case setWorktreePinned(worktreePath: String, isPinned: Bool)
     case worktreeRemoveStatus(operationID: String)
+    /// The Claude `PermissionRequest` hook offers a tool call to Chat.
+    case chatPermissionRegister(ChatPermissionRequest)
+    case chatPermissionPoll(requestID: String, secret: String)
+    case chatPermissionWithdraw(requestID: String, secret: String)
 }
 
 public extension NotificationMessage {
@@ -229,6 +233,8 @@ extension NotificationMessage: Codable {
         case paneSessionName = "pane_session_name"
         case recap
         case pressEnter = "press_enter"
+        case requestID = "request_id"
+        case secret
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -411,6 +417,17 @@ extension NotificationMessage: Codable {
         case .worktreeRemoveStatus(let operationID):
             try container.encode("worktree_remove_status", forKey: .type)
             try container.encode(operationID, forKey: .operationID)
+        case .chatPermissionRegister(let request):
+            try container.encode("chat_permission_register", forKey: .type)
+            try container.encode(request, forKey: .request)
+        case .chatPermissionPoll(let requestID, let secret):
+            try container.encode("chat_permission_poll", forKey: .type)
+            try container.encode(requestID, forKey: .requestID)
+            try container.encode(secret, forKey: .secret)
+        case .chatPermissionWithdraw(let requestID, let secret):
+            try container.encode("chat_permission_withdraw", forKey: .type)
+            try container.encode(requestID, forKey: .requestID)
+            try container.encode(secret, forKey: .secret)
         }
     }
 
@@ -610,6 +627,14 @@ extension NotificationMessage: Codable {
             self = .worktreeRemoveStatus(
                 operationID: try container.decode(String.self, forKey: .operationID)
             )
+        case "chat_permission_register":
+            self = .chatPermissionRegister(try container.decode(ChatPermissionRequest.self, forKey: .request))
+        case "chat_permission_poll":
+            self = .chatPermissionPoll(requestID: try container.decode(String.self, forKey: .requestID),
+                                       secret: try container.decode(String.self, forKey: .secret))
+        case "chat_permission_withdraw":
+            self = .chatPermissionWithdraw(requestID: try container.decode(String.self, forKey: .requestID),
+                                           secret: try container.decode(String.self, forKey: .secret))
         default:
             throw DecodingError.dataCorrupted(.init(codingPath: [CodingKeys.type], debugDescription: "Unknown message type: \(type)"))
         }
@@ -904,6 +929,7 @@ public enum ResponseMessage: Sendable, Equatable {
     /// `ControlCapability` raw values; unknown names from a newer app are kept.
     case capabilities([String])
     case agents([AgentControlRecord])
+    case chatPermission(ChatPermissionState)
 }
 
 public extension ResponseMessage {
@@ -928,6 +954,7 @@ public extension ResponseMessage {
         case .worktreeRemove: "worktree_remove"
         case .capabilities: "capabilities"
         case .agents: "agents"
+        case .chatPermission: "chat_permission"
         }
     }
 }
@@ -937,7 +964,7 @@ extension ResponseMessage: Codable {
         case type, code, message, panes, output, messages, text, operation, identity, capabilities, hosts, placement, agentSkills, mcpProxy, mcpConnections
         case operationID = "operation_id"
         case teamName = "team_name"
-        case members, agents
+        case members, agents, state
         case nextBeforeID = "next_before_id"
         case nextAfterID = "next_after_id"
         case snapshotThroughID = "snapshot_through_id"
@@ -990,6 +1017,8 @@ extension ResponseMessage: Codable {
             try container.encode(records, forKey: .agents)
         case .capabilities(let names):
             try container.encode(names, forKey: .capabilities)
+        case .chatPermission(let state):
+            try container.encode(state, forKey: .state)
         }
     }
 
@@ -1052,6 +1081,8 @@ extension ResponseMessage: Codable {
             self = .worktreeRemove(
                 try container.decode(WorktreeRemoveStatus.self, forKey: .operation)
             )
+        case "chat_permission":
+            self = .chatPermission(try container.decode(ChatPermissionState.self, forKey: .state))
         default:
             throw DecodingError.dataCorrupted(.init(codingPath: [CodingKeys.type], debugDescription: "Unknown response type: \(type)"))
         }

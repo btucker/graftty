@@ -6088,6 +6088,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.224** When reading the Claude input box, the application shall treat faint placeholder text as empty, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque and missing boxes as unreadable.
 
+**AGENT-6.225** When a Claude permission request is registered, the host shall release a Chat decision only to a poll carrying the same secret.
+
+**AGENT-6.226** When the Chat permission hook runs on a host without Chat, or with hooks disabled, the hook shall exit 0 at once with no output.
+
+**AGENT-6.227** When the terminal answers first and the hook is cancelled, the host shall drop the request.
+
 ## CLI — CLI
 
 ### CLI-1.x
