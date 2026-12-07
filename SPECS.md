@@ -6074,6 +6074,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.217** While a Chat viewer has not said it understands terminal drafts, the application shall send it no terminal draft and report a changed draft as busy.
 
+**AGENT-6.218** When Chat reads a Claude transcript, the application shall show the user's prompts as user rows and skip meta, subagent, attachment, and bookkeeping rows.
+
+**AGENT-6.219** When a Claude Bash tool call appears, the application shall show a command row that its tool result completes with the tail of the output.
+
+**AGENT-6.220** When a Claude tool call edits a file, the application shall show a file-change row naming the file, and other tools as tool rows.
+
+**AGENT-6.221** When another Claude session sends this agent a message, the application shall show it in Chat as a notice with the message text.
+
+**AGENT-6.222** When a Claude transcript line is written in two pieces, the application shall decode it once, after it is complete.
+
 ## CLI — CLI
 
 ### CLI-1.x
