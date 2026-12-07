@@ -38,19 +38,14 @@ public struct SkippedSkillsNoticeView: View {
 
     public var body: some View {
         if !notice.skills.isEmpty {
+            let details = SkippedSkillsDetails(skills: notice.skills)
             VStack(alignment: .leading, spacing: 6) {
-                Text("Some source configuration could not be installed")
-                    .font(.subheadline.weight(.medium))
-                let rows = VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(notice.skills.enumerated()), id: \.offset) { _, skill in
-                        Text("\(skill.name) — \(skill.reason)").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
+                details.heading
                 // An unusable shared skill store skips every linked skill; keep Continue on screen.
                 if notice.skills.count > 6 {
-                    ScrollView { rows.frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 120)
+                    ScrollView { details.rows.frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 120)
                 } else {
-                    rows
+                    details.rows
                 }
                 HStack {
                     Spacer()
@@ -59,6 +54,32 @@ public struct SkippedSkillsNoticeView: View {
             }
             .textSelection(.enabled)
             .accessibilityIdentifier("skipped-claude-skills")
+        }
+    }
+}
+
+struct SkippedSkillsDetails {
+    let skills: [ClaudeProfileSkippedSkill]
+
+    var heading: some View {
+        Group {
+            if skills.count == 1 {
+                Text("1 item skipped")
+            } else {
+                Text("\(skills.count) items skipped")
+            }
+        }
+        .font(.subheadline.weight(.medium))
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    var rows: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(skills.enumerated()), id: \.offset) { _, skill in
+                Text("\(skill.name) — \(skill.reason)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }
