@@ -94,10 +94,11 @@ An ask requires an answer. Send it only when input is needed. Include enough
 background for someone who has forgotten the worktree to answer. When there
 are clear choices, give 2 to 4 options with a short label, a few words of cost
 when useful, and `suggested: true` on your pick. Labels must not start with
-`!` or `/`.
+`!` or `/`. When the question is about specific files, list them in `files`:
+up to four repository paths of at most 200 characters each.
 
 ```json
-{"attention":{"kind":"ask","question":"Ship now or wait for CI?","background":"The regression test passed; the suite is running.","options":[{"label":"Wait","cost":"About 15 minutes","suggested":true},{"label":"Ship now","cost":"Full-suite result unknown"}]}}
+{"attention":{"kind":"ask","question":"Ship now or wait for CI?","background":"The regression test passed; the suite is running.","options":[{"label":"Wait","cost":"About 15 minutes","suggested":true},{"label":"Ship now","cost":"Full-suite result unknown"}],"files":["Sources/App/Parser.swift"]}}
 ```
 
 An ask becomes actionable when its turn stops. It expires when that agent
