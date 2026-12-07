@@ -11,7 +11,7 @@ public final class PagedZmxAttachEngine: PagedTerminalStream, TerminalSizeReport
     public typealias Config = ZmxAttachEngine.Config
     public enum Error: Swift.Error { case unsupported, alreadyStarted, closed, invalidFrame, socket(Int32) }
     public var usesHostClipboard: Bool { true }
-    public var sharesHostFileSystem: Bool { true }
+    public var sharesHostFileSystem: Bool { config.spawnConfiguration?.sharesHostFileSystem ?? true }
     public let events: AsyncStream<PagedTerminalEvent>
     private let outputBuffer: TerminalEventBuffer<PagedTerminalEvent>
     private let config: Config

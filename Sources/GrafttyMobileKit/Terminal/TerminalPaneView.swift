@@ -106,7 +106,7 @@ public struct TerminalPaneView: UIViewRepresentable {
     /// forward to `SessionClient.sendPaste(_:)`. (IOS-11.8)
     public let onPasteRequested: (() -> Void)?
     /// Files a paste or drop saved on this device, for the pane's host
-    /// (IOS-11.36). Nil discards them: no device path is ever typed.
+    /// (IOS-11.36). Nil discards them rather than typing their device paths.
     public let onFilesPasted: (([URL]) -> Void)?
     public let onBackRequested: (() -> Void)?
     /// Captures the live `TerminalInputContainerView` so the SwiftUI

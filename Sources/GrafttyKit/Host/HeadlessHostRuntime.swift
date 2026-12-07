@@ -521,7 +521,8 @@ public final class HeadlessHostRuntime {
 
     public func spawn(session: PaneSessionID, path: String, command: String? = nil,
                       initialWindowSize: PtyProcess.WindowSize? = nil) -> ZmxSpawnConfiguration {
-        let command = placements.environment(for: path).map { DevContainerPreparer.shellCommand(for: $0, command: command) } ?? command
+        let container = placements.environment(for: path)
+        let command = container.map { DevContainerPreparer.shellCommand(for: $0, command: command) } ?? command
         var environment = ProcessInfo.processInfo.environment
         for key in ZmxLauncher.leakyEnvKeysToStripAtAppLaunch { environment.removeValue(forKey: key) }
         #if os(Linux)
@@ -532,7 +533,7 @@ public final class HeadlessHostRuntime {
         if let inherited = environment.removeValue(forKey: "GRAFTTY_CLAUDE_PROFILE"), let path = environment["PATH"] {
             environment["PATH"] = path.components(separatedBy: ":").filter { $0 != inherited + "/bin" }.joined(separator: ":")
         }
-        if placements.environment(for: path) == nil, let index = try? indices(path),
+        if container == nil, let index = try? indices(path),
            let revision = state.repos[index.repo].worktrees[index.worktree].runnerClaudeRevision, RunnerClaudeProfile.valid(revision) {
             let profile = configuration.claudeProfileDirectory.appendingPathComponent(state.repos[index.repo].id.uuidString).appendingPathComponent(revision)
             environment["GRAFTTY_CLAUDE_PROFILE"] = profile.path
@@ -551,6 +552,7 @@ public final class HeadlessHostRuntime {
                 env: config.env, workingDirectory: config.workingDirectory, shellReadySignalAvailable: false)
         }
         config.initialWindowSize = initialWindowSize
+        config.sharesHostFileSystem = container == nil
         return config
     }
 

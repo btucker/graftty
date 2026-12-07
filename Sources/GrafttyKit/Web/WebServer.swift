@@ -938,6 +938,8 @@ public final class WebServer {
                 followDisplayGrid: { [loop = context.eventLoop] snapshot in
                     loop.execute { followOnLoop.value(snapshot) }
                 },
+                // The session's shell runs on this host (IOS-11.33).
+                fileStaging: HostFileStaging(),
                 dispatchImageCommit: { [loop = context.eventLoop] action in
                     loop.execute(action)
                 }

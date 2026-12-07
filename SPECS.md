@@ -3010,7 +3010,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.32** When the host stages a file upload, it shall first remove staged uploads older than 24 hours.
 
-**IOS-11.33** If a pane's shell cannot read the host's files, such as a pane relayed from another machine, then the host shall not advertise file uploads and shall reject one without writing a file or typing a path.
+**IOS-11.33** If a pane's shell cannot read the host's files, such as a pane relayed from another machine or one running in a dev container, then the host shall not advertise file uploads and shall reject one without writing a file or typing a path.
 
 **IOS-11.34** When the user pastes or drops files on mobile, the application shall upload each file in turn to the pane's host under its own name and remove the copy saved on the device, holding later typing until the host has typed every file's path.
 

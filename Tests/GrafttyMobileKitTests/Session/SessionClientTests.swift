@@ -2066,6 +2066,71 @@ struct SessionClientTests {
         try await expectNever("anything sent") { !binaryFrames(ws).isEmpty || !uploadBegins(ws).isEmpty }
     }
 
+    @Test
+    func refusedFilePasteStaysExplainedAfterTheCurrentPasteFinishes() async throws {
+        let ws = FakeWS()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.start()
+        defer { client.stop() }
+        try await confirmOwner(client, ws: ws)
+        client.handleTextFrame(WebControlEnvelope.imagePaste(.fileAvailable).encoded())
+        let first = try stagedFiles(["a.pdf": Data("one".utf8)])
+        client.sendFilePaste(first)
+        let late = try stagedFiles(["b.pdf": Data("two".utf8)])
+        client.sendFilePaste(late)
+        #expect(!FileManager.default.fileExists(atPath: late[0].path))
+
+        try await waitUntil("first file committed") { imageCommitID(ws) != nil }
+        let id = try #require(uploadBegins(ws).first?.id)
+        client.handleTextFrame(WebControlEnvelope.imagePaste(.result(id: id, error: nil)).encoded())
+        #expect(client.imagePasteProgress == nil)
+        #expect(client.imagePasteError?.contains("Wait for the current paste") == true)
+    }
+
+    @Test
+    func filePasteSendsTheNameTheFileHadBeforeStaging() async throws {
+        let ws = FakeWS()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.start()
+        defer { client.stop() }
+        try await confirmOwner(client, ws: ws)
+        client.handleTextFrame(WebControlEnvelope.imagePaste(.fileAvailable).encoded())
+        // TerminalFileStaging names a staged copy `<name>-<seconds>[-n].<ext>`.
+        client.sendFilePaste(try stagedFiles(["My Report-1733500000-2.pdf": Data("one".utf8)]))
+        try await waitUntil("file begun") { !uploadBegins(ws).isEmpty }
+        #expect(uploadBegins(ws).first?.fileName == "My Report.pdf")
+    }
+
+    @Test
+    func interruptedFilePasteSaysFile() async throws {
+        let ws = FakeWS()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.start()
+        defer { client.stop() }
+        try await confirmOwner(client, ws: ws)
+        client.handleTextFrame(WebControlEnvelope.imagePaste(.fileAvailable).encoded())
+        client.sendFilePaste(try stagedFiles(["a.pdf": Data("one".utf8)]))
+        try await waitUntil("file committed") { imageCommitID(ws) != nil }
+        let other = try ownershipSnapshot(ownerClientID: DisplayClientID("other"), ownerKind: .mac,
+                                          cols: 80, rows: 24, epoch: 2)
+        client.handleTextFrame(WebControlEnvelope.ownership(other).encoded())
+        #expect(client.imagePasteError?.hasPrefix("File paste was interrupted") == true)
+    }
+
+    @Test
+    func emptyFilePasteSaysTheFileIsEmpty() async throws {
+        let ws = FakeWS()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.start()
+        defer { client.stop() }
+        try await confirmOwner(client, ws: ws)
+        client.handleTextFrame(WebControlEnvelope.imagePaste(.fileAvailable).encoded())
+        client.sendFilePaste(try stagedFiles(["empty.bin": Data()]))
+        try await waitUntil("refused") { client.imagePasteError != nil }
+        #expect(client.imagePasteError?.contains("empty") == true)
+        #expect(uploadBegins(ws).isEmpty)
+    }
+
     private func imageCommitID(_ ws: FakeWS) -> UUID? {
         ws.sent.compactMap { frame -> UUID? in
             guard case .text(let text) = frame,

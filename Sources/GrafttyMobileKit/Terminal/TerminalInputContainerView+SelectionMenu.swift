@@ -218,9 +218,10 @@ extension TerminalInputContainerView: UIEditMenuInteractionDelegate {
         UIPasteboard.general.hasStrings || UIPasteboard.general.hasImages || TerminalPasteboardContent.hasFiles()
     }
 
-    /// A clipboard image or text goes to ``onPasteRequested``; a copied
-    /// file, such as a PDF from Files, takes the terminal's own paste,
-    /// which saves it and hands it to ``onFilesPasted`` (IOS-11.36).
+    /// A clipboard image or text goes to ``onPasteRequested``; document
+    /// data with no text beside it, such as a copied PDF, takes the
+    /// terminal's own paste, which saves it and hands it to
+    /// ``onFilesPasted`` (IOS-11.36).
     private func requestPaste() {
         if !UIPasteboard.general.hasImages, TerminalPasteboardContent.hasFiles() {
             terminalView.paste(nil)

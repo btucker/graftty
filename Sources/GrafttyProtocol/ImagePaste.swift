@@ -5,7 +5,13 @@ import Foundation
 ///
 /// An image upload goes to the host's clipboard. A file upload names its
 /// file in `begin`; the host writes it where the pane's shell can read it
-/// and types its path (IOS-11.29).
+/// and types its path.
+///
+/// @spec IOS-11.29
+/// When a pasted or dropped file is transferred, the application shall name
+/// the file in the upload's begin message and the host shall advertise file
+/// uploads separately from image uploads, leaving the image upload's wire
+/// form unchanged.
 public enum ImagePasteMessage: Codable, Equatable, Sendable {
     // NIO's WebSocket upgrader accepts 16 KiB frames. Four KiB also
     // fits when every base64 slash is JSON-escaped.

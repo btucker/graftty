@@ -344,6 +344,23 @@ struct TerminalPaneViewTests {
         #expect(!FileManager.default.fileExists(atPath: orphan.path))
     }
 
+    /// A paste is diverted from the text path only when staging can take
+    /// what the pasteboard holds; otherwise it would stage nothing and the
+    /// paste would vanish.
+    @Test
+    func onlyStageablePasteboardsCountAsFiles() {
+        let pasteboard = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+        // A file copied in Files or Finder: its URL and its name as text.
+        pasteboard.setItems([[
+            "public.file-url": URL(fileURLWithPath: "/tmp/notes.txt"),
+            "public.utf8-plain-text": "notes.txt",
+        ]])
+        #expect(!TerminalPasteboardContent.hasFiles(in: pasteboard))
+        pasteboard.setItems([["com.adobe.pdf": Data("%PDF-1.7".utf8)]])
+        #expect(TerminalPasteboardContent.hasFiles(in: pasteboard))
+    }
+
     #if !targetEnvironment(macCatalyst)
     @Test("Arming Ctrl preserves marked text while selecting and deleting it")
     func stickyControlDoesNotTransformPendingComposition() throws {

@@ -11,6 +11,10 @@ public struct ZmxSpawnConfiguration: Sendable, Equatable {
     /// first-PWD readiness signal consumed by `TerminalManager`.
     public let shellReadySignalAvailable: Bool
     public var initialWindowSize: PtyProcess.WindowSize? = nil
+    /// False when the shell runs where this host's paths do not reach, such
+    /// as inside a dev container, so a file the host writes is one the
+    /// shell cannot open (IOS-11.33).
+    public var sharesHostFileSystem = true
 
     /// The shell init shim owns startup instead of renderer-driven typing.
     public var runsInitialCommand: Bool { env["GRAFTTY_INITIAL_COMMAND"] != nil }

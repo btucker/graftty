@@ -133,12 +133,14 @@ public enum TerminalPasteboardContent {
             .filter(\.isFileURL)
         }
 
-        /// Whether the pasteboard carries a file rather than text: document
-        /// or image data, or a file's URL. Asked through the detection API,
-        /// which reads no contents.
+        /// Whether the pasteboard carries image or document data that
+        /// ``files(from:completion:)`` would stage, by the same rule it picks
+        /// items with: a pasteboard this diverts from the text path must
+        /// have something to stage, or the paste would vanish. A file's URL
+        /// beside its name as text (a copy from Files or Finder) is text.
+        /// Asked through the detection API, which reads no contents.
         public static func hasFiles(in pasteboard: UIPasteboard = .general) -> Bool {
-            pasteboard.contains(pasteboardTypes: [UTType.fileURL.identifier])
-                || TerminalFileStaging.fileType(among: pasteboard.types) != nil
+            TerminalFileStaging.fileType(among: pasteboard.types) != nil
         }
 
         /// Image or document data on the pasteboard, staged under

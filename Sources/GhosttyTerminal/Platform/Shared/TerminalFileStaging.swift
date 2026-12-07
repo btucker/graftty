@@ -226,6 +226,30 @@ public enum TerminalFileStaging {
         return candidate
     }
 
+    /// The name a staged file had before ``uniqueURL(name:extension:in:)``
+    /// added its time and counter: `Report-1733500000-2.pdf` is
+    /// `Report.pdf`. A name staging did not produce comes back as it is.
+    public static func originalName(of staged: URL) -> String {
+        let fileExtension = staged.pathExtension
+        var parts = staged.deletingPathExtension().lastPathComponent
+            .split(separator: "-", omittingEmptySubsequences: false)
+        func isDigits(_ part: Substring, atLeast count: Int) -> Bool {
+            part.count >= count && part.allSatisfy { $0.isASCII && $0.isNumber }
+        }
+        // The stamp is the time in seconds, ten digits until 2286; a
+        // counter only ever follows one.
+        if parts.count >= 2, isDigits(parts[parts.count - 1], atLeast: 10) {
+            parts.removeLast()
+        } else if parts.count >= 3, isDigits(parts[parts.count - 1], atLeast: 1),
+                  isDigits(parts[parts.count - 2], atLeast: 10) {
+            parts.removeLast(2)
+        } else {
+            return staged.lastPathComponent
+        }
+        let stem = parts.joined(separator: "-")
+        return fileExtension.isEmpty ? stem : "\(stem).\(fileExtension)"
+    }
+
     /// Serialises name choice and write: provider completions arrive on
     /// concurrent queues, and two items with the same name would otherwise
     /// be handed the same path.

@@ -59,6 +59,8 @@ public final class SessionClient {
     public private(set) var imagePasteProgress: Double?
     /// True while the upload in progress is a file rather than an image.
     public private(set) var imagePasteIsFile = false
+    /// What the upload in progress is, for the messages about it.
+    private var imagePasteNoun: String { imagePasteIsFile ? "File" : "Image" }
     public var imagePasteError: String?
     private var supportsImagePaste = false
     private var supportsFilePaste = false
@@ -897,7 +899,7 @@ public final class SessionClient {
         guard role != .preview else { return }
         if let id = imagePasteID {
             guard imagePasteInput.queue(data, replacingOverflow: false) else {
-                finishImagePaste(id: id, error: "Image paste was cancelled because too much input was queued. Queued input was discarded.")
+                finishImagePaste(id: id, error: "\(imagePasteNoun) paste was cancelled because too much input was queued. Queued input was discarded.")
                 return
             }
             recordActivity()
@@ -1020,12 +1022,13 @@ public final class SessionClient {
             ((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) > ImagePasteMessage.maxImageBytes
         }
         guard !tooLarge else { return refuse("Files must be no larger than 10 MB to paste.") }
+        imagePasteError = nil
         pendingFileUploads = Array(files.dropFirst())
         startFileUpload(first)
     }
 
     private func startFileUpload(_ file: URL) {
-        startImagePaste(fileName: file.lastPathComponent) {
+        startImagePaste(fileName: TerminalFileStaging.originalName(of: file)) {
             await Task.detached(priority: .userInitiated) {
                 defer { try? FileManager.default.removeItem(at: file) }
                 return try? Data(contentsOf: file)
@@ -1044,6 +1047,7 @@ public final class SessionClient {
             imagePasteError = "Image paste requires an updated Graftty host running this pane locally."
             return false
         }
+        imagePasteError = nil
         return true
     }
 
@@ -1055,7 +1059,6 @@ public final class SessionClient {
         let noun = fileName == nil ? "Image" : "File"
         imagePasteID = id
         imagePasteIsFile = fileName != nil
-        imagePasteError = nil
         imagePasteProgress = 0
         recordActivity()
         if !isOwner { requestTakeControl() }
@@ -1078,9 +1081,13 @@ public final class SessionClient {
                 return
             }
             guard !data.isEmpty, data.count <= ImagePasteMessage.maxImageBytes else {
-                self?.finishImagePaste(id: id, error: fileName == nil
-                    ? "Clipboard images must be no larger than 10 MB as PNG."
-                    : "Files must be no larger than 10 MB to paste.")
+                let error = if let fileName {
+                    data.isEmpty ? "\(fileName) is empty, so there is nothing to paste."
+                        : "Files must be no larger than 10 MB to paste."
+                } else {
+                    "Clipboard images must be no larger than 10 MB as PNG."
+                }
+                self?.finishImagePaste(id: id, error: error)
                 return
             }
             let ws = await ready.value
@@ -1197,7 +1204,9 @@ public final class SessionClient {
         imagePasteIsFile = false
         Self.discardFiles(pendingFileUploads)
         pendingFileUploads = []
-        imagePasteError = error
+        // A notice raised while this paste ran, such as a refused file
+        // paste, outlasts the paste's success; the overlay hid it meanwhile.
+        if let error { imagePasteError = error }
         imagePasteTask?.cancel()
         imagePasteTask = nil
         imagePasteInputTask?.cancel()
@@ -1210,7 +1219,7 @@ public final class SessionClient {
         supportsImagePaste = false
         supportsFilePaste = false
         if let id = imagePasteID {
-            finishImagePaste(id: id, error: "The connection closed before image paste was confirmed. Check the prompt before trying again.")
+            finishImagePaste(id: id, error: "The connection closed before the \(imagePasteNoun.lowercased()) paste was confirmed. Check the prompt before trying again.")
         }
     }
 
@@ -1595,7 +1604,7 @@ public final class SessionClient {
             if let id = imagePasteID,
                (wasOwner && !retainedOwnership)
                 || (imagePasteEpoch.map { !isOwner || snapshot.epoch != $0 } ?? false) {
-                finishImagePaste(id: id, error: "Image paste was interrupted because pane control changed.")
+                finishImagePaste(id: id, error: "\(imagePasteNoun) paste was interrupted because pane control changed.")
             }
             if isOwner {
                 pendingInput.takeover = nil

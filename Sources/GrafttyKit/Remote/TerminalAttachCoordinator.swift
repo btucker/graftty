@@ -156,7 +156,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
         followDisplayGrid: @escaping @Sendable (DisplayOwnershipSnapshot) -> Void = { _ in },
         supportsImagePaste: Bool = true,
         pasteImage: (@MainActor @Sendable (Data) -> Bool)? = nil,
-        fileStaging: HostFileStaging? = HostFileStaging(),
+        fileStaging: HostFileStaging? = nil,
         dispatchImageCommit: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() }
     ) {
         self.sessionName = sessionName
@@ -332,14 +332,14 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                     self.sendText(WebControlEnvelope.imagePaste(.result(id: id, error: error)).encoded())
                 } else {
                     self.dispatchImageCommit { [weak self] in
-                        self?.enqueuePaste(id: id, input: Data([0x16]))
+                        _ = self?.enqueuePaste(id: id, input: Data([0x16]))
                     }
                 }
             }
         } catch {
             lock.withLock { imageUpload.cancel(id: id) }
             sendText(WebControlEnvelope.imagePaste(.result(
-                id: id, error: "Image upload rejected. Check pane control and try pasting again."
+                id: id, error: "Upload rejected. Check pane control and try pasting again."
             )).encoded())
         }
     }
@@ -364,20 +364,30 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                 return
             }
             let input = Data("\u{1B}[200~\(FileDropFormatter.format(paths: [staged.path])) \u{1B}[201~".utf8)
-            self?.dispatchImageCommit { [weak self] in
-                self?.enqueuePaste(id: id, input: input)
+            // A path that is never typed leaves nothing to refer to its file.
+            let folder = staged.deletingLastPathComponent()
+            guard let self else {
+                try? FileManager.default.removeItem(at: folder)
+                return
+            }
+            self.dispatchImageCommit { [weak self] in
+                if self?.enqueuePaste(id: id, input: input) != true {
+                    try? FileManager.default.removeItem(at: folder)
+                }
             }
         }
     }
 
-    private func enqueuePaste(id: UUID, input: Data) {
+    /// Types `input` for the upload `id` if this client still owns the pane
+    /// at the upload's epoch, and reports whether it did.
+    private func enqueuePaste(id: UUID, input: Data) -> Bool {
         let error: String? = lock.withLock {
             defer { if pendingImageCommit == id { pendingImageCommit = nil } }
             let snapshot = ownershipStore.snapshot(sessionName: sessionName)
             guard !detached, pendingImageCommit == id,
                   ownershipStore.isAttachedOwner(sessionName: sessionName, clientID: clientID),
                   snapshot.epoch == imageUploadEpoch else {
-                return "Pane control changed before the image could be pasted."
+                return "Pane control changed before the paste could finish."
             }
             return nil
         }
@@ -387,6 +397,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
         // Success confirms submission to the transport's input writer.
         // The terminal protocol cannot acknowledge the CLI's clipboard read.
         sendText(WebControlEnvelope.imagePaste(.result(id: id, error: error)).encoded())
+        return error == nil
     }
 
     public func handleBinary(_ data: Data) {

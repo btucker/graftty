@@ -21,6 +21,21 @@ struct TerminalFileStagingTests {
     }
 
     @Test
+    func `a staged file's original name drops the time and counter staging added`() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = TerminalFileStaging.uniqueURL(name: "My Report", extension: "pdf", in: directory)
+        try Data().write(to: first)
+        let second = TerminalFileStaging.uniqueURL(name: "My Report", extension: "pdf", in: directory)
+        #expect(second != first)
+        #expect(TerminalFileStaging.originalName(of: first) == "My Report.pdf")
+        #expect(TerminalFileStaging.originalName(of: second) == "My Report.pdf")
+        let numbered = TerminalFileStaging.uniqueURL(name: "build-1234567890", extension: "log", in: directory)
+        #expect(TerminalFileStaging.originalName(of: numbered) == "build-1234567890.log")
+        #expect(TerminalFileStaging.originalName(of: URL(fileURLWithPath: "/tmp/notes.txt")) == "notes.txt")
+    }
+
+    @Test
     func `only images and documents count as files`() {
         #expect(TerminalFileStaging.fileType(among: [UTType.fileURL.identifier, UTType.png.identifier]) == .png)
         #expect(TerminalFileStaging.fileType(among: [UTType.pdf.identifier]) == .pdf)

@@ -55,8 +55,8 @@
         /// work belongs to the host's button, not the callback.
         ///
         /// When ``onStagedFiles`` is set, the shell cannot read this device's
-        /// files, so a pasteboard carrying a file goes to staging even when
-        /// it also offers the file's URL as text: that URL's path would mean
+        /// files, so a pasteboard carrying file data goes to staging even
+        /// when it also offers the file's URL: that URL's path would mean
         /// nothing to the shell.
         func pasteFromPasteboard() {
             dismissTouchSelection()

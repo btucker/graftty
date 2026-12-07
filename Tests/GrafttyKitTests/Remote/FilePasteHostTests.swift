@@ -8,7 +8,10 @@ struct FilePasteHostTests {
         private let lock = NSLock()
         private var events: [String] = []
         private var inputs: [Data] = []
+        private var errorTexts: [String] = []
         func record(_ event: String) { lock.withLock { events.append(event) } }
+        func error(_ text: String) { lock.withLock { errorTexts.append(text); events.append("error") } }
+        var errors: [String] { lock.withLock { errorTexts } }
         func input(_ data: Data) { lock.withLock { inputs.append(data); events.append("input") } }
         var snapshot: [String] { lock.withLock { events } }
         var typed: [Data] { lock.withLock { inputs } }
@@ -22,7 +25,8 @@ struct FilePasteHostTests {
     }
 
     private func make(
-        _ recorder: Recorder, root: URL, supportsFiles: Bool = true
+        _ recorder: Recorder, root: URL, supportsFiles: Bool = true,
+        dispatchImageCommit: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() }
     ) -> TerminalAttachCoordinator {
         let coordinator = TerminalAttachCoordinator(
             sessionName: "file-pane", clientID: DisplayClientID("phone"), defaultKind: .ios,
@@ -30,7 +34,8 @@ struct FilePasteHostTests {
             broadcaster: DisplayOwnershipBroadcaster(store: SessionDisplayOwnershipStore()),
             sendText: { text in
                 switch try? WebControlEnvelope.parse(Data(text.utf8)) {
-                case .imagePaste(.result(_, let error)): recorder.record(error == nil ? "success" : "error")
+                case .imagePaste(.result(_, let error)):
+                    if let error { recorder.error(error) } else { recorder.record("success") }
                 case .imagePaste(.fileAvailable): recorder.record("file-available")
                 default: break
                 }
@@ -38,7 +43,8 @@ struct FilePasteHostTests {
             write: { recorder.input($0) },
             supportsImagePaste: false,
             pasteImage: { _ in recorder.record("clipboard"); return true },
-            fileStaging: supportsFiles ? HostFileStaging(root: root) : nil
+            fileStaging: supportsFiles ? HostFileStaging(root: root) : nil,
+            dispatchImageCommit: dispatchImageCommit
         )
         coordinator.handleControl(.hello(clientID: DisplayClientID("phone"), kind: .ios,
             role: .interactive, visible: true, cols: 80, rows: 24))
@@ -55,7 +61,12 @@ struct FilePasteHostTests {
     }
 
     private func waitFor(_ recorder: Recorder, events count: Int) async throws {
-        for _ in 0..<500 where recorder.snapshot.count < count {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while recorder.snapshot.count < count {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("Timed out waiting for \(count) events; saw \(recorder.snapshot)")
+                return
+            }
             try await Task.sleep(for: .milliseconds(2))
         }
     }
@@ -95,6 +106,10 @@ struct FilePasteHostTests {
         #expect(HostFileStaging.safeName("") == "file")
         #expect(HostFileStaging.safeName(String(repeating: "x", count: 400) + ".pdf").utf8.count <= 255)
         #expect(HostFileStaging.safeName(String(repeating: "x", count: 400) + ".pdf").hasSuffix(".pdf"))
+        // C1 controls and bidi overrides are control characters too.
+        #expect(HostFileStaging.safeName("a\u{9B}b.txt") == "a_b.txt")
+        #expect(HostFileStaging.safeName("invoice\u{202E}fdp.exe") == "invoice_fdp.exe")
+        #expect(HostFileStaging.safeName("x\u{2066}y.txt") == "x_y.txt")
     }
 
     @Test("""
@@ -114,7 +129,7 @@ struct FilePasteHostTests {
     }
 
     @Test("""
-    @spec IOS-11.33: If a pane's shell cannot read the host's files, such as a pane relayed from another machine, then the host shall not advertise file uploads and shall reject one without writing a file or typing a path.
+    @spec IOS-11.33: If a pane's shell cannot read the host's files, such as a pane relayed from another machine or one running in a dev container, then the host shall not advertise file uploads and shall reject one without writing a file or typing a path.
     """)
     func relayedPaneRejectsFileUpload() async throws {
         let root = try Self.scratch()
@@ -126,6 +141,53 @@ struct FilePasteHostTests {
         #expect(recorder.snapshot.allSatisfy { $0 == "error" })
         #expect(recorder.typed.isEmpty)
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+    }
+
+    final class CoordinatorBox: @unchecked Sendable {
+        var coordinator: TerminalAttachCoordinator?
+    }
+
+    /// The path is never typed when the paste is cancelled while the host
+    /// writes the file, so the staged copy must not outlive the upload.
+    @Test
+    func stagedFileIsRemovedWhenItsPathIsNotTyped() async throws {
+        let root = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let recorder = Recorder()
+        let box = CoordinatorBox()
+        let pending = PendingUpload()
+        let coordinator = make(recorder, root: root, dispatchImageCommit: { action in
+            // The phone gives up (IOS-11.34 timeout) before the host types.
+            if let id = pending.id { box.coordinator?.handleControl(.imagePaste(.cancel(id: id))) }
+            action()
+        })
+        box.coordinator = coordinator
+        let id = UUID()
+        pending.id = id
+        coordinator.handleControl(.imagePaste(.begin(id: id, byteCount: 3, fileName: "a.pdf")))
+        coordinator.handleControl(.imagePaste(.chunk(id: id, offset: 0, data: Data([1, 2, 3]))))
+        coordinator.handleControl(.imagePaste(.commit(id: id)))
+        try await waitFor(recorder, events: 2)
+        #expect(recorder.snapshot == ["file-available", "error"])
+        #expect(recorder.typed.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+        #expect(recorder.errors.allSatisfy { !$0.localizedCaseInsensitiveContains("image") })
+    }
+
+    final class PendingUpload: @unchecked Sendable {
+        var id: UUID?
+    }
+
+    @Test
+    func rejectedFileUploadDoesNotMentionImages() async throws {
+        let root = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let recorder = Recorder()
+        let coordinator = make(recorder, root: root, supportsFiles: false)
+        _ = upload(Data([1]), named: "a.pdf", to: coordinator)
+        try await waitFor(recorder, events: 1)
+        #expect(!recorder.errors.isEmpty)
+        #expect(recorder.errors.allSatisfy { !$0.localizedCaseInsensitiveContains("image") })
     }
 
     @Test
