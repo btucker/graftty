@@ -125,11 +125,14 @@ public struct AgentChatSnapshot: Codable, Sendable, Equatable {
     public var sequence: Int
     /// Set once the conversation can no longer accept input from this binding.
     public var endedReason: String?
+    /// What is typed but not sent in the agent's terminal: `""` when its input
+    /// is empty, nil when unknown or for providers that do not mirror it.
+    public var terminalDraft: String?
 
     public init(
         binding: AgentChatBinding, items: [AgentChatItem] = [], turnState: AgentChatTurnState = .idle,
         requests: [AgentChatPendingRequest] = [], commands: [AgentChatCommand] = [],
-        sequence: Int = 0, endedReason: String? = nil
+        sequence: Int = 0, endedReason: String? = nil, terminalDraft: String? = nil
     ) {
         self.binding = binding
         self.items = items
@@ -138,7 +141,18 @@ public struct AgentChatSnapshot: Codable, Sendable, Equatable {
         self.commands = commands
         self.sequence = sequence
         self.endedReason = endedReason
+        self.terminalDraft = terminalDraft
     }
+}
+
+/// Optional behaviors a viewer can handle. A host sends a viewer only what it
+/// advertised, so an older viewer never receives a message it cannot decode.
+public struct AgentChatFeatures: OptionSet, Sendable, Hashable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+
+    /// The terminal's unsent input, and the `draftChanged` rejection.
+    public static let terminalDraft = AgentChatFeatures(rawValue: 1 << 0)
 }
 
 public enum AgentChatEvent: Codable, Sendable, Equatable {
@@ -152,6 +166,8 @@ public enum AgentChatEvent: Codable, Sendable, Equatable {
     case commands([AgentChatCommand])
     /// The provider left this conversation, for example after a resume in its terminal.
     case ended(reason: String)
+    /// The terminal's unsent input changed. Sent only to viewers with `.terminalDraft`.
+    case terminalDraft(String?)
 }
 
 public struct AgentChatUpdate: Codable, Sendable, Equatable {
@@ -212,6 +228,8 @@ public struct AgentChatTranscript: Sendable, Equatable {
             snapshot.endedReason = reason
             snapshot.requests = []
             snapshot.turnState = .idle
+        case .terminalDraft(let draft):
+            snapshot.terminalDraft = draft
         }
     }
 

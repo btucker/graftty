@@ -1,18 +1,32 @@
 import Foundation
 import GrafttyProtocol
 
-/// Where a tab's live Codex conversation can be reached.
+/// Where a tab's live conversation can be reached.
 public struct AgentChatEndpoint: Sendable, Equatable {
+    public enum Target: Sendable, Equatable {
+        /// A Codex app-server, joined through `codex app-server proxy`.
+        case codex(socketPath: String, binaryPath: String)
+        /// The loopback language server of an Antigravity CLI session.
+        case antigravity(port: Int, conversationID: String, tokenPath: String)
+        /// A Claude Code terminal session, followed through its files and pane.
+        case claude(ClaudeChatTarget)
+    }
+
     public let binding: AgentChatBinding
-    public let socketPath: String
-    public let binaryPath: String
+    public let target: Target
+
+    public init(binding: AgentChatBinding, target: Target) {
+        self.binding = binding
+        self.target = target
+    }
 
     public init(binding: AgentChatBinding, socketPath: String, binaryPath: String) {
-        self.binding = binding
-        self.socketPath = socketPath
-        self.binaryPath = binaryPath
+        self.init(binding: binding, target: .codex(socketPath: socketPath, binaryPath: binaryPath))
     }
 }
+
+/// How Chat reaches a Claude Code session. Filled in by the Claude backend.
+public struct ClaudeChatTarget: Sendable, Equatable {}
 
 public enum AgentChatResolution: Sendable, Equatable {
     case endpoint(AgentChatEndpoint)
@@ -28,29 +42,40 @@ public enum AgentChatHostError: Error, Equatable {
 /// shares that session, so they see the same rows and one viewer's accepted
 /// submission makes the next one busy.
 public actor AgentChatHost {
-    typealias Connect = @Sendable (AgentChatEndpoint) throws -> any CodexChatTransport
+    /// Makes the backend for an endpoint. It is started by the host.
+    typealias MakeBackend = @Sendable (AgentChatEndpoint) async throws -> any AgentChatBackend
+    typealias CodexConnect = @Sendable (AgentChatEndpoint) throws -> any CodexChatTransport
 
     /// How long a tab's app-server has to answer the join.
     static let defaultStartTimeout: Duration = .seconds(15)
 
-    private let connect: Connect
+    private let makeBackend: MakeBackend
     private let startTimeout: Duration
-    private var sessions: [String: (endpoint: AgentChatEndpoint, session: CodexChatSession)] = [:]
+    private var sessions: [String: (endpoint: AgentChatEndpoint, session: any AgentChatBackend)] = [:]
 
     public init() {
-        connect = { endpoint in
+        self.init(connect: { endpoint in
             #if os(macOS)
-            return try CodexAppServerProxyTransport(binaryPath: endpoint.binaryPath, socketPath: endpoint.socketPath)
+            guard case .codex(let socketPath, let binaryPath) = endpoint.target else {
+                throw AgentChatHostError.unsupportedPlatform
+            }
+            return try CodexAppServerProxyTransport(binaryPath: binaryPath, socketPath: socketPath)
             #else
             throw AgentChatHostError.unsupportedPlatform
             #endif
-        }
-        startTimeout = Self.defaultStartTimeout
+        })
     }
 
-    init(connect: @escaping Connect, startTimeout: Duration = AgentChatHost.defaultStartTimeout) {
-        self.connect = connect
+    init(makeBackend: @escaping MakeBackend, startTimeout: Duration = AgentChatHost.defaultStartTimeout) {
+        self.makeBackend = makeBackend
         self.startTimeout = startTimeout
+    }
+
+    /// Codex tabs only: each session talks to the transport `connect` makes.
+    init(connect: @escaping CodexConnect, startTimeout: Duration = AgentChatHost.defaultStartTimeout) {
+        self.init(makeBackend: { endpoint in
+            CodexChatSession(binding: endpoint.binding, transport: try await Self.offActor { try connect(endpoint) })
+        }, startTimeout: startTimeout)
     }
 
     /// Whether a tab may show the Chat / Terminal switch, judged from the
@@ -92,49 +117,51 @@ public actor AgentChatHost {
 
     /// Attaches a viewer. A tab whose conversation changed gets a new session;
     /// the old one ends for the viewers still holding it.
-    public func open(_ endpoint: AgentChatEndpoint) async throws -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>) {
+    public func open(
+        _ endpoint: AgentChatEndpoint, features: AgentChatFeatures = []
+    ) async throws -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>) {
         let agentID = endpoint.binding.agentID
         if let existing = sessions[agentID] {
             if existing.endpoint == endpoint, await existing.session.snapshot.endedReason == nil {
-                return await existing.session.subscribe()
+                return await existing.session.subscribe(features: features)
             }
             sessions[agentID] = nil
             // The agent is still running when only its conversation changed.
             await existing.session.stop(reason: existing.endpoint.binding == endpoint.binding
-                ? CodexChatSession.agentExited : CodexChatSession.conversationChanged)
+                ? AgentChatBackendReason.agentExited : AgentChatBackendReason.conversationChanged)
         }
-        let session = CodexChatSession(binding: endpoint.binding, transport: try await connected(to: endpoint))
+        let session = try await makeBackend(endpoint)
         // A server that takes the connection and then never answers must not
         // leave the viewer loading. Stopping the session fails the join.
         let deadline = Task { [startTimeout] in
             guard (try? await Task.sleep(for: startTimeout)) != nil else { return }
-            await session.stop()
+            await session.stop(reason: AgentChatBackendReason.agentExited)
         }
         do {
             try await session.start()
             deadline.cancel()
         } catch {
             deadline.cancel()
-            await session.stop()
+            await session.stop(reason: AgentChatBackendReason.agentExited)
             throw error
         }
         if let raced = sessions[agentID], raced.endpoint == endpoint {
             // Another viewer attached while this one was connecting.
-            await session.stop()
-            return await raced.session.subscribe()
+            await session.stop(reason: AgentChatBackendReason.agentExited)
+            return await raced.session.subscribe(features: features)
         }
         sessions[agentID] = (endpoint, session)
-        return await session.subscribe()
+        return await session.subscribe(features: features)
     }
 
     /// `current` is the tab's binding as resolved now.
     public func submit(
-        _ submission: AgentChatSubmission, current: AgentChatBinding?
+        _ submission: AgentChatSubmission, current: AgentChatBinding?, features: AgentChatFeatures = []
     ) async -> AgentChatSubmissionResult {
         guard let session = session(for: submission.binding, current: current) else {
             return .rejected(current == submission.binding ? .unavailable : .staleBinding)
         }
-        return await session.submit(submissionID: submission.submissionID, text: submission.text)
+        return await session.submit(submission, features: features)
     }
 
     public func answer(
@@ -145,17 +172,17 @@ public actor AgentChatHost {
         return await session.answer(requestID: requestID, decision: decision)
     }
 
-    /// Launching the proxy and its handshake block. They run off this actor,
-    /// as team delivery does, so other tabs are not held up.
-    private func connected(to endpoint: AgentChatEndpoint) async throws -> any CodexChatTransport {
+    /// Launching a provider's client and its handshake can block. They run
+    /// off the host actor, as team delivery does, so other tabs are not held up.
+    static func offActor<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async { [connect] in
-                continuation.resume(with: Result { try connect(endpoint) })
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result { try work() })
             }
         }
     }
 
-    private func session(for binding: AgentChatBinding, current: AgentChatBinding?) -> CodexChatSession? {
+    private func session(for binding: AgentChatBinding, current: AgentChatBinding?) -> (any AgentChatBackend)? {
         guard binding == current, let existing = sessions[binding.agentID],
               existing.endpoint.binding == binding else { return nil }
         return existing.session
