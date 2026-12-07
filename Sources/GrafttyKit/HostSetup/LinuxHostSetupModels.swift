@@ -75,8 +75,16 @@ public struct LinuxHostProject: Sendable, Equatable, Hashable {
 
 public enum LinuxHostArchive: Sendable, Equatable {
     case release(version: String)
+    /// The newest stable release that publishes an archive for the host's CPU.
+    case latestRelease
     /// A trusted developer-built archive with the same layout as a release.
     case local(URL)
+
+    /// A typed release version, or the latest published release when blank.
+    public init(version: String) {
+        let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        self = trimmed.isEmpty ? .latestRelease : .release(version: trimmed)
+    }
 }
 
 public struct LinuxHostSetupPlan: Sendable, Equatable {
@@ -150,6 +158,9 @@ public enum LinuxHostSetupError: Error, LocalizedError, Sendable, Equatable {
             }
             if stderr.contains("GRAFTTY_ARCHIVE_PREDATES_RUNNER") {
                 return "The Linux archive predates graftty-runner and cannot be installed by this version of Graftty. Choose a newer release. The existing installation was not changed.\n\(stderr)"
+            }
+            if stderr.contains("GRAFTTY_RELEASE_DOWNLOAD_FAILED") {
+                return "Could not download the Linux release archive. This version may have no published Linux archive for the host's CPU. Leave the release version blank to install the latest published release, or check the host's network access.\n\(stderr)"
             }
             if stderr.contains("GRAFTTY_INCOMPATIBLE:") {
                 return "The Linux archive cannot run on this host. Check its CPU architecture and runtime library requirements. The existing installation was not changed.\n\(stderr)"

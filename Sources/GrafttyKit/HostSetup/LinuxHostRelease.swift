@@ -10,10 +10,22 @@ public struct LinuxHostRelease: Sendable, Equatable {
         URL(string: "https://github.com/btucker/graftty/releases/download/v\(version)/graftty-linux-\(version)-\(architecture).tar.gz")!
     }
 
+    /// Whether `value` names a version that a release could publish, rather
+    /// than a development, nightly, or CI build.
+    static func isPublishable(_ value: String) -> Bool {
+        LinuxHostSetup.validVersion(value) && !["dev", "nightly", "ci"].contains(where: { value.lowercased().contains($0) })
+    }
+
+    /// @spec REMOTE-21.37
+    /// The setup sheet's initial release version: the app's own version when a
+    /// release could publish it, otherwise blank for the latest published release.
+    public static func setupDefaultVersion(appVersion: String?) -> String {
+        appVersion.flatMap { isPublishable($0) ? $0 : nil } ?? ""
+    }
+
     public func requiresReplacementConfirmation(current: String) -> Bool {
         func parts(_ value: String) -> ([Int], [String])? {
-            guard LinuxHostSetup.validVersion(value),
-                  !["dev", "nightly", "ci"].contains(where: { value.lowercased().contains($0) }) else { return nil }
+            guard Self.isPublishable(value) else { return nil }
             let pieces = value.split(separator: "-", maxSplits: 1)
             let numbers = pieces[0].split(separator: ".").compactMap { Int($0) }
             guard numbers.count == 3 else { return nil }

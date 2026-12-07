@@ -60,7 +60,7 @@ struct LinuxHostSetupSheet: View {
                         Button("Use Release") { localArchive = nil }
                     }
                 } else {
-                    TextField("Release version", text: $form.version, prompt: Text("1.2.3"))
+                    TextField("Release version", text: $form.version, prompt: Text("Latest published release"))
                 }
             }.disabled(form.isRunning)
             Toggle("Install Codex if missing", isOn: $installCodex).disabled(form.isRunning)
@@ -122,7 +122,7 @@ struct LinuxHostSetupSheet: View {
         .onAppear {
             projects = initialProjects
             selectedPaths = []
-            form.version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+            form.version = LinuxHostRelease.setupDefaultVersion(appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
         }
         .onDisappear { task?.cancel() }
     }
@@ -210,7 +210,7 @@ struct LinuxHostSetupSheet: View {
             let plan = LinuxHostSetupPlan(
                 destination: try LinuxHostDestination(form.destination), destinationRoot: form.destinationRoot,
                 projects: projects.filter { selectedPaths.contains($0.localPath) },
-                archive: localArchive.map(LinuxHostArchive.local) ?? .release(version: form.version), client: client,
+                archive: localArchive.map(LinuxHostArchive.local) ?? LinuxHostArchive(version: form.version), client: client,
                 agentTools: (installCodex ? [.codex] : []) + (installClaude ? [.claude] : [])
             )
             try LinuxHostSetup.validateProjects(plan.projects, destinationRoot: plan.destinationRoot)

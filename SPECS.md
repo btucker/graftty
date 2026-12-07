@@ -4346,6 +4346,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-21.35** When OpenSSH setup prepares an agent tool, the application shall transfer the local user plugin inventory and its enabled and disabled choices to the installed runner.
 
+**REMOTE-21.36** When Linux setup is asked for the latest published release, the application shall install the newest stable release that publishes an archive and checksum for the host architecture, and name that version in its progress.
+
+**REMOTE-21.37** When the Linux setup sheet opens in a development, nightly, or CI build, the application shall leave the release version blank so setup installs the latest published release, and prefill the app version otherwise.
+
+**REMOTE-21.38** If a release archive download fails, then the application shall report that the version may have no published Linux archive for the host architecture and suggest the latest release.
+
 ### REMOTE-22.x
 
 **REMOTE-22.1** When a headless host opens a worktree, the application shall start and persist its zmx pane without waiting for a visible client.

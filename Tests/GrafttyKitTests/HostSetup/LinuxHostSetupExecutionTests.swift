@@ -208,6 +208,51 @@ struct LinuxHostSetupExecutionTests {
         await #expect(throws: CLIError.self) { try await runner.capture(arguments: ["10"], inputFile: nil) }
     }
 
+    @Test("@spec REMOTE-21.36: When Linux setup is asked for the latest published release, the application shall install the newest stable release that publishes an archive and checksum for the host architecture, and name that version in its progress.")
+    func latestPublishedRelease() async throws {
+        let ssh = RecordingSetupSSH()
+        let records: [LinuxHostRelease.Record] = [
+            .init(tag: "v0.10.0-beta.1", publishedAt: "2026-12-07", draft: false,
+                  assets: ["graftty-linux-0.10.0-beta.1-aarch64.tar.gz", "graftty-linux-0.10.0-beta.1-aarch64.tar.gz.sha256"]),
+            .init(tag: "v0.9.1", publishedAt: "2026-12-06", draft: false, assets: ["Graftty-0.9.1.zip"]),
+            .init(tag: "v0.9.0", publishedAt: "2026-12-05", draft: false,
+                  assets: ["graftty-linux-0.9.0-aarch64.tar.gz", "graftty-linux-0.9.0-aarch64.tar.gz.sha256"]),
+        ]
+        let setup = LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh, skillHome: FileManager.default.temporaryDirectory,
+                                   releases: { records })
+        let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "~/projects", projects: [], archive: .latestRelease,
+                                      client: .init(deviceID: "mac", displayName: "Mac", publicKey: Data(repeating: 1, count: 32).base64EncodedString()))
+        let messages = SetupProgressMessages()
+        _ = try await setup.run(plan: plan, progress: { await messages.append($0.message) })
+        let install = try #require(await ssh.calls.first { $0.arguments.last?.contains("install.sh") == true })
+        #expect(install.arguments.last?.contains("/v0.9.0/graftty-linux-0.9.0-aarch64.tar.gz") == true)
+        #expect(await messages.values.contains { $0.contains("0.9.0") })
+
+        let none = LinuxHostSetup(executor: SetupConfigExecutor(), ssh: RecordingSetupSSH(), skillHome: FileManager.default.temporaryDirectory,
+                                  releases: { [] })
+        await #expect(throws: LinuxHostSetupError.self) { try await none.run(plan: plan) }
+    }
+
+    @Test("@spec REMOTE-21.37: When the Linux setup sheet opens in a development, nightly, or CI build, the application shall leave the release version blank so setup installs the latest published release, and prefill the app version otherwise.")
+    func setupDefaultVersion() {
+        #expect(LinuxHostRelease.setupDefaultVersion(appVersion: "0.9.0") == "0.9.0")
+        #expect(LinuxHostRelease.setupDefaultVersion(appVersion: "0.8.5-alpha.2") == "0.8.5-alpha.2")
+        #expect(LinuxHostRelease.setupDefaultVersion(appVersion: "0.0.0-dev.push-a043b4c5") == "")
+        #expect(LinuxHostRelease.setupDefaultVersion(appVersion: "1.0.0-nightly.3") == "")
+        #expect(LinuxHostRelease.setupDefaultVersion(appVersion: nil) == "")
+        #expect(LinuxHostArchive(version: "") == .latestRelease)
+        #expect(LinuxHostArchive(version: " 0.9.0 ") == .release(version: "0.9.0"))
+    }
+
+    @Test("@spec REMOTE-21.38: If a release archive download fails, then the application shall report that the version may have no published Linux archive for the host architecture and suggest the latest release.")
+    func missingReleaseArchive() {
+        let script = LinuxHostScripts.install(staging: "/tmp/s", archiveURL: URL(string: "https://example.com/a.tar.gz")!)
+        #expect(script.contains("GRAFTTY_RELEASE_DOWNLOAD_FAILED"))
+        let message = LinuxHostSetupError.remoteFailure("GRAFTTY_RELEASE_DOWNLOAD_FAILED\ncurl: (22) The requested URL returned error: 404").errorDescription ?? ""
+        #expect(message.contains("published Linux archive"))
+        #expect(message.contains("latest"))
+    }
+
     @Test func invalidIdentityStopsBeforeBootstrap() async throws {
         let ssh = RecordingSetupSSH()
         let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "/tmp/projects", projects: [], archive: .release(version: "latest"), client: .init(deviceID: "mac", displayName: "Mac", publicKey: "private-key-is-not-allowed"))
@@ -288,6 +333,11 @@ private actor RecordingSetupSSH: LinuxHostSSHExecuting {
         }
         return .init(stdout: "", stderr: "", exitCode: 0)
     }
+}
+
+private actor SetupProgressMessages {
+    private(set) var values: [String] = []
+    func append(_ value: String) { values.append(value) }
 }
 
 private actor SetupToolOutcomes {
