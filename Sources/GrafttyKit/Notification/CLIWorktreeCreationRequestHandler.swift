@@ -296,7 +296,11 @@ public enum CLIWorktreeCreationRequestHandler {
             // A background request may have no view persisting removal of
             // a failed placeholder or cancellation of its launch marker.
             if let index = platform.state.indices(forWorktreePath: worktreePath) {
-                platform.state.repos[index.repo].worktrees[index.worktree].cancelExpectedLaunch(in: request.managedAgent?.paneSessionID)
+                if let session = request.managedAgent?.paneSessionID {
+                    platform.state.repos[index.repo].worktrees[index.worktree].endExpectedLaunch(in: session)
+                } else {
+                    platform.state.repos[index.repo].worktrees[index.worktree].cancelExpectedLaunch()
+                }
             }
             try? platform.stateDidChange()
             return failure

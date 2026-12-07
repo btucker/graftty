@@ -1342,7 +1342,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-1.30** When a CLI command needs app capabilities, the CLI shall check all of them with one `capabilities` request, and if the running app closes that request without a response or answers it with anything other than a capability list, then the CLI shall fall back to the single-capability probes that older apps answer.
 
-**ATTN-1.31** When a managed agent launch is retried after a lost reply, the CLI shall reuse the operation ID during transport retries and accept the same ID on a later invocation.
+**ATTN-1.31** When a managed agent launch into an existing worktree is retried after a lost reply, the CLI shall reuse the operation ID during transport retries and accept the same ID on a later invocation.
 
 ### ATTN-2.x — Communication Protocol
 

@@ -7,7 +7,7 @@ import Testing
 
 @Suite("CLI pane add agent launch")
 struct CLIPaneAgentTests {
-    @Test("@spec ATTN-1.31: When a managed agent launch is retried after a lost reply, the CLI shall reuse the operation ID during transport retries and accept the same ID on a later invocation.", arguments: [false, true])
+    @Test("@spec ATTN-1.31: When a managed agent launch into an existing worktree is retried after a lost reply, the CLI shall reuse the operation ID during transport retries and accept the same ID on a later invocation.", arguments: [false, true])
     func retriesReuseLaunchOperation(compatibilityCommand: Bool) throws {
         let path = "/repo/review"
         let task = "Review the diff"
@@ -21,6 +21,7 @@ struct CLIPaneAgentTests {
             let command = try AgentAdd.parse(["Codex", "--worktree", path, "--provider", "codex"] + flags)
             return try command.launchRequest(target: path, initialTask: command.prompt)
         }
+        #expect(throws: (any Error).self) { _ = try AgentAdd.parse(["new", "--operation-id", id]) }
         let first = try parseRequest()
         let later = try parseRequest()
         #expect(first == later)
@@ -36,6 +37,23 @@ struct CLIPaneAgentTests {
                 return .agents([])
             }, sleep: { _ in })
         #expect(attempts == [.agent(first), .agent(later)])
+    }
+
+    @Test("A lost reply followed by an absent host keeps the launch ID available")
+    func hostExitAfterLostReplyReportsOperation() {
+        let id = UUID().uuidString
+        let request = AgentControlRequest(action: .add, callerWorktree: "/repo", worktree: "/repo", operationID: id)
+        var attempts = 0
+        var errors: [String] = []
+        #expect(throws: ExitCode.self) {
+            _ = try WorktreeAdd.sendRequestRetryingTimeout(.agent(request), operationID: id, deadline: .distantFuture,
+                send: { _ in
+                    attempts += 1
+                    throw attempts == 1 ? CLIError.socketClosedWithoutResponse : CLIError.appNotRunning
+                }, sleep: { _ in }, writeError: { errors.append($0) })
+        }
+        #expect(attempts == 2)
+        #expect(errors.last?.contains("--operation-id \(id)") == true)
     }
 
     @Test("@spec ZMX-9.12: When the CLI requests a new pane or worktree from a zmx terminal, the application shall carry the source pane's session identity through request encoding so startup can inherit its controlling client's dimensions.")

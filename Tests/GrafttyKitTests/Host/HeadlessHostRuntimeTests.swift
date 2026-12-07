@@ -162,8 +162,10 @@ struct HeadlessHostRuntimeTests {
         // Even an exact copy typed in the first pane belongs to the human.
         try handoff.progress(worktree: path, agentID: firstID, runtime: .codex, sessionID: "first",
             userPrompt: secondPrompt, paneSessionName: terminal.starts[0].sessionName, hookEvent: .userPromptSubmit)
+        let secondSession = terminal.starts[1].sessionName
         try handoff.progress(worktree: path, agentID: secondID, runtime: secondProvider, sessionID: "second",
-            userPrompt: secondPrompt, paneSessionName: terminal.starts[1].sessionName, hookEvent: .userPromptSubmit)
+            userPrompt: secondPrompt, paneSessionName: managedSplit ? secondSession : nil, hookEvent: .userPromptSubmit,
+            inputPaneSessionName: managedSplit ? nil : secondSession)
         try runtime.consumeAttentionActivities(handoff: handoff)
 
         let row = try #require(runtime.state.worktree(forPath: path))

@@ -341,6 +341,12 @@ struct WorktreeAdd: ParsableCommand {
         case .agent: activity = "agent launch"
         default: activity = "worktree creation"
         }
+        let retryHint: String
+        if case .agent(let request) = message, request.worktree != nil {
+            retryHint = ". Rerun the same command with --operation-id \(operationID)"
+        } else {
+            retryHint = ""
+        }
         var operationMayExist: Bool
         switch message {
         case .worktreeCreateStatus, .worktreeRemoveStatus, .remoteWorktree(_, .status):
@@ -373,7 +379,7 @@ struct WorktreeAdd: ParsableCommand {
                         continue
                     }
                     writeError(
-                        "timed out waiting for \(activity); operation \(operationID) may still finish"
+                        "timed out waiting for \(activity); operation \(operationID) may still finish\(retryHint)"
                     )
                     throw ExitCode(1)
                 case .socketTimeout, .socketClosedWithoutResponse,
@@ -384,22 +390,29 @@ struct WorktreeAdd: ParsableCommand {
                         continue
                     }
                     writeError(
-                        "timed out waiting for \(activity); operation \(operationID) may still finish"
+                        "timed out waiting for \(activity); operation \(operationID) may still finish\(retryHint)"
                     )
                     throw ExitCode(1)
                 case .socketPermissionDenied:
                     writeError(error.description)
                     if operationMayExist {
-                        writeError("\(activity) operation \(operationID) may still finish")
+                        writeError("\(activity) operation \(operationID) may still finish\(retryHint)")
                     }
                     throw ExitCode(1)
                 case .notInsideWorktree, .appNotRunning, .staleControlSocket,
                      .socketPathTooLong, .responseTooLarge:
                     writeError(error.description)
+                    if case .responseTooLarge = error { operationMayExist = true }
+                    if case .agent = message, operationMayExist {
+                        writeError("\(activity) operation \(operationID) may still finish\(retryHint)")
+                    }
                     throw ExitCode(1)
                 }
             } catch {
                 writeError("Decode error: \(error)")
+                if case .agent = message {
+                    writeError("\(activity) operation \(operationID) may still finish\(retryHint)")
+                }
                 throw ExitCode(1)
             }
         }

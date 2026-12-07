@@ -263,6 +263,7 @@ final class SurfaceHandle {
         terminalID: PaneSlotID,
         app: ghostty_app_t,
         worktreePath: String,
+        paneSessionID: PaneSessionID? = nil,
         socketPath: String,
         zmxSpawnConfiguration: ZmxSpawnConfiguration? = nil,
         extraInitialInput: String? = nil,
@@ -418,7 +419,8 @@ final class SurfaceHandle {
                 agentHookBin: Self.agentHookPathPrefix(),
                 zshInitDirectory: AgentHookInstaller
                     .zshInitDirectory(rootDirectory: AgentHookInstaller.rootDirectory())
-                    .path
+                    .path,
+                paneSessionID: paneSessionID
             )
         } else {
             envPairs = []
@@ -672,7 +674,8 @@ final class SurfaceHandle {
         socketPath: String,
         sanitizedPath: String,
         agentHookBin: String?,
-        zshInitDirectory: @autoclosure () -> String
+        zshInitDirectory: @autoclosure () -> String,
+        paneSessionID: PaneSessionID? = nil
     ) -> [(key: String, value: String)] {
         let path = agentHookBin.map { "\($0):\(sanitizedPath)" } ?? sanitizedPath
         var pairs: [(key: String, value: String)] = [
@@ -684,6 +687,9 @@ final class SurfaceHandle {
             // AGENT-6.165: always save Claude's session, so a pane's agent can be resumed.
             ("CLAUDE_CODE_FORCE_SESSION_PERSISTENCE", "1"),
         ]
+        if let paneSessionID {
+            pairs.append(("GRAFTTY_DIRECT_PANE_SESSION", ZmxLauncher.sessionName(for: paneSessionID)))
+        }
         // Hand the wrapper bin path to the user's shell init via env so
         // the ZDOTDIR shim's `.zshrc` can re-prepend it AFTER the user's
         // own PATH manipulations run. Without this, .zshrc lines like

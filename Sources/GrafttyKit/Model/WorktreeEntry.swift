@@ -352,7 +352,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     }
 
     public mutating func expectLaunchPrompt(_ prompt: String, runtime: TeamHookRuntime) {
-        expectLaunchPrompt(.init(prompt, runtime: runtime.rawValue), in: nil)
+        updateHistory { $0.expectLaunchPrompt(prompt, runtime: runtime.rawValue) }
     }
 
     public mutating func expectLaunchPrompt(_ prompt: WorktreeHistory.LaunchPrompt, in session: PaneSessionID?) {
@@ -363,8 +363,12 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         updateHistory { $0.bindExpectedLaunch(to: ZmxLauncher.sessionName(for: session)) }
     }
 
-    public mutating func cancelExpectedLaunch(in session: PaneSessionID? = nil) {
-        updateHistory { $0.cancelExpectedLaunch(paneSessionName: session.map(ZmxLauncher.sessionName(for:))) }
+    public mutating func cancelExpectedLaunch() {
+        updateHistory { $0.cancelExpectedLaunch() }
+    }
+
+    public mutating func endExpectedLaunch(in session: PaneSessionID) {
+        updateHistory { $0.endExpectedLaunches(in: [ZmxLauncher.sessionName(for: session)], at: Date()) }
     }
 
     public mutating func recordUserInput(_ input: WorktreeHistory.UserInput) {
@@ -599,7 +603,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
 
     public mutating func clearPaneSession(for slot: PaneSlotID) {
         if let session = paneSessions.removeValue(forKey: slot) {
-            updateHistory { $0.cancelExpectedLaunch(paneSessionName: ZmxLauncher.sessionName(for: session)) }
+            endExpectedLaunch(in: session)
         }
     }
 
@@ -623,8 +627,9 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     }
 
     public mutating func clearAllPaneSessions() {
+        let sessions = Set(paneSessions.values.map(ZmxLauncher.sessionName(for:)))
         paneSessions.removeAll()
-        updateHistory { $0.cancelPaneLaunchPrompts() }
+        updateHistory { $0.endExpectedLaunches(in: sessions, at: Date()) }
     }
 
     /// Return the persisted primary pane when it is still part of the

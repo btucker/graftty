@@ -242,6 +242,33 @@ struct AgentControlTests {
         #expect(retained?.failure?.contains("Git failed") == true)
     }
 
+    @Test("An existing-worktree launch replay returns the retained identity or startup error", arguments: [false, true])
+    func existingWorktreeReplayAfterLostReply(failed: Bool) async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        platform.controlCapabilities.insert(.paneAgent)
+        if failed { platform.platformResponse = .error("Terminal startup failed") }
+        let id = UUID().uuidString
+        var request = AgentControlRequest(action: .add, callerWorktree: "/repo", name: "Review",
+            worktree: "/repo", provider: .codex, prompt: "Review the diff", operationID: id)
+        let original = await AgentControl.handle(request, platform: platform)
+        request.operationID = id.lowercased()
+        let replay = await AgentControl.handle(request, platform: platform)
+        if failed {
+            #expect(replay == .error("Terminal startup failed"))
+        } else {
+            guard case .agents(let first) = original, case .agents(let second) = replay else {
+                Issue.record("Expected retained agent records")
+                return
+            }
+            #expect(first.first?.agent.id == second.first?.agent.id)
+            #expect(second.first?.operationID == id)
+        }
+        request.prompt = "Implement a different change"
+        #expect(await AgentControl.handle(request, platform: platform)
+            == .error("This launch operation ID belongs to a different initial task."))
+        #expect(platform.platformRequests.count == 1)
+    }
+
     @Test("@spec AGENT-6.81: When concurrent agent-add requests reuse a launch operation ID, the application shall return the same persisted agent identity to every caller.")
     func concurrentAddReturnsPersistedIdentity() async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()

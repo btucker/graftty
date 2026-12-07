@@ -48,6 +48,7 @@ struct AgentAdd: ParsableCommand {
         if let provider, TeamHookRuntime(rawValue: provider) == nil { throw ValidationError("--provider must be one of: codex, claude, antigravity") }
         if prompt != nil && promptStdin { throw ValidationError("Use --prompt or --prompt-stdin, not both") }
         if worktree != nil && base != nil { throw ValidationError("--base applies only to a new worktree") }
+        if operationID != nil, worktree == nil { throw ValidationError("--operation-id requires --worktree") }
         try AgentCLI.validateLaunchOperationID(operationID)
         guard timeout > 0 else { throw ValidationError("--timeout must be positive") }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ValidationError("An agent name is required") }
@@ -233,7 +234,7 @@ enum AgentCLI {
         return record
     }
 
-    static let operationIDHelp = "Launch UUID. Reuse it when retrying the same launch."
+    static let operationIDHelp: ArgumentHelp = "Launch UUID. Reuse it when retrying the same launch in an existing worktree."
 
     static func validateLaunchOperationID(_ id: String?) throws {
         if let id, UUID(uuidString: id) == nil { throw ValidationError("--operation-id must be a UUID") }

@@ -162,7 +162,7 @@ public extension HeadlessHostRuntime {
                 guard let index = state.indices(forWorktreePath: progress.worktree) else { return }
                 let userPrompted = state.repos[index.repo].worktrees[index.worktree].recordTurnProgress(
                     input: progress.userInput, agentID: progress.agentID, sessionID: progress.sessionID,
-                    hookEvent: progress.hookEvent, paneSessionName: progress.paneSessionName)
+                    hookEvent: progress.hookEvent, paneSessionName: progress.paneSessionName ?? progress.inputPaneSessionName)
                 if progress.clearsAttention {
                     state.clearAgentAttention(callerPath: progress.worktree, callerAgentID: progress.agentID,
                         runtime: progress.runtime, sessionID: progress.sessionID,

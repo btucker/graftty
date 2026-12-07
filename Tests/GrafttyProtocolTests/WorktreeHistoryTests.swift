@@ -5,6 +5,37 @@ import Testing
 struct WorktreeHistoryTests {
     private let start = Date(timeIntervalSince1970: 100)
 
+    @Test func activeLaunchExpectationSurvivesRetiredPanes() {
+        var history = WorktreeHistory()
+        let task = "Still waiting for the provider to start"
+        history.expectLaunchPrompt(.init(task, runtime: "codex"), paneSessionName: "active")
+        for index in 0..<129 {
+            let pane = "retired-\(index)"
+            history.expectLaunchPrompt(.init("Closed before startup", runtime: "codex"), paneSessionName: pane)
+            history.endExpectedLaunches(in: [pane], at: start)
+        }
+        history.endExpectedLaunches(in: ["active"], at: start.addingTimeInterval(2))
+        history.record(.init(text: task, at: start.addingTimeInterval(1), runtime: "codex"), paneSessionName: "active")
+        #expect(history.inputs.isEmpty)
+    }
+
+    @Test func legacyPendingAndConsumedLaunchesDecode() throws {
+        let prompt = WorktreeHistory.UserInput(text: "Start the agent", at: start, runtime: "codex")
+        let replay = WorktreeHistory.UserInput(text: "Earlier launch", at: start, runtime: "claude")
+        let data = try JSONSerialization.data(withJSONObject: [
+            "launchPromptDigest": try #require(prompt.promptDigest),
+            "launchRuntime": "codex",
+            "consumedLaunchInputID": replay.id.uuidString,
+        ])
+        var history = try JSONDecoder().decode(WorktreeHistory.self, from: data)
+        history.bindExpectedLaunch(to: "primary")
+        let changedForReplay = history.record(replay, paneSessionName: "another")
+        let changedForPrompt = history.record(prompt, paneSessionName: "primary")
+        #expect(!changedForReplay)
+        #expect(changedForPrompt)
+        #expect(history.inputs.isEmpty)
+    }
+
     @Test("@spec CONTEXT-22: When Context history displays a source worktree, the application shall label it with its directory name while retaining its full path for navigation and sender details.")
     func worktreeLabelsUseNames() {
         var history = WorktreeHistory()

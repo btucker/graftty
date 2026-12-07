@@ -49,6 +49,8 @@ public struct AttentionFileProgressEvent: Codable, Sendable {
     public var paneSessionName: String? = nil
     public var hookEvent: TeamHookEvent? = nil
     public var attentionReason: AgentHookAttentionReason? = nil
+    /// Prompt attribution for Mac direct shells, which have no zmx session.
+    public var inputPaneSessionName: String? = nil
 
     public var clearsAttention: Bool {
         guard let hookEvent else { return true }
@@ -337,7 +339,8 @@ public struct AttentionFileHandoff: Sendable {
         startsTurn: Bool = false,
         paneSessionName: String? = nil,
         hookEvent: TeamHookEvent? = nil,
-        attentionReason: AgentHookAttentionReason? = nil
+        attentionReason: AgentHookAttentionReason? = nil,
+        inputPaneSessionName: String? = nil
     ) throws {
         guard !worktree.isEmpty else { throw AttentionFileHandoffError.invalidRecap }
         try ensureDirectory()
@@ -357,7 +360,8 @@ public struct AttentionFileHandoff: Sendable {
             worktree: worktree, agentID: agentID, runtime: runtime,
             sessionID: sessionID, progressedAt: progressedAt,
             userInput: userPrompt.map { .init(text: $0, at: progressedAt, runtime: runtime.rawValue) },
-            paneSessionName: paneSessionName, hookEvent: hookEvent, attentionReason: attentionReason
+            paneSessionName: paneSessionName, hookEvent: hookEvent, attentionReason: attentionReason,
+            inputPaneSessionName: inputPaneSessionName
         )
         let micros = Int64(progressedAt.timeIntervalSince1970 * 1_000_000)
         let name = "progress-\(micros)-\(UUID().uuidString).json"
