@@ -28,7 +28,8 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
     func stateDidChange() throws { try runtime.save() }
     func drainAttentionHandoff() async {
         guard let handoff = runtime.maintenance?.handoff else { return }
-        try? runtime.consumeAttentionActivities(handoff: handoff)
+        do { try runtime.consumeAttentionActivities(handoff: handoff) }
+        catch { NSLog("[Graftty] Attention file handoff failed: %@", String(describing: error)) }
     }
     func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn? {
         runtime.worktreeStats[path]?.measuredCodeChurn
@@ -111,10 +112,6 @@ final class HeadlessWorktreeLifecycle: CLIWorktreeCreationPlatform, CLIWorktreeR
     }
 
     func stateDidChange() throws { try runtime.save() }
-    func drainAttentionHandoff() async {
-        guard let handoff = runtime.maintenance?.handoff else { return }
-        try? runtime.consumeAttentionActivities(handoff: handoff)
-    }
     func saveStateNow() throws { try runtime.save() }
     func creationDestinationError(worktreePath: String, repo: RepoEntry) -> String? {
         runtime.creationDestinationError(worktreePath: worktreePath, repo: repo)

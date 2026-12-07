@@ -149,6 +149,30 @@ struct LaunchSourceTests {
         #expect(words.truncated == false)
     }
 
+    @Test func overLongWordsAlwaysMarkTruncation() {
+        let long = String(repeating: "a", count: AgentLaunchSource.maximumWordsLength + 1)
+        for flag in [nil, false] as [Bool?] {
+            let source = AgentLaunchSource(launcherName: "P", launcherWorktreePath: "/repo", launcherWorktreeName: "main",
+                launchedAt: .now, words: long, wordsTruncated: flag)
+            #expect(source.words?.count == AgentLaunchSource.maximumWordsLength)
+            #expect(source.wordsTruncated == true)
+        }
+    }
+
+    @Test func userWordsTrimsWholeTextAndRejectsBlank() throws {
+        /// Stored history can hold text the current initializer would have trimmed.
+        func stored(_ text: String) throws -> WorktreeHistory.UserInput {
+            let input = WorktreeHistory.UserInput(text: "placeholder", at: .now)
+            var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(input)) as? [String: Any])
+            object["text"] = text
+            let decoded = try JSONDecoder().decode(WorktreeHistory.UserInput.self, from: JSONSerialization.data(withJSONObject: object))
+            try #require(decoded.source == .user && decoded.parts == nil)
+            return decoded
+        }
+        #expect(AgentLaunchSource.userWords(from: try stored("  keep it small \n"))?.text == "keep it small")
+        #expect(AgentLaunchSource.userWords(from: try stored(" \n\t ")) == nil)
+    }
+
     @Test func projectionCarriesTheLaunchSource() throws {
         let source = AgentLaunchSource(launcherName: "Planner", launcherWorktreePath: "/repo", launcherWorktreeName: "main",
             launchedAt: Date(timeIntervalSinceReferenceDate: 1000), words: "keep it small", wordsTruncated: false)

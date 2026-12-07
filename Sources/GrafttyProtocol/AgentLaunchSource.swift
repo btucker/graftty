@@ -40,7 +40,7 @@ public struct AgentLaunchSource: Codable, Sendable, Hashable {
         self.inputID = inputID
         self.inputAt = inputAt
         self.words = words.map { String($0.prefix(Self.maximumWordsLength)) }
-        self.wordsTruncated = wordsTruncated.map { $0 || (words?.count ?? 0) > Self.maximumWordsLength }
+        self.wordsTruncated = words.map { (wordsTruncated ?? false) || $0.count > Self.maximumWordsLength } ?? wordsTruncated
         self.answeredProposal = answeredProposal.map { String($0.prefix(Self.maximumProposalLength)) }
         self.viaChain = viaChain.map { Array($0.suffix(Self.maximumChainLength)) }
     }
@@ -63,7 +63,7 @@ public struct AgentLaunchSource: Codable, Sendable, Hashable {
                 previous = index
             }
         } else if input.source == .user {
-            text = input.text
+            text = input.text.trimmingCharacters(in: .whitespacesAndNewlines)
             truncated = input.wasTruncated
         } else {
             return nil
