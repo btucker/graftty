@@ -4502,6 +4502,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-22.67** When maintenance checks which service owns the paired state, the application shall query graftty-runner.service, or graftty-host.service on an install that predates the rename.
 
+**REMOTE-22.68** When Linux setup installs a selected missing Antigravity, the application shall run the official Antigravity installer for the agy command and report an Antigravity outcome, without installing another provider in its place.
+
 ### REMOTE-23.x
 
 **REMOTE-23.1** When reading Linux process identity, the application shall parse process names containing spaces and closing parentheses without shifting the parent PID or start time fields.

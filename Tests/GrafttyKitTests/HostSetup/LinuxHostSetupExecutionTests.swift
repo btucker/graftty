@@ -63,6 +63,22 @@ struct LinuxHostSetupExecutionTests {
         }
     }
 
+    @Test("@spec REMOTE-22.68: When Linux setup installs a selected missing Antigravity, the application shall run the official Antigravity installer for the agy command and report an Antigravity outcome, without installing another provider in its place.")
+    func installsAntigravity() async throws {
+        let ssh = RecordingSetupSSH()
+        let outcomes = SetupToolOutcomes()
+        let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "~/projects", projects: [], archive: .release(version: "1.0.0"),
+                                      client: .init(deviceID: "mac", displayName: "Mac", publicKey: Data(repeating: 1, count: 32).base64EncodedString()),
+                                      agentTools: [.antigravity])
+        _ = try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh, skillHome: FileManager.default.temporaryDirectory)
+            .run(plan: plan, toolOutcome: { await outcomes.append($0) })
+        let commands = await ssh.calls.compactMap(\.arguments.last)
+        #expect(commands.contains { $0.contains("https://antigravity.google/cli/install.sh") && $0.contains("agy") })
+        #expect(!commands.contains { $0.contains("chatgpt.com/codex") || $0.contains("claude.ai/install.sh") })
+        #expect(await outcomes.values.map(\.component) == [.antigravity])
+        #expect(await outcomes.values.map(\.status) == [.succeeded])
+    }
+
     @Test("@spec REMOTE-22.33: When fresh Linux setup installs selected missing agent tools, the application shall report each tool outcome before later identity or project setup failures, preserving existing installations and keeping sign-in separate.")
     func reportsToolsBeforeLaterSetupFailure() async throws {
         let ssh = RecordingSetupSSH(trustFailure: true, toolFailure: true)

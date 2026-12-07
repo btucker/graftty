@@ -89,9 +89,12 @@ struct LinuxHostMaintenanceTests {
     func officialTools() {
         let codex = LinuxHostToolScripts.install(.codex)
         let claude = LinuxHostToolScripts.install(.claude)
+        let antigravity = LinuxHostToolScripts.install(.antigravity)
         #expect(codex.contains("https://chatgpt.com/codex/install.sh"))
         #expect(claude.contains("https://claude.ai/install.sh"))
-        for script in [codex, claude] {
+        #expect(antigravity.contains("https://antigravity.google/cli/install.sh"))
+        #expect(antigravity.contains("$HOME/.local/bin/agy\" --version"))
+        for script in [codex, claude, antigravity] {
             #expect(script.contains("timeout --kill-after=5 300"))
             #expect(script.contains("$HOME/.local/bin"))
             #expect(script.contains("--version"))

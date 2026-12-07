@@ -109,9 +109,9 @@ public struct LinuxHostSetup: Sendable {
         _ = try await remote(plan.destination, operation: "Installing Linux host and user service", command: LinuxHostScripts.install(staging: staging, archiveURL: archiveURL))
         var toolOutcomes: [LinuxHostComponentOutcome] = []
         for tool in plan.agentTools {
+            guard let provider = tool.agent else { continue }
             await progress(.init(message: "Installing missing \(tool.title)", completed: 2, total: total))
             do {
-                let provider: TeamHookRuntime = tool == .claude ? .claude : .codex
                 _ = try await remote(plan.destination, operation: "Installing missing \(tool.title)", command: LinuxHostScripts.ensureAgentCLI(provider: provider, staging: staging))
                 await progress(.init(message: "Copying \(tool.title) configuration", completed: 2, total: total))
                 let message = try await syncPlugins(provider, destination: plan.destination, temporary: local)

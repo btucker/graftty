@@ -41,12 +41,13 @@ struct LinuxHostSetupSheet: View {
     @State private var loadingProject = false
     @State private var installCodex = true
     @State private var installClaude = true
+    @State private var installAntigravity = true
     @State private var toolOutcomes: [LinuxHostComponentOutcome] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Install Graftty on Linux").font(.title2.weight(.semibold))
-            Text("Use an x86_64 or ARM64 Linux host with systemd and OpenSSH access. Archives are tested on Ubuntu 24.04; other systems are untested and checked for compatibility before installation. Graftty reaches the runner over Tailcat, so it needs only outbound internet access. Missing Claude Code and Codex commands are installed for your Linux user; sign in to each provider after setup.")
+            Text("Use an x86_64 or ARM64 Linux host with systemd and OpenSSH access. Archives are tested on Ubuntu 24.04; other systems are untested and checked for compatibility before installation. Graftty reaches the runner over Tailcat, so it needs only outbound internet access. Missing Claude Code, Codex and Antigravity commands are installed for your Linux user; sign in to each provider after setup.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Form {
@@ -65,6 +66,7 @@ struct LinuxHostSetupSheet: View {
             }.disabled(form.isRunning)
             Toggle("Install Codex if missing", isOn: $installCodex).disabled(form.isRunning)
             Toggle("Install Claude Code if missing", isOn: $installClaude).disabled(form.isRunning)
+            Toggle("Install Antigravity if missing", isOn: $installAntigravity).disabled(form.isRunning)
             Text("Setup copies local user skills and plugins, including disabled plugins for each selected tool. Sign in to each agent on the runner.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
@@ -211,7 +213,7 @@ struct LinuxHostSetupSheet: View {
                 destination: try LinuxHostDestination(form.destination), destinationRoot: form.destinationRoot,
                 projects: projects.filter { selectedPaths.contains($0.localPath) },
                 archive: localArchive.map(LinuxHostArchive.local) ?? LinuxHostArchive(version: form.version), client: client,
-                agentTools: (installCodex ? [.codex] : []) + (installClaude ? [.claude] : [])
+                agentTools: (installCodex ? [.codex] : []) + (installClaude ? [.claude] : []) + (installAntigravity ? [.antigravity] : [])
             )
             try LinuxHostSetup.validateProjects(plan.projects, destinationRoot: plan.destinationRoot)
             form.start()
