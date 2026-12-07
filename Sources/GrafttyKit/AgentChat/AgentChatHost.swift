@@ -127,12 +127,10 @@ public actor AgentChatHost {
         return await session.subscribe()
     }
 
-    /// `current` is the tab's binding as resolved now. `isController` is the
-    /// host's display-ownership answer for the sending viewer.
+    /// `current` is the tab's binding as resolved now.
     public func submit(
-        _ submission: AgentChatSubmission, current: AgentChatBinding?, isController: Bool
+        _ submission: AgentChatSubmission, current: AgentChatBinding?
     ) async -> AgentChatSubmissionResult {
-        guard isController else { return .rejected(.notController) }
         guard let session = session(for: submission.binding, current: current) else {
             return .rejected(current == submission.binding ? .unavailable : .staleBinding)
         }
@@ -141,9 +139,9 @@ public actor AgentChatHost {
 
     public func answer(
         binding: AgentChatBinding, requestID: String, decision: AgentChatDecision,
-        current: AgentChatBinding?, isController: Bool
+        current: AgentChatBinding?
     ) async -> Bool {
-        guard isController, let session = session(for: binding, current: current) else { return false }
+        guard let session = session(for: binding, current: current) else { return false }
         return await session.answer(requestID: requestID, decision: decision)
     }
 

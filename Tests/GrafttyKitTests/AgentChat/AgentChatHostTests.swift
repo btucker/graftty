@@ -34,23 +34,6 @@ struct AgentChatHostTests {
         #expect(servers.all.count == 2)
     }
 
-    @Test func onlyTheControllerCanSendOrAnswer() async throws {
-        let servers = Servers()
-        let host = host(servers)
-        let tab = endpoint()
-        _ = try await host.open(tab)
-
-        let observer = await host.submit(submission("s1", tab), current: tab.binding, isController: false)
-        #expect(observer == .rejected(.notController))
-        #expect(servers.all[0].sent("turn/start").isEmpty)
-        #expect(await host.answer(binding: tab.binding, requestID: "0", decision: .accept,
-                                  current: tab.binding, isController: false) == false)
-
-        let controller = await host.submit(submission("s1", tab), current: tab.binding, isController: true)
-        #expect(controller == .accepted)
-        #expect(servers.all[0].sent("turn/start").count == 1)
-    }
-
     @Test func aSubmissionForAReplacedConversationIsRejected() async throws {
         let servers = Servers()
         let host = host(servers)
@@ -58,9 +41,9 @@ struct AgentChatHostTests {
         _ = try await host.open(old)
         let resumed = endpoint(thread: "thread-2")
 
-        let result = await host.submit(submission("s1", old), current: resumed.binding, isController: true)
+        let result = await host.submit(submission("s1", old), current: resumed.binding)
         #expect(result == .rejected(.staleBinding))
-        #expect(await host.submit(submission("s2", old), current: nil, isController: true)
+        #expect(await host.submit(submission("s2", old), current: nil)
             == .rejected(.staleBinding))
         #expect(servers.all[0].sent("turn/start").isEmpty)
     }
@@ -122,7 +105,7 @@ struct AgentChatHostTests {
         let answered = Flag()
         let request = submission("s1", fast)
         let sending = Task {
-            _ = await host.submit(request, current: fast.binding, isController: true)
+            _ = await host.submit(request, current: fast.binding)
             answered.set()
         }
         for _ in 0..<200 where !answered.isSet { try await Task.sleep(nanoseconds: 5_000_000) }

@@ -112,4 +112,49 @@ struct AgentChatPresentationTests {
         ])
         #expect(rows[1][2].runs.contains { $0.link?.absoluteString == "https://example.com/review" })
     }
+
+    @Test("@spec AGENT-6.206: When agent Chat summarizes a collapsed work group, the application shall describe the actual files edited, commands run, or tools invoked without inventing counts or status.")
+    func activitySummaryDescribesActualWork() throws {
+        func row(_ items: [AgentChatItem]) throws -> AgentChatPresentation.Row {
+            try #require(AgentChatPresentation.rows(items).first)
+        }
+        let editedAndCommand = try row([
+            AgentChatItem(id: "r", turnID: "t", kind: .reasoning, text: "Checking form", isComplete: true),
+            AgentChatItem(id: "c", turnID: "t", kind: .command, text: "scripts/swiftpm test --filter AddWorktree", isComplete: true),
+            AgentChatItem(id: "f", turnID: "t", kind: .fileChange, text: "Sources/GrafttyMobileKit/UI/AddWorktreeSheetView.swift", isComplete: true),
+        ])
+        #expect(editedAndCommand.summary == "Edited AddWorktreeSheetView.swift, ran 1 command")
+
+        let multipleFiles = try row([
+            AgentChatItem(id: "f1", turnID: "t", kind: .fileChange, text: "Sources/A.swift\nSources/B.swift", isComplete: true),
+            AgentChatItem(id: "f2", turnID: "t", kind: .fileChange, text: "Sources/B.swift\nSources/C.swift", isComplete: true),
+        ])
+        #expect(multipleFiles.summary == "Edited 3 files")
+
+        let singleCommand = try row([
+            AgentChatItem(id: "c1", turnID: "t", kind: .command, text: "coastal-check exports\n--verbose", isComplete: true),
+        ])
+        #expect(singleCommand.summary == "Ran coastal-check exports")
+
+        let singleTool = try row([
+            AgentChatItem(id: "t1", turnID: "t", kind: .tool, text: "Web search: SwiftUI", isComplete: true),
+        ])
+        #expect(singleTool.summary == "Web search: SwiftUI")
+
+        let reasoningOnly = try row([
+            AgentChatItem(id: "r1", turnID: "t", kind: .reasoning, text: "Thinking through options", isComplete: true),
+        ])
+        #expect(reasoningOnly.summary == "Work details")
+
+        let normalizedDuplicates = try row([
+            AgentChatItem(id: "f1", turnID: "t", kind: .fileChange, text: "./Sources/A.swift\nSources/A.swift/\n/\n.", isComplete: true),
+        ])
+        #expect(normalizedDuplicates.summary == "Edited A.swift")
+
+        let genericFileChangeWithCommand = try row([
+            AgentChatItem(id: "f1", turnID: "t", kind: .fileChange, text: "Changed files", isComplete: true),
+            AgentChatItem(id: "c1", turnID: "t", kind: .command, text: "swift test", isComplete: true),
+        ])
+        #expect(genericFileChangeWithCommand.summary == "Edited files, ran 1 command")
+    }
 }

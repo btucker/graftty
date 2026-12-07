@@ -5,10 +5,19 @@ import SwiftUI
 /// Presentation groups keep provider items intact and use their first ID so
 /// expanding a group survives later streamed items arriving in that group.
 enum AgentChatPresentation {
-    struct Row: Identifiable {
+    struct Row: Identifiable, Equatable {
         var id: String { items[0].id }
         var items: [AgentChatItem]
         let isActivity: Bool
+        /// Precomputed factual summary so historical collapsed rows skip string
+        /// work while later replies stream.
+        var summary: String
+
+        init(items: [AgentChatItem], isActivity: Bool) {
+            self.items = items
+            self.isActivity = isActivity
+            self.summary = isActivity ? Self.makeSummary(for: items) : ""
+        }
 
         /// A cancelled turn can leave incomplete items in history. Only the most
         /// recent activity group of an active conversation can report live work.
@@ -16,6 +25,85 @@ enum AgentChatPresentation {
             guard isActivity, snapshot.turnState == .active, snapshot.endedReason == nil,
                   items.last?.id == snapshot.items.last?.id else { return nil }
             return items.last { !$0.isComplete }
+        }
+
+        /// Factual one-line summary of the actual edits, commands, and tools in
+        /// this group, without inventing status or counts that the provider did not report.
+        static func makeSummary(for items: [AgentChatItem]) -> String {
+            var seenFiles = Set<String>()
+            var fileNames: [String] = []
+            var sawGenericFileChange = false
+            var commands: [String] = []
+            var tools: [String] = []
+            for item in items {
+                switch item.kind {
+                case .fileChange:
+                    var foundNamedFile = false
+                    for raw in item.text.split(whereSeparator: \.isNewline) {
+                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty, trimmed != "Changed files" else { continue }
+                        let normalized = normalizedPath(trimmed)
+                        guard !normalized.isEmpty, normalized != "/", normalized != ".", normalized != ".." else { continue }
+                        let name = (normalized as NSString).lastPathComponent
+                        guard !name.isEmpty, name != "/", name != ".", name != ".." else { continue }
+                        foundNamedFile = true
+                        if seenFiles.insert(normalized).inserted {
+                            fileNames.append(name)
+                        }
+                    }
+                    if !foundNamedFile { sawGenericFileChange = true }
+                case .command:
+                    commands.append(firstNonEmptyLine(item.text))
+                case .tool:
+                    tools.append(firstNonEmptyLine(item.text))
+                case .reasoning, .user, .agent, .notice:
+                    break
+                }
+            }
+            var parts: [String] = []
+            if fileNames.count == 1 && !sawGenericFileChange {
+                parts.append("edited \(fileNames[0])")
+            } else if fileNames.count > 1 && !sawGenericFileChange {
+                parts.append("edited \(fileNames.count) files")
+            } else if !fileNames.isEmpty || sawGenericFileChange {
+                parts.append("edited files")
+            }
+            if commands.count == 1 {
+                if parts.isEmpty, tools.isEmpty, !commands[0].isEmpty {
+                    parts.append("ran \(commands[0])")
+                } else {
+                    parts.append("ran 1 command")
+                }
+            } else if commands.count > 1 {
+                parts.append("ran \(commands.count) commands")
+            }
+            if tools.count == 1 {
+                if parts.isEmpty, !tools[0].isEmpty {
+                    return tools[0]
+                }
+                parts.append("used 1 tool")
+            } else if tools.count > 1 {
+                parts.append("used \(tools.count) tools")
+            }
+            guard let first = parts.first else { return "Work details" }
+            let joined = parts.joined(separator: ", ")
+            guard let initial = first.first else { return joined }
+            return initial.uppercased() + joined.dropFirst()
+        }
+
+        private static func normalizedPath(_ raw: String) -> String {
+            var path = raw
+            while path.hasPrefix("./") { path.removeFirst(2) }
+            while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+            return path
+        }
+
+        private static func firstNonEmptyLine(_ text: String) -> String {
+            for line in text.split(whereSeparator: \.isNewline) {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+            return ""
         }
     }
 
@@ -33,6 +121,9 @@ enum AgentChatPresentation {
             } else {
                 rows.append(Row(items: [item], isActivity: activity))
             }
+        }
+        for index in rows.indices where rows[index].isActivity {
+            rows[index].summary = Row.makeSummary(for: rows[index].items)
         }
         return rows
     }
@@ -59,6 +150,11 @@ enum AgentChatMarkdown {
         // A low-contrast palette uses the foreground for links and body text.
         for (link, range) in parsed.runs[\.link] where link != nil {
             parsed[range].swiftUI.underlineStyle = .single
+        }
+        // Subtle tonal backing separates inline code from surrounding prose.
+        for (inlineIntent, range) in parsed.runs[\.inlinePresentationIntent]
+            where inlineIntent?.contains(.code) == true {
+            parsed[range].swiftUI.backgroundColor = Color.primary.opacity(0.08)
         }
         var result: [Block] = []
         var markedItems: Set<Int> = []
