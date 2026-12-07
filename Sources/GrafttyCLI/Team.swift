@@ -416,7 +416,8 @@ struct TeamHook: ParsableCommand {
                   hookPID: getpid()
               ) else { return }
         let hook = ClaudeChatPermissionHook(send: { try SocketClient.sendExpectingResponse($0) })
-        // Claude cancels the hook when the terminal answers first.
+        // Claude may cancel the hook; when the terminal answers, the hook
+        // instead sees the session's status move on (AGENT-6.235).
         let signals = [SIGTERM, SIGINT, SIGHUP].map { number -> DispatchSourceSignal in
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .global())

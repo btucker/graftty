@@ -45,6 +45,11 @@ private func screen(_ name: String) throws -> String {
     return String(decoding: try Data(contentsOf: url), as: UTF8.self)
 }
 
+/// The input box holding `text`, drawn from the single-line fixture.
+private func boxed(_ text: String) throws -> String {
+    try screen("single-line").replacingOccurrences(of: "fix the login bug", with: text)
+}
+
 private func status(_ status: ClaudeSessionStatus.Status, session: String = "session-1") -> ClaudeSessionStatus? {
     ClaudeSessionStatus(pid: 501, sessionID: session, status: status)
 }
@@ -106,6 +111,10 @@ struct ClaudeChatSessionTests {
         let statuses = Replay<ClaudeSessionStatus?>([status(.idle)])
         let exited = try await started(pane: pane, statuses: statuses)
         statuses.set([nil])
+        await exited.tick()
+        // Claude rewrites the file in place, so one unreadable read is not an exit.
+        #expect(await exited.snapshot.endedReason == nil)
+        await exited.tick()
         await exited.tick()
         #expect(await exited.snapshot.endedReason == AgentChatBackendReason.agentExited)
 
@@ -204,7 +213,10 @@ struct ClaudeChatSessionTests {
         let pane = FakePane([try screen("empty-placeholder")])
         let statuses = Replay<ClaudeSessionStatus?>([status(.idle)])
         let session = try await started(pane: pane, statuses: statuses)
-        pane.screens.set([try screen("multi-line"), try screen("single-line"), try screen("empty-placeholder")])
+        pane.screens.set([
+            try screen("multi-line"), try screen("single-line"), try screen("empty-placeholder"),
+            try boxed("Run the tests"), try screen("empty-placeholder"),
+        ])
         statuses.set([status(.idle), status(.idle), status(.idle), status(.busy)])
 
         let result = await session.submit(submission("Run the tests", expected: "first line\nsecond line"), features: .terminalDraft)
@@ -224,6 +236,37 @@ struct ClaudeChatSessionTests {
         let items = await session.snapshot.items
         #expect(items.last?.submissionID == "sub-1")
         #expect(items.first?.submissionID == nil)
+    }
+
+    @Test("@spec AGENT-6.238: If the terminal's input box does not hold exactly the pasted Chat text, then the application shall not press Return and shall report the send as uncertain.")
+    func returnWaitsForThePasteAlone() async throws {
+        let pane = FakePane([try screen("empty-placeholder")])
+        let statuses = Replay<ClaudeSessionStatus?>([status(.idle)])
+        let session = try await started(pane: pane, statuses: statuses)
+        // Someone typed in the terminal as Chat pasted.
+        pane.screens.set([try screen("empty-placeholder"), try boxed("Run the testsxyz")])
+        #expect(await session.submit(submission("Run the tests"), features: .terminalDraft) == .uncertain)
+        #expect(pane.sent == ["\u{1B}[200~Run the tests\u{1B}[201~"])
+
+        // A paste that is still rendering is waited for.
+        let slow = FakePane([try screen("empty-placeholder")])
+        let busy = Replay<ClaudeSessionStatus?>([status(.idle)])
+        let later = try await started(pane: slow, statuses: busy)
+        slow.screens.set([
+            try screen("empty-placeholder"), try screen("empty-placeholder"), try boxed("Run the"),
+            try boxed("Run the tests"), try screen("empty-placeholder"),
+        ])
+        busy.set([status(.idle), status(.busy)])
+        #expect(await later.submit(submission("Run the tests", id: "sub-2"), features: .terminalDraft) == .accepted)
+        #expect(slow.sent.last == "\r")
+
+        // Claude folds a long paste into a placeholder token.
+        let long = FakePane([try screen("empty-placeholder")])
+        let longStatus = Replay<ClaudeSessionStatus?>([status(.idle)])
+        let folded = try await started(pane: long, statuses: longStatus)
+        long.screens.set([try screen("empty-placeholder"), try screen("pasted-token"), try screen("empty-placeholder")])
+        longStatus.set([status(.idle), status(.busy)])
+        #expect(await folded.submit(submission("Run the tests", id: "sub-3"), features: .terminalDraft) == .accepted)
     }
 
     @Test func draftChangedRejectsWithoutTyping() async throws {
@@ -273,6 +316,7 @@ struct ClaudeChatSessionTests {
     @Test func aSubmitThatNeverStartsIsUncertain() async throws {
         let pane = FakePane([try screen("empty-placeholder")])
         let session = try await started(pane: pane, statuses: Replay([status(.idle)]))
+        pane.screens.set([try screen("empty-placeholder"), try boxed("hello")])
         #expect(await session.submit(submission("hello"), features: []) == .uncertain)
         #expect(pane.sent.count == 2)
         #expect(await session.snapshot.turnState == .idle)

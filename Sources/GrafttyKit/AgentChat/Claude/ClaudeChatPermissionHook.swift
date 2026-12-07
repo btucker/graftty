@@ -7,25 +7,34 @@ import GrafttyProtocol
 /// leaves the terminal's dialog in charge.
 ///
 /// Claude does not cancel the hook when its dialog is answered in the
-/// terminal, so the hook watches the parent's session status: once it has
-/// shown the dialog (`waiting`) and moved on, or gone idle, the request is moot.
+/// terminal, so the hook watches the session's status: once it has shown the
+/// dialog (`waiting`) and moved on, or gone idle, the request is moot. The
+/// plugin runs the hook from a shell list, so the session is found by its id,
+/// not by the hook's parent.
 public struct ClaudeChatPermissionHook {
     static let pollInterval: TimeInterval = 0.5
     /// Under the 600 s timeout in the plugin's hooks.json.
     static let timeout: TimeInterval = 590
     static let inputValueLimit = 4_096
+    /// Prompts whose answer Chat cannot show: a question's choices and a plan.
+    static let terminalOnlyTools: Set<String> = ["AskUserQuestion", "ExitPlanMode"]
 
     private let send: (NotificationMessage) throws -> ResponseMessage
     private let sleep: (TimeInterval) -> Void
     private let now: () -> Date
     private let parentPID: () -> Int32
-    private let parentStatus: () -> ClaudeSessionStatus.Status?
+    private let sessionStatus: (String) -> ClaudeSessionStatus.Status?
 
     /// The hook's parent is the Claude process that asked.
     public init(send: @escaping (NotificationMessage) throws -> ResponseMessage) {
-        self.init(send: send, parentStatus: {
-            ClaudeSessionStatus.read(pid: getppid(), in: ClaudePeerSessionRegistry.defaultDirectory())?.status
-        })
+        self.init(send: send, sessionStatus: Self.sessionStatus(in: ClaudePeerSessionRegistry.defaultDirectory()))
+    }
+
+    /// The status of the live Claude process running a session.
+    static func sessionStatus(in directory: URL) -> (String) -> ClaudeSessionStatus.Status? {
+        { sessionID in
+            ClaudeSessionStatus.find(sessionID: sessionID, in: directory, isAlive: TeamPresenceMonitor.kernelIsAlive)?.status
+        }
     }
 
     init(
@@ -33,13 +42,13 @@ public struct ClaudeChatPermissionHook {
         sleep: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
         now: @escaping () -> Date = Date.init,
         parentPID: @escaping () -> Int32 = { getppid() },
-        parentStatus: @escaping () -> ClaudeSessionStatus.Status?
+        sessionStatus: @escaping (String) -> ClaudeSessionStatus.Status?
     ) {
         self.send = send
         self.sleep = sleep
         self.now = now
         self.parentPID = parentPID
-        self.parentStatus = parentStatus
+        self.sessionStatus = sessionStatus
     }
 
     public static func isEnabled(environment: [String: String]) -> Bool {
@@ -52,7 +61,8 @@ public struct ClaudeChatPermissionHook {
         requestID: String = UUID().uuidString, secret: String = makeSecret()
     ) -> ChatPermissionRequest? {
         guard let sessionID = payload["session_id"] as? String, !sessionID.isEmpty,
-              let toolName = payload["tool_name"] as? String else { return nil }
+              let toolName = payload["tool_name"] as? String,
+              !terminalOnlyTools.contains(toolName) else { return nil }
         let input = (payload["tool_input"] as? [String: Any] ?? [:])
             .compactMapValues { ($0 as? String).map { String($0.prefix(inputValueLimit)) } }
         return ChatPermissionRequest(requestID: requestID, secret: secret, sessionID: sessionID,
@@ -98,7 +108,7 @@ public struct ClaudeChatPermissionHook {
         while true {
             sleep(Self.pollInterval)
             guard now() < deadline, parentPID() == parent else { break }
-            let status = parentStatus()
+            let status = sessionStatus(request.sessionID)
             if status == .idle || (dialogShown && status == .busy) { break }
             if status == .waiting { dialogShown = true }
             guard case .chatPermission(let state)? = try? send(

@@ -154,14 +154,15 @@ struct ClaudeChatPermissionHookTests {
                       status: (() -> ClaudeSessionStatus.Status?)? = nil) -> ClaudeChatPermissionHook {
         ClaudeChatPermissionHook(
             send: socket.send, sleep: { _ in }, now: clock ?? Date.init, parentPID: parent ?? { 77 },
-            parentStatus: status ?? { .unknown }
+            sessionStatus: { _ in (status ?? { .unknown })() }
         )
     }
 
-    private func run(_ socket: FakeSocket, environment: [String: String]? = nil,
+    private func run(_ socket: FakeSocket, payload: [String: Any]? = nil, environment: [String: String]? = nil,
                      clock: (() -> Date)? = nil, parent: (() -> Int32)? = nil) -> String? {
         hook(socket, clock: clock, parent: parent).run(
-            payload: payload, environment: environment ?? self.environment, paneSessionName: "graftty-abc", hookPID: 9
+            payload: payload ?? self.payload, environment: environment ?? self.environment,
+            paneSessionName: "graftty-abc", hookPID: 9
         )
     }
 
@@ -283,5 +284,40 @@ struct ClaudeChatPermissionHookTests {
         #expect(hook(unread, status: { mixed.count > 1 ? mixed.removeFirst() : mixed[0] }).run(
             payload: payload, environment: environment, paneSessionName: nil, hookPID: 9) != nil)
         #expect(!unread.withdrew)
+    }
+
+    /// The plugin runs the hook from `sh -c '… || graftty …'`, so its parent
+    /// is the shell, not Claude: the session is found by its id.
+    @Test func theSessionStatusIsFoundByTheSessionID() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("claude-sessions-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pid = ProcessInfo.processInfo.processIdentifier
+        try Data(#"{"pid":\#(pid),"sessionId":"session-1","status":"idle"}"#.utf8)
+            .write(to: directory.appendingPathComponent("\(pid).json"))
+        let read = ClaudeChatPermissionHook.sessionStatus(in: directory)
+        #expect(read("session-1") == .idle)
+        #expect(read("session-2") == nil)
+
+        let idle = FakeSocket { _ in .chatPermission(.pending) }
+        var ticks = 0.0
+        let start = Date()
+        let hook = ClaudeChatPermissionHook(send: idle.send, sleep: { _ in },
+                                            now: { ticks += 100; return start.addingTimeInterval(ticks) },
+                                            parentPID: { 77 }, sessionStatus: read)
+        #expect(hook.run(payload: payload, environment: environment, paneSessionName: nil, hookPID: 9) == nil)
+        #expect(idle.withdrew)
+        #expect(idle.polls == 0)
+    }
+
+    @Test("@spec AGENT-6.236: When Claude asks permission for AskUserQuestion or ExitPlanMode, the Chat permission hook shall leave the prompt to the terminal.")
+    func questionsAndPlansStayInTheTerminal() {
+        for tool in ["AskUserQuestion", "ExitPlanMode"] {
+            let socket = FakeSocket { _ in .chatPermission(.pending) }
+            var payload = payload
+            payload["tool_name"] = tool
+            #expect(run(socket, payload: payload) == nil)
+            #expect(socket.sent.isEmpty)
+        }
     }
 }

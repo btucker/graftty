@@ -167,6 +167,11 @@ public final class AgentChatModel {
     }
 
     private func rejectionMessage(_ reason: AgentChatRejection, text: String) -> String {
+        if reason == .draftChanged, let terminal = snapshot?.terminalDraft, !terminal.isEmpty {
+            // A phone cannot hover for the hint, so name what a resend replaces.
+            let shown = terminal.count > 60 ? terminal.prefix(60) + "…" : Substring(terminal)
+            return "The terminal now holds “\(shown)”. Send again to replace it."
+        }
         guard reason == .unavailable, mirrorsTerminal else { return Self.message(for: reason) }
         let leading = text.drop { $0.isWhitespace }
         if leading.hasPrefix("/") || leading.hasPrefix("!") {

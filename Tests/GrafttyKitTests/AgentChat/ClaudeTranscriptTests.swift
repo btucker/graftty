@@ -118,6 +118,24 @@ struct ClaudeTranscriptTests {
         #expect(tail.offset == UInt64(#"{"a":1}"#.utf8.count + #"{"b":2}"#.utf8.count + 2))
     }
 
+    @Test("@spec AGENT-6.237: When the user runs a slash command or shell-mode command in a Claude terminal, Chat shall show it as a notice and skip its output rows.")
+    func terminalCommandsAreNotices() throws {
+        var decoder = ClaudeTranscriptDecoder()
+        func row(_ uuid: String, _ text: String) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "type": "user", "uuid": uuid, "message": ["role": "user", "content": text],
+            ])
+        }
+        let items = transcript([
+            try row("c-1", "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>sonnet</command-args>"),
+            try row("c-2", "<local-command-stdout>Set model to sonnet</local-command-stdout>"),
+            try row("c-3", "<bash-input>ls</bash-input>"),
+            try row("c-4", "<bash-stdout>README.md</bash-stdout><bash-stderr></bash-stderr>"),
+        ], decoder: &decoder).items
+        #expect(items.map(\.kind) == [.notice, .notice])
+        #expect(items.map(\.text) == ["/model sonnet", "! ls"])
+    }
+
     @Test func unparseableLinesAreSkipped() {
         var decoder = ClaudeTranscriptDecoder()
         #expect(decoder.decode(line: Data("{not json".utf8)).isEmpty)

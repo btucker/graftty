@@ -31,6 +31,10 @@ actor ClaudeChatSession: AgentChatBackend {
     static let clearKeys = "\u{05}\u{15}\u{7F}"
     static let clearPasses = 8
     static let confirmAttempts = 30
+    /// Reads of the box, 100 ms apart, for a paste to render.
+    static let pasteAttempts = 6
+    /// Consecutive unreadable session files that end Chat while the pid lives.
+    static let missedReadLimit = 3
     /// Claude's own suggestions are broader than "this call", so Chat offers
     /// only these.
     static let decisions: [AgentChatDecision] = [.accept, .decline]
@@ -50,6 +54,7 @@ actor ClaudeChatSession: AgentChatBackend {
     /// The submission whose prompt Claude has not recorded yet.
     private var attribution: String?
     private var isSubmitting = false
+    private var missedReads = 0
     private var tickTask: Task<Void, Never>?
 
     init(
@@ -101,8 +106,14 @@ actor ClaudeChatSession: AgentChatBackend {
         guard !feed.isEnded else { return }
         try? readTranscript()
         guard let current = currentStatus() else {
-            return await stop(reason: AgentChatBackendReason.agentExited)
+            // Claude rewrites its session file in place, so one read can fail.
+            missedReads += 1
+            if missedReads >= Self.missedReadLimit || !isAlive(target.pid) {
+                await stop(reason: AgentChatBackendReason.agentExited)
+            }
+            return
         }
+        missedReads = 0
         guard current.sessionID == target.sessionID else {
             return await stop(reason: AgentChatBackendReason.conversationChanged)
         }
@@ -172,6 +183,8 @@ actor ClaudeChatSession: AgentChatBackend {
             return .uncertain
         }
         await sleep(.milliseconds(150))
+        // AGENT-6.238: Return submits the whole box, so it must hold the paste alone.
+        guard await pasteLanded(text) else { return .uncertain }
         do { try await pane.send("\r") } catch { return .uncertain }
 
         for _ in 0..<Self.confirmAttempts {
@@ -188,6 +201,26 @@ actor ClaudeChatSession: AgentChatBackend {
             }
         }
         return .uncertain
+    }
+
+    /// Waits for the box to show exactly `text`, or Claude's token for a long
+    /// paste. Anything else means someone else's keys are in the box too.
+    private func pasteLanded(_ text: String) async -> Bool {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        for attempt in 0..<Self.pasteAttempts {
+            if attempt > 0 { await sleep(.milliseconds(100)) }
+            guard let vt = try? await pane.readScreen() else { return false }
+            switch ClaudeInputBoxParser.parse(vt: vt) {
+            case .opaque: return true
+            case .draft(let shown):
+                let shown = shown.trimmingCharacters(in: .whitespacesAndNewlines)
+                if shown == text { return true }
+                // Still rendering; anything else is someone else's keys.
+                guard text.hasPrefix(shown) else { return false }
+            case .empty, .unreadable: continue
+            }
+        }
+        return false
     }
 
     /// The box's text, "" when empty, or nil when Chat cannot read or

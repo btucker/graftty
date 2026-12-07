@@ -432,7 +432,8 @@ struct AgentChatModelTests {
 
         host.result = .rejected(.draftChanged)
         await model.send()
-        #expect(model.notice == "The terminal draft changed. Review and send again.")
+        // An iPhone has no hover, so the notice itself shows what will be replaced.
+        #expect(model.notice == "The terminal now holds “b”. Send again to replace it.")
         #expect(model.draft == "mine")
         #expect(!model.terminalDraftDiverged)
         host.result = .accepted

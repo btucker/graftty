@@ -18,6 +18,23 @@ struct ClaudeTranscriptDecoder {
     /// The row each tool call produced, so its result can complete it.
     private var toolRows: [String: AgentChatItem] = [:]
 
+    /// AGENT-6.237: a slash or shell-mode command typed in the terminal, as
+    /// its notice text; "" for its output rows; nil for anything else.
+    static func terminalCommand(_ text: String) -> String? {
+        func tag(_ name: String) -> String? {
+            guard let open = text.range(of: "<\(name)>"),
+                  let close = text.range(of: "</\(name)>", range: open.upperBound..<text.endIndex) else { return nil }
+            return String(text[open.upperBound..<close.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if text.hasPrefix("<command-name>"), let name = tag("command-name") {
+            let args = tag("command-args") ?? ""
+            return args.isEmpty ? name : name + " " + args
+        }
+        if text.hasPrefix("<bash-input>"), let command = tag("bash-input") { return "! " + command }
+        let outputs = ["<local-command-stdout>", "<local-command-stderr>", "<bash-stdout>", "<bash-stderr>"]
+        return outputs.contains(where: text.hasPrefix) ? "" : nil
+    }
+
     static let crossSessionHeader = "Another Claude session sent a message:\n"
     static let crossSessionFooter = "\n\nThis came from another Claude session"
 
@@ -48,6 +65,9 @@ struct ClaudeTranscriptDecoder {
                 var body = text.dropFirst(Self.crossSessionHeader.count)
                 if let footer = body.range(of: Self.crossSessionFooter) { body = body[..<footer.lowerBound] }
                 return [.item(item(uuid, .notice, "Message from another Claude session", detail: String(body)))]
+            }
+            if let command = Self.terminalCommand(text) {
+                return command.isEmpty ? [] : [.item(item(uuid, .notice, command))]
             }
             // A real prompt starts a turn.
             turnID = uuid

@@ -6110,6 +6110,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.235** When Claude's session leaves its permission dialog, or goes idle, before Chat decides, the Chat permission hook shall withdraw the request and exit with no output.
 
+**AGENT-6.236** When Claude asks permission for AskUserQuestion or ExitPlanMode, the Chat permission hook shall leave the prompt to the terminal.
+
+**AGENT-6.237** When the user runs a slash command or shell-mode command in a Claude terminal, Chat shall show it as a notice and skip its output rows.
+
+**AGENT-6.238** If the terminal's input box does not hold exactly the pasted Chat text, then the application shall not press Return and shall report the send as uncertain.
+
+**AGENT-6.239** When a pending request names the decisions it accepts, Chat shall offer only those approval buttons.
+
 ## CLI — CLI
 
 ### CLI-1.x
