@@ -175,6 +175,8 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     public var runnerClaudeRevision: String?
     public var conversationParents: [String: RemoteIdentityFingerprint]?
     public var workspaceLayout: WorkspaceLayout<PaneSlotID>?
+    /// Native agent ID to the history input that started its current turn; only agents mid user-started turn appear.
+    public private(set) var activeTurnInputs: [String: UUID]?
     /// Last title and PWD for running panes, saved at application quit.
     public var paneTitleMetadata: [PaneSlotID: PaneTitleMetadata]
     public var splitTree: SplitTree
@@ -241,7 +243,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case historySnapshot = "history"
         case id, path, branch, emoji, emojiSource, drawing, drawingHue, emojiChosenByUser, isPinned, pinnedRank, autoTrackEnabled, autoTrackLastAttempt, createdAt, creationProgress, state, staleSince, attention, unseenAgentStop, unreadAgentNotices, lastAgentStop, brief, agentProgressTimes, consumedAgentReports, paneAttention,
-             paneSessions, paneTitleMetadata, splitTree, primaryPaneSlotID, agents, conversationDestinations, conversationGrantSigners, conversationWriterHosts, conversationEpochs, conversationParents, runnerClaudeRevision, workspaceLayout
+             paneSessions, paneTitleMetadata, splitTree, primaryPaneSlotID, agents, conversationDestinations, conversationGrantSigners, conversationWriterHosts, conversationEpochs, conversationParents, runnerClaudeRevision, workspaceLayout, activeTurnInputs
         case focusedPaneSlotID = "focusedTerminalID"
     }
 
@@ -254,6 +256,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         runnerClaudeRevision = try container.decodeIfPresent(String.self, forKey: .runnerClaudeRevision)
         conversationParents = try container.decodeIfPresent([String: RemoteIdentityFingerprint].self, forKey: .conversationParents)
         conversationDestinations = try container.decodeIfPresent([String: UUID].self, forKey: .conversationDestinations)
+        activeTurnInputs = try container.decodeIfPresent([String: UUID].self, forKey: .activeTurnInputs)
         self.agents = try container.decodeIfPresent([ManagedAgent].self, forKey: .agents) ?? []
         self.workspaceLayout = try container.decodeIfPresent(WorkspaceLayout<PaneSlotID>.self, forKey: .workspaceLayout)
         self.path = try container.decode(String.self, forKey: .path)
@@ -358,6 +361,34 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
 
     public mutating func recordUserInput(_ input: WorktreeHistory.UserInput) {
         updateHistory { $0.record(input) }
+    }
+
+    /// Records a progress event's input with its agent and session (CONTEXT-106). A user prompt marks that
+    /// agent's active turn; a prompt that is not from the user ends it. Transcript-only input has no agent.
+    public mutating func recordTurnProgress(input: WorktreeHistory.UserInput?, agentID: String?, sessionID: String?,
+                                            hookEvent: TeamHookEvent?) {
+        guard let input else { return }
+        let attributed = input.attributed(agentID: agentID, sessionID: sessionID)
+        recordUserInput(attributed)
+        guard let agentID, hookEvent == .userPromptSubmit else { return }
+        setActiveTurn(attributed.isFromUser ? input.id : nil, for: agentID)
+    }
+
+    public mutating func recordTurnStop(agentID: String?) {
+        guard let agentID else { return }
+        setActiveTurn(nil, for: agentID)
+    }
+
+    /// The stored input that started the agent's current turn; nil once evicted from history.
+    public func activeTurnInput(for nativeAgentID: String) -> WorktreeHistory.UserInput? {
+        guard let id = activeTurnInputs?[nativeAgentID] else { return nil }
+        return history?.inputs.first { $0.id == id }
+    }
+
+    private mutating func setActiveTurn(_ id: UUID?, for agentID: String) {
+        var map = activeTurnInputs ?? [:]
+        map[agentID] = id
+        activeTurnInputs = map.isEmpty ? nil : map
     }
 
     /// Records what a pull request poll saw; true when the history changed (CONTEXT-91).

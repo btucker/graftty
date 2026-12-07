@@ -63,6 +63,17 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
         public let source: WorktreePromptContent.Part.Source?
         /// Structured captures retain their meaning even when their provider JSON exceeded the text limit.
         public let parts: [WorktreePromptContent.Part]?
+        /// The native agent this input was sent to. Absent in older history and transcript-only captures.
+        public private(set) var agentID: String? = nil
+        public private(set) var sessionID: String? = nil
+
+        /// The same input, recording which agent session received it.
+        public func attributed(agentID: String?, sessionID: String?) -> UserInput {
+            var copy = self
+            copy.agentID = agentID
+            copy.sessionID = sessionID
+            return copy
+        }
 
         fileprivate static func digest(_ prompt: String) -> String {
             SHA256.hash(data: Data(prompt.utf8)).map { String(format: "%02x", $0) }.joined()
