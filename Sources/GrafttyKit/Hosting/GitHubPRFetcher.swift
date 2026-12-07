@@ -1,13 +1,8 @@
 import Foundation
 import GrafttyProtocol
 
-/// Per-repo `gh pr list` fetcher. One CLI call returns every open
-/// and recently-merged PR for the repo with `statusCheckRollup`
-/// and `mergeable`. `--state all --limit 100` covers the
-/// realistic worktree window — a PR aged out beyond 100 entries is
-/// invariably also gone from the user's local worktree list. The
-/// same-repo (non-fork) filter applies `PR-1.1` post-hoc on
-/// `headRepositoryOwner.login`.
+/// Fetches the 100 newest pull requests, their head checks, and their
+/// mergeability in one GitHub GraphQL request per repository.
 ///
 /// @spec PR-8.14
 public struct GitHubPRFetcher: PRFetcher {
@@ -45,7 +40,7 @@ public struct GitHubPRFetcher: PRFetcher {
                 title: BidiOverrides.stripping(pr.title),
                 url: pr.url,
                 state: state,
-                checks: state.isTerminal ? .none : Self.rollup(pr.statusCheckRollup ?? []),
+                checks: state.isTerminal ? .none : pr.headChecks,
                 mergeable: state.isTerminal ? .unknown : Self.mapMergeable(pr.mergeable),
                 headSHA: pr.headRefOid,
                 fetchedAt: fetched
@@ -66,17 +61,115 @@ public struct GitHubPRFetcher: PRFetcher {
 
     // MARK: - Internals
 
-    struct RawPR: Decodable {
-        struct HeadOwner: Decodable { let login: String }
-        struct RawCheck: Decodable {
-            /// `gh pr list --json statusCheckRollup` returns either a
-            /// "CheckRun" or a "StatusContext". CheckRuns expose
-            /// `status`/`conclusion`; status contexts expose `state`.
-            let status: String?
-            let conclusion: String?
-            let state: String?
+    private struct Connection<Node: Decodable>: Decodable {
+        let nodes: [Node?]?
+        var values: [Node] { nodes?.compactMap { $0 } ?? [] }
+    }
+
+    private struct QueryResult: Decodable {
+        struct Payload: Decodable {
+            struct Repository: Decodable { let pullRequests: Connection<RawPR> }
+            let repository: Repository
+        }
+        let data: Payload
+    }
+
+    struct RawCheck: Decodable {
+        struct Suite: Decodable { let id: String }
+        // CheckRun supplies status and conclusion. StatusContext supplies state.
+        let status: String?
+        let conclusion: String?
+        let state: String?
+        let checkSuite: Suite?
+    }
+
+    private struct CheckSuite: Decodable {
+        struct Identity: Decodable { let id: String }
+        struct WorkflowRun: Decodable {
+            let workflow: Identity
+            let event: String
+            let runNumber: Int
+        }
+        struct WorkflowKey: Hashable {
+            let appID: String
+            let workflowID: String
+            let event: String
+            let pushID: String
         }
 
+        let id: String
+        let status: String
+        let conclusion: String?
+        let app: Identity?
+        let push: Identity?
+        let workflowRun: WorkflowRun?
+
+        var workflowKey: WorkflowKey? {
+            guard let app, let push, let workflowRun,
+                  workflowRun.event == "pull_request" || workflowRun.event == "push" else { return nil }
+            return WorkflowKey(
+                appID: app.id, workflowID: workflowRun.workflow.id, event: workflowRun.event, pushID: push.id
+            )
+        }
+    }
+
+    private struct Commit: Decodable {
+        struct Rollup: Decodable {
+            struct Contexts: Decodable {
+                struct PageInfo: Decodable { let hasNextPage: Bool }
+                let nodes: [RawCheck?]?
+                let pageInfo: PageInfo
+            }
+            let state: String
+            let contexts: Contexts
+        }
+
+        let oid: String
+        let statusCheckRollup: Rollup?
+        let checkSuites: Connection<CheckSuite>?
+
+        var checks: PRInfo.Checks {
+            let suites = checkSuites?.values ?? []
+            var latestRuns: [CheckSuite.WorkflowKey: Int] = [:]
+            for suite in suites {
+                guard let key = suite.workflowKey, let run = suite.workflowRun else { continue }
+                latestRuns[key] = max(latestRuns[key] ?? run.runNumber, run.runNumber)
+            }
+
+            // A cancelled run can still contain failed jobs and unexpanded matrix
+            // names. Drop its entire suite if the same push triggered a newer
+            // run of that workflow for the same event.
+            let superseded = Set(suites.compactMap { suite -> String? in
+                guard suite.conclusion == "CANCELLED",
+                      let key = suite.workflowKey, let run = suite.workflowRun,
+                      let latest = latestRuns[key], latest > run.runNumber else { return nil }
+                return suite.id
+            })
+            var checks = statusCheckRollup?.contexts.nodes?.compactMap { $0 }.filter {
+                guard let suiteID = $0.checkSuite?.id else { return true }
+                return !superseded.contains(suiteID)
+            } ?? []
+            let currentWorkflows = suites.filter { $0.workflowRun != nil && !superseded.contains($0.id) }
+            let suitesWithChecks = Set(checks.compactMap { $0.checkSuite?.id })
+            if currentWorkflows.contains(where: {
+                $0.status == "COMPLETED" && isFailureConclusion($0.conclusion ?? "") && !suitesWithChecks.contains($0.id)
+            }) {
+                return .failure
+            }
+            let pendingWorkflow = currentWorkflows.contains { isPendingStatus($0.status) }
+            if let rollup = statusCheckRollup, rollup.contexts.pageInfo.hasNextPage {
+                // Preserve GitHub's aggregate signal for checks outside the page.
+                checks.append(RawCheck(status: nil, conclusion: nil, state: rollup.state, checkSuite: nil))
+            }
+            // The rollup provides the current jobs within each suite on a rerun,
+            // including jobs carried forward from an earlier partial attempt.
+            return GitHubPRFetcher.rollup(checks, pendingWorkflow: pendingWorkflow)
+        }
+    }
+
+    private struct RawPR: Decodable {
+        struct HeadOwner: Decodable { let login: String }
+        struct HeadRef: Decodable { let target: Commit? }
         let number: Int
         let title: String
         let url: URL
@@ -84,26 +177,69 @@ public struct GitHubPRFetcher: PRFetcher {
         let headRefName: String
         let headRefOid: String?
         let headRepositoryOwner: HeadOwner?
-        let statusCheckRollup: [RawCheck]?
         let mergeable: String?
+        let headRef: HeadRef?
+
+        var headChecks: PRInfo.Checks {
+            guard let head = headRef?.target, head.oid == headRefOid else { return .none }
+            return head.checks
+        }
+    }
+
+    private static let pullRequestQuery = """
+    query($owner: String!, $repo: String!) {
+      repository(owner: $owner, name: $repo) {
+        pullRequests(first: 100, orderBy: {field: CREATED_AT, direction: DESC}) {
+          nodes {
+            number title url state headRefName headRefOid mergeable headRepositoryOwner { login }
+            headRef {
+              target {
+                oid
+                ... on Commit {
+                  statusCheckRollup {
+                    state
+                    contexts(first: 100) {
+                      pageInfo { hasNextPage }
+                      nodes {
+                        ... on CheckRun { status conclusion checkSuite { id } }
+                        ... on StatusContext { state }
+                      }
+                    }
+                  }
+                  checkSuites(last: 100) {
+                    nodes {
+                      id status conclusion app { id } push { id }
+                      workflowRun { runNumber event workflow { id } }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    """
+
+    static func listArguments(origin: HostingOrigin) -> [String] {
+        // GitHub's SSH-over-443 endpoint uses github.com for API requests.
+        let apiHost = origin.host.lowercased() == "ssh.github.com" ? "github.com" : origin.host
+        return [
+            "api", "graphql", "--hostname", apiHost,
+            "-f", "owner=\(origin.owner)", "-f", "repo=\(origin.repo)",
+            "-f", "query=\(pullRequestQuery)",
+        ]
     }
 
     private func listPRs(origin: HostingOrigin) async throws -> [RawPR] {
-        let args = [
-            "pr", "list",
-            "--repo", origin.slug,
-            "--state", "all",
-            "--limit", "100",
-            "--json", "number,title,url,state,headRefName,headRepositoryOwner,statusCheckRollup,mergeable,headRefOid",
-        ]
         let output = try await executor.run(
             command: "gh",
-            args: args,
+            args: Self.listArguments(origin: origin),
             at: NSTemporaryDirectory(),
             timeout: Self.fetchTimeout
         )
         let data = Data(output.stdout.utf8)
-        return try JSONDecoder().decode([RawPR].self, from: data)
+        return try JSONDecoder().decode(QueryResult.self, from: data).data.repository.pullRequests.values
     }
 
     static func mapState(_ raw: String) -> PRInfo.State? {
@@ -137,10 +273,9 @@ public struct GitHubPRFetcher: PRFetcher {
     /// pending → `.pending`. All-pass → `.success`. Empty or
     /// skipped/cancelled-only → `.none` so the user sees neutral
     /// rather than false-success.
-    static func rollup(_ checks: [RawPR.RawCheck]) -> PRInfo.Checks {
-        if checks.isEmpty { return .none }
-        var sawPending = false
-        var allSuccess = true
+    static func rollup(_ checks: [RawCheck], pendingWorkflow: Bool = false) -> PRInfo.Checks {
+        var sawPending = pendingWorkflow
+        var allSuccess = !checks.isEmpty
         for c in checks {
             switch verdict(for: c) {
             case .failure: return .failure
@@ -155,16 +290,28 @@ public struct GitHubPRFetcher: PRFetcher {
 
     private enum CheckVerdict { case failure, pending, success, neutral }
 
-    private static func verdict(for c: RawPR.RawCheck) -> CheckVerdict {
+    private static func isPendingStatus(_ status: String) -> Bool {
+        switch status {
+        case "QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED", "WAITING": return true
+        default: return false
+        }
+    }
+
+    private static func isFailureConclusion(_ conclusion: String) -> Bool {
+        switch conclusion {
+        case "FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED": return true
+        default: return false
+        }
+    }
+
+    private static func verdict(for c: RawCheck) -> CheckVerdict {
         let conc = (c.conclusion ?? "").uppercased()
         let state = (c.state ?? "").uppercased()
         let status = (c.status ?? "").uppercased()
-        if conc == "FAILURE" || conc == "TIMED_OUT" || conc == "STARTUP_FAILURE" || conc == "ACTION_REQUIRED" ||
-           state == "FAILURE" || state == "ERROR" {
+        if isFailureConclusion(conc) || state == "FAILURE" || state == "ERROR" {
             return .failure
         }
-        if status == "QUEUED" || status == "IN_PROGRESS" || status == "PENDING" ||
-           state == "PENDING" || state == "EXPECTED" {
+        if isPendingStatus(status) || state == "PENDING" || state == "EXPECTED" {
             return .pending
         }
         if conc == "SUCCESS" || state == "SUCCESS" {

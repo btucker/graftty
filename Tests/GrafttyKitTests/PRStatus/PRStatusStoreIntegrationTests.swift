@@ -7,11 +7,6 @@ import GrafttyKitTestSupport
 @Suite("PRStatusStore integration")
 struct PRStatusStoreIntegrationTests {
 
-    private static let listArgs = [
-        "pr", "list", "--repo", "foo/bar",
-        "--state", "all", "--limit", "100",
-        "--json", "number,title,url,state,headRefName,headRepositoryOwner,statusCheckRollup,mergeable,headRefOid",
-    ]
     private static let origin = HostingOrigin(
         provider: .github, host: "github.com", owner: "foo", repo: "bar"
     )
@@ -39,9 +34,9 @@ struct PRStatusStoreIntegrationTests {
         let fake = FakeCLIExecutor()
         fake.stub(
             command: "gh",
-            args: Self.listArgs,
+            args: GitHubPRFetcher.listArguments(origin: Self.origin),
             output: CLIOutput(
-                stdout: #"[{"number":10,"title":"hello","url":"https://github.com/foo/bar/pull/10","state":"OPEN","headRefName":"feature/x","headRepositoryOwner":{"login":"foo"},"statusCheckRollup":[],"mergeable":"MERGEABLE"}]"#,
+                stdout: gitHubPRResponse(#"[{"number":10,"title":"hello","url":"https://github.com/foo/bar/pull/10","state":"OPEN","headRefName":"feature/x","headRepositoryOwner":{"login":"foo"},"mergeable":"MERGEABLE","headRefOid":"test-head-10","headRef":null}]"#),
                 stderr: "",
                 exitCode: 0
             )
@@ -67,8 +62,8 @@ struct PRStatusStoreIntegrationTests {
         let fake = FakeCLIExecutor()
         fake.stub(
             command: "gh",
-            args: Self.listArgs,
-            output: CLIOutput(stdout: "[]", stderr: "", exitCode: 0)
+            args: GitHubPRFetcher.listArguments(origin: Self.origin),
+            output: CLIOutput(stdout: gitHubPRResponse("[]"), stderr: "", exitCode: 0)
         )
 
         let (store, _) = await Self.makeStore(executor: fake)
@@ -94,14 +89,14 @@ struct PRStatusStoreIntegrationTests {
         // store distributes by current worktree branch.
         fake.stub(
             command: "gh",
-            args: Self.listArgs,
+            args: GitHubPRFetcher.listArguments(origin: Self.origin),
             output: CLIOutput(
-                stdout: """
+                stdout: gitHubPRResponse("""
                 [
-                  {"number":100,"title":"A","url":"https://github.com/foo/bar/pull/100","state":"OPEN","headRefName":"branchA","headRepositoryOwner":{"login":"foo"},"statusCheckRollup":[],"mergeable":"MERGEABLE"},
-                  {"number":200,"title":"B","url":"https://github.com/foo/bar/pull/200","state":"OPEN","headRefName":"branchB","headRepositoryOwner":{"login":"foo"},"statusCheckRollup":[],"mergeable":"MERGEABLE"}
+                  {"number":100,"title":"A","url":"https://github.com/foo/bar/pull/100","state":"OPEN","headRefName":"branchA","headRepositoryOwner":{"login":"foo"},"mergeable":"MERGEABLE","headRefOid":"test-head-100","headRef":null},
+                  {"number":200,"title":"B","url":"https://github.com/foo/bar/pull/200","state":"OPEN","headRefName":"branchB","headRepositoryOwner":{"login":"foo"},"mergeable":"MERGEABLE","headRefOid":"test-head-200","headRef":null}
                 ]
-                """,
+                """),
                 stderr: "", exitCode: 0
             )
         )

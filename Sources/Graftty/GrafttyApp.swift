@@ -1086,14 +1086,14 @@ struct GrafttyApp: App {
             getRepos: { binding.wrappedValue.repos }
         )
 
-        // The PR poller drives `gh pr list`, a GraphQL call metered
+        // The PR poller uses GitHub GraphQL, which is metered
         // against a separate 5,000-point/hour budget. Unlike the stats
         // poller's local `git fetch`, every tick here costs API quota,
         // so the per-repo cadence gate is 60s (see
         // `PRStatusStore.cadenceFor`) — a 5s cadence exhausted the
         // entire GraphQL budget on a single repo. The ticker keeps
-        // firing while Graftty is backgrounded (PR-7.6): `gh pr list`
-        // is the only channel for an open→merged transition that
+        // firing while Graftty is backgrounded (PR-7.6). Polling
+        // detects an open→merged transition that
         // happens on GitHub without a local `git fetch`, and at 60s the
         // background cost is genuinely negligible. The 60s cadence is a
         // per-repo eligibility floor; ordinary ticks rotate through four

@@ -2534,7 +2534,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-8.13**
 
-**PR-8.14** When the application resolves PR status for a repo's worktrees, it shall issue a single `gh pr list --json statusCheckRollup,mergeable,...` call per repo and distribute the resulting snapshot to every worktree whose branch matches a head ref. The previous per-branch fetcher fired two `gh` subprocesses (`pr list` + `pr checks`) per worktree per polling tick; the per-repo batch keeps total CLI invocations linear in the number of repos rather than the number of worktrees.
+**PR-8.14** When the application polls a GitHub repository's pull requests, it shall fetch PRs, head checks, and mergeability in one GraphQL request per repository and distribute the snapshot to worktrees by head ref.
 
 **PR-8.15** When the application resolves PR/MR status for a GitLab repo's worktrees, it shall retrieve the project merge request list with one `glab api` call and fetch the details of open merge requests in parallel only for branches the caller cares about.
 
@@ -2569,6 +2569,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PR-8.30** When polling observes a terminal CI conclusion for a new head commit of a tracked PR or MR, the application shall emit one Forge event even if the conclusion matches the prior commit and polling missed the pending state.
 
 **PR-8.31** When a runner observes a pull or merge request for a worktree's tracked branch, the application shall publish its status in worktree snapshots and its summary in branch choices.
+
+**PR-8.32** When a cancelled GitHub Actions run for an open pull request's head commit shares its app, workflow, triggering push, and push or pull_request event with a newer run, the application shall exclude the cancelled run's checks from the fetched contexts. A queued replacement shall report pending unless a current check reports failure or GitHub reports failure for a truncated check list.
 
 ## IOS — iOS App
 

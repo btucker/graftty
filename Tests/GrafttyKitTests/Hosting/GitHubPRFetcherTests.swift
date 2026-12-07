@@ -3,21 +3,13 @@ import GrafttyProtocol
 import Foundation
 @testable import GrafttyKit
 
+func gitHubPRResponse(_ pullRequests: String) -> String {
+    #"{"data":{"repository":{"pullRequests":{"nodes":\#(pullRequests)}}}}"#
+}
+
 @Suite("GitHubPRFetcher")
 struct GitHubPRFetcherTests {
     let origin = HostingOrigin(provider: .github, host: "github.com", owner: "btucker", repo: "graftty")
-
-    /// Single per-repo `gh pr list` invocation that returns every
-    /// open and recently-merged PR for the repo, with
-    /// `statusCheckRollup` and `mergeable` baked in. One CLI call
-    /// regardless of how many worktrees the user has on this repo.
-    static let listArgs: [String] = [
-        "pr", "list",
-        "--repo", "btucker/graftty",
-        "--state", "all",
-        "--limit", "100",
-        "--json", "number,title,url,state,headRefName,headRepositoryOwner,statusCheckRollup,mergeable,headRefOid",
-    ]
 
     func loadFixture(_ name: String) -> String {
         let url = Bundle.module.url(forResource: name, withExtension: "json")!
@@ -28,7 +20,7 @@ struct GitHubPRFetcherTests {
         let fake = FakeCLIExecutor()
         fake.stub(
             command: "gh",
-            args: Self.listArgs,
+            args: GitHubPRFetcher.listArguments(origin: origin),
             output: CLIOutput(stdout: loadFixture("gh-pr-open-passing"), stderr: "", exitCode: 0)
         )
 
@@ -45,11 +37,176 @@ struct GitHubPRFetcherTests {
         #expect(pr?.url.absoluteString == "https://github.com/btucker/graftty/pull/412")
     }
 
+    @Test("""
+    @spec PR-8.32: When a cancelled GitHub Actions run for an open pull request's head commit shares its app, workflow, triggering push, and push or pull_request event with a newer run, the application shall exclude the cancelled run's checks from the fetched contexts. A queued replacement shall report pending unless a current check reports failure or GitHub reports failure for a truncated check list.
+    """)
+    func reportsPassingReplacementWorkflow() async throws {
+        let fake = FakeCLIExecutor()
+        fake.stub(
+            command: "gh",
+            args: GitHubPRFetcher.listArguments(origin: origin),
+            output: CLIOutput(stdout: loadFixture("gh-pr-replaced-ci"), stderr: "", exitCode: 0)
+        )
+
+        let snapshot = try await GitHubPRFetcher(executor: fake).fetch(origin: origin)
+        let pr = try #require(snapshot.prsByBranch["mobile-layout-settling"])
+        #expect(pr.headSHA == "244fd7b68ff91f211323ad97e69fc2aafe724120")
+        #expect(pr.checks == .success)
+    }
+
+    @Test func queuedReplacementIsPendingBeforeItsJobsAppear() async throws {
+        let checks = try await fetchChecks(
+            jobs: #"{"status":"COMPLETED","conclusion":"FAILURE","checkSuite":{"id":"old"}}"#,
+            latestStatus: "QUEUED",
+            latestConclusion: nil
+        )
+        #expect(checks == .pending)
+    }
+
+    @Test func currentFailureWinsOverQueuedJobs() async throws {
+        let checks = try await fetchChecks(
+            jobs: """
+            {"status":"COMPLETED","conclusion":"FAILURE","checkSuite":{"id":"latest"}},
+            {"status":"QUEUED","checkSuite":{"id":"latest"}}
+            """,
+            latestStatus: "IN_PROGRESS",
+            latestConclusion: nil
+        )
+        #expect(checks == .failure)
+    }
+
+    @Test func replacementThatFailsBeforeCreatingJobsIsFailure() async throws {
+        let checks = try await fetchChecks(
+            jobs: #"{"status":"COMPLETED","conclusion":"FAILURE","checkSuite":{"id":"old"}}"#,
+            latestConclusion: "STARTUP_FAILURE"
+        )
+        #expect(checks == .failure)
+    }
+
+    @Test(arguments: [
+        #"{"app":{"id":"actions"},"push":{"id":"push"},"workflowRun":{"runNumber":20,"event":"push","workflow":{"id":"ci"}}}"#,
+        #"{"app":{"id":"actions"},"push":{"id":"push"},"workflowRun":{"runNumber":20,"event":"pull_request","workflow":{"id":"other-ci"}}}"#,
+        #"{"app":{"id":"other-app"},"push":{"id":"push"},"workflowRun":{"runNumber":20,"event":"pull_request","workflow":{"id":"ci"}}}"#,
+        #"{"app":{"id":"actions"},"push":{"id":"other-push"},"workflowRun":{"runNumber":20,"event":"pull_request","workflow":{"id":"ci"}}}"#,
+        #"{"app":{"id":"actions"},"push":null,"workflowRun":{"runNumber":20,"event":"pull_request","workflow":{"id":"ci"}}}"#,
+        #"{"app":{"id":"other-app"},"workflowRun":null}"#,
+    ])
+    func keepsSameNamedFailuresWithoutSharedRunIdentity(suite: String) async throws {
+        let checks = try await fetchChecks(
+            jobs: """
+            {"name":"build","status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"latest"}},
+            {"name":"build","status":"COMPLETED","conclusion":"FAILURE","checkSuite":{"id":"old"}}
+            """,
+            oldSuiteIdentity: suite
+        )
+        #expect(checks == .failure)
+    }
+
+    @Test func keepsManualDispatchesIndependent() async throws {
+        let checks = try await fetchChecks(
+            jobs: """
+            {"status":"COMPLETED","conclusion":"FAILURE","checkSuite":{"id":"old"}},
+            {"status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"latest"}}
+            """,
+            oldSuiteIdentity: #"{"app":{"id":"actions"},"push":{"id":"push"},"workflowRun":{"runNumber":20,"event":"workflow_dispatch","workflow":{"id":"ci"}}}"#,
+            latestEvent: "workflow_dispatch"
+        )
+        #expect(checks == .failure)
+    }
+
+    @Test func keepsLegacyStatusIndependentFromCheckRuns() async throws {
+        let checks = try await fetchChecks(
+            jobs: """
+            {"context":"build","state":"ERROR"},
+            {"name":"build","status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"latest"}}
+            """
+        )
+        #expect(checks == .failure)
+    }
+
+    @Test func nullableSuitesStillAllowLegacyStatus() async throws {
+        let checks = try await fetchChecks(jobs: #"{"context":"build","state":"PENDING"}"#, suitesAvailable: false)
+        #expect(checks == .pending)
+    }
+
+    @Test func keepsJobsInCurrentSuiteAfterPartialRerun() async throws {
+        // GitHub's rollup includes jobs carried forward from before the rerun.
+        let checks = try await fetchChecks(
+            jobs: """
+            {"name":"retried","status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"latest"}},
+            {"name":"carried-forward","status":"COMPLETED","conclusion":"SKIPPED","checkSuite":{"id":"latest"}}
+            """
+        )
+        #expect(checks == .none)
+    }
+
+    @Test func keepsFailureFromCompletedRunInSameWorkflow() async throws {
+        let checks = try await fetchChecks(
+            jobs: """
+            {"status":"COMPLETED","conclusion":"FAILURE","checkSuite":{"id":"old"}},
+            {"status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"latest"}}
+            """,
+            oldConclusion: "FAILURE"
+        )
+        #expect(checks == .failure)
+    }
+
+    @Test func fallsBackToGitHubStateWhenCheckPageIsIncomplete() async throws {
+        let checks = try await fetchChecks(
+            jobs: #"{"status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"latest"}}"#,
+            hasNextPage: true
+        )
+        #expect(checks == .failure)
+    }
+
+    @Test func dropsChecksIfHeadRefMovesDuringQuery() async throws {
+        let checks = try await fetchChecks(jobs: #"{"state":"FAILURE"}"#, queriedCommit: "new-head")
+        #expect(checks == .none)
+    }
+
+    private func fetchChecks(
+        jobs: String,
+        oldSuiteIdentity: String = #"{"app":{"id":"actions"},"push":{"id":"push"},"workflowRun":{"runNumber":20,"event":"pull_request","workflow":{"id":"ci"}}}"#,
+        oldConclusion: String = "CANCELLED",
+        latestStatus: String = "COMPLETED",
+        latestConclusion: String? = "SUCCESS",
+        latestEvent: String = "pull_request",
+        suitesAvailable: Bool = true,
+        hasNextPage: Bool = false,
+        queriedCommit: String = "head"
+    ) async throws -> PRInfo.Checks {
+        let identityFields = oldSuiteIdentity.dropFirst().dropLast()
+        let conclusion = latestConclusion.map { "\"\($0)\"" } ?? "null"
+        let suites = """
+        {"nodes":[
+          {"id":"latest","status":"\(latestStatus)","conclusion":\(conclusion),"app":{"id":"actions"},"push":{"id":"push"},
+           "workflowRun":{"runNumber":21,"event":"\(latestEvent)","workflow":{"id":"ci"}}},
+          {"id":"old","status":"COMPLETED","conclusion":"\(oldConclusion)",\(identityFields)}
+        ]}
+        """
+        let response = gitHubPRResponse("""
+        [{
+          "number":1,"title":"CI","url":"https://github.com/btucker/graftty/pull/1","state":"OPEN",
+          "headRefName":"ci","headRefOid":"head","headRepositoryOwner":{"login":"btucker"},
+          "headRef":{"target":{
+            "oid":"\(queriedCommit)",
+            "statusCheckRollup":{"state":"FAILURE","contexts":{"pageInfo":{"hasNextPage":\(hasNextPage)},"nodes":[\(jobs)]}},
+            "checkSuites":\(suitesAvailable ? suites : "null")
+          }}
+        }]
+        """)
+        let fake = FakeCLIExecutor()
+        fake.stub(command: "gh", args: GitHubPRFetcher.listArguments(origin: origin),
+                  output: CLIOutput(stdout: response, stderr: "", exitCode: 0))
+        let snapshot = try await GitHubPRFetcher(executor: fake).fetch(origin: origin)
+        return try #require(snapshot.prsByBranch["ci"]).checks
+    }
+
     @Test func returnsMergedPRWhenNoOpen() async throws {
         let fake = FakeCLIExecutor()
         fake.stub(
             command: "gh",
-            args: Self.listArgs,
+            args: GitHubPRFetcher.listArguments(origin: origin),
             output: CLIOutput(stdout: loadFixture("gh-pr-merged"), stderr: "", exitCode: 0)
         )
 
@@ -69,7 +226,7 @@ struct GitHubPRFetcherTests {
         let fake = FakeCLIExecutor()
         fake.stub(
             command: "gh",
-            args: Self.listArgs,
+            args: GitHubPRFetcher.listArguments(origin: origin),
             output: CLIOutput(stdout: loadFixture("gh-pr-fork-open"), stderr: "", exitCode: 0)
         )
 
@@ -83,17 +240,10 @@ struct GitHubPRFetcherTests {
         let mixedCaseOrigin = HostingOrigin(
             provider: .github, host: "github.com", owner: "BTucker", repo: "graftty"
         )
-        let mixedCaseListArgs = [
-            "pr", "list",
-            "--repo", "BTucker/graftty",
-            "--state", "all",
-            "--limit", "100",
-            "--json", "number,title,url,state,headRefName,headRepositoryOwner,statusCheckRollup,mergeable,headRefOid",
-        ]
         let fake = FakeCLIExecutor()
         fake.stub(
             command: "gh",
-            args: mixedCaseListArgs,
+            args: GitHubPRFetcher.listArguments(origin: mixedCaseOrigin),
             output: CLIOutput(stdout: loadFixture("gh-pr-open-passing"), stderr: "", exitCode: 0)
         )
 
@@ -102,11 +252,17 @@ struct GitHubPRFetcherTests {
         #expect(snapshot.prsByBranch["feature/git-improvements"]?.number == 412)
     }
 
+    @Test(arguments: [("ssh.github.com", "github.com"), ("github.example.com", "github.example.com")])
+    func usesTheGitHubAPIHostname(remoteHost: String, apiHost: String) {
+        let origin = HostingOrigin(provider: .github, host: remoteHost, owner: "owner", repo: "repo")
+        #expect(GitHubPRFetcher.listArguments(origin: origin).prefix(4) == ["api", "graphql", "--hostname", apiHost])
+    }
+
     @Test func returnsEmptySnapshotWhenNoOpenOrMerged() async throws {
         let fake = FakeCLIExecutor()
         fake.stub(
             command: "gh",
-            args: Self.listArgs,
+            args: GitHubPRFetcher.listArguments(origin: origin),
             output: CLIOutput(stdout: loadFixture("gh-pr-empty"), stderr: "", exitCode: 0)
         )
 
@@ -120,11 +276,11 @@ struct GitHubPRFetcherTests {
     """)
     func stripsBidiOverrideScalarsFromTitle() async throws {
         let rawJSON = #"""
-        [{"number":1,"title":"Fix \#u{202E}redli\#u{202C} helper","url":"https://github.com/btucker/graftty/pull/1","state":"OPEN","headRefName":"feature/git-improvements","headRepositoryOwner":{"login":"btucker"},"statusCheckRollup":[],"mergeable":"MERGEABLE"}]
+        [{"number":1,"title":"Fix \#u{202E}redli\#u{202C} helper","url":"https://github.com/btucker/graftty/pull/1","state":"OPEN","headRefName":"feature/git-improvements","headRepositoryOwner":{"login":"btucker"},"mergeable":"MERGEABLE","headRefOid":"test-head-1","headRef":null}]
         """#
         let fake = FakeCLIExecutor()
-        fake.stub(command: "gh", args: Self.listArgs,
-                  output: CLIOutput(stdout: rawJSON, stderr: "", exitCode: 0))
+        fake.stub(command: "gh", args: GitHubPRFetcher.listArguments(origin: origin),
+                  output: CLIOutput(stdout: gitHubPRResponse(rawJSON), stderr: "", exitCode: 0))
 
         let fetcher = GitHubPRFetcher(executor: fake, now: { Date() })
         let snapshot = try await fetcher.fetch(origin: origin, branchesOfInterest: [])
@@ -135,19 +291,19 @@ struct GitHubPRFetcherTests {
     }
 
     @Test("""
-    @spec PR-8.14: When the application resolves PR status for a repo's worktrees, it shall issue a single `gh pr list --json statusCheckRollup,mergeable,...` call per repo and distribute the resulting snapshot to every worktree whose branch matches a head ref. The previous per-branch fetcher fired two `gh` subprocesses (`pr list` + `pr checks`) per worktree per polling tick; the per-repo batch keeps total CLI invocations linear in the number of repos rather than the number of worktrees.
+    @spec PR-8.14: When the application polls a GitHub repository's pull requests, it shall fetch PRs, head checks, and mergeability in one GraphQL request per repository and distribute the snapshot to worktrees by head ref.
     """)
     func issuesOneCallPerRepoCoveringAllBranches() async throws {
         let fake = FakeCLIExecutor()
         let multiPR = """
         [
-          {"number":1,"title":"A","url":"https://github.com/btucker/graftty/pull/1","state":"OPEN","headRefName":"branchA","headRepositoryOwner":{"login":"btucker"},"statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}],"mergeable":"MERGEABLE"},
-          {"number":2,"title":"B","url":"https://github.com/btucker/graftty/pull/2","state":"OPEN","headRefName":"branchB","headRepositoryOwner":{"login":"btucker"},"statusCheckRollup":[{"status":"IN_PROGRESS"}],"mergeable":"CONFLICTING"},
-          {"number":3,"title":"C","url":"https://github.com/btucker/graftty/pull/3","state":"MERGED","headRefName":"branchC","headRepositoryOwner":{"login":"btucker"},"statusCheckRollup":[],"mergeable":"UNKNOWN"}
+          {"number":1,"title":"A","url":"https://github.com/btucker/graftty/pull/1","state":"OPEN","headRefName":"branchA","headRepositoryOwner":{"login":"btucker"},"mergeable":"MERGEABLE","headRefOid":"test-head-1","headRef":{"target":{"oid":"test-head-1","statusCheckRollup":{"state":"SUCCESS","contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}},"checkSuites":{"nodes":[]}}}},
+          {"number":2,"title":"B","url":"https://github.com/btucker/graftty/pull/2","state":"OPEN","headRefName":"branchB","headRepositoryOwner":{"login":"btucker"},"mergeable":"CONFLICTING","headRefOid":"test-head-2","headRef":{"target":{"oid":"test-head-2","statusCheckRollup":{"state":"SUCCESS","contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"status":"IN_PROGRESS"}]}},"checkSuites":{"nodes":[]}}}},
+          {"number":3,"title":"C","url":"https://github.com/btucker/graftty/pull/3","state":"MERGED","headRefName":"branchC","headRepositoryOwner":{"login":"btucker"},"mergeable":"UNKNOWN","headRefOid":"test-head-3","headRef":{"target":null}}
         ]
         """
-        fake.stub(command: "gh", args: Self.listArgs,
-                  output: CLIOutput(stdout: multiPR, stderr: "", exitCode: 0))
+        fake.stub(command: "gh", args: GitHubPRFetcher.listArguments(origin: origin),
+                  output: CLIOutput(stdout: gitHubPRResponse(multiPR), stderr: "", exitCode: 0))
 
         let fetcher = GitHubPRFetcher(executor: fake, now: { Date() })
         // Caller asks about three branches; only one CLI call is fired.
@@ -157,6 +313,7 @@ struct GitHubPRFetcherTests {
         )
 
         #expect(fake.invocations.count == 1, "expected exactly one `gh` subprocess for the whole repo")
+        #expect(fake.invocations.first?.args.prefix(4) == ["api", "graphql", "--hostname", "github.com"])
         #expect(snapshot.prsByBranch["branchA"]?.checks == .success)
         #expect(snapshot.prsByBranch["branchB"]?.checks == .pending)
         #expect(snapshot.prsByBranch["branchB"]?.mergeable == .conflicting)
@@ -170,12 +327,12 @@ struct GitHubPRFetcherTests {
         let fake = FakeCLIExecutor()
         let stdout = """
         [
-          {"number":99,"title":"old","url":"https://github.com/btucker/graftty/pull/99","state":"MERGED","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"statusCheckRollup":[],"mergeable":"UNKNOWN"},
-          {"number":100,"title":"new","url":"https://github.com/btucker/graftty/pull/100","state":"OPEN","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"statusCheckRollup":[],"mergeable":"MERGEABLE"}
+          {"number":99,"title":"old","url":"https://github.com/btucker/graftty/pull/99","state":"MERGED","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"mergeable":"UNKNOWN","headRefOid":"test-head-99","headRef":null},
+          {"number":100,"title":"new","url":"https://github.com/btucker/graftty/pull/100","state":"OPEN","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"mergeable":"MERGEABLE","headRefOid":"test-head-100","headRef":null}
         ]
         """
-        fake.stub(command: "gh", args: Self.listArgs,
-                  output: CLIOutput(stdout: stdout, stderr: "", exitCode: 0))
+        fake.stub(command: "gh", args: GitHubPRFetcher.listArguments(origin: origin),
+                  output: CLIOutput(stdout: gitHubPRResponse(stdout), stderr: "", exitCode: 0))
 
         let fetcher = GitHubPRFetcher(executor: fake, now: { Date() })
         let snapshot = try await fetcher.fetch(origin: origin, branchesOfInterest: [])
@@ -187,11 +344,11 @@ struct GitHubPRFetcherTests {
         let fake = FakeCLIExecutor()
         let stdout = """
         [
-          {"number":55,"title":"abandoned","url":"https://github.com/btucker/graftty/pull/55","state":"CLOSED","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"statusCheckRollup":[{"status":"COMPLETED","conclusion":"FAILURE"}],"mergeable":"CONFLICTING"}
+          {"number":55,"title":"abandoned","url":"https://github.com/btucker/graftty/pull/55","state":"CLOSED","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"mergeable":"CONFLICTING","headRefOid":"test-head-55","headRef":{"target":{"oid":"test-head-55","statusCheckRollup":{"state":"FAILURE","contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"status":"COMPLETED","conclusion":"FAILURE"}]}},"checkSuites":{"nodes":[]}}}}
         ]
         """
-        fake.stub(command: "gh", args: Self.listArgs,
-                  output: CLIOutput(stdout: stdout, stderr: "", exitCode: 0))
+        fake.stub(command: "gh", args: GitHubPRFetcher.listArguments(origin: origin),
+                  output: CLIOutput(stdout: gitHubPRResponse(stdout), stderr: "", exitCode: 0))
 
         let fetcher = GitHubPRFetcher(executor: fake, now: { Date() })
         let snapshot = try await fetcher.fetch(origin: origin, branchesOfInterest: [])
@@ -209,12 +366,12 @@ struct GitHubPRFetcherTests {
         let fake = FakeCLIExecutor()
         let stdout = """
         [
-          {"number":201,"title":"old","url":"https://github.com/btucker/graftty/pull/201","state":"CLOSED","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"statusCheckRollup":[],"mergeable":"UNKNOWN"},
-          {"number":202,"title":"new","url":"https://github.com/btucker/graftty/pull/202","state":"OPEN","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"statusCheckRollup":[],"mergeable":"MERGEABLE"}
+          {"number":201,"title":"old","url":"https://github.com/btucker/graftty/pull/201","state":"CLOSED","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"mergeable":"UNKNOWN","headRefOid":"test-head-201","headRef":null},
+          {"number":202,"title":"new","url":"https://github.com/btucker/graftty/pull/202","state":"OPEN","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"mergeable":"MERGEABLE","headRefOid":"test-head-202","headRef":null}
         ]
         """
-        fake.stub(command: "gh", args: Self.listArgs,
-                  output: CLIOutput(stdout: stdout, stderr: "", exitCode: 0))
+        fake.stub(command: "gh", args: GitHubPRFetcher.listArguments(origin: origin),
+                  output: CLIOutput(stdout: gitHubPRResponse(stdout), stderr: "", exitCode: 0))
 
         let fetcher = GitHubPRFetcher(executor: fake, now: { Date() })
         let snapshot = try await fetcher.fetch(origin: origin, branchesOfInterest: [])
@@ -227,18 +384,9 @@ struct GitHubPRFetcherTests {
 struct GitHubPRFetcherRollupTests {
 
     private static func check(status: String? = nil, conclusion: String? = nil, state: String? = nil)
-        -> GitHubPRFetcher.RawPR.RawCheck
+        -> GitHubPRFetcher.RawCheck
     {
-        let raw = encode(status: status, conclusion: conclusion, state: state)
-        return try! JSONDecoder().decode(GitHubPRFetcher.RawPR.RawCheck.self, from: Data(raw.utf8))
-    }
-
-    private static func encode(status: String?, conclusion: String?, state: String?) -> String {
-        var parts: [String] = []
-        if let status { parts.append("\"status\":\"\(status)\"") }
-        if let conclusion { parts.append("\"conclusion\":\"\(conclusion)\"") }
-        if let state { parts.append("\"state\":\"\(state)\"") }
-        return "{\(parts.joined(separator: ","))}"
+        GitHubPRFetcher.RawCheck(status: status, conclusion: conclusion, state: state, checkSuite: nil)
     }
 
     @Test func emptyIsNone() {
