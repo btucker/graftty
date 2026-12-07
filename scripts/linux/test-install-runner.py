@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 
 SCRIPT = Path(__file__).resolve().parent / "install-runner.sh"
@@ -61,6 +62,15 @@ sys.exit(0 if hashlib.sha256(open(name, 'rb').read()).hexdigest() == expected el
 """)
         # CI runs as root in a container; the installer must see a normal user.
         executable(self.bin / "id", f"#!/bin/sh\ncase \"$1\" in -u) cat {self.root / 'uid'} 2>/dev/null || echo 1000;; -un) echo dev;; esac\n")
+        # Bound commands without requiring GNU coreutils on macOS.
+        executable(self.bin / "timeout", f"#!{py}\n" + """
+import subprocess, sys
+assert sys.argv[1] == '--kill-after=1', sys.argv
+try:
+    sys.exit(subprocess.run(sys.argv[3:], timeout=float(sys.argv[2])).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+""")
         executable(self.bin / "flock", "#!/bin/sh\nexit 0\n")
         executable(self.bin / "git", "#!/bin/sh\nexit 0\n")
         executable(self.bin / "systemctl", f"#!/bin/sh\necho \"systemctl $*\" >> {self.log}\n")
@@ -72,15 +82,17 @@ case "$1" in
 esac
 """)
 
-    def publish(self, version, *, invite_help=True, corrupt=False):
+    def publish(self, version, *, invite_help=True, corrupt=False, online_after=3, hang=False):
         """Write a release archive whose install.sh installs a fake runner."""
         runner = (
             "#!/bin/sh\n"
             f"echo \"runner $*\" >> {self.log}\n"
             "if [ \"$1 $2\" = 'invite --help' ]; then exit " + ("0" if invite_help else "64") + "; fi\n"
-            # Tailcat comes online on the third invite request.
-            f"n=$(cat {self.root / 'invites'} 2>/dev/null || echo 0); n=$((n + 1)); echo $n > {self.root / 'invites'}\n"
-            "[ $n -ge 3 ] || { echo 'not listening' >&2; exit 1; }\n"
+            # An unresponsive runner never answers an invite request.
+            + ("exec sleep 30\n" if hang else "")
+            # Tailcat comes online on the third invite request by default.
+            + f"n=$(cat {self.root / 'invites'} 2>/dev/null || echo 0); n=$((n + 1)); echo $n > {self.root / 'invites'}\n"
+            f"[ $n -ge {online_after} ] || {{ echo 'not listening on Tailcat' >&2; exit 1; }}\n"
             "echo graftty-invite-1:secret\n"
         )
         install = (
@@ -103,16 +115,17 @@ esac
         digest = hashlib.sha256(b"tampered" if corrupt else data.getvalue()).hexdigest()
         (directory / f"{name}.sha256").write_text(f"{digest}  {name}\n")
 
-    def run_installer(self, *args):
+    def run_installer(self, *args, env=None, timeout=60):
         env = {
             "PATH": f"{self.bin}:/usr/bin:/bin",
             "HOME": str(self.home),
             "XDG_RUNTIME_DIR": str(self.root),
             "DBUS_SESSION_BUS_ADDRESS": "unix:path=/dev/null",
+            **(env or {}),
         }
         # Pipe the script on stdin, as curl | bash does.
         return subprocess.run(["bash", "-s", "--", *args], input=SCRIPT.read_text(), env=env,
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=timeout)
 
     def calls(self, prefix):
         return [line for line in self.log.read_text().splitlines() if line.startswith(prefix)]
@@ -135,17 +148,22 @@ esac
         """Covered by DIST-4.18."""
         self.publish("0.9.0", corrupt=True)
         self.publish("0.8.0", invite_help=False)
+        # A release publishes before its Linux archives upload.
+        (self.server / "latest").write_text("0.9.2\n")
         cases = [
             (["--version", "0.9.0"], "does not match its published checksum"),
             (["--version", "0.8.0"], "predates runner invites"),
             (["--version", "0.7.0"], "has no published Linux archive"),
             (["--version", "1.0; rm -rf ~"], "is not a published release version"),
+            ([], "The latest Graftty release, 0.9.2, has no Linux archive for x86_64"),
         ]
         for args, message in cases:
             with self.subTest(args=args):
                 result = self.run_installer(*args)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
+                if not args:
+                    self.assertNotIn("Omit --version", result.stderr)
                 self.assertEqual(self.calls("install"), [])
                 self.assertEqual(self.calls("loginctl --no-ask-password"), [])
 
@@ -166,6 +184,50 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not root", result.stderr)
         self.assertEqual(self.calls("curl"), [])
+
+    def test_refuses_hosts_not_running_systemd(self):
+        """Covered by DIST-4.22."""
+        # WSL or a container: the commands exist, but systemd is not PID 1.
+        executable(self.bin / "systemctl", f"""#!/bin/sh
+echo "systemctl $*" >> {self.log}
+if [ "$1" = is-system-running ]; then echo offline; exit 1; fi
+""")
+        self.publish("0.9.0")
+        result = self.run_installer("--version", "0.9.0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not running systemd", result.stderr)
+        self.assertNotIn("enable-linger", result.stderr)
+        self.assertEqual(self.calls("curl"), [])
+        self.assertEqual(self.calls("loginctl --no-ask-password"), [])
+
+    def test_reports_the_runner_error_when_it_never_comes_online(self):
+        """Covered by DIST-4.23."""
+        self.publish("0.9.0", online_after=1000)
+        result = self.run_installer("--version", "0.9.0", env={"GRAFTTY_INVITE_TIMEOUT_SECONDS": "2"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not listening on Tailcat", result.stderr)
+        self.assertIn("graftty-runner invite", result.stderr)
+
+    def test_unresponsive_runner_cannot_outlast_the_invite_timeout(self):
+        """Covered by DIST-4.23."""
+        self.publish("0.9.0", hang=True)
+        result = self.run_installer("--version", "0.9.0", env={"GRAFTTY_INVITE_TIMEOUT_SECONDS": "2"}, timeout=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not come online", result.stderr)
+
+    def test_private_manager_socket_needs_no_session_bus(self):
+        """Hosts without dbus-user-session reach the user manager directly."""
+        self.bus.close()
+        (self.root / "bus").unlink()
+        (self.root / "systemd").mkdir()
+        private = socket.socket(socket.AF_UNIX)
+        private.bind(str(self.root / "systemd" / "private"))
+        self.addCleanup(private.close)
+        self.publish("0.9.0")
+        started = time.monotonic()
+        result = self.run_installer("--version", "0.9.0", "--no-invite")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(time.monotonic() - started, 10)
 
     def test_no_invite_installs_without_issuing_one(self):
         """Covered by DIST-4.20."""

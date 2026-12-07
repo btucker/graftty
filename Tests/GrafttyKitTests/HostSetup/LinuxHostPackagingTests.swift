@@ -86,11 +86,22 @@ struct LinuxHostPackagingTests {
         #expect(try runBootstrapTest("test_refuses_root") == 0)
     }
 
-    private func runBootstrapTest(_ name: String) throws -> Int32 {
+    @Test("@spec DIST-4.22: If the runner bootstrap script runs on a host where systemd is not the running init system, then it shall stop before downloading or changing lingering and name the Docker image alternative.")
+    func bootstrapRefusesHostsWithoutSystemd() throws {
+        #expect(try runBootstrapTest("test_refuses_hosts_not_running_systemd") == 0)
+    }
+
+    @Test("@spec DIST-4.23: If the runner does not come online before the invite timeout, then the runner bootstrap script shall stop within that timeout even when an invite request never returns, and print the last runner error with the command that issues an invite later.")
+    func bootstrapBoundsTheInviteWait() throws {
+        #expect(try runBootstrapTest("test_reports_the_runner_error_when_it_never_comes_online",
+                                     "test_unresponsive_runner_cannot_outlast_the_invite_timeout") == 0)
+    }
+
+    private func runBootstrapTest(_ names: String...) throws -> Int32 {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", repository.appendingPathComponent("scripts/linux/test-install-runner.py").path,
-                             "InstallRunnerTests." + name]
+        process.arguments = ["python3", repository.appendingPathComponent("scripts/linux/test-install-runner.py").path]
+            + names.map { "InstallRunnerTests." + $0 }
         try process.run()
         process.waitUntilExit()
         return process.terminationStatus

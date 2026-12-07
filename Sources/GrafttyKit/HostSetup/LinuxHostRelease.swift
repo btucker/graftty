@@ -18,8 +18,9 @@ public struct LinuxHostRelease: Sendable, Equatable {
 
     /// The setup sheet's initial release version: the app's own version when a
     /// release could publish it, otherwise blank for the latest published release.
+    /// Local builds use a 0.0.0 version, such as 0.0.0-local, that no release has.
     public static func setupDefaultVersion(appVersion: String?) -> String {
-        appVersion.flatMap { isPublishable($0) ? $0 : nil } ?? ""
+        appVersion.flatMap { isPublishable($0) && !$0.hasPrefix("0.0.0") ? $0 : nil } ?? ""
     }
 
     public func requiresReplacementConfirmation(current: String) -> Bool {

@@ -59,9 +59,13 @@ public struct LinuxHostSetup: Sendable {
         if plan.archive == .latestRelease {
             await progress(.init(message: "Finding the latest published Linux release", completed: 0, total: total))
             let records: [LinuxHostRelease.Record]
-            do { records = try await releases() }
+            do { records = try await self.releases() }
             catch is CancellationError { throw CancellationError() }
-            catch { throw LinuxHostSetupError.invalidPlan("Could not load published Graftty releases from GitHub. Check this Mac's network access, or enter a release version.") }
+            catch {
+                // URLSession reports a cancelled request as URLError, not CancellationError.
+                try Task.checkCancellation()
+                throw LinuxHostSetupError.invalidPlan("Could not load published Graftty releases from GitHub. Check this Mac's network access, or enter a release version.")
+            }
             guard let release = try LinuxHostRelease.select(from: records, architecture: platform.architecture) else {
                 throw LinuxHostSetupError.invalidPlan("No published Graftty release has a Linux archive for \(platform.architecture). Choose a development archive instead.")
             }

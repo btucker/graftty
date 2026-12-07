@@ -7,6 +7,9 @@
 #   --version X.Y.Z   install that published release instead of the latest
 #   --no-invite       install only; run `graftty-runner invite` later
 #
+# GRAFTTY_VERSION in the environment acts as --version; unset it to install
+# the latest release.
+#
 # The runner binds loopback and is reached over Tailcat, so the host needs
 # outbound internet access only. Requires systemd, curl, GNU tar and coreutils.
 # This bootstrap downloads a release, verifies its checksum, and runs the
@@ -37,10 +40,14 @@ main() {
         *) fail "No Graftty Linux release supports this CPU ($(uname -m)); use x86_64 or ARM64." ;;
     esac
     local tool
-    for tool in curl tar sha256sum flock systemctl loginctl git; do
+    for tool in curl tar sha256sum flock systemctl loginctl git awk grep timeout; do
         command -v "$tool" >/dev/null 2>&1 || fail "Install $tool, then rerun this installer."
     done
+    # WSL and containers can ship systemctl without systemd running as init.
+    [[ $(systemctl is-system-running 2>/dev/null) != offline ]] \
+        || fail 'This host is not running systemd. Graftty needs systemd user services; on a container host, use the graftty-runner Docker image instead.'
 
+    local missing="Graftty $version has no published Linux archive for $arch. Omit --version to install the latest release."
     if [[ -z $version ]]; then
         step 'Finding the latest Graftty release'
         local latest
@@ -48,6 +55,8 @@ main() {
             || fail 'Could not reach GitHub to find the latest release. Check outbound internet access.'
         version=${latest##*/}
         version=${version#v}
+        # A release publishes before its Linux archives finish uploading.
+        missing="The latest Graftty release, $version, has no Linux archive for $arch yet. Retry in a few minutes, or pass --version with an earlier release."
     fi
     [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?$ ]] \
         || fail "\"$version\" is not a published release version, such as 1.2.3."
@@ -61,8 +70,7 @@ main() {
 
     local archive="graftty-linux-$version-$arch.tar.gz"
     step "Downloading Graftty $version for $arch"
-    fetch --output archive.tar.gz "$releases/download/v$version/$archive" \
-        || fail "Graftty $version has no published Linux archive for $arch. Omit --version to install the latest release."
+    fetch --output archive.tar.gz "$releases/download/v$version/$archive" || fail "$missing"
     fetch --output archive.sha256 "$releases/download/v$version/$archive.sha256" \
         || fail "Could not download the checksum for $archive."
     local expected
@@ -93,9 +101,15 @@ main() {
         return 0
     fi
     step 'Waiting for the runner to come online'
-    local code deadline=$((SECONDS + ${GRAFTTY_INVITE_TIMEOUT_SECONDS:-60}))
-    while ! code=$("$runner" invite </dev/null 2>/dev/null); do
-        ((SECONDS < deadline)) || fail "The runner did not come online. Check outbound internet access, then run: $runner invite"
+    local code remaining deadline=$((SECONDS + ${GRAFTTY_INVITE_TIMEOUT_SECONDS:-60}))
+    while :; do
+        remaining=$((deadline - SECONDS))
+        if ((remaining <= 0)); then
+            [[ ! -s invite.log ]] || cat invite.log >&2
+            fail "The runner did not come online. Check outbound internet access, then run: $runner invite"
+        fi
+        # An unresponsive runner never answers, so the deadline bounds each attempt.
+        code=$(timeout --kill-after=1 "$((remaining < 10 ? remaining : 10))" "$runner" invite </dev/null 2>invite.log) && break
         sleep 1
     done
     cat <<EOF
@@ -154,8 +168,9 @@ ensure_user_manager() {
         XDG_RUNTIME_DIR="/run/user/$(id -u)"
         export XDG_RUNTIME_DIR
     fi
+    # systemctl --user reaches the manager's private socket without a session bus.
     local deadline=$((SECONDS + 15))
-    until [[ -S $XDG_RUNTIME_DIR/bus ]] || ((SECONDS >= deadline)); do sleep 0.5; done
+    until [[ -S $XDG_RUNTIME_DIR/bus || -S $XDG_RUNTIME_DIR/systemd/private ]] || ((SECONDS >= deadline)); do sleep 0.5; done
     if [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} && -S $XDG_RUNTIME_DIR/bus ]]; then
         export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
     fi

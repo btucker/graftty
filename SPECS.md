@@ -2076,6 +2076,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIST-4.21** If the runner bootstrap script runs as root, then it shall stop before downloading and name the command that runs it as the user who will own the runner.
 
+**DIST-4.22** If the runner bootstrap script runs on a host where systemd is not the running init system, then it shall stop before downloading or changing lingering and name the Docker image alternative.
+
+**DIST-4.23** If the runner does not come online before the invite timeout, then the runner bootstrap script shall stop within that timeout even when an invite request never returns, and print the last runner error with the command that issues an invite later.
+
 ## WEB — Web Access
 
 ### WEB-1.x — Binding

@@ -160,7 +160,7 @@ public enum LinuxHostSetupError: Error, LocalizedError, Sendable, Equatable {
                 return "The Linux archive predates graftty-runner and cannot be installed by this version of Graftty. Choose a newer release. The existing installation was not changed.\n\(stderr)"
             }
             if stderr.contains("GRAFTTY_RELEASE_DOWNLOAD_FAILED") {
-                return "Could not download the Linux release archive. This version may have no published Linux archive for the host's CPU. Leave the release version blank to install the latest published release, or check the host's network access.\n\(stderr)"
+                return "Could not download the Linux release archive. This version may have no published Linux archive for the host's CPU, or the host cannot reach GitHub. Choose another release, such as the latest published release, and check the host's network access.\n\(stderr)"
             }
             if stderr.contains("GRAFTTY_INCOMPATIBLE:") {
                 return "The Linux archive cannot run on this host. Check its CPU architecture and runtime library requirements. The existing installation was not changed.\n\(stderr)"

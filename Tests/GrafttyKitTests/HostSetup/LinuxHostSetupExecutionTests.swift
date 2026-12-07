@@ -239,6 +239,8 @@ struct LinuxHostSetupExecutionTests {
         #expect(LinuxHostRelease.setupDefaultVersion(appVersion: "0.8.5-alpha.2") == "0.8.5-alpha.2")
         #expect(LinuxHostRelease.setupDefaultVersion(appVersion: "0.0.0-dev.push-a043b4c5") == "")
         #expect(LinuxHostRelease.setupDefaultVersion(appVersion: "1.0.0-nightly.3") == "")
+        // A locally signed build, as docs/release/README.md builds one.
+        #expect(LinuxHostRelease.setupDefaultVersion(appVersion: "0.0.0-local") == "")
         #expect(LinuxHostRelease.setupDefaultVersion(appVersion: nil) == "")
         #expect(LinuxHostArchive(version: "") == .latestRelease)
         #expect(LinuxHostArchive(version: " 0.9.0 ") == .release(version: "0.9.0"))
@@ -251,6 +253,19 @@ struct LinuxHostSetupExecutionTests {
         let message = LinuxHostSetupError.remoteFailure("GRAFTTY_RELEASE_DOWNLOAD_FAILED\ncurl: (22) The requested URL returned error: 404").errorDescription ?? ""
         #expect(message.contains("published Linux archive"))
         #expect(message.contains("latest"))
+        // setup-linux requires --version or --archive, so a blank version is not an option there.
+        #expect(!message.contains("blank"))
+    }
+
+    @Test func cancellingLatestReleaseLookupCancelsSetup() async throws {
+        struct LookupFailed: Error {}
+        // URLSession reports a cancelled request as its own error, not CancellationError.
+        let setup = LinuxHostSetup(executor: SetupConfigExecutor(), ssh: RecordingSetupSSH(), skillHome: FileManager.default.temporaryDirectory,
+                                   releases: { withUnsafeCurrentTask { $0?.cancel() }; throw LookupFailed() })
+        let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "~/projects", projects: [], archive: .latestRelease,
+                                      client: .init(deviceID: "mac", displayName: "Mac", publicKey: Data(repeating: 1, count: 32).base64EncodedString()))
+        let task = Task { try await setup.run(plan: plan) }
+        await #expect(throws: CancellationError.self) { try await task.value }
     }
 
     @Test func invalidIdentityStopsBeforeBootstrap() async throws {
