@@ -314,8 +314,7 @@ let package = Package(
             dependencies: ["AppcastUpdater"],
             swiftSettings: strictWarnings
         ),
-        // Shared test scaffolding (#477). Foundation-only so any test target
-        // can link it; Kit-dependent doubles live in GrafttyKitTestSupport.
+        // Shared test scaffolding (#477), with AppKit fixtures limited to macOS.
         .target(
             name: "GrafttyTestSupport",
             path: "Tests/GrafttyTestSupport",
@@ -364,7 +363,7 @@ let package = Package(
         ),
         .testTarget(
             name: "GrafttyCommandUITests",
-            dependencies: ["GrafttyCommandUI"],
+            dependencies: ["GrafttyCommandUI", "GrafttyTestSupport"],
             swiftSettings: strictWarnings
         ),
         .testTarget(

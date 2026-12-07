@@ -12,6 +12,7 @@ final class FilePreviewWindows: ObservableObject {
     let offerPolls = ResourceOfferPolls()
     private let history: FilePreviewHistory
     private let inline: ImagePreviewStore
+    fileprivate let windowAnimationBehavior: NSWindow.AnimationBehavior
     @Published private(set) var theme: GhosttyTheme = .fallback
     private var catalogRequests: [String: (RemoteOpenRequest) async throws -> RemoteOpenResponse] = [:]
     private var controllers: [String: FilePreviewWindowController] = [:]
@@ -55,9 +56,11 @@ final class FilePreviewWindows: ObservableObject {
     }
     @Published private(set) var inlineTarget: InlineTarget?
 
-    init(history: FilePreviewHistory, inline: ImagePreviewStore) {
+    init(history: FilePreviewHistory, inline: ImagePreviewStore,
+         windowAnimationBehavior: NSWindow.AnimationBehavior = .default) {
         self.history = history
         self.inline = inline
+        self.windowAnimationBehavior = windowAnimationBehavior
     }
 
     func updateTheme(_ theme: GhosttyTheme) {
@@ -242,6 +245,7 @@ private final class FilePreviewWindowController: NSWindowController, NSWindowDel
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 900, height: 650),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
+        window.animationBehavior = windows.windowAnimationBehavior
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.titleVisibility = .hidden

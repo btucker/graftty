@@ -1,4 +1,5 @@
 import AppKit
+import GrafttyTestSupport
 import SwiftUI
 import Testing
 import GrafttyKit
@@ -19,8 +20,8 @@ struct AgentNotificationActivationTests {
         var received: [AgentStopNotificationPayload] = []
         let host = NSHostingView(rootView: Color.clear.modifier(
             AgentNotificationActivationHandler(activation: activation, onActivate: { received.append($0) })))
-        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 100, height: 100),
-                              styleMask: .borderless, backing: .buffered, defer: false)
+        let window = UnanimatedTestWindow(contentRect: NSRect(x: -10000, y: -10000, width: 100, height: 100),
+                                          styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderFront(nil)
@@ -159,7 +160,7 @@ struct AgentNotificationActivationTests {
 }
 
 @MainActor
-private final class NotificationActivationTestWindow: NSWindow {
+private final class NotificationActivationTestWindow: UnanimatedTestWindow {
     var activationActions: [String] = []
 
     override func deminiaturize(_ sender: Any?) {

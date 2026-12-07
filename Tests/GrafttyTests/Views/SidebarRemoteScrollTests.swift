@@ -1,4 +1,5 @@
 import AppKit
+import GrafttyTestSupport
 import CryptoKit
 import SwiftUI
 import Testing
@@ -107,7 +108,7 @@ struct SidebarRemoteScrollTests {
         defer { try? FileManager.default.removeItem(at: harness.directory) }
         await harness.model.loadSavedRemotes()
         let hosted = NSHostingView(rootView: RemoteScrollRegions(harness: harness))
-        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 320, height: 700),
+        let window = UnanimatedTestWindow(contentRect: CGRect(x: -10000, y: -10000, width: 320, height: 700),
             styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = hosted
         window.orderFront(nil)

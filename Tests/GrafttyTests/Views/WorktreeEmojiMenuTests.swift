@@ -1,4 +1,5 @@
 import AppKit
+import GrafttyTestSupport
 import Testing
 @testable import Graftty
 
@@ -82,7 +83,7 @@ struct WorktreeEmojiMenuTests {
 /// The test runner is not an active GUI application, so record the native
 /// request to make the owner key instead of relying on application activation.
 @MainActor
-private final class EmojiPaletteTestWindow: NSWindow {
+private final class EmojiPaletteTestWindow: UnanimatedTestWindow {
     var keyRequests = 0
     override func makeKeyAndOrderFront(_ sender: Any?) {
         keyRequests += 1

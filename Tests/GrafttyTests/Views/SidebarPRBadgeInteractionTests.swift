@@ -1,4 +1,5 @@
 import AppKit
+import GrafttyTestSupport
 import SwiftUI
 import XCTest
 import GrafttyProtocol
@@ -24,7 +25,7 @@ final class SidebarPRBadgeInteractionTests: XCTestCase {
                 prBadge: .init(number: 806, state: .merged, checks: .success,
                     url: URL(string: "https://github.com/btucker/graftty/pull/806")!), onRemove: { removalWindow = $0 })
         } status: { EmptyView() })
-        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 320, height: 44),
+        let window = UnanimatedTestWindow(contentRect: .init(x: -10000, y: -10000, width: 320, height: 44),
             styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = hosting
         hosting.layoutSubtreeIfNeeded()
@@ -76,7 +77,7 @@ final class SidebarPRBadgeInteractionTests: XCTestCase {
         } status: { EmptyView() }
         .environment(\.openURL, OpenURLAction { openedURLs.append($0); return .handled })
         let hosting = NSHostingView(rootView: content)
-        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 240, height: 44),
+        let window = UnanimatedTestWindow(contentRect: NSRect(x: -10000, y: -10000, width: 240, height: 44),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = hosting
         hosting.layoutSubtreeIfNeeded()
@@ -120,7 +121,7 @@ final class SidebarPRBadgeInteractionTests: XCTestCase {
         } status: { EmptyView() }
             .background(GhosttyTheme.fallback.sidebarBackground)
             .foregroundStyle(GhosttyTheme.fallback.foreground))
-        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 320, height: 70),
+        let window = UnanimatedTestWindow(contentRect: NSRect(x: -10000, y: -10000, width: 320, height: 70),
             styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = hosting
         hosting.layoutSubtreeIfNeeded()
@@ -148,7 +149,7 @@ final class SidebarPRBadgeInteractionTests: XCTestCase {
                 WorktreeCreationDetailView(progress: progress,
                     foreground: GhosttyTheme.fallback.foreground, background: GhosttyTheme.fallback.background)
             }.background(GhosttyTheme.fallback.background).foregroundStyle(GhosttyTheme.fallback.foreground))
-            let detailWindow = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 800, height: 440),
+            let detailWindow = UnanimatedTestWindow(contentRect: NSRect(x: -10000, y: -10000, width: 800, height: 440),
                 styleMask: .borderless, backing: .buffered, defer: false)
             detailWindow.contentView = detail
             detailWindow.orderFront(nil)

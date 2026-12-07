@@ -1,4 +1,5 @@
 import AppKit
+import GrafttyTestSupport
 import Foundation
 import GhosttyKit
 @testable import GrafttyKit
@@ -632,7 +633,7 @@ struct MacPagedTerminalTests {
             _ = NSApplication.shared
             #expect(ghosttyInitWithoutArguments() == 0)
             app = GhosttyApp(config: GhosttyConfig()) { _, _ in true }
-            window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 400),
+            window = UnanimatedTestWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 400),
                 styleMask: [.borderless], backing: .buffered, defer: false)
             view = NSView(frame: window.contentView!.bounds)
             window.contentView = view
