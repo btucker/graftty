@@ -146,6 +146,7 @@ public enum CLIWorktreeCreationRequestHandler {
                 return .error("Could not prepare prompt images. \(error.localizedDescription)")
             }
         }
+        let destination = AppState.linkedWorktreePath(repoPath: repo.path, worktreeName: request.worktreeName)
         let launch: PreparedWorktreeAgentLaunch
         if let agentRuntime,
            CLIWorktreeCreationPolicy.shouldStageAgentPrompt(
@@ -154,7 +155,7 @@ public enum CLIWorktreeCreationRequestHandler {
             do {
                 launch = try WorktreeAgentLaunchCommand.prepare(
                     agent: agentRuntime, prompt: agentPrompt, exactCommand: nil, managedAgent: request.managedAgent,
-                    promptDirectory: promptDirectory
+                    newWorktreePath: destination, promptDirectory: promptDirectory
                 )
             } catch {
                 return .error("could not stage agent prompt: \(error.localizedDescription)")
@@ -166,10 +167,7 @@ public enum CLIWorktreeCreationRequestHandler {
         let branch: BranchSelection = request.existing
             ? .useExisting(name: request.branchName, source: request.existingBranchSource ?? .local)
             : .createNew(name: request.branchName)
-        if let error = platform.creationDestinationError(
-            worktreePath: AppState.linkedWorktreePath(repoPath: repo.path, worktreeName: request.worktreeName),
-            repo: repo
-        ) {
+        if let error = platform.creationDestinationError(worktreePath: destination, repo: repo) {
             launch.discardPromptFile()
             return .error(error)
         }

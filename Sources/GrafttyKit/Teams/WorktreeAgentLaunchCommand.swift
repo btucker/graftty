@@ -125,6 +125,7 @@ public enum WorktreeAgentLaunchCommand {
         prompt: String?,
         exactCommand: String?,
         managedAgent: ManagedAgent? = nil,
+        newWorktreePath: String? = nil,
         promptDirectory: URL = AppState.defaultDirectory
             .appendingPathComponent("agent-launch-prompts", isDirectory: true),
         fileManager: FileManager = .default
@@ -160,6 +161,15 @@ public enum WorktreeAgentLaunchCommand {
             case .antigravity: "agy --conversation=\(argument)"
             }
         } else {
+            let providerCommand: String
+            if agent == .antigravity, let newWorktreePath {
+                // Give Antigravity the same logical path for cwd lookup and session trust, even through a symlink.
+                let settings = try JSONEncoder().encode(["trustedWorkspaces": [newWorktreePath]])
+                providerCommand = "/usr/bin/env \(shellLiteral("PWD=" + newWorktreePath)) \(agent.executable)"
+                    + " --settings=" + shellLiteral(String(decoding: settings, as: UTF8.self))
+            } else {
+                providerCommand = agent.executable
+            }
             let file = promptDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("prompt")
             let imageFiles = managedAgent?.promptImageSet?.files(in: promptDirectory) ?? []
             guard managedAgent?.promptImageSet == nil || (!imageFiles.isEmpty && imageFiles.allSatisfy({
@@ -196,7 +206,7 @@ public enum WorktreeAgentLaunchCommand {
                 : ""
             let promptArgument = agent == .antigravity ? "--prompt-interactive=" : "-- "
             let invocation = (managedAgent?.paneSessionID == nil ? "exec " : "")
-                + "\(agent.executable)\(imageArguments) \(promptArgument)\"$_graftty_agent_prompt\""
+                + "\(providerCommand)\(imageArguments) \(promptArgument)\"$_graftty_agent_prompt\""
             // The sentinel preserves trailing newlines stripped by command substitution.
             loader = "_graftty_agent_prompt_file=\(shellLiteral(file.path)); _graftty_agent_prompt=\"$(/bin/cat \"$_graftty_agent_prompt_file\"; _graftty_status=$?; /usr/bin/printf x; exit \"$_graftty_status\")\" && /bin/rm -f \"$_graftty_agent_prompt_file\" && _graftty_agent_prompt=\"${_graftty_agent_prompt%x}\" && \(invocation)"
         }
