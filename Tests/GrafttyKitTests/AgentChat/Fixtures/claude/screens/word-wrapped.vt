@@ -1,0 +1,21 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[0m[38;2;136;136;136m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+❯ Please refactor the session restore[1Ccode[1Cso[1Cthat[1Cevery[1Cpane[1Cremembers[1Cits[1Cscroll[1Cposition[1Cand[1Cits[1Cworking[1Cdirectory
+  across restarts, then add tests for both
+[0m[38;2;136;136;136m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[2C[0m[38;2;153;153;153m--[1CINSERT[1C--[1C[0m[38;2;255;193;7m⏵⏵[1Cauto[1Cmode[1Con[0m[38;2;153;153;153m (shift+tab[1Cto[1Ccycle)[39Cctrl+y[1Cto[1Cpaste[1Cdeleted[1Ctext[0m[>4;2m[19;43H[0m[=5;1u(B
