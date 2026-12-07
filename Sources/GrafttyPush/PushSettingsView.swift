@@ -15,8 +15,10 @@ public struct PushSettingsView: View {
         Section {
             if !service.isSignedIn {
                 Text("""
-                    To get an encrypted alert on your iPhone or iPad when an agent on your Mac needs attention, \
-                    sign in with the same GitHub account on both devices. You can pair devices and use terminals without signing in.
+                    To get an alert on your iPhone or iPad when an agent on your Mac needs attention, \
+                    sign in with the same GitHub account on both devices. \
+                    Your Mac encrypts the alert text so only the paired device receiving it can read it. \
+                    You can pair devices and use terminals without signing in.
                     """)
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
