@@ -102,6 +102,30 @@ struct LinuxHostMaintenanceTests {
         }
     }
 
+    @Test("@spec REMOTE-22.69: When maintenance replaces a custom Antigravity linked from the user's local bin directory, the application shall install the native agy executable in place of that link rather than report the custom build as replaced.")
+    func replacesLinkedCustomAntigravity() async throws {
+        let fixture = try AgentInstallFixture()
+        defer { fixture.remove() }
+        let custom = fixture.root.appendingPathComponent("custom build/agy")
+        try FileManager.default.createDirectory(at: custom.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fixture.executable(custom, "echo custom-agy")
+        try FileManager.default.createSymbolicLink(at: fixture.local.appendingPathComponent("agy"), withDestinationURL: custom)
+        // Like the official installer, keep any file already at ~/.local/bin/agy.
+        try fixture.executable(fixture.root.appendingPathComponent("fixture-installer"), """
+        test -f "$HOME/.local/bin/agy" && exit 0
+        printf '#!/bin/sh\\necho native-agy\\n' > "$HOME/.local/bin/agy"
+        /bin/chmod +x "$HOME/.local/bin/agy"
+        """)
+        // Maintenance runs with only these tools; readlink is GNU's -f and -m, which macOS lacks.
+        try FileManager.default.createSymbolicLink(at: fixture.tools.appendingPathComponent("cp"), withDestinationURL: URL(fileURLWithPath: "/bin/cp"))
+        try fixture.executable(fixture.tools.appendingPathComponent("readlink"), "exec /usr/bin/perl -MCwd=abs_path -e 'print abs_path($ARGV[-1])' -- \"$@\"")
+        let result = try await fixture.runScript(LinuxHostToolScripts.install(.antigravity, replaceCustom: true), provider: .antigravity)
+        #expect(result.exitCode == 0, "\(result.stderr)")
+        #expect(result.stdout.contains("native-agy"))
+        #expect(!result.stdout.contains("custom-agy"))
+        #expect(FileManager.default.fileExists(atPath: custom.path))
+    }
+
     @Test("@spec REMOTE-22.27: When Linux host maintenance restarts Graftty, the installer shall preserve the existing service options and require effective KillMode=process without rerunning setup or importing projects.")
     func installerPreservesConfiguration() throws {
         var repository = URL(fileURLWithPath: #filePath)

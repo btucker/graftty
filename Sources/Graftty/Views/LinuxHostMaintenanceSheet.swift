@@ -58,7 +58,7 @@ struct LinuxHostMaintenanceSheet: View {
                 }
                 Toggle("Replace custom Codex, Claude or Antigravity installations", isOn: $replaceCustomTools)
                     .disabled(isRunning)
-                Text("Native tools update in place. Package-managed or custom commands are skipped unless replacement is selected; replacement installs in ~/.local/bin and may shadow another command. Existing native Claude updates keep its configured release channel.")
+                Text("Native Codex and Claude update in place; a native Antigravity updates itself, so only its version is checked. Package-managed or custom commands are skipped unless replacement is selected; replacement installs in ~/.local/bin and may shadow another command. Existing native Claude updates keep its configured release channel.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if isRunning { ProgressView(cancelling ? "Cancelling…" : message).controlSize(.small) }

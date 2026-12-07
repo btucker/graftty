@@ -438,7 +438,7 @@ struct ControlSocketWireFixtureTests {
             "session-start", "user-prompt-submit", "pre-tool-use", "post-tool-use", "post-tool-use-failure",
             "permission-request", "stop",
         ])
-        #expect(LinuxHostComponent.allCases.map(\.rawValue) == ["graftty", "codex", "claude"])
+        #expect(LinuxHostComponent.allCases.map(\.rawValue) == ["graftty", "codex", "claude", "antigravity"])
         #expect([PaneSplit.right, .left, .up, .down].map(\.rawValue) == ["right", "left", "up", "down"])
         #expect([TeamInboxPriority.normal, .urgent].map(\.rawValue) == ["normal", "urgent"])
         #expect([AgentHookAttentionReason.permission, .question, .planReview].map(\.rawValue)

@@ -39,6 +39,11 @@ enum LinuxHostToolScripts {
         case .antigravity: nativeUpdate = "timeout --kill-after=1 15 \"$existing\" --version\nexit 0"
         case .codex: nativeUpdate = ":"
         }
+        // The Antigravity installer keeps any existing ~/.local/bin/agy, so a
+        // replacement first removes a link there to the custom build.
+        let replacement = agent == .antigravity
+            ? ": # Explicitly selected replacement\nif test -L \"$HOME/.local/bin/agy\"; then rm -f -- \"$HOME/.local/bin/agy\"; fi"
+            : ": # Explicitly selected replacement"
         let existing = """
         existing=$(command -v \(name) || true)
         if test -n "$existing"; then
@@ -47,7 +52,7 @@ enum LinuxHostToolScripts {
           case "$target" in
             "$native_root"/*)
               \(nativeUpdate) ;;
-            *) \(replaceCustom ? ": # Explicitly selected replacement" : "echo 'Existing \(name) is a custom or package-managed install. Select Replace custom installation to install the native tool in ~/.local/bin, or update it with its package manager.' >&2; exit 75") ;;
+            *) \(replaceCustom ? replacement : "echo 'Existing \(name) is a custom or package-managed install. Select Replace custom installation to install the native tool in ~/.local/bin, or update it with its package manager.' >&2; exit 75") ;;
           esac
         fi
         """
