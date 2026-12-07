@@ -113,7 +113,7 @@ struct AgentChatChannelClientTests {
             return
         }
         #expect(snapshot == host.snapshot)
-        #expect(host.received == [.open(worktreePath: "/repo/wt", agentID: "codex-1")])
+        #expect(host.received == [.open(worktreePath: "/repo/wt", agentID: "codex-1", features: ["terminalDraft"])])
 
         let update = AgentChatUpdate(sequence: 1, event: .turnState(.active))
         host.push(update)

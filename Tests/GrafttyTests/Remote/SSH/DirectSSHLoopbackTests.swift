@@ -69,7 +69,7 @@ struct DirectSSHLoopbackTests {
             streamFactory: { _, _ in DirectEchoTerminalStream() },
             panesStateSubscribe: { _ in .init {} },
             paneControlMutator: { _ in .ok },
-            agentChatOpener: { deviceID, worktreePath, agentID in
+            agentChatOpener: { deviceID, worktreePath, agentID, _ in
                 await capture.record(deviceID: deviceID, worktreePath: worktreePath, agentID: agentID)
                 return AgentChatConnection(
                     open: {

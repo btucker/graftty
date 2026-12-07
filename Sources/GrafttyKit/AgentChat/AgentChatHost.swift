@@ -202,7 +202,10 @@ public actor AgentChatHost {
         guard let session = session(for: submission.binding, current: current) else {
             return .rejected(current == submission.binding ? .unavailable : .staleBinding)
         }
-        return await session.submit(submission, features: features)
+        let result = await session.submit(submission, features: features)
+        // An older viewer cannot decode `draftChanged`; to it the terminal is busy.
+        if result == .rejected(.draftChanged), !features.contains(.terminalDraft) { return .rejected(.busy) }
+        return result
     }
 
     public func answer(

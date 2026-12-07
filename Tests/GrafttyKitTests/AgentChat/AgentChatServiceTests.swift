@@ -106,8 +106,8 @@ struct AgentChatServiceTests {
     @Test("@spec AGENT-6.205: When an authenticated viewer submits a message or answers an approval in agent Chat, the application shall admit the action without requiring or altering terminal display ownership.")
     func authenticatedViewersActWithoutTerminalDisplayOwnership() async throws {
         let fixture = try Fixture()
-        let first = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id)
-        let second = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id)
+        let first = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id, features: .terminalDraft)
+        let second = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id, features: .terminalDraft)
         guard case .attached(_, let updates) = await first.open(),
               attached(await second.open()) != nil else {
             Issue.record("Expected both viewer connections to attach"); return
@@ -137,7 +137,7 @@ struct AgentChatServiceTests {
     @Test("@spec AGENT-6.187: When a paired viewer selects Chat or Terminal, the application shall change only that viewer's presentation and preserve the terminal's display ownership.")
     func openingChatSendsNoTurnsAndSharesOneSession() async throws {
         let fixture = try Fixture()
-        let viewer = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id)
+        let viewer = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id, features: .terminalDraft)
         #expect(attached(await viewer.open()) != nil)
         #expect(attached(await fixture.service.open(worktreePath: fixture.path, agentID: fixture.agent.id)) != nil)
         #expect(fixture.servers.all.count == 1)

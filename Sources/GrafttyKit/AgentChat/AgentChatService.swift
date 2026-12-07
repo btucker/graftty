@@ -24,15 +24,18 @@ public final class AgentChatService {
         self.state = state
     }
 
-    /// Chat for one viewer of one tab.
-    public func connection(worktreePath: String, agentID: String) -> AgentChatConnection {
+    /// Chat for one viewer of one tab. `features` are what that viewer can decode.
+    public func connection(
+        worktreePath: String, agentID: String, features: AgentChatFeatures
+    ) -> AgentChatConnection {
         AgentChatConnection(
             open: { [weak self] in
-                await self?.open(worktreePath: worktreePath, agentID: agentID)
+                await self?.open(worktreePath: worktreePath, agentID: agentID, features: features)
                     ?? .unavailable("Chat is unavailable on this host.")
             },
             submit: { [weak self] submission in
-                await self?.submit(submission, worktreePath: worktreePath) ?? .rejected(.unavailable)
+                await self?.submit(submission, worktreePath: worktreePath, features: features)
+                    ?? .rejected(.unavailable)
             },
             answer: { [weak self] binding, requestID, decision in
                 await self?.answer(binding: binding, requestID: requestID, decision: decision,
@@ -41,13 +44,15 @@ public final class AgentChatService {
         )
     }
 
-    public func open(worktreePath: String, agentID: String) async -> AgentChatFeed {
+    public func open(
+        worktreePath: String, agentID: String, features: AgentChatFeatures = []
+    ) async -> AgentChatFeed {
         switch await resolve(worktreePath: worktreePath, agentID: agentID) {
         case .unavailable(let reason):
             return .unavailable(reason)
         case .endpoint(let endpoint):
             do {
-                let (snapshot, updates) = try await host.open(endpoint)
+                let (snapshot, updates) = try await host.open(endpoint, features: features)
                 return .attached(snapshot, updates)
             } catch {
                 return .unavailable("Chat could not connect to this agent. The terminal is still available.")
@@ -56,13 +61,13 @@ public final class AgentChatService {
     }
 
     public func submit(
-        _ submission: AgentChatSubmission, worktreePath: String
+        _ submission: AgentChatSubmission, worktreePath: String, features: AgentChatFeatures = []
     ) async -> AgentChatSubmissionResult {
         let binding = await resolveBinding(worktreePath: worktreePath, agentID: submission.binding.agentID)
         // AGENT-6.205: Chat never resizes the PTY and serializes turns by
         // binding/turnState/submissionID. Pairing permissions are enforced on
         // the SSH channel before reaching this service.
-        return await host.submit(submission, current: binding)
+        return await host.submit(submission, current: binding, features: features)
     }
 
     public func answer(

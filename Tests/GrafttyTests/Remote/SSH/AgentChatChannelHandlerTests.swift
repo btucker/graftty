@@ -18,7 +18,7 @@ struct AgentChatChannelHandlerTests {
         private var _snapshot: AgentChatSnapshot
         private var _submissions: [AgentChatSubmission] = []
         private var _answers: [String] = []
-        private var _opens: [(RemoteDeviceID, String, String)] = []
+        private var _opens: [(RemoteDeviceID, String, String, AgentChatFeatures)] = []
         private var continuations: [AsyncStream<AgentChatUpdate>.Continuation] = []
         var unavailable: String?
         var result: AgentChatSubmissionResult = .accepted
@@ -27,7 +27,7 @@ struct AgentChatChannelHandlerTests {
 
         var submissions: [AgentChatSubmission] { lock.withLock { _submissions } }
         var answers: [String] { lock.withLock { _answers } }
-        var opens: [(RemoteDeviceID, String, String)] { lock.withLock { _opens } }
+        var opens: [(RemoteDeviceID, String, String, AgentChatFeatures)] { lock.withLock { _opens } }
 
         /// Folds the update into the session and delivers it to every viewer.
         func push(_ update: AgentChatUpdate) {
@@ -41,8 +41,8 @@ struct AgentChatChannelHandlerTests {
         }
 
         var opener: AgentChatChannelHandler.Opener {
-            { [self] device, path, agent in
-                lock.withLock { _opens.append((device, path, agent)) }
+            { [self] device, path, agent, features in
+                lock.withLock { _opens.append((device, path, agent, features)) }
                 return AgentChatConnection(
                     open: { [self] in
                         if let unavailable { return .unavailable(unavailable) }
@@ -202,5 +202,19 @@ struct AgentChatChannelHandlerTests {
             }
             _ = try? await channel.finish()
         }
+    }
+
+    @Test func openingPassesTheViewersFeaturesToTheOpener() async throws {
+        let session = Session(AgentChatSnapshot(binding: binding))
+        let channel = try await channel(session)
+        try await send(.open(worktreePath: "/repo/wt", agentID: "codex-1", features: ["terminalDraft"]), on: channel)
+        _ = try await next(channel)
+        #expect(session.opens.first?.3 == .terminalDraft)
+
+        let legacy = Session(AgentChatSnapshot(binding: binding))
+        let legacyChannel = try await self.channel(legacy)
+        try await send(open, on: legacyChannel)
+        _ = try await next(legacyChannel)
+        #expect(legacy.opens.first?.3 == [])
     }
 }

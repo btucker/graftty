@@ -162,6 +162,7 @@ public final class AgentChatModel {
         case .staleBinding: "The agent moved to another conversation. Reopen Chat to continue."
         case .notController: "This device does not currently have control to send."
         case .unavailable: "The agent could not be reached. Your message was not sent."
+        case .draftChanged: "The terminal draft changed. Review and send again."
         }
     }
 }

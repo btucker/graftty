@@ -179,4 +179,62 @@ struct AgentChatHostTests {
         #expect(AgentChatHost.resolveAntigravity(agent: agent, transport: transport, serverIsRunning: false)
             == .unavailable("This Antigravity session is not connected to Graftty, so Chat cannot attach to it."))
     }
+
+    /// Mirrors a terminal draft and refuses sends because the draft changed.
+    private actor DraftBackend: AgentChatBackend {
+        private var feed: AgentChatBroadcaster
+        init(binding: AgentChatBinding) { feed = AgentChatBroadcaster(binding: binding) }
+        var snapshot: AgentChatSnapshot { feed.snapshot }
+        func start() async throws { feed.emit(.terminalDraft("typed in the terminal")) }
+        func subscribe(features: AgentChatFeatures) -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>) {
+            feed.subscribe(features: features)
+        }
+        func publish(_ draft: String) { feed.emit(.terminalDraft(draft)); feed.emit(.turnState(.active)) }
+        func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
+            .rejected(.draftChanged)
+        }
+        func answer(requestID: String, decision: AgentChatDecision) async -> Bool { false }
+        func stop(reason: String) async { feed.finish(reason: reason) }
+    }
+
+    @Test("@spec AGENT-6.217: While a Chat viewer has not said it understands terminal drafts, the application shall send it no terminal draft and report a changed draft as busy.")
+    func legacyViewerNeverReceivesTerminalDraft() async throws {
+        let backends = Backends()
+        let host = AgentChatHost(makeBackend: { endpoint in backends.make(endpoint.binding) })
+        let endpoint = endpoint()
+        let (legacySnapshot, legacy) = try await host.open(endpoint, features: [])
+        let (currentSnapshot, current) = try await host.open(endpoint, features: .terminalDraft)
+        #expect(legacySnapshot.terminalDraft == nil)
+        #expect(currentSnapshot.terminalDraft == "typed in the terminal")
+
+        await backends.first?.publish("typed more")
+        var legacyEvents: [AgentChatEvent] = []
+        for await update in legacy {
+            legacyEvents.append(update.event)
+            if case .turnState = update.event { break }
+        }
+        #expect(legacyEvents == [.turnState(.active)])
+        var currentEvents: [AgentChatEvent] = []
+        for await update in current {
+            currentEvents.append(update.event)
+            if case .turnState = update.event { break }
+        }
+        #expect(currentEvents == [.terminalDraft("typed more"), .turnState(.active)])
+
+        let submission = submission("s1", endpoint)
+        #expect(await host.submit(submission, current: endpoint.binding, features: []) == .rejected(.busy))
+        #expect(await host.submit(submission, current: endpoint.binding, features: .terminalDraft)
+            == .rejected(.draftChanged))
+    }
+
+    private final class Backends: @unchecked Sendable {
+        private let lock = NSLock()
+        private var made: [DraftBackend] = []
+        var first: DraftBackend? { lock.withLock { made.first } }
+        func make(_ binding: AgentChatBinding) -> DraftBackend {
+            let backend = DraftBackend(binding: binding)
+            lock.withLock { made.append(backend) }
+            return backend
+        }
+    }
 }

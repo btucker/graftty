@@ -9,7 +9,10 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
     public typealias InboundIn = ByteBuffer
     public typealias OutboundOut = ByteBuffer
     /// Chat for the named tab as seen by this authenticated device.
-    public typealias Opener = @Sendable (RemoteDeviceID, _ worktreePath: String, _ agentID: String) async -> AgentChatConnection
+    /// `features` are what the viewer can decode.
+    public typealias Opener = @Sendable (
+        RemoteDeviceID, _ worktreePath: String, _ agentID: String, _ features: AgentChatFeatures
+    ) async -> AgentChatConnection
 
     private let deviceID: RemoteDeviceID
     private let opener: Opener
@@ -33,12 +36,12 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
         }
         let channel = context.channel
         switch message {
-        case .open(let worktreePath, let agentID):
+        case .open(let worktreePath, let agentID, let names):
             // One channel serves one tab for its whole life.
             guard !opened else { context.close(promise: nil); return }
             opened = true
             run(on: channel) { [self, opener, deviceID] in
-                let connection = await opener(deviceID, worktreePath, agentID)
+                let connection = await opener(deviceID, worktreePath, agentID, AgentChatFeatures(names: names))
                 switch await connection.open() {
                 case .unavailable(let reason):
                     await send(.unavailable(reason: reason), on: channel)
