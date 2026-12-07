@@ -6062,6 +6062,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.211** When an Antigravity update carries step types or fields the application does not know, the application shall ignore them and keep the rows it knows.
 
+**AGENT-6.212** When a viewer opens Chat on an Antigravity tab, the application shall load the conversation history and follow its live updates, keeping updates that arrive while the history loads.
+
+**AGENT-6.213** When Chat sends a message to an idle Antigravity agent, the application shall send it once with the submission ID as its client message ID and reject a second message while the turn runs.
+
+**AGENT-6.214** When a viewer answers an Antigravity permission request from Chat, the application shall answer the waiting step once; a request that is already settled shall not be answered.
+
+**AGENT-6.215** When the Antigravity update stream ends, the application shall end the Chat conversation with The agent exited.
+
 ## CLI — CLI
 
 ### CLI-1.x
