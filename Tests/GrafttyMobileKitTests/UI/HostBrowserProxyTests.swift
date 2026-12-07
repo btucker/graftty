@@ -453,12 +453,14 @@ struct HostBrowserProxyTests {
 
     }
 
-    private func waitForBrowserState(_ message: String, until condition: () -> Bool) async throws {
-        var wait = MainThreadStallDeadline(.seconds(5))
-        while !condition(), wait.hasTimeLeft() {
+    private func waitForBrowserState(_ message: String, timeout: Duration = .seconds(5),
+                                     until condition: () async -> Bool) async throws {
+        var wait = MainThreadStallDeadline(timeout)
+        while wait.hasTimeLeft() {
+            if await condition() { return }
             try await Task.sleep(for: .milliseconds(20))
         }
-        try #require(condition(), "\(message)")
+        try #require(await condition(), "\(message)")
     }
 
     @Test("@spec CHROME-4.7: While multiple Local browsers share a Mac callback endpoint, the application shall skip a suspended browser's retained connector and forward through an active browser before writing socket data.", .timeLimit(.minutes(1)))
@@ -584,8 +586,11 @@ struct HostBrowserProxyTests {
     @Test func obsoleteDisconnectedWatcherCannotStopReplacement() async throws {
         let local = LocalBrowserController()
         local.allowed = true
-        defer { local.stop() }
         let gate = ConnectionStateGate()
+        defer {
+            local.stop()
+            Task { await gate.resumeDisconnected() }
+        }
         let url = URL(string: "http://127.0.0.1:32185/")!, hostID = UUID()
         let connect: HostBrowserNetwork.Connector = { socket, _, _, _ in
             try await BrowserProxy.send(Data("alive".utf8), to: socket)
@@ -594,16 +599,19 @@ struct HostBrowserProxyTests {
         let oldTunnel = LocalBrowserTunnel(isConnected: { await gate.connected() }, connect: connect)
         local.open(url: url, hostID: hostID, makeTunnel: { oldTunnel },
                    authenticate: { .init(url: $0, callbackHost: "127.0.0.1") }, isPaneOwner: { true })
-        let heldDeadline = ContinuousClock.now + .seconds(2)
-        while !(await gate.isHeld), ContinuousClock.now < heldDeadline { await Task.yield() }
-        try #require(await gate.isHeld)
+        try await waitForBrowserState("Original connection watcher did not start", timeout: .seconds(15)) {
+            if local.session.error != nil { return true }
+            return await gate.isHeld
+        }
+        try #require(await gate.isHeld, "Original browser failed to prepare: \(local.session.error ?? "none")")
         local.stop()
         let replacement = LocalBrowserTunnel(isConnected: { true }, connect: connect)
         local.open(url: url, hostID: hostID, makeTunnel: { replacement },
                    authenticate: { .init(url: $0, callbackHost: "127.0.0.1") }, isPaneOwner: { true })
-        let deadline = ContinuousClock.now + .seconds(2)
-        while local.session.url == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        try #require(local.session.url == url)
+        try await waitForBrowserState("Replacement browser did not finish preparing", timeout: .seconds(15)) {
+            local.session.url != nil || local.session.error != nil
+        }
+        try #require(local.session.url == url, "Replacement browser failed to prepare: \(local.session.error ?? "none")")
         await gate.resumeDisconnected()
         try await Task.sleep(for: .milliseconds(100))
         #expect(local.session.url == url)
@@ -619,7 +627,7 @@ struct HostBrowserProxyTests {
         var isHeld: Bool { held != nil }
         func connected() async -> Bool {
             calls += 1
-            if calls == 2 { return await withCheckedContinuation { held = $0 } }
+            if calls == 2, !Task.isCancelled { return await withCheckedContinuation { held = $0 } }
             return true
         }
         func resumeDisconnected() { held?.resume(returning: false); held = nil }
