@@ -17,6 +17,9 @@ public struct RemoteProjectSetupSheet: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #endif
     let host: String
     let project: String
     let originKey: String?
@@ -52,6 +55,43 @@ public struct RemoteProjectSetupSheet: View {
     }
 
     public var body: some View {
+        VStack(spacing: 0) {
+            #if os(iOS)
+            if !skippedSkills.skills.isEmpty {
+                skippedResult
+            } else if terminal == nil {
+                VStack(spacing: 0) {
+                    ScrollView {
+                        setupContent.frame(maxWidth: .infinity, alignment: .leading).padding(20)
+                    }
+                    Divider()
+                    setupActions.fixedSize(horizontal: false, vertical: true).padding(20)
+                }
+            } else {
+                setupForm
+            }
+            #else
+            setupForm
+            #if os(macOS)
+                .frame(width: terminal == nil ? 460 : 620)
+            #endif
+            #endif
+        }
+        .sheet(item: $migration) { WorktreeMigrationSheet(request: $0) }
+        .onDisappear { job?.cancel() }
+        .interactiveDismissDisabled(job != nil)
+    }
+
+    private var setupForm: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            setupContent
+            SkippedSkillsNoticeView(skippedSkills)
+            setupActions
+        }
+        .padding(20)
+    }
+
+    private var setupContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Set up \(project) on \(host)?").font(.headline)
             if terminal == nil {
@@ -93,34 +133,65 @@ public struct RemoteProjectSetupSheet: View {
                     .accessibilityIdentifier("project-setup-terminal")
             }
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-            SkippedSkillsNoticeView(skippedSkills)
-            HStack {
-                if job != nil {
-                    if let progress = transferProgress, progress.sent < progress.total {
-                        ProgressView(value: Double(progress.sent), total: Double(progress.total)) {
-                            Text("Copying committed history")
-                        }
-                    } else { ProgressView().controlSize(.small) }
-                }
-                Spacer()
-                Button("Cancel", role: .cancel) { job?.cancel(); dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                if terminal != nil, job == nil {
-                    Button("Edit Setup") { terminal = nil; error = nil }
-                }
-                Button("Set Up Project") { job = Task { await submit() } }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(job != nil || setup.origin.isEmpty)
-            }
         }
-        .sheet(item: $migration) { WorktreeMigrationSheet(request: $0) }
-        .padding(20)
-        .onDisappear { job?.cancel() }
-        .interactiveDismissDisabled(job != nil)
-        #if os(macOS)
-        .frame(width: terminal == nil ? 460 : 620)
-        #endif
     }
+
+    private var setupActions: some View {
+        HStack {
+            if job != nil {
+                if let progress = transferProgress, progress.sent < progress.total {
+                    ProgressView(value: Double(progress.sent), total: Double(progress.total)) {
+                        Text("Copying committed history")
+                    }
+                } else { ProgressView().controlSize(.small) }
+            }
+            Spacer()
+            cancelButton
+            if terminal != nil, job == nil {
+                Button("Edit Setup") { terminal = nil; error = nil }
+            }
+            Button("Set Up Project") { job = Task { await submit() } }
+                .keyboardShortcut(.defaultAction)
+                .disabled(job != nil || setup.origin.isEmpty)
+        }
+    }
+
+    private var cancelButton: some View {
+        Button("Cancel", role: .cancel) { job?.cancel(); dismiss() }
+            .keyboardShortcut(.cancelAction)
+    }
+
+    #if os(iOS)
+    private var skippedResult: some View {
+        let details = SkippedSkillsDetails(skills: skippedSkills.skills)
+        let actionLayout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .trailing))
+            : AnyLayout(HStackLayout())
+        return VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    details.heading
+                    details.rows
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(20)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("skipped-claude-skills")
+            }
+            Divider()
+            actionLayout {
+                cancelButton.buttonStyle(.bordered)
+                Button("Continue", action: skippedSkills.dismiss)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .controlSize(.large)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(20)
+        }
+    }
+    #endif
 
     private var setup: RemoteProjectSetup {
         var setup = RemoteProjectSetup(origin: origin.trimmingCharacters(in: .whitespacesAndNewlines), agents: agents, expectedOriginKey: originKey)
