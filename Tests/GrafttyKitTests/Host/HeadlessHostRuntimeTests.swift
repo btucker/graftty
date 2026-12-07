@@ -60,6 +60,15 @@ private actor HostPluginExecutor: CLIExecutor {
     }
 }
 
+private struct HostForgeFetcher: PRFetcher {
+    let info: PRInfo
+
+    func fetch(origin: HostingOrigin, branchesOfInterest: Set<String>) async throws -> RepoPRSnapshot {
+        #expect(branchesOfInterest.contains("published"))
+        return RepoPRSnapshot(prsByBranch: ["published": info])
+    }
+}
+
 private actor HostDevContainerFake: CLIExecutor {
     let failure: String?
     init(failure: String? = nil) { self.failure = failure }
@@ -1234,7 +1243,7 @@ struct HeadlessHostRuntimeTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try "Trunk role: keep the release green.".write(to: directory.appendingPathComponent("GRAFTTY.md"), atomically: true, encoding: .utf8)
         let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
-        runtime.repositoryBranches[root.path] = RemoteBranchSnapshot(defaultBranch: "trunk")
+        runtime.remoteBranchStore.recordSnapshot(RemoteBranchSnapshot(defaultBranch: "trunk"), for: root.path)
         guard case .teamHookOutput(let output) = await hook(runtime, root.path, .claude, .sessionStart) else {
             Issue.record("expected session-start hook output")
             return
@@ -1617,6 +1626,52 @@ struct HeadlessHostRuntimeTests {
         try await runtime.refreshRepository(repo.path)
         #expect(runtime.state.worktree(forPath: repo.path)?.branch == "feature")
         #expect(runtime.snapshot().first?.displayBranch == "feature")
+    }
+
+    @Test("@spec PR-8.31: When a runner observes a pull or merge request for a worktree's tracked branch, the application shall publish its status in worktree snapshots and its summary in branch choices.", arguments: [HostingProvider.github, .gitlab])
+    func runnerPublishesForgeStatus(provider: HostingProvider) async throws {
+        let (root, config, _) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = provider == .github ? "github.com" : "gitlab.com"
+        let requestPath = provider == .github ? "pull" : "-/merge_requests"
+        let info = PRInfo(number: 42, title: "Fix the runner", url: try #require(URL(string: "https://\(host)/example/project/\(requestPath)/42")),
+            state: .open, checks: .failure, mergeable: .conflicting, fetchedAt: Date())
+        for arguments in [
+            ["init", "--initial-branch=main"],
+            ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid", "commit", "--allow-empty", "--no-gpg-sign", "-m", "initial"],
+            ["checkout", "-b", "local-review"],
+            ["remote", "add", "origin", "https://\(host)/example/project.git"],
+            ["update-ref", "refs/remotes/origin/published", "HEAD"],
+            ["branch", "--set-upstream-to=origin/published", "local-review"],
+        ] {
+            _ = try await GitRunner.run(args: arguments, at: root.path)
+        }
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake())
+        runtime.prStatusStore = PRStatusStore(fetcherFor: { actualProvider in
+            #expect(actualProvider == provider)
+            return HostForgeFetcher(info: info)
+        }, remoteBranchStore: runtime.remoteBranchStore)
+        let repo = try await runtime.registerRepository(root.path)
+        try await runtime.refreshRepository(repo.path)
+        runtime.startMaintenance(handoff: AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention")))
+        defer { runtime.maintenance?.stop() }
+
+        let deadline = ContinuousClock.now + .seconds(3)
+        while runtime.prStatusStore.infos[repo.path] == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard case .snapshot(let worktrees, _) = runtime.panesMessage() else {
+            Issue.record("Expected the runner's pane snapshot")
+            return
+        }
+        #expect(worktrees.first?.prBadge == PRBadge(from: info))
+        let repositories = await runtime.repositoryInfo(path: repo.path)
+        let branches = try #require(repositories.first?.branches)
+        for name in ["local-review", "published"] {
+            let branch = try #require(branches.first { $0.name == name })
+            #expect(branch.pullRequest?.number == info.number)
+            #expect(branch.pullRequest?.title == info.title)
+        }
     }
 
     @Test("@spec REMOTE-22.10: When a headless host creates or deletes a linked worktree, the application shall mutate Git, persist registration, and start or terminate its pane sessions.")

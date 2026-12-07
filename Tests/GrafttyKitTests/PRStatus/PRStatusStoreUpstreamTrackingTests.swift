@@ -6,7 +6,7 @@ import GrafttyKitTestSupport
 
 /// PR/MR association keys off the **tracked remote branch**, not the
 /// local branch name. GitHub's `gh pr list` keys results by
-/// `headRefName` and GitLab's `glab mr list` by `source_branch` —
+/// `headRefName` and GitLab's merge request list by `source_branch` —
 /// both the remote-side ref. When a worktree's local branch tracks
 /// a differently-named upstream (e.g. local `pr-cleanup` →
 /// `origin/feature/foo`, or any branch renamed locally only), a

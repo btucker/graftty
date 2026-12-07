@@ -29,6 +29,8 @@ docker exec "$name" graftty-runner status --json | grep -q '"running":true'
 [[ $(docker exec "$name" id -u) == 10001 ]]
 [[ $(docker exec "$name" cat /proc/1/comm) == tini ]]
 docker exec "$name" graftty --help >/dev/null
+docker exec "$name" gh --version
+docker exec "$name" glab --version
 docker exec "$name" zmx version
 # Macs paired before Tailcat still reach a published direct listener.
 ssh_port=$(docker port "$name" 8801/tcp)

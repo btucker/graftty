@@ -8,17 +8,14 @@ struct GitLabPRFetcherTests {
     let origin = HostingOrigin(provider: .gitlab, host: "gitlab.com", owner: "foo", repo: "bar")
     let branch = "feature/blindspots"
 
-    /// Single per-repo `glab mr list --all` invocation that returns
+    /// Single per-repo `glab api` invocation that returns
     /// every MR in any state. Pipeline status is fetched per
     /// branch-of-interest via the raw single-MR REST endpoint because
-    /// `glab mr list` doesn't include `head_pipeline`.
+    /// the list response doesn't include `head_pipeline`.
     var listAllArgs: [String] {
         [
-            "mr", "list",
-            "--repo", "https://gitlab.com/foo/bar",
-            "--all",
-            "--per-page", "100",
-            "-F", "json",
+            "api", "projects/foo%2Fbar/merge_requests?scope=all&per_page=100",
+            "--hostname", "gitlab.com",
         ]
     }
 
@@ -65,7 +62,7 @@ struct GitLabPRFetcherTests {
     }
 
     @Test("""
-    @spec PR-8.27: While polling an open GitLab merge request, the application shall derive textual-conflict state from `has_conflicts` and `merge_status` in the raw single-MR REST response, not from the potentially stale `glab mr list` response or from `detailed_merge_status`. If `has_conflicts == true`, then the application shall report conflicting. If `has_conflicts == false` and `merge_status == can_be_merged`, then the application shall report mergeable. If the detail call fails, omits `has_conflicts`, or reports a transient recomputation state such as `checking`, `unchecked`, or `cannot_be_merged_recheck`, then the application shall report `.unknown` rather than a conclusion that can trigger a false transition. The application shall not interpret a `detailed_merge_status` such as `draft_status` as textual conflict state because it describes broader merge policy.
+    @spec PR-8.27: While polling an open GitLab merge request, the application shall derive textual-conflict state from `has_conflicts` and `merge_status` in the raw single-MR REST response. If `has_conflicts == true`, then the application shall report conflicting. If `has_conflicts == false` and `merge_status == can_be_merged`, then the application shall report mergeable. If the detail call fails, omits `has_conflicts`, or reports a transient recomputation state such as `checking`, `unchecked`, or `cannot_be_merged_recheck`, then the application shall report `.unknown` rather than a conclusion that can trigger a false transition. The application shall not interpret a `detailed_merge_status` such as `draft_status` as textual conflict state because it describes broader merge policy.
     """)
     func detailHasConflictsIsAuthoritativeAndDraftStatusIsIgnored() async throws {
         let fake = FakeCLIExecutor()
@@ -125,7 +122,7 @@ struct GitLabPRFetcherTests {
     @spec PR-5.3: When GitLab returns merge requests for a source branch, the application shall keep only same-project merge requests whose `source_project_id` equals `target_project_id`. If either project ID is absent or the IDs differ, then the application shall exclude that merge request so a fork cannot be attributed to the local worktree.
     """)
     func filtersForkMRInFavorOfOriginMR() async throws {
-        // `glab mr list` surfaces same-source-branch MRs from forks
+        // The list includes same-source-branch MRs from forks
         // (their `source_project_id` differs from the target's).
         // Same rationale as the GitHub side: keep only same-repo MRs.
         let fake = FakeCLIExecutor()
@@ -209,7 +206,7 @@ struct GitLabPRFetcherTests {
     }
 
     @Test("""
-    @spec PR-8.15: When the application resolves PR/MR status for a GitLab repo's worktrees, it shall issue a single `glab mr list --all` call per repo for the listing and fan out raw single-MR REST calls through `glab api` in parallel only for branches the caller cares about. A repo with 100 MRs and 5 worktrees must produce 1 list call + 5 detail calls per tick, not 100 detail calls.
+    @spec PR-8.15: When the application resolves PR/MR status for a GitLab repo's worktrees, it shall retrieve the project merge request list with one `glab api` call and fetch the details of open merge requests in parallel only for branches the caller cares about.
     """)
     func detailsFetchedOnlyForBranchesOfInterest() async throws {
         // Two same-repo MRs in the listing. Only `branchA` is asked for.
@@ -238,7 +235,7 @@ struct GitLabPRFetcherTests {
     }
 
     @Test("""
-    @spec PR-8.26: When multiple same-project GitLab merge requests reuse one source branch, the application shall select an opened MR over a terminal MR and otherwise select the newest candidate by highest IID, independent of `glab mr list` result order, and shall attribute pipeline status to that selected MR.
+    @spec PR-8.26: When multiple same-project GitLab merge requests reuse one source branch, the application shall select an opened MR over a terminal MR and otherwise select the newest candidate by highest IID, independent of list result order, and shall attribute pipeline status to that selected MR.
     """)
     func reusedBranchSelectsNewestEquivalentMRAndItsPipeline() async throws {
         let fake = FakeCLIExecutor()
@@ -288,11 +285,8 @@ struct GitLabPRFetcherTests {
             repo: "subgroup/project"
         )
         let listArgs = [
-            "mr", "list",
-            "--repo", "https://gitlab.acme.com/group/subgroup/project",
-            "--all",
-            "--per-page", "100",
-            "-F", "json",
+            "api", "projects/group%2Fsubgroup%2Fproject/merge_requests?scope=all&per_page=100",
+            "--hostname", "gitlab.acme.com",
         ]
         let list = """
         [

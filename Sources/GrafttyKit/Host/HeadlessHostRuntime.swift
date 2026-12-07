@@ -46,7 +46,8 @@ public final class HeadlessHostRuntime {
     package var remoteTeamMembers: (@MainActor @Sendable () async -> [TeamListMember])?
     public var remoteTeamSender: (@MainActor @Sendable (TeamSendRequest) async -> ResponseMessage)?
     var maintenance: HostMaintenance?
-    var repositoryBranches: [String: RemoteBranchSnapshot] = [:]
+    let remoteBranchStore = RemoteBranchStore()
+    lazy var prStatusStore = PRStatusStore(remoteBranchStore: remoteBranchStore)
     var operationGeneration: UInt64 = 0
     var worktreeStats: [String: WorktreeWireStats] = [:]
     public internal(set) var hostResources: HostResourceSnapshot?
@@ -466,6 +467,7 @@ public final class HeadlessHostRuntime {
         if let placement { await mcpProfiles?.stop(operationID: placement.operationID) }
         for session in worktree.paneSessions.values { try? await terminals.kill(launcher.sessionName(for: session)) }
         worktreeStats[path] = nil
+        prStatusStore.clear(worktreePath: path)
         state.removeWorktree(atPath: path)
         if let repo = state.repo(forWorktreePath: repo.path) {
             TeamMembershipEvents.fireLeft(repo: repo, leaverBranch: worktree.branch, leaverPath: path,
@@ -593,6 +595,7 @@ public final class HeadlessHostRuntime {
                 WorktreePanes(entry: worktree, repo: repo, inputs: WorktreeRowInputs(
                     origin: origin, projectID: projectID(for: repo),
                     displayName: worktree.displayName(amongSiblingPaths: siblingPaths),
+                    prBadge: worktree.state.hasOnDiskWorktree ? prStatusStore.infos[worktree.path].map(PRBadge.init(from:)) : nil,
                     stats: worktreeStats[worktree.path],
                     paneTitles: worktree.paneTitleMetadata.compactMapValues(\.title), liveness: liveness,
                     portBindings: wirePortBindings(for: worktree)))

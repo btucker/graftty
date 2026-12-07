@@ -172,6 +172,11 @@ provisioned profiles.
 The Docker image includes `rsvg-convert` for worktree drawings. On a standalone
 Ubuntu runner, install `librsvg2-bin` to see those drawings on Mac and mobile.
 
+For pull or merge request badges, sign in to your forge as the Linux user
+running Graftty. Use `gh auth login` for GitHub or `glab auth login` for GitLab.
+The runner image includes both commands. On a standalone host, install the
+CLI for your forge and make it available on the runner service's PATH.
+
 A container keeps the checkout and installed agents in its persistent home.
 Later worktrees reuse the checkout. Update a container by replacing its image.
 

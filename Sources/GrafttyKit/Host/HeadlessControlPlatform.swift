@@ -49,7 +49,7 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
                                          subagentsRunning: subagentsRunning)
     }
     func instructionsDefaultBranch(repoPath: String, hint: String?) -> String? {
-        runtime.repositoryBranches[repoPath]?.defaultBranch ?? hint
+        runtime.remoteBranchStore.resolvedDefaultBranch(forRepoAt: repoPath, hint: hint)
     }
     func paneTitle(for slot: PaneSlotID, in worktree: WorktreeEntry) -> String? {
         worktree.paneTitleMetadata[slot]?.title
