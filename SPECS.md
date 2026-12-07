@@ -6052,6 +6052,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.206** When agent Chat summarizes a collapsed work group, the application shall describe the actual files edited, commands run, or tools invoked without inventing counts or status.
 
+**AGENT-6.207** When an Antigravity stream frame arrives split across reads, the application shall decode it once, complete.
+
 ## CLI — CLI
 
 ### CLI-1.x
