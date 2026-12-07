@@ -8,15 +8,19 @@ import GrafttyProtocol
 public final class AgentChatService {
     private let host: AgentChatHost
     private let storage: CodexAppServerSessionStorage
+    private let presence: TeamPresenceStorage?
     private let state: @MainActor () -> AppState
 
+    /// `presence` holds the records that locate Antigravity agent servers.
     public init(
         host: AgentChatHost = AgentChatHost(),
         storage: CodexAppServerSessionStorage,
+        presence: TeamPresenceStorage? = nil,
         state: @escaping @MainActor () -> AppState
     ) {
         self.host = host
         self.storage = storage
+        self.presence = presence
         self.state = state
     }
 
@@ -90,8 +94,11 @@ public final class AgentChatService {
         guard AgentChatHost.offers(agent) else {
             return AgentChatHost.resolve(agent: agent, record: nil, appServerIsRunning: false)
         }
-        let storage = storage
         let teamID = repo.path
+        if agent.provider == .antigravity {
+            return await resolveAntigravity(agent, teamID: teamID, worktreePath: worktreePath, sessionName: sessionName)
+        }
+        let storage = storage
         let record: CodexAppServerSessionRecord? = await OffMainIO.run {
             guard let sessionName else { return nil }
             return try? storage.read(teamID: teamID, worktree: worktreePath, paneSessionName: sessionName)
@@ -103,5 +110,25 @@ public final class AgentChatService {
             } ?? false
         } ?? false
         return AgentChatHost.resolve(agent: agent, record: record, appServerIsRunning: running)
+    }
+
+    /// The tab's own pane registered the `agy` process, and that process is
+    /// still the one that registered.
+    private func resolveAntigravity(
+        _ agent: ManagedAgent, teamID: String, worktreePath: String, sessionName: String?
+    ) async -> AgentChatResolution {
+        let presence = presence
+        let record: TeamPresenceRecord? = await OffMainIO.run {
+            guard let presence, let sessionName else { return nil }
+            let records = (try? presence.list(teamID: teamID, worktree: worktreePath, runtime: .antigravity)) ?? []
+            return records.filter { $0.paneSessionName == sessionName && $0.isSubagent != true }
+                .max { $0.registeredAt < $1.registeredAt }
+        }
+        let running = record.map { record in
+            record.processStartTimeMicroseconds.map {
+                ProcessIdentityReader.startTimeMicroseconds(ofPID: record.pid) == $0
+            } ?? false
+        } ?? false
+        return AgentChatHost.resolveAntigravity(agent: agent, transport: record?.transport, serverIsRunning: running)
     }
 }

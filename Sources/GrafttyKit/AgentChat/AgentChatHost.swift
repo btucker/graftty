@@ -36,6 +36,8 @@ public enum AgentChatResolution: Sendable, Equatable {
 
 public enum AgentChatHostError: Error, Equatable {
     case unsupportedPlatform
+    /// The provider's local server credential could not be read.
+    case missingCredential
 }
 
 /// Owns one chat session per agent tab on this host. Every viewer of a tab
@@ -54,16 +56,32 @@ public actor AgentChatHost {
     private var sessions: [String: (endpoint: AgentChatEndpoint, session: any AgentChatBackend)] = [:]
 
     public init() {
-        self.init(connect: { endpoint in
-            #if os(macOS)
-            guard case .codex(let socketPath, let binaryPath) = endpoint.target else {
-                throw AgentChatHostError.unsupportedPlatform
+        self.init(makeBackend: Self.makeDefaultBackend)
+    }
+
+    /// Chat is served only by the Mac app; other platforms have no backends.
+    private static func makeDefaultBackend(_ endpoint: AgentChatEndpoint) async throws -> any AgentChatBackend {
+        #if os(macOS)
+        switch endpoint.target {
+        case .codex(let socketPath, let binaryPath):
+            let transport = try await offActor {
+                try CodexAppServerProxyTransport(binaryPath: binaryPath, socketPath: socketPath)
             }
-            return try CodexAppServerProxyTransport(binaryPath: binaryPath, socketPath: socketPath)
-            #else
+            return CodexChatSession(binding: endpoint.binding, transport: transport)
+        case .antigravity(let port, let conversationID, let tokenPath):
+            guard let token = try await offActor({ AntigravityServerBinder.readToken(atPath: tokenPath) }) else {
+                throw AgentChatHostError.missingCredential
+            }
+            return AntigravityChatSession(
+                binding: endpoint.binding, conversationID: conversationID,
+                rpc: AntigravityHTTPRPC(port: port, token: token)
+            )
+        case .claude:
             throw AgentChatHostError.unsupportedPlatform
-            #endif
-        })
+        }
+        #else
+        throw AgentChatHostError.unsupportedPlatform
+        #endif
     }
 
     init(makeBackend: @escaping MakeBackend, startTimeout: Duration = AgentChatHost.defaultStartTimeout) {
@@ -81,8 +99,33 @@ public actor AgentChatHost {
     /// Whether a tab may show the Chat / Terminal switch, judged from the
     /// agent alone. `resolve` still decides whether Chat can attach.
     public static func offers(_ agent: ManagedAgent) -> Bool {
-        agent.provider == .codex && (agent.status == .running || agent.status == .waiting)
+        [.codex, .antigravity].contains(agent.provider) && (agent.status == .running || agent.status == .waiting)
             && agent.providerSessionID?.isEmpty == false
+    }
+
+    /// Binds an Antigravity tab to the agent server serving its conversation.
+    /// `transport` comes from the agent's presence record, and
+    /// `serverIsRunning` says whether that record's process is still alive.
+    public static func resolveAntigravity(
+        agent: ManagedAgent, transport: TeamAgentTransport?, serverIsRunning: Bool
+    ) -> AgentChatResolution {
+        guard offers(agent), agent.provider == .antigravity, let conversation = agent.providerSessionID else {
+            return .unavailable("This agent has no running conversation.")
+        }
+        guard serverIsRunning, case .antigravity(let port, let conversationID, let tokenPath) = transport else {
+            return .unavailable("This Antigravity session is not connected to Graftty, so Chat cannot attach to it.")
+        }
+        guard conversationID == conversation else {
+            return .unavailable("The agent switched conversations. Reopen Chat once it settles.")
+        }
+        return .endpoint(AgentChatEndpoint(
+            binding: binding(agent, conversation),
+            target: .antigravity(port: port, conversationID: conversationID, tokenPath: tokenPath)
+        ))
+    }
+
+    private static func binding(_ agent: ManagedAgent, _ conversation: String) -> AgentChatBinding {
+        AgentChatBinding(agentID: agent.id, assignmentID: agent.assignmentID.uuidString, conversationID: conversation)
     }
 
     /// Binds a tab's agent to its running conversation. It matches the exact
@@ -107,9 +150,7 @@ public actor AgentChatHost {
             return .unavailable("The agent switched conversations. Reopen Chat once it settles.")
         }
         return .endpoint(AgentChatEndpoint(
-            binding: AgentChatBinding(
-                agentID: agent.id, assignmentID: agent.assignmentID.uuidString, conversationID: conversation
-            ),
+            binding: binding(agent, conversation),
             socketPath: record.socketPath,
             binaryPath: record.realBinaryPath
         ))

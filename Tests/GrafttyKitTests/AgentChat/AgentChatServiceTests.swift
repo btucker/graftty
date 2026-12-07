@@ -164,4 +164,48 @@ struct AgentChatServiceTests {
         #expect(attached(await fixture.service.open(worktreePath: fixture.path, agentID: fixture.agent.id)) == nil)
         #expect(attached(await fixture.service.open(worktreePath: fixture.path, agentID: "codex-unknown")) == nil)
     }
+
+    @Test func anAntigravityTabOpensFromItsPresenceRecord() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("graftty-agent-chat-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let slot = PaneSlotID(), pane = PaneSessionID()
+        let sessionName = ZmxLauncher.sessionName(for: pane)
+        var agent = ManagedAgent(name: "Antigravity", provider: .antigravity, parent: nil)
+        agent.paneSlotID = slot
+        agent.providerSessionID = "conv-1"
+        var worktree = WorktreeEntry(path: "/repo/wt", branch: "wt", state: .running)
+        worktree.paneSessions[slot] = pane
+        worktree.agents = [agent]
+        let state = AppState(repos: [RepoEntry(path: "/repo", displayName: "Repo", worktrees: [worktree])])
+        let presence = TeamPresenceStorage(rootDirectory: directory)
+        let pid = ProcessInfo.processInfo.processIdentifier
+        try presence.write(TeamPresenceRecord(
+            teamID: "/repo", worktree: "/repo/wt", runtime: .antigravity, paneSessionName: sessionName, pid: pid,
+            processStartTimeMicroseconds: ProcessIdentityReader.startTimeMicroseconds(ofPID: pid),
+            registeredAt: Date(), runtimeSessionID: "conv-1",
+            transport: .antigravity(port: 6100, conversationID: "conv-1", tokenPath: "/t/1.token")
+        ))
+        let opened = Targets()
+        let service = AgentChatService(
+            host: AgentChatHost(makeBackend: { endpoint in
+                opened.append(endpoint.target)
+                return AntigravityChatSession(
+                    binding: endpoint.binding, conversationID: "conv-1",
+                    rpc: FakeAntigravityRPC(history: Data(#"{"steps":[]}"#.utf8))
+                )
+            }),
+            storage: CodexAppServerSessionStorage(rootDirectory: directory), presence: presence,
+            state: { state }
+        )
+        #expect(attached(await service.open(worktreePath: "/repo/wt", agentID: agent.id)) != nil)
+        #expect(opened.all == [.antigravity(port: 6100, conversationID: "conv-1", tokenPath: "/t/1.token")])
+    }
+
+    final class Targets: @unchecked Sendable {
+        private let lock = NSLock()
+        private var targets: [AgentChatEndpoint.Target] = []
+        var all: [AgentChatEndpoint.Target] { lock.withLock { targets } }
+        func append(_ target: AgentChatEndpoint.Target) { lock.withLock { targets.append(target) } }
+    }
 }

@@ -6070,6 +6070,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.215** When the Antigravity update stream ends, the application shall end the Chat conversation with The agent exited.
 
+**AGENT-6.216** When a viewer opens Chat on an Antigravity tab, the application shall attach only to a live agent server serving the tab's own conversation and otherwise say why Chat is unavailable.
+
 ## CLI — CLI
 
 ### CLI-1.x

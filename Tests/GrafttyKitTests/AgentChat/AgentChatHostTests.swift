@@ -157,4 +157,26 @@ struct AgentChatHostTests {
         #expect(unavailable(AgentChatHost.resolve(agent: claude, record: record(thread: "thread-1"),
                                                   appServerIsRunning: true)))
     }
+
+    @Test("@spec AGENT-6.216: When a viewer opens Chat on an Antigravity tab, the application shall attach only to a live agent server serving the tab's own conversation and otherwise say why Chat is unavailable.")
+    func antigravityResolutionRequiresTheLiveServerForTheConversation() {
+        var agent = ManagedAgent(name: "Antigravity", provider: .antigravity, parent: nil)
+        agent.providerSessionID = "conv-1"
+        #expect(AgentChatHost.offers(agent))
+        let transport = TeamAgentTransport.antigravity(port: 6100, conversationID: "conv-1", tokenPath: "/t/1.token")
+
+        #expect(AgentChatHost.resolveAntigravity(agent: agent, transport: transport, serverIsRunning: true)
+            == .endpoint(AgentChatEndpoint(
+                binding: AgentChatBinding(agentID: agent.id, assignmentID: agent.assignmentID.uuidString,
+                                          conversationID: "conv-1"),
+                target: .antigravity(port: 6100, conversationID: "conv-1", tokenPath: "/t/1.token")
+            )))
+        let switched = TeamAgentTransport.antigravity(port: 6100, conversationID: "conv-2", tokenPath: "/t/1.token")
+        #expect(AgentChatHost.resolveAntigravity(agent: agent, transport: switched, serverIsRunning: true)
+            == .unavailable("The agent switched conversations. Reopen Chat once it settles."))
+        #expect(AgentChatHost.resolveAntigravity(agent: agent, transport: nil, serverIsRunning: false)
+            == .unavailable("This Antigravity session is not connected to Graftty, so Chat cannot attach to it."))
+        #expect(AgentChatHost.resolveAntigravity(agent: agent, transport: transport, serverIsRunning: false)
+            == .unavailable("This Antigravity session is not connected to Graftty, so Chat cannot attach to it."))
+    }
 }
