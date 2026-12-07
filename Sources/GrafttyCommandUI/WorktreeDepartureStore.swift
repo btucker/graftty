@@ -1,8 +1,7 @@
 import Foundation
 
 /// @spec CONTEXT-113
-/// Where the user left each worktree on this device: a visit counts after 10 s or an action, and its
-/// departure is recorded once the user has stayed away for two minutes.
+/// When the user leaves a worktree after a counted visit and does not return within two minutes, the application shall record where the user left on that device.
 public final class WorktreeDepartureStore {
     /// A visit shorter than this, with no action, is passing through.
     public static let countedVisit: TimeInterval = 10
@@ -35,16 +34,10 @@ public final class WorktreeDepartureStore {
         if visits[key] == nil { visits[key] = (now(), false) }
     }
 
-    /// An action counts the visit at once; outside a visit it records a departure from now.
+    /// An action counts the visit at once; outside a visit it begins a counted one.
     public func acted(in key: String) {
-        if visits[key] != nil {
-            visits[key]?.acted = true
-            return
-        }
-        settle(key)
-        var record = self.record(key)
-        record.pendingAt = now().timeIntervalSinceReferenceDate
-        store(record, for: key)
+        if visits[key] == nil { arrived(at: key) }
+        visits[key]?.acted = true
     }
 
     public func left(_ key: String) {

@@ -308,13 +308,7 @@ struct SingleSessionView: View {
         .ignoresSafeArea(.keyboard, edges: isTerminalSheet || compactWorkspace != nil ? .bottom : [])
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topSafeAreaInset = $0 }
         .onAppear { agentLaunchSelection.activate() }
-        .onDisappear {
-            agentLaunchSelection.invalidate()
-            // Leaving the worktree's view ends a visit the sidebar began (CONTEXT-113).
-            if !isTerminalSheet, let path = compactWorkspace?.path ?? step.worktreePath {
-                WorktreeDepartureStore.shared.left(step.host.departureKey(worktreePath: path))
-            }
-        }
+        .onDisappear { agentLaunchSelection.invalidate() }
         .onChange(of: compactWorkspace) { _, workspace in
             if let session = agentLaunchSelection.takeReady(in: workspace) { selectWorkspaceSession(session) }
         }

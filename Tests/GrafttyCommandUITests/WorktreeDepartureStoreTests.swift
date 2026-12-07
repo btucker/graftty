@@ -71,6 +71,18 @@ struct WorktreeDepartureStoreTests {
         #expect(store.leftAt(Self.key) == leftAt)
     }
 
+    @Test func actionOutsideAVisitBeginsACountedOne() {
+        let (store, clock, _) = makeStore()
+        store.acted(in: Self.key)
+        clock.advance(200)
+        #expect(store.leftAt(Self.key) == nil)
+        clock.advance(1)
+        let leftAt = clock.now
+        store.left(Self.key)
+        clock.advance(121)
+        #expect(store.leftAt(Self.key) == leftAt)
+    }
+
     @Test func keysAreSeparatePerHostAndWorktree() {
         let (store, clock, _) = makeStore()
         let other = WorktreeDepartureStore.key(host: "host-b", worktreePath: "/repo/feature")

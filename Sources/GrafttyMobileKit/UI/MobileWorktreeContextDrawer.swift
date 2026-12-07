@@ -26,7 +26,7 @@ struct MobileWorktreeContextDrawer: ViewModifier {
     var theme: GhosttyThemeColors = .fallback
     /// The phone's sidebar of the worktree's panel and agent cards. It receives the drawer's close action.
     var sidebar: ((@escaping () -> Void) -> AnyView)? = nil
-    /// Opening the sidebar is an arrival in this worktree (CONTEXT-113).
+    /// Opening the sidebar is an arrival in this worktree and closing it a departure (CONTEXT-113).
     var departureKey: String? = nil
     @Environment(\.biometricGate) private var gate
     @Environment(\.scenePhase) private var scenePhase
@@ -107,6 +107,7 @@ struct MobileWorktreeContextDrawer: ViewModifier {
     }
 
     private func close() {
+        if isPresented, let departureKey { WorktreeDepartureStore.shared.left(departureKey) }
         withAnimation(.easeInOut(duration: reduceMotion ? 0 : 0.22)) { isPresented = false }
     }
 }
