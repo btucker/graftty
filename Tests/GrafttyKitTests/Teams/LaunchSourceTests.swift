@@ -8,13 +8,16 @@ struct LaunchSourceTests {
     static let caller = "codex-123456789abc"
 
     /// A caller agent named Planner in `/repo`, with `stage` applied as a pending handoff the add must drain first.
-    private func launch(launcherSource: AgentLaunchSource? = nil,
+    private func launch(launcherSource: AgentLaunchSource? = nil, drainSucceeds: Bool = true,
+                        prepareOwner: (inout ManagedAgent) throws -> Void = { _ in },
                         stage: @escaping @MainActor (inout WorktreeEntry) -> Void) async throws -> (AgentLaunchSource?, Int) {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
         platform.controlCapabilities.insert(.paneAgent)
+        platform.drainSucceeds = drainSucceeds
         var owner = ManagedAgent(name: "Planner", provider: .codex, parent: nil, status: .running)
         owner.nativeAgentID = Self.caller
         if let launcherSource { owner.bindLaunchSource(launcherSource) }
+        try prepareOwner(&owner)
         platform.state.repos[0].worktrees[0].agents = [owner]
         platform.onDrainAttentionHandoff = { stage(&platform.state.repos[0].worktrees[0]) }
         let response = await ControlRequestCore.handleRequest(.agent(.init(action: .add, callerWorktree: "/repo",
@@ -27,8 +30,16 @@ struct LaunchSourceTests {
         return (child.launchSource, platform.drainCalls)
     }
 
-    private static func userTurn(_ text: String, at date: Date = .now) -> (inout WorktreeEntry) -> Void {
-        { $0.recordTurnProgress(input: .init(text: text, at: date), agentID: caller, sessionID: "s1", hookEvent: .userPromptSubmit) }
+    private static func userTurn(_ text: String, at date: Date = .now, sessionID: String? = "s1") -> (inout WorktreeEntry) -> Void {
+        { $0.recordTurnProgress(input: .init(text: text, at: date), agentID: caller, sessionID: sessionID, hookEvent: .userPromptSubmit) }
+    }
+
+    /// The launcher's first turn: the prompt Graftty launched it with, delivered through its user-prompt hook.
+    private static let launchPromptTurn: (inout WorktreeEntry) -> Void = { row in
+        let owner = row.agents[0]
+        let prompt = owner.launchPrompt(WorktreeAgentLaunchCommand.initialPrompt(owner.initialPrompt))
+        let input = WorktreeHistory.UserInput(text: prompt, at: .now, runtime: "codex")
+        row.recordTurnProgress(input: input, agentID: caller, sessionID: "s1", hookEvent: .userPromptSubmit)
     }
 
     @Suite("@spec CONTEXT-107: When an agent launches another agent, the host shall apply pending handoff events first and record the launch source, including the launching turn's user-typed words only when that turn's active input is from the user.")
@@ -78,12 +89,63 @@ struct LaunchSourceTests {
         @Test func shortReplyRecordsTheProposalItAnswered() async throws {
             let asked = Date.now
             let (source, _) = try await base.launch { row in
-                row.recordAgentResponse(.init(id: "r0", text: "Something older", at: asked.addingTimeInterval(-5), runtime: "codex"))
-                row.recordAgentResponse(.init(id: "r1", text: "I'll add an upload channel", at: asked, runtime: "codex"))
+                row.recordAgentResponse(.init(id: "r0", text: "Something older", at: asked.addingTimeInterval(-5), runtime: "codex", sessionID: "s1"))
+                row.recordAgentResponse(.init(id: "r1", text: "I'll add an upload channel", at: asked, runtime: "codex", sessionID: "s1"))
                 LaunchSourceTests.userTurn("yes, do that", at: asked.addingTimeInterval(2))(&row)
-                row.recordAgentResponse(.init(id: "r2", text: "Later reply", at: asked.addingTimeInterval(3), runtime: "codex"))
+                row.recordAgentResponse(.init(id: "r2", text: "Later reply", at: asked.addingTimeInterval(3), runtime: "codex", sessionID: "s1"))
             }
             #expect(source?.answeredProposal == "I'll add an upload channel")
+        }
+
+        @Test("A short reply's proposal comes only from the launcher's own session")
+        func proposalComesOnlyFromTheLauncherSession() async throws {
+            let asked = Date.now
+            let (source, _) = try await base.launch { row in
+                row.recordAgentResponse(.init(id: "r1", text: "I'll add an upload channel", at: asked, runtime: "codex", sessionID: "s1"))
+                row.recordAgentResponse(.init(id: "r2", text: "Shall I delete the cache?", at: asked.addingTimeInterval(1), runtime: "claude", sessionID: "other"))
+                LaunchSourceTests.userTurn("yes, do that", at: asked.addingTimeInterval(2))(&row)
+            }
+            #expect(source?.answeredProposal == "I'll add an upload channel")
+
+            let (unattributed, _) = try await base.launch { row in
+                row.recordAgentResponse(.init(id: "r1", text: "I'll add an upload channel", at: asked, runtime: "codex", sessionID: "s1"))
+                LaunchSourceTests.userTurn("yes, do that", at: asked.addingTimeInterval(2), sessionID: nil)(&row)
+            }
+            #expect(unattributed?.words == "yes, do that")
+            #expect(unattributed?.answeredProposal == nil)
+        }
+
+        @Test("A launcher's own launch prompt is never quoted as the user's words", arguments: [
+            "Investigate the flaky upload test",
+            "  \nInvestigate the flaky upload test",
+            String(repeating: "Investigate the flaky upload test. ", count: 80),
+        ])
+        func launcherLaunchPromptIsNeverUserWords(task: String) async throws {
+            let (source, _) = try await base.launch(prepareOwner: { $0.initialPrompt = task }, stage: LaunchSourceTests.launchPromptTurn)
+            let launch = try #require(source)
+            #expect(launch.words == nil)
+            #expect(launch.inputID == nil)
+            #expect(launch.answeredProposal == nil)
+            #expect(launch.launcherName == "Planner")
+            #expect(launch.launcherWorktreePath == "/repo")
+        }
+
+        @Test func retriedLauncherLaunchPromptIsNeverUserWords() async throws {
+            let (source, _) = try await base.launch(prepareOwner: { owner in
+                owner.initialPrompt = "Investigate the flaky upload test"
+                owner.launchFailed(reason: "boom")
+                try owner.retryLaunch()
+            }, stage: LaunchSourceTests.launchPromptTurn)
+            #expect(try #require(source).words == nil)
+        }
+
+        @Test func failedDrainBindsNoWords() async throws {
+            let (source, drains) = try await base.launch(drainSucceeds: false, stage: LaunchSourceTests.userTurn("keep it small"))
+            let launch = try #require(source)
+            #expect(drains == 1)
+            #expect(launch.words == nil)
+            #expect(launch.inputID == nil)
+            #expect(launch.launcherName == "Planner")
         }
 
         @Test func longReplyRecordsNoProposal() async throws {

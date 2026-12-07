@@ -203,6 +203,14 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
         self.results = []
     }
 
+    /// Whether `input` is the prompt Graftty launched this agent with (or retried it with). Compared as
+    /// history stores it, trimmed and bounded, by the task prefix that the session instructions follow.
+    func isLaunchPrompt(_ input: WorktreeHistory.UserInput) -> Bool {
+        let task = WorktreeHistory.UserInput(text: WorktreeAgentLaunchCommand.initialPrompt(initialPrompt),
+                                             at: .distantPast, runtime: input.runtime)
+        return !task.text.isEmpty && input.text.hasPrefix(task.text)
+    }
+
     public func launchPrompt(_ task: String?) -> String {
         """
         \(WorktreeAgentLaunchCommand.initialPrompt(task))

@@ -58,9 +58,12 @@ struct ControlRequestCoreTests {
         var drainCalls = 0
         /// Stands in for pending handoff files the host applies before launching an agent (CONTEXT-107).
         var onDrainAttentionHandoff: (@MainActor () -> Void)?
-        func drainAttentionHandoff() async {
+        /// False stands in for a drain whose apply or save failed.
+        var drainSucceeds = true
+        func drainAttentionHandoff() async -> Bool {
             drainCalls += 1
             onDrainAttentionHandoff?()
+            return drainSucceeds
         }
 
         init() throws {
@@ -181,6 +184,20 @@ struct ControlRequestCoreTests {
         #expect(result == .teamHookOutput("{}"))
         #expect(platform.state.worktree(forPath: "/repo")?.unseenAgentStop?.recap?.need == "Approve?")
         #expect(platform.notifications.count == 1)
+    }
+
+    /// CONTEXT-106: a stop that reaches the host through the socket fallback ends the agent's turn too.
+    @Test("A socket Stop ends the agent's active turn")
+    func socketStopEndsActiveTurn() async throws {
+        let platform = try RecordingPlatform()
+        let recap = AttentionRecap(title: "Fix", completed: "Tested.", next: "Review.")
+        _ = await ControlRequestCore.handleRequest(.attentionReport(callerWorktree: "/repo", callerAgentID: "codex-a", recap: recap), platform: platform)
+        platform.state.repos[0].worktrees[0].recordTurnProgress(input: .init(text: "fix it", at: .now), agentID: "codex-a",
+                                                                 sessionID: "s", hookEvent: .userPromptSubmit)
+        try #require(platform.state.repos[0].worktrees[0].activeTurnInput(for: "codex-a") != nil)
+        let result = await ControlRequestCore.handleRequest(.teamHook(callerWorktree: "/repo", callerAgentID: "codex-a", runtime: .codex, event: .stop, sessionID: "s", paneSessionName: nil, turnID: "turn"), platform: platform)
+        #expect(result == .teamHookOutput("{}"))
+        #expect(platform.state.repos[0].worktrees[0].activeTurnInput(for: "codex-a") == nil)
     }
 
     @Test("Completing an earlier report preserves a newer brief and does not repeat its history entry")

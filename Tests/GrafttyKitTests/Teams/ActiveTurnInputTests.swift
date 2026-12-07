@@ -35,6 +35,20 @@ struct ActiveTurnInputTests {
         #expect(row.activeTurnInput(for: "claude-aaa") == nil)
     }
 
+    @Test func userPromptWithoutUserInputClearsActiveTurn() {
+        var row = entry()
+        row.recordTurnProgress(input: nil, agentID: "claude-aaa", sessionID: "s1", hookEvent: .userPromptSubmit)
+        #expect(row.activeTurnInput(for: "claude-aaa") == nil)
+    }
+
+    @Test func otherProgressWithoutInputKeepsActiveTurn() {
+        var row = entry()
+        for event in [TeamHookEvent.sessionStart, .postToolUse, nil] {
+            row.recordTurnProgress(input: nil, agentID: "claude-aaa", sessionID: "s1", hookEvent: event)
+        }
+        #expect(row.activeTurnInput(for: "claude-aaa")?.text == "fix it")
+    }
+
     @Test func transcriptInputDoesNotSetActiveTurn() {
         var row = WorktreeEntry(path: "/repo/task", branch: "task")
         row.recordTurnProgress(input: .init(text: "fix it", at: .now), agentID: nil, sessionID: "s1", hookEvent: nil)

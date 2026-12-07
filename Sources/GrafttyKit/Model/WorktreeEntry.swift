@@ -364,14 +364,13 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     }
 
     /// Records a progress event's input with its agent and session (CONTEXT-106). A user prompt marks that
-    /// agent's active turn; a prompt that is not from the user ends it. Transcript-only input has no agent.
+    /// agent's active turn; a prompt without input, or not from the user, ends it. Transcript-only input has no agent.
     public mutating func recordTurnProgress(input: WorktreeHistory.UserInput?, agentID: String?, sessionID: String?,
                                             hookEvent: TeamHookEvent?) {
-        guard let input else { return }
-        let attributed = input.attributed(agentID: agentID, sessionID: sessionID)
-        recordUserInput(attributed)
+        let attributed = input?.attributed(agentID: agentID, sessionID: sessionID)
+        if let attributed { recordUserInput(attributed) }
         guard let agentID, hookEvent == .userPromptSubmit else { return }
-        setActiveTurn(attributed.isFromUser ? input.id : nil, for: agentID)
+        setActiveTurn(attributed?.isFromUser == true ? attributed?.id : nil, for: agentID)
     }
 
     public mutating func recordTurnStop(agentID: String?) {
