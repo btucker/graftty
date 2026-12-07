@@ -397,11 +397,6 @@ struct TeamHook: ParsableCommand {
         }
     }
 
-    /// AGENT-6.49: hook output when Graftty could not render the hook. The
-    /// SessionStart skill guidance is the only Graftty context a session
-    /// receives, so keep it when the app is unreachable, busy, or failing —
-    /// but only inside a Graftty terminal. The plugins are user-global, and
-    /// agents started elsewhere must not get Graftty's worktree rules.
     /// A second Claude `PermissionRequest` hook that offers the tool call to
     /// Chat. It is not a `TeamHookEvent`: it carries no attention signal.
     static let chatPermissionEvent = "chat-permission"
@@ -432,6 +427,11 @@ struct TeamHook: ParsableCommand {
         if let output = hook.run(request) { print(output) }
     }
 
+    /// AGENT-6.49: hook output when Graftty could not render the hook. The
+    /// SessionStart skill guidance is the only Graftty context a session
+    /// receives, so keep it when the app is unreachable, busy, or failing —
+    /// but only inside a Graftty terminal. The plugins are user-global, and
+    /// agents started elsewhere must not get Graftty's worktree rules.
     static func unrenderedHookOutput(
         runtime: TeamHookRuntime,
         event: TeamHookEvent,

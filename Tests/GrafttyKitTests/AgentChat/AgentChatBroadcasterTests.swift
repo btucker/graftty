@@ -54,4 +54,21 @@ struct AgentChatBroadcasterTests {
         #expect(endings == ["The agent exited.", "The agent exited."])
         #expect(broadcaster.snapshot.endedReason == "The agent exited.")
     }
+
+    @Test func aViewerAttachingAfterTheEndGetsAFinishedStream() async {
+        var broadcaster = AgentChatBroadcaster(binding: binding)
+        broadcaster.finish(reason: "The agent exited.")
+        let (snapshot, updates) = broadcaster.subscribe(features: [])
+        #expect(snapshot.endedReason == "The agent exited.")
+        // Bounded, so a regression fails instead of hanging the run.
+        let finished = await withTaskGroup(of: Bool.self) { group in
+            group.addTask { for await _ in updates {}; return true }
+            group.addTask { try? await Task.sleep(for: .seconds(2)); return false }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        #expect(finished)
+        #expect(!broadcaster.hasSubscribers)
+    }
 }

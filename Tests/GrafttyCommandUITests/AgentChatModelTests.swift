@@ -453,6 +453,31 @@ struct AgentChatModelTests {
         #expect(model.draft == "typed in the terminal")
     }
 
+    @Test func aConfirmedUncertainSendFollowsTheEmptiedTerminal() async {
+        let host = idleHost()
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        await mirror("draft one", host, model, sequence: 1)
+        #expect(model.draft == "draft one")
+
+        host.result = .uncertain
+        await model.send()
+        let sent = host.submissions[0]
+        let echo = AgentChatItem(id: "echo", turnID: nil, kind: .user, text: sent.text,
+                                 submissionID: sent.submissionID, isComplete: true)
+        host.push.yield(.init(sequence: 2, event: .item(echo)))
+        while model.snapshot?.sequence != 2 { await Task.yield() }
+        #expect(model.draft == "")
+
+        // Sending emptied the terminal's box.
+        await mirror("", host, model, sequence: 3)
+        #expect(!model.terminalDraftDiverged)
+        model.draft = "next"
+        host.result = .accepted
+        await model.send()
+        #expect((host.submissions.last?.expectedDraft ?? "") == "")
+    }
+
     @Test func terminalBackedRejectionsExplainWhatToDo() async {
         let host = idleHost()
         let (model, task) = await attached(host)

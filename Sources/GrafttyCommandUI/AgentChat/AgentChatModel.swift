@@ -200,6 +200,9 @@ public final class AgentChatModel {
             isDraftExpanded = false
         }
         notice = remainingNotice
+        // The terminal's box was emptied to send. The mirror may not show
+        // that yet, so rebase without following it.
+        mirroredBase = nil
     }
 
     public func answer(_ request: AgentChatPendingRequest, _ decision: AgentChatDecision) async {

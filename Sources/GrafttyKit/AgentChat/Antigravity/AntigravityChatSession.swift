@@ -78,8 +78,9 @@ actor AntigravityChatSession: AgentChatBackend {
             result = .accepted
             // The stream reports the turn shortly; until then a second send is busy.
             if !feed.isEnded, feed.snapshot.turnState == .idle { feed.emit(.turnState(.active)) }
-        } catch is AntigravityAgentClientError {
-            // The server answered and refused: nothing was sent.
+        } catch AntigravityAgentClientError.http {
+            // The server answered and refused: nothing was sent. An unreadable
+            // reply to an accepted call stays uncertain.
             result = .rejected(.unavailable)
         } catch {
             result = .uncertain

@@ -38,7 +38,10 @@ struct ClaudeInputBoxParserTests {
     }
 
     @Test func pastedContentIsOpaque() throws {
-        #expect(try box("pasted-token") == .opaque)
+        #expect(try box("pasted-token") == .opaque("[Pasted text #1 +29 lines]"))
+        #expect(ClaudeInputBoxParser.isPastedTextToken("[Pasted text #1 +29 lines]"))
+        #expect(!ClaudeInputBoxParser.isPastedTextToken("xyz[Pasted text #1 +29 lines]"))
+        #expect(!ClaudeInputBoxParser.isPastedTextToken("[Image #1]"))
     }
 
     @Test func aPermissionDialogIsUnreadable() throws {

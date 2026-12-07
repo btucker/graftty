@@ -219,7 +219,14 @@ public actor AgentChatHost {
             await session.stop(reason: AgentChatBackendReason.agentExited)
             return await raced.session.subscribe(features: features)
         }
+        let replaced = sessions[agentID]
         sessions[agentID] = (endpoint, session)
+        // A session for another endpoint registered while this one connected:
+        // end it rather than leave it running with no owner.
+        if let replaced {
+            await replaced.session.stop(reason: replaced.endpoint.binding == endpoint.binding
+                ? AgentChatBackendReason.agentExited : AgentChatBackendReason.conversationChanged)
+        }
         return await session.subscribe(features: features)
     }
 

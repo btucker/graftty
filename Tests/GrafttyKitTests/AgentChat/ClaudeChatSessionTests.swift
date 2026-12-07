@@ -167,6 +167,39 @@ struct ClaudeChatSessionTests {
         #expect(await session.answer(requestID: "toolu-read", decision: .accept) == false)
     }
 
+    @Test func aChatAnswerDoesNotReopenAsATerminalRequestBeforeClaudeCollectsIt() async throws {
+        try append(readRow)
+        let statuses = Replay<ClaudeSessionStatus?>([status(.waiting)])
+        let session = try await started(pane: FakePane([try screen("permission-dialog")]), statuses: statuses)
+        _ = await registry.register(ChatPermissionRequest(
+            requestID: "req-1", secret: "s", sessionID: "session-1", paneSessionName: "graftty-abc",
+            toolName: "Read", toolInput: ["file_path": "/repo/a.swift"], hookPID: 9
+        ))
+        await session.tick()
+        #expect(await session.snapshot.requests.map(\.id) == ["req-1"])
+        #expect(await session.answer(requestID: "req-1", decision: .accept))
+
+        // Claude keeps its dialog open until the hook collects the answer.
+        await session.tick()
+        #expect(await session.snapshot.requests.isEmpty)
+    }
+
+    @Test func requestsRegisteredFromAnotherPaneAreNotShown() async throws {
+        try append(readRow)
+        let session = try await started(
+            pane: FakePane([try screen("permission-dialog")]), statuses: Replay([status(.waiting)])
+        )
+        // The same conversation resumed in another pane asks for its own tool call.
+        _ = await registry.register(ChatPermissionRequest(
+            requestID: "elsewhere", secret: "s", sessionID: "session-1", paneSessionName: "graftty-other",
+            toolName: "Bash", toolInput: ["command": "rm -rf build"], hookPID: 9
+        ))
+        await session.tick()
+        #expect(await session.snapshot.requests.map(\.id) == ["toolu-read"])
+        #expect(await session.answer(requestID: "elsewhere", decision: .accept) == false)
+        #expect(await registry.poll(requestID: "elsewhere", secret: "s") == .pending)
+    }
+
     @Test func requestResolvesWhenWaitingEnds() async throws {
         try append(readRow)
         let statuses = Replay<ClaudeSessionStatus?>([status(.waiting)])
@@ -269,6 +302,33 @@ struct ClaudeChatSessionTests {
         #expect(await folded.submit(submission("Run the tests", id: "sub-3"), features: .terminalDraft) == .accepted)
     }
 
+    @Test func aFoldedPasteBesideOtherKeysIsNotSubmitted() async throws {
+        let pane = FakePane([try screen("empty-placeholder")])
+        let statuses = Replay<ClaudeSessionStatus?>([status(.idle)])
+        let session = try await started(pane: pane, statuses: statuses)
+        let token = "[Pasted text #1 +29 lines]"
+        let mixed = try screen("pasted-token").replacingOccurrences(of: token, with: "xyz" + token)
+        #expect(mixed.contains("xyz" + token))
+        pane.screens.set([try screen("empty-placeholder"), mixed])
+        statuses.set([status(.idle), status(.busy)])
+        #expect(await session.submit(submission("Run the tests"), features: .terminalDraft) == .uncertain)
+        #expect(!pane.sent.contains("\r"))
+    }
+
+    @Test func aPasteThatWasNotSubmittedClaimsNoLaterPrompt() async throws {
+        let pane = FakePane([try screen("empty-placeholder")])
+        let session = try await started(pane: pane, statuses: Replay([status(.idle)]))
+        pane.screens.set([try screen("empty-placeholder"), try boxed("Run the testsxyz")])
+        #expect(await session.submit(submission("Run the tests"), features: .terminalDraft) == .uncertain)
+
+        // Chat never pressed Return, so a prompt later sent from the terminal is not this submission.
+        try append(#"{"type":"user","uuid":"u-7","message":{"role":"user","content":"Something else"}}"#)
+        await session.tick()
+        let items = await session.snapshot.items
+        #expect(items.last?.text == "Something else")
+        #expect(items.last?.submissionID == nil)
+    }
+
     /// Recorded from Claude 2.1.337: it wraps a long line at word breaks,
     /// breaks an unbroken token mid-word, draws a tab as spaces, and drops a
     /// trailing space, so the box never reads back the paste character for character.
@@ -329,6 +389,20 @@ struct ClaudeChatSessionTests {
         statuses.set([status(.idle), status(.busy)])
         _ = await session.submit(submission("a\u{1B}[201~b\u{07}c\nd\te"), features: [])
         #expect(pane.sent.first == "\u{1B}[200~a[201~bc\nd\te\u{1B}[201~")
+    }
+
+    @Test func aConfirmedUncertainSendReportsTheEmptiedBox() async throws {
+        let pane = FakePane([try screen("empty-placeholder")])
+        let session = try await started(pane: pane, statuses: Replay([status(.idle)]))
+        pane.screens.set([try screen("empty-placeholder"), try boxed("hello")])
+        #expect(await session.submit(submission("hello"), features: .terminalDraft) == .uncertain)
+        #expect(pane.sent.last == "\r")
+
+        // Claude records the prompt late: Return submitted the box, so it is empty.
+        try append(#"{"type":"user","uuid":"u-8","message":{"role":"user","content":"hello"}}"#)
+        await session.tick()
+        #expect(await session.snapshot.items.last?.submissionID == "sub-1")
+        #expect(await session.snapshot.terminalDraft == "")
     }
 
     @Test func aSubmitThatNeverStartsIsUncertain() async throws {

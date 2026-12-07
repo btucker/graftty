@@ -6,8 +6,9 @@ enum ClaudeInputBox: Equatable, Sendable {
     case draft(String)
     /// No input box on screen, for example while a dialog is open.
     case unreadable
-    /// The box holds content Chat cannot reproduce, such as a pasted-text token.
-    case opaque
+    /// The box holds content Chat cannot reproduce, such as a pasted-text
+    /// token. The value is the box's text as drawn.
+    case opaque(String)
 }
 
 /// Reads the input box from a screen dump. The box is the region between two
@@ -35,9 +36,6 @@ enum ClaudeInputBoxParser {
         let visible = lines.flatMap(\.cells).filter { !$0.char.isWhitespace }
         // The placeholder is the only faint text the box shows.
         if visible.isEmpty || visible.allSatisfy(\.faint) { return .empty }
-        if lines.contains(where: { $0.text.range(of: pastedToken, options: .regularExpression) != nil }) {
-            return .opaque
-        }
 
         var draft = lines[0].text
         for (previous, line) in zip(lines, lines.dropFirst()) {
@@ -45,7 +43,17 @@ enum ClaudeInputBoxParser {
             let wrapped = previous.text.count + 1 + firstWord.count > width
             draft += (wrapped ? " " : "\n") + line.text
         }
+        if lines.contains(where: { $0.text.range(of: pastedToken, options: .regularExpression) != nil }) {
+            return .opaque(draft)
+        }
         return .draft(draft)
+    }
+
+    /// Whether `text` is nothing but the token Claude draws for one long
+    /// pasted text.
+    static func isPastedTextToken(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .range(of: #"^\[Pasted text #\d+[^\]]*\]$"#, options: .regularExpression) != nil
     }
 
     private static let pastedToken = #"\[(Pasted text|Image) #\d+[^\]]*\]"#

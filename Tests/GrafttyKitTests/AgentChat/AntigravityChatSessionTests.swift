@@ -163,6 +163,15 @@ struct AntigravityChatSessionTests {
             == .uncertain)
     }
 
+    @Test func anUnreadableReplyToASendIsUncertain() async throws {
+        let rpc = FakeAntigravityRPC(history: try history(first: 2))
+        let session = try await started(rpc)
+        // The server accepted the call; only its reply could not be read.
+        rpc.reply(to: "SendUserCascadeMessage", with: "[]")
+        #expect(await session.submit(AgentChatSubmission(binding: binding, submissionID: "a", text: "x"), features: [])
+            == .uncertain)
+    }
+
     @Test("@spec AGENT-6.214: When a viewer answers an Antigravity permission request from Chat, the application shall answer the waiting step once; a request that is already settled shall not be answered.")
     func answeringAPermissionAnswersTheWaitingStepOnce() async throws {
         let rpc = FakeAntigravityRPC(history: try history(first: 2))

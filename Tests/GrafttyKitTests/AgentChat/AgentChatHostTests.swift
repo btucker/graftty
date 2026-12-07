@@ -244,6 +244,85 @@ struct AgentChatHostTests {
             == .rejected(.draftChanged))
     }
 
+    /// Starts once its gate opens, and records whether it was stopped.
+    private actor GatedBackend: AgentChatBackend {
+        private var feed: AgentChatBroadcaster
+        private let gate: Gate?
+        private(set) var stopped = false
+        init(binding: AgentChatBinding, gate: Gate?) {
+            feed = AgentChatBroadcaster(binding: binding)
+            self.gate = gate
+        }
+        var snapshot: AgentChatSnapshot { feed.snapshot }
+        func start() async throws { await gate?.wait() }
+        func subscribe(features: AgentChatFeatures) -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>) {
+            feed.subscribe(features: features)
+        }
+        func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
+            .rejected(.busy)
+        }
+        func answer(requestID: String, decision: AgentChatDecision) async -> Bool { false }
+        func stop(reason: String) async {
+            stopped = true
+            feed.finish(reason: reason)
+        }
+    }
+
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isOpen = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        var hasWaiter: Bool { lock.withLock { !waiters.isEmpty } }
+
+        func wait() async {
+            await withCheckedContinuation { continuation in
+                let now = lock.withLock { () -> Bool in
+                    if isOpen { return true }
+                    waiters.append(continuation)
+                    return false
+                }
+                if now { continuation.resume() }
+            }
+        }
+
+        func open() {
+            let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+                isOpen = true
+                defer { waiters = [] }
+                return waiters
+            }
+            waiting.forEach { $0.resume() }
+        }
+    }
+
+    private final class GatedBackends: @unchecked Sendable {
+        private let lock = NSLock()
+        private var made: [String: GatedBackend] = [:]
+        func make(_ binding: AgentChatBinding, gate: Gate?) -> GatedBackend {
+            let backend = GatedBackend(binding: binding, gate: gate)
+            lock.withLock { made[binding.conversationID] = backend }
+            return backend
+        }
+        func backend(for conversation: String) -> GatedBackend? { lock.withLock { made[conversation] } }
+    }
+
+    @Test func anOpenThatFinishesLastStopsTheSessionItReplaces() async throws {
+        let gate = Gate()
+        let backends = GatedBackends()
+        let host = AgentChatHost(makeBackend: { endpoint in
+            backends.make(endpoint.binding, gate: endpoint.binding.conversationID == "thread-1" ? gate : nil)
+        })
+        let slow = Task { try await host.open(endpoint()) }
+        for _ in 0..<400 where !gate.hasWaiter { try await Task.sleep(nanoseconds: 5_000_000) }
+        _ = try await host.open(endpoint(thread: "thread-2"))
+        gate.open()
+        _ = try await slow.value
+
+        // The slow open replaced the newer session, which must not be left running.
+        let replaced = try #require(backends.backend(for: "thread-2"))
+        #expect(await replaced.stopped)
+    }
+
     private final class Backends: @unchecked Sendable {
         private let lock = NSLock()
         private var made: [DraftBackend] = []

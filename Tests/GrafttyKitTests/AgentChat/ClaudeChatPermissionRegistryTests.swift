@@ -87,16 +87,6 @@ struct ClaudeChatPermissionRegistryTests {
         #expect(await registry.decide(requestID: "b", decision: .accept) == false)
     }
 
-    @Test func changesAreSignalled() async {
-        let registry = registry
-        let changes = await registry.changes()
-        var iterator = changes.makeAsyncIterator()
-        _ = await registry.register(request())
-        #expect(await iterator.next() != nil)
-        _ = await registry.decide(requestID: "req-1", decision: .accept)
-        #expect(await iterator.next() != nil)
-    }
-
     @MainActor @Test func theControlCoreRoutesToTheRegistryOrAnswersUnsupported() async {
         let registry = registry
         let register = NotificationMessage.chatPermissionRegister(request())

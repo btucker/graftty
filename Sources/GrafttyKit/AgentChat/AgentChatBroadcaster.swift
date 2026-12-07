@@ -44,9 +44,14 @@ struct AgentChatBroadcaster {
     ) -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>) {
         let id = UUID()
         let (stream, continuation) = AsyncStream<AgentChatUpdate>.makeStream()
-        subscribers[id] = Subscriber(continuation: continuation, features: features)
-        if let onTermination {
-            continuation.onTermination = { _ in onTermination(id) }
+        if isEnded {
+            // Nothing follows the end: a late viewer gets the final state alone.
+            continuation.finish()
+        } else {
+            subscribers[id] = Subscriber(continuation: continuation, features: features)
+            if let onTermination {
+                continuation.onTermination = { _ in onTermination(id) }
+            }
         }
         var snapshot = transcript.snapshot
         if snapshot.items.count > Self.snapshotItemLimit {

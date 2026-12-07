@@ -53,7 +53,6 @@ public actor ClaudeChatPermissionRegistry {
     private let isAlive: @Sendable (Int32) -> Bool
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
-    private var observers: [UUID: AsyncStream<Void>.Continuation] = [:]
 
     public init(isAlive: @escaping @Sendable (Int32) -> Bool = { TeamPresenceMonitor.kernelIsAlive($0) }) {
         self.isAlive = isAlive
@@ -65,7 +64,6 @@ public actor ClaudeChatPermissionRegistry {
         }
         entries[request.requestID] = Entry(request: request)
         order.append(request.requestID)
-        signal()
         return .pending
     }
 
@@ -81,7 +79,6 @@ public actor ClaudeChatPermissionRegistry {
     public func withdraw(requestID: String, secret: String) {
         guard entries[requestID]?.request.secret == secret else { return }
         remove(requestID)
-        signal()
     }
 
     /// Undecided requests for one Claude session, oldest first.
@@ -89,6 +86,15 @@ public actor ClaudeChatPermissionRegistry {
         prune()
         return order.compactMap { entries[$0] }
             .filter { $0.decision == nil && $0.request.sessionID == sessionID }
+            .map(\.request)
+    }
+
+    /// Requests for one Claude session that Chat answered and whose hooks
+    /// have not collected the answer yet.
+    public func answered(sessionID: String) -> [ChatPermissionRequest] {
+        prune()
+        return order.compactMap { entries[$0] }
+            .filter { $0.decision != nil && $0.request.sessionID == sessionID }
             .map(\.request)
     }
 
@@ -100,38 +106,15 @@ public actor ClaudeChatPermissionRegistry {
         case .accept, .acceptForSession: .allow
         case .decline, .cancel: .deny(message: Self.declineMessage)
         }
-        signal()
         return true
     }
 
-    /// Yields after every registration, withdrawal, decision, or prune.
-    public func changes() -> AsyncStream<Void> {
-        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let id = UUID()
-        observers[id] = continuation
-        continuation.onTermination = { [weak self] _ in
-            Task { await self?.removeObserver(id) }
-        }
-        return stream
-    }
-
-    private func removeObserver(_ id: UUID) {
-        observers[id] = nil
-    }
-
     private func prune() {
-        let dead = order.filter { entries[$0].map { !isAlive($0.request.hookPID) } ?? true }
-        guard !dead.isEmpty else { return }
-        dead.forEach(remove)
-        signal()
+        order.filter { entries[$0].map { !isAlive($0.request.hookPID) } ?? true }.forEach(remove)
     }
 
     private func remove(_ requestID: String) {
         entries[requestID] = nil
         order.removeAll { $0 == requestID }
-    }
-
-    private func signal() {
-        for observer in observers.values { observer.yield() }
     }
 }

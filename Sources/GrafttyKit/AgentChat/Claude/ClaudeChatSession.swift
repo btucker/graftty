@@ -184,7 +184,11 @@ actor ClaudeChatSession: AgentChatBackend {
         }
         await sleep(.milliseconds(150))
         // AGENT-6.238: Return submits the whole box, so it must hold the paste alone.
-        guard await pasteLanded(text) else { return .uncertain }
+        guard await pasteLanded(text) else {
+            // Chat did not press Return, so a prompt sent later from the terminal is not this one.
+            attribution = nil
+            return .uncertain
+        }
         do { try await pane.send("\r") } catch { return .uncertain }
 
         for _ in 0..<Self.confirmAttempts {
@@ -213,7 +217,7 @@ actor ClaudeChatSession: AgentChatBackend {
             if attempt > 0 { await sleep(.milliseconds(100)) }
             guard let vt = try? await pane.readScreen() else { return false }
             switch ClaudeInputBoxParser.parse(vt: vt) {
-            case .opaque: return true
+            case .opaque(let shown): return ClaudeInputBoxParser.isPastedTextToken(shown)
             case .draft(let shown):
                 let shown = Self.ignoringWhitespace(shown)
                 if shown == text { return true }
@@ -269,6 +273,8 @@ actor ClaudeChatSession: AgentChatBackend {
         if case .item(let item) = event, item.kind == .user, let submissionID = attribution,
            !feed.snapshot.items.contains(where: { $0.id == item.id }) {
             attribution = nil
+            // Return submitted the box with the paste, so it is empty now.
+            if feed.snapshot.terminalDraft != "" { feed.emit(.terminalDraft("")) }
             feed.emit(.item(AgentChatItem(
                 id: item.id, turnID: item.turnID, kind: item.kind, text: item.text, detail: item.detail,
                 submissionID: submissionID, isComplete: item.isComplete
@@ -282,8 +288,13 @@ actor ClaudeChatSession: AgentChatBackend {
         status = current.status
         var desired: [AgentChatPendingRequest] = []
         if current.status == .waiting {
-            desired = await registry.pending(sessionID: target.sessionID).map(Self.request(for:))
-            if desired.isEmpty, let open = decoder.openToolUses.last { desired = [Self.terminalRequest(for: open)] }
+            desired = await registry.pending(sessionID: target.sessionID).filter(isFromThisPane)
+                .map(Self.request(for:))
+            // Claude keeps its dialog open until the hook collects Chat's answer.
+            if desired.isEmpty, let open = decoder.openToolUses.last,
+               await registry.answered(sessionID: target.sessionID).filter(isFromThisPane).isEmpty {
+                desired = [Self.terminalRequest(for: open)]
+            }
         }
         guard !feed.isEnded else { return }
         if current.turnState != feed.snapshot.turnState { feed.emit(.turnState(current.turnState)) }
@@ -302,6 +313,12 @@ actor ClaudeChatSession: AgentChatBackend {
         guard !feed.isEnded, status == .idle, !isSubmitting else { return }
         let value = Self.mirrored(ClaudeInputBoxParser.parse(vt: vt))
         if value != feed.snapshot.terminalDraft { feed.emit(.terminalDraft(value)) }
+    }
+
+    /// A resumed conversation can run in two panes under one session ID; a
+    /// request belongs to this tab only when its hook ran in this pane.
+    private nonisolated func isFromThisPane(_ request: ChatPermissionRequest) -> Bool {
+        request.paneSessionName.map { $0 == target.paneSessionName } ?? true
     }
 
     static func request(for registered: ChatPermissionRequest) -> AgentChatPendingRequest {
