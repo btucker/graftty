@@ -275,12 +275,17 @@ public enum ControlRequestCore {
 
     private static func teamMembers(callerPath: String?, worktree: String?, repo: String?,
                                     platform: any ControlTeamPlatform) async -> ResponseMessage {
-        await teamInboxOperation("failed to list team members", platform: platform) { handler, repos in
+        let response = await teamInboxOperation("failed to list team members", platform: platform) { handler, repos in
             let result = try handler.members(
                 callerWorktree: callerPath, worktree: worktree, repo: repo, repos: repos
             )
             return .teamList(teamName: result.teamName, members: result.members)
         }
+        guard worktree == nil, repo == nil, case .teamList(let name, let localMembers) = response else {
+            return response
+        }
+        let remoteMembers = await platform.remoteTeamRouting?.members() ?? []
+        return .teamList(teamName: name, members: localMembers + remoteMembers)
     }
 
     // MARK: - Team hooks

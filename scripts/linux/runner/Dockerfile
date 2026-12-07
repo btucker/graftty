@@ -9,7 +9,7 @@ LABEL org.opencontainers.image.title="graftty-runner" \
 RUN sed -E -i.bak 's#http://(archive|security)\.ubuntu\.com/ubuntu/#http://azure.archive.ubuntu.com/ubuntu/#g' /etc/apt/sources.list.d/ubuntu.sources \
     && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update \
     && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends \
-        bash ca-certificates curl git librsvg2-bin openssh-client tini \
+        bash ca-certificates curl gh git glab librsvg2-bin openssh-client tini \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --create-home --shell /bin/bash runner \
     && install -d -o runner -g runner /home/runner/projects

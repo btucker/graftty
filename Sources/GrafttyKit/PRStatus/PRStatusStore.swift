@@ -638,8 +638,14 @@ extension PRStatusStore {
         self.getRepos = getRepos
         self.ticker = ticker
         ticker.start { [weak self] in
-            await self?.tick()
+            self?.tick()
         }
+    }
+
+    /// The headless host drives polls from its existing repository maintenance loop.
+    func poll(getRepos: @escaping @MainActor () -> [RepoEntry]) {
+        self.getRepos = getRepos
+        tick()
     }
 
     public func stop() {
@@ -669,7 +675,7 @@ extension PRStatusStore {
         ticker?.pulse()
     }
 
-    private func tick() async {
+    private func tick() {
         let force = forceNextTick
         forceNextTick = false
         let scopedForcePaths = forcedRepoPaths

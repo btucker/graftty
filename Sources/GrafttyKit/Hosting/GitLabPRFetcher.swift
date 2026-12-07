@@ -1,7 +1,7 @@
 import Foundation
 import GrafttyProtocol
 
-/// Per-repo `glab mr list` fetcher. Pipeline status isn't available
+/// Per-repo GitLab REST fetcher. Pipeline status isn't available
 /// from the listing and its conflict status can be stale, so we fan
 /// out per-MR raw REST requests through `glab api` in parallel for
 /// the branches the caller cares about.
@@ -135,19 +135,10 @@ public struct GitLabPRFetcher: PRFetcher {
     }
 
     private func listMRs(origin: HostingOrigin) async throws -> [RawMR] {
-        guard let repoURL = origin.webURL else {
-            throw URLError(.badURL)
-        }
-        let args = [
-            "mr", "list",
-            "--repo", repoURL.absoluteString,
-            "--all",
-            "--per-page", "100",
-            "-F", "json",
-        ]
+        let endpoint = try Self.mergeRequestsEndpoint(origin: origin)
         let output = try await executor.run(
             command: "glab",
-            args: args,
+            args: ["api", endpoint + "?scope=all&per_page=100", "--hostname", origin.host],
             at: NSTemporaryDirectory(),
             timeout: Self.fetchTimeout
         )
@@ -160,16 +151,10 @@ public struct GitLabPRFetcher: PRFetcher {
         origin: HostingOrigin,
         iid: Int
     ) async throws -> RawMRDetail {
-        var pathSegmentAllowed = CharacterSet.alphanumerics
-        pathSegmentAllowed.insert(charactersIn: "-._~")
-        guard let projectPath = origin.slug.addingPercentEncoding(
-            withAllowedCharacters: pathSegmentAllowed
-        ) else {
-            throw URLError(.badURL)
-        }
+        let endpoint = try mergeRequestsEndpoint(origin: origin)
         let args = [
             "api",
-            "projects/\(projectPath)/merge_requests/\(iid)",
+            "\(endpoint)/\(iid)",
             "--hostname", origin.host,
         ]
         let output = try await executor.run(
@@ -180,6 +165,14 @@ public struct GitLabPRFetcher: PRFetcher {
         )
         let data = Data(output.stdout.utf8)
         return try JSONDecoder().decode(RawMRDetail.self, from: data)
+    }
+
+    private static func mergeRequestsEndpoint(origin: HostingOrigin) throws -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        guard let projectPath = origin.slug.addingPercentEncoding(withAllowedCharacters: allowed) else {
+            throw URLError(.badURL)
+        }
+        return "projects/\(projectPath)/merge_requests"
     }
 
     static func mapState(_ raw: String) -> PRInfo.State? {

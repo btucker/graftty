@@ -100,8 +100,13 @@ public protocol ControlTeamPlatform: AnyObject {
 
 @MainActor
 public protocol ControlRemoteTeamRouting: AnyObject {
+    func members() async -> [TeamListMember]
     func send(callerWorktree: String, callerAgentID: String?, recipient: String,
               text: String, priority: TeamInboxPriority) async -> ResponseMessage
+}
+
+public extension ControlRemoteTeamRouting {
+    func members() async -> [TeamListMember] { [] }
 }
 
 public struct TeamHookDeliveryPolicy: Sendable {

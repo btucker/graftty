@@ -2510,7 +2510,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-7.12** When the user selects a worktree, the application shall refresh its pull request immediately unless a successful repository query covering that worktree completed within five seconds.
 
-**PR-7.13** `PRStatusStore` shall time-bound its per-repo `inFlight` refresh guard so a hung `gh pr list` / `glab mr list` subprocess cannot permanently lock out subsequent polls and user-triggered refreshes. A dispatch whose start timestamp is within the inFlight cap (30 seconds) shall suppress a fresh refresh; beyond that cap, the prior dispatch shall be treated as abandoned and superseded, with the per-repo `generation` counter bumped so the abandoned Task's late write is dropped if it ever returns. Without this, a single stuck subprocess (network flake, rate-limit back-off, expired gh auth refresh loop) freezes that repo's worktrees' sidebar badges and breadcrumb PR buttons at their last-cached state until the app is relaunched — the user-observable shape "PR status only updates when I click between worktrees". Mirrors `WorktreeStatsStore`'s `DIVERGE-4.4` recovery pattern for the equivalent stats-store bug.
+**PR-7.13** `PRStatusStore` shall time-bound its per-repo `inFlight` refresh guard so a hung `gh pr list` or `glab api` subprocess cannot permanently lock out subsequent polls and user-triggered refreshes. A dispatch whose start timestamp is within the inFlight cap (30 seconds) shall suppress a fresh refresh; beyond that cap, the prior dispatch shall be treated as abandoned and superseded, with the per-repo `generation` counter bumped so the abandoned Task's late write is dropped if it ever returns. Without this, a single stuck subprocess (network flake, rate-limit back-off, expired gh auth refresh loop) freezes that repo's worktrees' sidebar badges and breadcrumb PR buttons at their last-cached state until the app is relaunched — the user-observable shape "PR status only updates when I click between worktrees". Mirrors `WorktreeStatsStore`'s `DIVERGE-4.4` recovery pattern for the equivalent stats-store bug.
 
 **PR-7.14** The PR polling tick shall dispatch eligible per-repo fetches and return without awaiting those fetch Tasks. The ticker loop itself must remain live even if a `gh` / `glab` subprocess hangs, otherwise `PR-7.13`'s abandoned-in-flight recovery never gets a later polling tick on which to supersede the stuck fetch. A hung fetch may occupy that repo's `inFlight` slot until the `PR-7.13` 30-second inFlight cap elapses, but it must not stop unrelated repos from polling or require the user to click the sidebar to trigger the separate on-demand refresh path.
 
@@ -2530,7 +2530,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-8.14** When the application resolves PR status for a repo's worktrees, it shall issue a single `gh pr list --json statusCheckRollup,mergeable,...` call per repo and distribute the resulting snapshot to every worktree whose branch matches a head ref. The previous per-branch fetcher fired two `gh` subprocesses (`pr list` + `pr checks`) per worktree per polling tick; the per-repo batch keeps total CLI invocations linear in the number of repos rather than the number of worktrees.
 
-**PR-8.15** When the application resolves PR/MR status for a GitLab repo's worktrees, it shall issue a single `glab mr list --all` call per repo for the listing and fan out raw single-MR REST calls through `glab api` in parallel only for branches the caller cares about. A repo with 100 MRs and 5 worktrees must produce 1 list call + 5 detail calls per tick, not 100 detail calls.
+**PR-8.15** When the application resolves PR/MR status for a GitLab repo's worktrees, it shall retrieve the project merge request list with one `glab api` call and fetch the details of open merge requests in parallel only for branches the caller cares about.
 
 **PR-8.16**
 
@@ -2552,15 +2552,17 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-8.25** When a pulse is requested, the application shall force the next poll past the per-repo cadence gate so an explicit refresh signal (window focus, add-worktree picker, newly-pushed branch) fetches fresh PR data even while the background cadence is in a long backoff.
 
-**PR-8.26** When multiple same-project GitLab merge requests reuse one source branch, the application shall select an opened MR over a terminal MR and otherwise select the newest candidate by highest IID, independent of `glab mr list` result order, and shall attribute pipeline status to that selected MR.
+**PR-8.26** When multiple same-project GitLab merge requests reuse one source branch, the application shall select an opened MR over a terminal MR and otherwise select the newest candidate by highest IID, independent of list result order, and shall attribute pipeline status to that selected MR.
 
-**PR-8.27** While polling an open GitLab merge request, the application shall derive textual-conflict state from `has_conflicts` and `merge_status` in the raw single-MR REST response, not from the potentially stale `glab mr list` response or from `detailed_merge_status`. If `has_conflicts == true`, then the application shall report conflicting. If `has_conflicts == false` and `merge_status == can_be_merged`, then the application shall report mergeable. If the detail call fails, omits `has_conflicts`, or reports a transient recomputation state such as `checking`, `unchecked`, or `cannot_be_merged_recheck`, then the application shall report `.unknown` rather than a conclusion that can trigger a false transition. The application shall not interpret a `detailed_merge_status` such as `draft_status` as textual conflict state because it describes broader merge policy.
+**PR-8.27** While polling an open GitLab merge request, the application shall derive textual-conflict state from `has_conflicts` and `merge_status` in the raw single-MR REST response. If `has_conflicts == true`, then the application shall report conflicting. If `has_conflicts == false` and `merge_status == can_be_merged`, then the application shall report mergeable. If the detail call fails, omits `has_conflicts`, or reports a transient recomputation state such as `checking`, `unchecked`, or `cannot_be_merged_recheck`, then the application shall report `.unknown` rather than a conclusion that can trigger a false transition. The application shall not interpret a `detailed_merge_status` such as `draft_status` as textual conflict state because it describes broader merge policy.
 
 **PR-8.28** When a remote-branch snapshot gains refs for one repository, the application shall force PR polling only for that repository rather than bypass the cadence gate for every repository in the workspace.
 
 **PR-8.29** When displaying a PR/MR number in the breadcrumb or branch picker, the application shall use ungrouped decimal digits regardless of locale.
 
 **PR-8.30** When polling observes a terminal CI conclusion for a new head commit of a tracked PR or MR, the application shall emit one Forge event even if the conclusion matches the prior commit and polling missed the pending state.
+
+**PR-8.31** When a runner observes a pull or merge request for a worktree's tracked branch, the application shall publish its status in worktree snapshots and its summary in branch choices.
 
 ## IOS — iOS App
 
@@ -3679,6 +3681,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TEAM-14.37** If native reply forwarding fails, then the application shall notify the bound Claude recipient through its native socket with an explicit message-ID retry command and no reply socket.
 
 **TEAM-14.38** While native reply sockets are available, the application shall bound their count and accepted frame size, omit system-message reply sockets, reuse an existing message binding, and reject new bindings after close.
+
+**TEAM-14.39** When an agent requests an unscoped roster on a headless runner, the application shall include local members and discover connected Macs' members over the team channels those Macs opened.
 
 ### TEAM-15.x — Native agent completion
 

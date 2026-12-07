@@ -53,6 +53,11 @@ final class HostMaintenance: WorktreeMonitorDelegate {
                         if let repo = runtime.state.repos.first(where: { $0.path == path }) { self.monitor.installRepoWatchers(repo: repo) }
                     } catch { self.dirty.insert(path) }
                 }
+                guard !Task.isCancelled else { return }
+                runtime.prStatusStore.poll { [weak runtime] in
+                    guard let runtime, !runtime.isShuttingDown else { return [] }
+                    return runtime.state.repos
+                }
                 iteration += 1
                 try? await Task.sleep(for: .seconds(1))
             }
@@ -98,9 +103,23 @@ public extension HeadlessHostRuntime {
         guard let ri = state.repos.firstIndex(where: { $0.path == path }) else { return }
         // Reconcile against the latest state, preserving pane and attention
         // mutations accepted while the read-only Git scans were suspended.
-        state.repos[ri].worktrees = WorktreeReconciler.reconcile(existing: state.repos[ri].worktrees, discovered: discovered).merged
+        let previousWorktrees = state.repos[ri].worktrees
+        let reconciled = WorktreeReconciler.reconcile(existing: previousWorktrees, discovered: discovered)
+        state.repos[ri].worktrees = reconciled.merged
         state.repos[ri].defaultBranchHint = branches.defaultBranch ?? state.repos[ri].defaultBranchHint
-        repositoryBranches[path] = branches
+        let previousRefs = remoteBranchStore.branchesByRepo[path]
+        remoteBranchStore.recordSnapshot(branches, for: path)
+        let previousBranches = Dictionary(uniqueKeysWithValues: previousWorktrees
+            .filter { $0.state.hasOnDiskWorktree }.map { ($0.path, $0.branch) })
+        let currentBranches = Dictionary(uniqueKeysWithValues: reconciled.merged
+            .filter { $0.state.hasOnDiskWorktree }.map { ($0.path, $0.branch) })
+        for (worktree, branch) in previousBranches where currentBranches[worktree] != branch {
+            prStatusStore.clear(worktreePath: worktree)
+        }
+        if previousBranches != currentBranches || previousRefs?.upstreams != branches.upstreams
+            || !branches.changedRemoteBranches(since: previousRefs).isEmpty {
+            prStatusStore.pulse(repoPath: path)
+        }
         try save()
         let refreshed = state.repos[ri]
         if let defaultBranch = refreshed.defaultBranchHint {
@@ -119,17 +138,26 @@ public extension HeadlessHostRuntime {
             guard let path else { return state.repos }
             return state.repos.filter { $0.path == path }
         }
-        for repo in matchingRepositories where repositoryBranches[repo.path] == nil { try? await refreshRepository(repo.path) }
+        for repo in matchingRepositories where remoteBranchStore.branchesByRepo[repo.path] == nil {
+            try? await refreshRepository(repo.path)
+        }
         // Refresh may have discovered or removed worktree mounts.
+        let worktreeRequests = prStatusStore.infos
         return matchingRepositories.map { repo in
-            let snapshot = repositoryBranches[repo.path] ?? RemoteBranchSnapshot()
+            let snapshot = remoteBranchStore.branchesByRepo[repo.path] ?? RemoteBranchSnapshot()
             let localNames = Set(snapshot.localBranches.map(\.name))
+            let requests = prStatusStore.prsByRepoBranch[repo.path] ?? [:]
+            func describe(_ branch: BranchRef, source: RemoteRepositoryInfo.Branch.Source) -> RemoteRepositoryInfo.Branch {
+                let mounted = repo.branchMountedPath(branch.name)
+                let head = source == .local ? snapshot.upstreams[branch.name] ?? branch.name : branch.name
+                let request = mounted.flatMap { worktreeRequests[$0] } ?? requests[head]
+                return RemoteRepositoryInfo.Branch(name: branch.name, source: source, lastCommitDate: branch.lastCommitDate,
+                    mountedWorktreeID: mounted, pullRequest: request.map { .init(number: $0.number, title: $0.title) })
+            }
             let branches = snapshot.localBranches.map { branch in
-                RemoteRepositoryInfo.Branch(name: branch.name, source: .local, lastCommitDate: branch.lastCommitDate,
-                    mountedWorktreeID: repo.branchMountedPath(branch.name), pullRequest: nil)
+                describe(branch, source: .local)
             } + snapshot.remoteBranches.filter { !localNames.contains($0.name) }.map { branch in
-                RemoteRepositoryInfo.Branch(name: branch.name, source: .remoteOnly, lastCommitDate: branch.lastCommitDate,
-                    mountedWorktreeID: repo.branchMountedPath(branch.name), pullRequest: nil)
+                describe(branch, source: .remoteOnly)
             }
             var info = RemoteRepositoryInfo(id: repo.path, displayName: repo.displayName, origin: origin,
                 defaultBranchStatus: nil, branches: branches, originKey: repo.originKey)

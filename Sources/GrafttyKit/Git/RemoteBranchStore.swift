@@ -250,6 +250,12 @@ public final class RemoteBranchStore {
             finish(repoPath: repoPath, refreshGeneration: refreshGeneration)
         }
         guard scheduler.isCurrent(repoPath, generation: refreshGeneration) else { return }
+        recordSnapshot(snapshot, for: repoPath)
+    }
+
+    /// A host that already scanned its refs can publish the same snapshot
+    /// without launching a second Git process.
+    func recordSnapshot(_ snapshot: RemoteBranchSnapshot, for repoPath: String) {
         let oldSnapshot = branchesByRepo[repoPath]
         guard oldSnapshot != snapshot else { return }
         branchesByRepo[repoPath] = snapshot
