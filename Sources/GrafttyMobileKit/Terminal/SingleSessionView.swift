@@ -864,7 +864,7 @@ struct SingleSessionView: View {
                 remoteOpenControls.fixedSize()
             }
             WorkspaceInputRequest(context: worktreeContext, selectedSession: step.sessionName,
-                                  reservesSpaceWhenDismissed: true, onSelect: selectWorkspaceSession)
+                                  reservesSpaceWhenDismissed: true, showsEvidence: true, onSelect: selectWorkspaceSession)
             if let chip = CompactAgentBar.askingChip(worktree: workspace,
                 context: worktreeContext ?? SidebarWorktreeContext(worktree: workspace), session: step.sessionName) {
                 Button { selectWorkspaceSession(chip.session) } label: {

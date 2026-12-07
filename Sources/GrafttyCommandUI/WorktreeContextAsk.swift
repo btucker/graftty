@@ -72,6 +72,8 @@ struct WorktreeContextAsk: View {
 
     let context: SidebarWorktreeContext
     let secondary: Color
+    /// Shown directly beneath the question (CONTEXT-112).
+    var evidence: AgentAskEvidenceView?
     @Environment(\.worktreeContextActions) private var actions
     @State private var model = WorktreeContextAskModel()
     @State private var reply = ""
@@ -85,6 +87,7 @@ struct WorktreeContextAsk: View {
                     Text("Waiting for you").font(.caption).fontWeight(.semibold).foregroundStyle(.orange)
                     Text(question).font(.title3).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
                 }
+                if let evidence { evidence }
                 if !ask.options.isEmpty {
                     VStack(spacing: 8) {
                         ForEach(ask.options, id: \.label) { option in optionRow(option, enabled: ask.target != nil) }
