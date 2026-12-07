@@ -68,32 +68,28 @@
             defer { rig.tearDown() }
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("ghostty-drop-test-\(UUID().uuidString)", isDirectory: true)
-            let saved = TerminalFileStaging.directory
-            TerminalFileStaging.directory = directory
-            defer {
-                TerminalFileStaging.directory = saved
-                try? FileManager.default.removeItem(at: directory)
-            }
+            defer { try? FileManager.default.removeItem(at: directory) }
+            try await StagingDirectoryOverride.with(directory) {
+                for (type, expected) in [(NSPasteboard.PasteboardType.png, Self.png), (.tiff, nil)] {
+                    let drag = FakeDrag()
+                    defer { drag.release() }
+                    let data = type == .tiff ? NSBitmapImageRep(data: Self.png)!.tiffRepresentation! : Self.png
+                    drag.pasteboard.declareTypes([type], owner: nil)
+                    drag.pasteboard.setData(data, forType: type)
 
-            for (type, expected) in [(NSPasteboard.PasteboardType.png, Self.png), (.tiff, nil)] {
-                let drag = FakeDrag()
-                defer { drag.release() }
-                let data = type == .tiff ? NSBitmapImageRep(data: Self.png)!.tiffRepresentation! : Self.png
-                drag.pasteboard.declareTypes([type], owner: nil)
-                drag.pasteboard.setData(data, forType: type)
-
-                #expect(rig.view.draggingEntered(drag) == .copy)
-                #expect(rig.view.performDragOperation(drag))
-                var pasted = Data()
-                for _ in 0 ..< 50 where pasted.isEmpty {
-                    try await Task.sleep(for: .milliseconds(20))
-                    pasted = await rig.take()
+                    #expect(rig.view.draggingEntered(drag) == .copy)
+                    #expect(rig.view.performDragOperation(drag))
+                    var pasted = Data()
+                    for _ in 0 ..< 50 where pasted.isEmpty {
+                        try await Task.sleep(for: .milliseconds(20))
+                        pasted = await rig.take()
+                    }
+                    let path = String(decoding: pasted, as: UTF8.self)
+                    #expect(path.hasPrefix(directory.path) && path.hasSuffix(".png"), "\(type.rawValue) pasted \(path)")
+                    let staged = try Data(contentsOf: URL(fileURLWithPath: path))
+                    #expect(staged.starts(with: [0x89, 0x50, 0x4E, 0x47]), "not a PNG")
+                    if let expected { #expect(staged == expected) }
                 }
-                let path = String(decoding: pasted, as: UTF8.self)
-                #expect(path.hasPrefix(directory.path) && path.hasSuffix(".png"), "\(type.rawValue) pasted \(path)")
-                let staged = try Data(contentsOf: URL(fileURLWithPath: path))
-                #expect(staged.starts(with: [0x89, 0x50, 0x4E, 0x47]), "not a PNG")
-                if let expected { #expect(staged == expected) }
             }
         }
 

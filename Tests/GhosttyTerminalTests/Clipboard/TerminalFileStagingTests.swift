@@ -126,35 +126,32 @@ struct TerminalFileStagingTests {
 
     @Test
     @MainActor
-    func `remove all deletes the directory and tolerates its absence`() throws {
+    func `remove all deletes the directory and tolerates its absence`() async throws {
         let directory = try makeDirectory()
-        let previous = TerminalFileStaging.directory
-        defer { TerminalFileStaging.directory = previous }
-        TerminalFileStaging.directory = directory
-        try Data().write(to: directory.appendingPathComponent("a.png"))
-        TerminalFileStaging.removeAllFiles()
-        #expect(!FileManager.default.fileExists(atPath: directory.path))
-        TerminalFileStaging.removeAllFiles()
+        try await StagingDirectoryOverride.with(directory) {
+            try Data().write(to: directory.appendingPathComponent("a.png"))
+            TerminalFileStaging.removeAllFiles()
+            #expect(!FileManager.default.fileExists(atPath: directory.path))
+            TerminalFileStaging.removeAllFiles()
+        }
     }
 
     @Test
     @MainActor
     func `staging copies a provider's file and returns its escaped path`() async throws {
         let directory = try makeDirectory()
-        let previous = TerminalFileStaging.directory
-        defer {
-            TerminalFileStaging.directory = previous
-            try? FileManager.default.removeItem(at: directory)
-        }
-        TerminalFileStaging.directory = directory.appendingPathComponent("staged dir", isDirectory: true)
-
+        defer { try? FileManager.default.removeItem(at: directory) }
         let source = directory.appendingPathComponent("My File.txt")
         try Data("dropped".utf8).write(to: source)
         let provider = try #require(NSItemProvider(contentsOf: source))
 
-        let result = await withCheckedContinuation { continuation in
-            TerminalFileStaging.stage([TerminalFileStaging.Item(provider: provider, type: .plainText)]) { paths in
-                continuation.resume(returning: paths)
+        let result = await StagingDirectoryOverride.with(
+            directory.appendingPathComponent("staged dir", isDirectory: true)
+        ) {
+            await withCheckedContinuation { continuation in
+                TerminalFileStaging.stage([TerminalFileStaging.Item(provider: provider, type: .plainText)]) { paths in
+                    continuation.resume(returning: paths)
+                }
             }
         }
         let escaped = try #require(TerminalFileStaging.pathText(result))
