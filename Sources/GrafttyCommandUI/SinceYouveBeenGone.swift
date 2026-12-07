@@ -59,33 +59,41 @@ struct SinceYouveBeenGoneSection: View {
 
     var body: some View {
         let hidden = showsAll ? 0 : max(0, entries.count - SinceYouveBeenGone.visibleEntries)
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
+            Rectangle().fill(foreground.opacity(ink(0.12))).frame(height: 1).padding(.top, 2).padding(.bottom, 2)
             Text(SinceYouveBeenGone.label(since: since))
                 .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(foreground.opacity(ink(0.5)))
                 .worktreeHeaderWashText()
             ForEach(showsAll ? entries : Array(entries.prefix(SinceYouveBeenGone.visibleEntries))) { entry in
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("\(entry.subject): \(entry.now)").font(.system(size: 11)).foregroundStyle(foreground.opacity(ink(0.75)))
+                    // Quieter than the status above: these are what changed, not where things stand.
+                    Text("\(Text("\(entry.subject):").foregroundStyle(foreground.opacity(ink(0.5)))) \(entry.now)")
+                        .font(.system(size: 11)).foregroundStyle(foreground.opacity(ink(0.75)))
                         .fixedSize(horizontal: false, vertical: true)
-                    if entry.kind == .revise, let was = entry.was {
-                        Text(was).strikethrough().font(.system(size: 11)).foregroundStyle(foreground.opacity(ink(0.45)))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityLabel("Was \(was)")
+                    // What it replaced, then who said so: one quiet line.
+                    Group {
+                        if entry.kind == .revise, let was = entry.was {
+                            Text("\(Text(was).strikethrough()) · \(entry.author)")
+                        } else {
+                            Text("Added · \(entry.author)")
+                        }
                     }
-                    Text(entry.author).font(.system(size: 10.5)).foregroundStyle(foreground.opacity(ink(0.5)))
+                    .font(.system(size: 10.5)).foregroundStyle(foreground.opacity(ink(0.45)))
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(entry.subject): \(entry.now)"
+                    + (entry.kind == .revise ? entry.was.map { ", was \($0)" } ?? "" : ", added") + ", by \(entry.author)")
                 .worktreeHeaderWashText()
             }
             if hidden > 0 {
                 Button {
                     withAnimation(.snappy(duration: 0.18)) { showsAll = true }
                 } label: {
-                    HStack(spacing: 4) {
-                        Text("\(hidden) more")
-                        Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .semibold))
-                    }
-                    .font(.system(size: 11)).foregroundStyle(foreground.opacity(ink(0.5)))
+                    // Italic and without a chevron, so it reads as part of this list,
+                    // not as the block's own disclosure row below.
+                    Text("\(hidden) more").italic()
+                        .font(.system(size: 10.5)).foregroundStyle(foreground.opacity(ink(0.5)))
                     #if os(iOS)
                     .frame(minHeight: 34)
                     #endif
@@ -96,5 +104,6 @@ struct SinceYouveBeenGoneSection: View {
                 .worktreeHeaderWashText()
             }
         }
+        .padding(.bottom, 4)
     }
 }

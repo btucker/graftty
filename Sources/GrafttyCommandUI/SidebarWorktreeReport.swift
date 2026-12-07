@@ -287,7 +287,7 @@ public struct WorkspaceInputRequest: View {
                 .popover(isPresented: $showsQuestion) {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text(question).font(.body).textSelection(.enabled)
+                            Text(question).font(.body.weight(.semibold)).textSelection(.enabled)
                             // The banner stays one line; this view carries the files and words (CONTEXT-112).
                             if let evidence = AgentAskEvidenceView(files: context.questionFiles,
                                 source: AgentAskEvidence.launchSource(context: context, session: paneID), secondary: .secondary) {

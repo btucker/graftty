@@ -8,6 +8,10 @@ public enum AgentAskEvidence {
     public struct Quote: Equatable {
         /// "You, to <launcher> · <time>".
         public let attribution: String
+        /// Who the user's words went to.
+        public let launcher: String
+        /// When the user typed them, with the day when it is not today's.
+        public let time: String?
         /// What the launcher proposed, when the user's words were a short reply to it.
         public let proposal: String?
         /// Only text the user typed, ending with "…" when it was cut short.
@@ -21,9 +25,10 @@ public enum AgentAskEvidence {
         }
     }
 
-    /// The file names as one line, separated by " · ".
+    /// The file names as one line, separated by " · ". A wrap breaks after a
+    /// separator, never before one.
     public static func fileLine(_ files: [String]) -> String {
-        fileNames(files).map(\.name).joined(separator: " · ")
+        fileNames(files).map(\.name).joined(separator: "\u{00A0}· ")
     }
 
     /// Nil unless the host recorded words the user typed. The time is that of
@@ -33,6 +38,7 @@ public enum AgentAskEvidence {
         guard let source, let words = source.words?.trimmingCharacters(in: .whitespacesAndNewlines), !words.isEmpty
         else { return nil }
         var attribution = "You, to \(source.launcherName)"
+        var time: String?
         if let at = source.inputAt {
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = timeZone
@@ -41,12 +47,13 @@ public enum AgentAskEvidence {
                 formatter(template, locale: locale, timeZone: timeZone).string(from: at)
                     .replacingOccurrences(of: "\u{202F}", with: " ")
             }
-            let time = format("jmm")
-            attribution += " · " + (calendar.isDate(at, inSameDayAs: now) ? time : format("MMMd") + ", " + time)
+            let clock = format("jmm")
+            time = calendar.isDate(at, inSameDayAs: now) ? clock : format("MMMd") + ", " + clock
+            attribution += " · " + (time ?? "")
         }
         let ended = source.wordsTruncated == true && !words.hasSuffix("…") ? words + "…" : words
         let proposal = source.answeredProposal?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return Quote(attribution: attribution, proposal: proposal?.isEmpty == false ? proposal : nil, words: ended)
+        return Quote(attribution: attribution, launcher: source.launcherName, time: time, proposal: proposal?.isEmpty == false ? proposal : nil, words: ended)
     }
 
     /// Formatters are costly to build and each card renders often.
@@ -103,32 +110,50 @@ struct AgentAskEvidenceView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if !files.isEmpty {
-                Text(AgentAskEvidence.fileLine(files))
-                    .font(.system(.caption, design: .monospaced)).foregroundStyle(secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 220, alignment: .leading)
-                    .help(files.joined(separator: "\n"))
-                    .accessibilityLabel("Files: \(files.joined(separator: ", "))")
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            if !files.isEmpty { AgentAskFilesLine(files: files, secondary: secondary) }
             if let quote {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(quote.attribution).font(.caption).foregroundStyle(secondary)
+                // How the agent came to exist: one exchange, each line led by its speaker.
+                VStack(alignment: .leading, spacing: 4) {
                     if let proposal = quote.proposal {
-                        Text(proposal).font(.caption).foregroundStyle(secondary)
+                        Text("\(Text("\(quote.launcher):").fontWeight(.medium))  \(proposal)")
+                            .font(.caption).foregroundStyle(secondary)
                             .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     }
-                    Text(quote.words).font(.body)
+                    let speaker = quote.proposal == nil ? "You, to \(quote.launcher)" : "You"
+                    Text("\(Text("\(speaker):").fontWeight(.medium).foregroundStyle(secondary))  \(quote.words)")
+                        .font(.caption)
                         .lineLimit(wordsLineLimit).fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 8)
-                        .overlay(alignment: .leading) { Rectangle().fill(.orange).frame(width: 2) }
                         .help(quote.words)
+                    if let time = quote.time {
+                        Text(time).font(.caption2).foregroundStyle(secondary.opacity(0.8))
+                    }
                 }
-                .accessibilityElement(children: .combine)
+                .padding(.leading, 8)
+                .overlay(alignment: .leading) { Rectangle().fill(secondary.opacity(0.45)).frame(width: 2) }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel([quote.proposal.map { "\(quote.launcher): \($0)" }, "\(quote.attribution): \(quote.words)"]
+                    .compactMap { $0 }.joined(separator: ". "))
             } else if let startedBy {
                 Text(startedBy).font(.caption).foregroundStyle(secondary)
             }
         }
+    }
+}
+
+/// The files a question names, beneath it: one line of names, the full paths on hover.
+struct AgentAskFilesLine: View {
+    let files: [String]
+    let secondary: Color
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: "doc.text").imageScale(.small)
+            Text(AgentAskEvidence.fileLine(files)).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.system(.caption, design: .monospaced)).foregroundStyle(secondary)
+        .help(files.joined(separator: "\n"))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Files: \(files.joined(separator: ", "))")
     }
 }

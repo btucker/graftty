@@ -125,12 +125,6 @@ public struct WorktreePurposeBlock: View {
                     .font(.system(size: 12))
                     .worktreeHeaderWashText()
                 }
-                if let lineage = Self.lineage(agents: agents) {
-                    Text(lineage)
-                        .font(.system(size: 11)).foregroundStyle(foreground.opacity(ink(0.5)))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .worktreeHeaderWashText()
-                }
             }
             .accessibilityElement(children: .combine)
 
@@ -160,6 +154,14 @@ public struct WorktreePurposeBlock: View {
                     }
                 }
                 .worktreeHeaderWashText()
+            }
+
+            if let lineage = Self.lineage(agents: agents) {
+                // Where this came from: background, with the folded details.
+                Text(lineage)
+                    .font(.system(size: 11)).foregroundStyle(foreground.opacity(ink(0.5)))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .worktreeHeaderWashText()
             }
 
             if let more = Self.moreLabel(in: brief) {

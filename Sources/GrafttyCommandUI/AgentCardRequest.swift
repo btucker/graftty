@@ -84,8 +84,8 @@ public struct AgentCardRequest: View {
         return VStack(alignment: .leading, spacing: 10) {
             switch Self.content(context: context, session: session) {
             case .ask:
-                WorktreeContextAsk(context: context, secondary: secondary,
-                                   evidence: evidence(files: context.questionFiles, secondary: secondary))
+                WorktreeContextAsk(context: context, secondary: secondary, files: context.questionFiles,
+                                   evidence: evidence(files: [], secondary: secondary))
             case .question(let text):
                 Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
                 evidence(files: [], secondary: secondary)

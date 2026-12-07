@@ -30,7 +30,7 @@ struct AgentAskEvidenceTests {
         #expect(files.map(\.name) == ["Parser.swift", "README.md", "specs"])
         #expect(files.map(\.path) == ["Sources/App/Parser.swift", "README.md", "docs/specs/"])
         #expect(AgentAskEvidence.fileNames([]).isEmpty)
-        #expect(AgentAskEvidence.fileLine(["a/One.swift", "b/Two.swift"]) == "One.swift · Two.swift")
+        #expect(AgentAskEvidence.fileLine(["a/One.swift", "b/Two.swift"]) == "One.swift\u{00A0}· Two.swift")
     }
 
     @Test func noQuoteWithoutVerifiedWords() {
@@ -41,6 +41,7 @@ struct AgentAskEvidenceTests {
     @Test func attributionNamesTheLauncherAndTheTimeOfTheWords() throws {
         let quote = try #require(quote(source()))
         #expect(quote.attribution == "You, to lead · 2:14 PM")
+        #expect(quote.launcher == "lead" && quote.time == "2:14 PM")
         #expect(quote.words == "Split the parser out first.")
         #expect(quote.proposal == nil)
     }
