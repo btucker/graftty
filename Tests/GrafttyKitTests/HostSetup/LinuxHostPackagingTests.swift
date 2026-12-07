@@ -61,6 +61,36 @@ struct LinuxHostPackagingTests {
         }
     }
 
+    @Test("@spec DIST-4.17: When the runner bootstrap script runs without a version, it shall install the latest published release for the host CPU after verifying its checksum, enable lingering, bind the runner to loopback, and print a one-time invite once the runner is online.")
+    func bootstrapInstallsLatestAndPrintsInvite() throws {
+        #expect(try runBootstrapTest("test_installs_latest_release_and_prints_invite") == 0)
+    }
+
+    @Test("@spec DIST-4.18: If the runner bootstrap script cannot verify a published archive, or the archive cannot issue invites, then it shall stop before changing lingering or installing, and name the cause.")
+    func bootstrapRefusesUnverifiedArchives() throws {
+        #expect(try runBootstrapTest("test_refuses_tampered_or_missing_archives_before_installing") == 0)
+    }
+
+    @Test("@spec DIST-4.19: If the runner bootstrap script cannot enable lingering for the user, then it shall stop before installing and print the administrator command that enables it.")
+    func bootstrapNamesLingerCommand() throws {
+        #expect(try runBootstrapTest("test_denied_linger_names_the_administrator_command") == 0)
+    }
+
+    @Test("@spec DIST-4.20: When the runner bootstrap script runs with --no-invite, it shall install the runner without issuing an invite and print the command that issues one, so unattended setup leaves no unused secret.")
+    func bootstrapWithoutInvite() throws {
+        #expect(try runBootstrapTest("test_no_invite_installs_without_issuing_one") == 0)
+    }
+
+    private func runBootstrapTest(_ name: String) throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", repository.appendingPathComponent("scripts/linux/test-install-runner.py").path,
+                             "InstallRunnerTests." + name]
+        try process.run()
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+
     @Test("@spec DIST-4.15: When a Linux archive is installed over a graftty-host.service unit from before the runner rename, the installer shall move its options, drop-ins and autostart setting to graftty-runner.service and remove the legacy unit so only one service runs; if installation fails, the installer shall restore the legacy unit with its autostart and running state.")
     func legacyHostUnitIsMigrated() throws {
         let process = Process()

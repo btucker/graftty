@@ -98,6 +98,7 @@ jobs:
         run: |
           python3 scripts/generate-specs.py --check
           python3 scripts/linux/test-packaging.py
+          python3 scripts/linux/test-install-runner.py
           swift test --no-parallel
       - name: Carry Tailcat over a forced relay
         env:

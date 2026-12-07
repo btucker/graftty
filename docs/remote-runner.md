@@ -39,8 +39,10 @@ administrator to run `sudo loginctl enable-linger USER`, then retry.
 
 1. In Graftty's **Remote Hosts** menu, choose **Add Remote Host…** and then **Install on Linux via SSH…**.
 2. Enter the SSH destination and Linux project root.
-3. Select a release version that includes Linux archives. For a local build,
-   choose **Choose Development Archive…** and select the archive for the host's CPU.
+3. Leave **Release version** blank to install the latest published release, or
+   enter a release that includes Linux archives. A release build of Graftty
+   prefills its own version. For a local build, choose
+   **Choose Development Archive…** and select the archive for the host's CPU.
 4. Review **Install Codex if missing** and **Install Claude Code if missing**. Both are selected by default. Existing installations are preserved.
 5. Select the local repositories to import and choose a branch for each.
 6. Choose **Set Up and Connect**.
@@ -53,6 +55,25 @@ Only committed branch and tag history is imported, including unpushed commits.
 Working edits, untracked files, ignored files, stashes, and local Git configuration
 are excluded. Set up repository credentials on Linux separately if you need to
 fetch or push using the restored origin.
+
+## Install with one command on the host
+
+Instead of setting up from the Mac, you can sign in to the Linux host as the
+user who will own the runner and run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/btucker/graftty/main/scripts/linux/install-runner.sh | bash
+```
+
+The script installs the latest published release for the host's CPU after
+verifying its checksum, enables lingering, and starts the runner as a systemd
+user service bound to loopback. It then prints a one-time invite; add it as
+described in [Add a runner with an invite](#add-a-runner-with-an-invite).
+Options go after `bash -s --`: `--version 1.2.3` installs a specific release,
+and `--no-invite` skips the invite for unattended setup. Run
+`~/.local/bin/graftty-runner invite` later to get one. Rerun the script to
+upgrade. It does not import projects or install agent CLIs; create worktrees on
+the runner from the Mac or run `claude` and `codex` installers yourself.
 
 ## Set up from the Mac CLI
 

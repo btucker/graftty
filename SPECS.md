@@ -2066,6 +2066,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIST-4.16** If a Linux smoke test package download times out, then the script shall retry the download once and install from the cache only after a successful download.
 
+**DIST-4.17** When the runner bootstrap script runs without a version, it shall install the latest published release for the host CPU after verifying its checksum, enable lingering, bind the runner to loopback, and print a one-time invite once the runner is online.
+
+**DIST-4.18** If the runner bootstrap script cannot verify a published archive, or the archive cannot issue invites, then it shall stop before changing lingering or installing, and name the cause.
+
+**DIST-4.19** If the runner bootstrap script cannot enable lingering for the user, then it shall stop before installing and print the administrator command that enables it.
+
+**DIST-4.20** When the runner bootstrap script runs with --no-invite, it shall install the runner without issuing an invite and print the command that issues one, so unattended setup leaves no unused secret.
+
 ## WEB — Web Access
 
 ### WEB-1.x — Binding
