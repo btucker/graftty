@@ -187,8 +187,7 @@ struct HostBrowserProxyTests {
         #expect(received == (fragmented ? request : Data()))
     }
 
-    // Leave room for WebKit startup stalls while expectPage bounds active navigation.
-    @Test(.timeLimit(.minutes(10))) func signInUsesPhoneNetworkingAndOnlyTunnelsItsCallback() async throws {
+    @Test(.timeLimit(.minutes(2))) func signInUsesPhoneNetworkingAndOnlyTunnelsItsCallback() async throws {
         let provider = try NWListener(using: .tcp, on: 32136)
         let callback = URL(string: "http://localhost:32137/callback?code=test&state=unchanged")!
         let queue = DispatchQueue(label: "graftty.auth.phone-provider.test")
