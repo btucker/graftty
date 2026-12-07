@@ -9,7 +9,7 @@ import Testing
 struct ClaudeInputBoxParserTests {
     private func box(_ name: String) throws -> ClaudeInputBox {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/claude/screens/\(name).vt")
+            .appendingPathComponent("ChatFixtures/claude/screens/\(name).vt")
         return ClaudeInputBoxParser.parse(vt: String(decoding: try Data(contentsOf: url), as: UTF8.self))
     }
 

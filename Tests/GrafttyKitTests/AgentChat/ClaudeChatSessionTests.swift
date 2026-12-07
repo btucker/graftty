@@ -41,7 +41,7 @@ private final class FakePane: @unchecked Sendable {
 
 private func screen(_ name: String) throws -> String {
     let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .appendingPathComponent("Fixtures/claude/screens/\(name).vt")
+        .appendingPathComponent("ChatFixtures/claude/screens/\(name).vt")
     return String(decoding: try Data(contentsOf: url), as: UTF8.self)
 }
 

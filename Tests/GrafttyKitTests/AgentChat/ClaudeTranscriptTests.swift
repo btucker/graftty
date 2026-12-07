@@ -8,7 +8,7 @@ import GrafttyProtocol
 @Suite("ClaudeTranscript")
 struct ClaudeTranscriptTests {
     private static let fixture = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().appendingPathComponent("Fixtures/claude/transcript.jsonl")
+        .deletingLastPathComponent().appendingPathComponent("ChatFixtures/claude/transcript.jsonl")
 
     private func lines() throws -> [Data] {
         String(decoding: try Data(contentsOf: Self.fixture), as: UTF8.self)

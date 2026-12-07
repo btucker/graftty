@@ -8,7 +8,7 @@ import GrafttyProtocol
 /// permission in accept-edits mode and was approved over RPC.
 enum AntigravityFixtures {
     static let directory = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().appendingPathComponent("Fixtures/antigravity")
+        .deletingLastPathComponent().appendingPathComponent("ChatFixtures/antigravity")
     static let trajectoryID = "6af79105-e233-496a-aafe-e4a3a5baff6b"
 
     static func data(_ name: String) throws -> Data {
