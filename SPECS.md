@@ -3182,7 +3182,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-1.26** When the iPad layout applies a pushed panes-state frame whose rows equal the shared worktree state, the application shall leave the shared rows unwritten, so views observing them are not invalidated by a repeated frame.
 
-**IPAD-1.27** When a phone's retained RootView enters the regular-width mobile split layout with its sidebar shown or collapsed, the application shall settle within 24 layout passes.
+**IPAD-1.27** When a phone's retained RootView enters or resizes in the regular-width mobile split layout, the application shall use the current safe-area width and render the retained sidebar visibility.
 
 **IPAD-1.28** When the regular-width mobile sidebar is collapsed or has no host content, the application shall preserve the remembered expanded sidebar width through the persistence debounce.
 

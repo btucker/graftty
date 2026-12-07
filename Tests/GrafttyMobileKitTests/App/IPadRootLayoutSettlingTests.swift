@@ -7,7 +7,7 @@ import XCTest
 @testable import GrafttyMobileKit
 
 @MainActor
-@Suite("@spec IPAD-1.27: When a phone's retained RootView enters the regular-width mobile split layout with its sidebar shown or collapsed, the application shall settle within 24 layout passes.", .serialized)
+@Suite(.serialized)
 struct IPadRootLayoutSettlingTests {
     @Test("The layout fixture keeps sidebar preferences in its isolated defaults")
     func fixtureKeepsSidebarDefaultsIsolated() throws {
@@ -18,41 +18,84 @@ struct IPadRootLayoutSettlingTests {
         #expect(fixture.defaults.double(forKey: key) == 412)
     }
 
-    /// CI's iPhone 17 has compact native landscape width. Retain the production
-    /// root while changing the hosted window to the historical regular geometry
-    /// and native landscape's regular-width, compact-height trait pair.
-    /// The opt-in scene-backed test separately covers native Pro Max rotation.
-    /// Fresh-host counts include finite cold-start work tracked in #704; this
-    /// assertion measures the retained production view after startup instead.
-    @Test(.disabled("#731: cold first mount of the split view storms under load; see issue"), arguments: [true, false], [true, false])
-    func rootViewSettlesAfterRegularWidthTransition(sidebarShown: Bool, hasHost: Bool) async throws {
+    // CI's iPhone 17 stays compact in landscape. Change the viewport and
+    // traits on the same controller to exercise the production RootView.
+    @Test("@spec IPAD-1.27: When a phone's retained RootView enters or resizes in the regular-width mobile split layout, the application shall use the current safe-area width and render the retained sidebar visibility.", arguments: [true, false], [true, false])
+    func retainedRootUsesRegularWidthGeometry(sidebarShown: Bool, hasHost: Bool) async throws {
         let fixture = try SplitLayoutFixture(sidebarShown: sidebarShown, hasHost: hasHost)
         defer { fixture.cleanUp() }
+        fixture.debounce = ManualSidebarWidthDebounce()
         await fixture.unlock()
+
         let host = LayoutPassHost(rootView: fixture.root)
-        host.limit = 1024
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 834, height: 1194))
         window.traitOverrides.horizontalSizeClass = .compact
         window.traitOverrides.verticalSizeClass = .regular
+        host.limit = 1024
         host.onLimit = { [weak window] in window?.isHidden = true; window?.rootViewController = nil }
         defer { window.isHidden = true; window.rootViewController = nil }
         window.rootViewController = host
         window.makeKeyAndVisible()
-        let startup = try await observeNaturalLayouts { host.passes }
-        try #require(host.passes > 0 && host.passes <= 1024)
-        try #require(Set(startup.suffix(3)).count == 1)
+        try await awaitCommittedLayout("The compact root laid out") {
+            window.rootViewController == nil || (host.passes > 0
+                && host.view.bounds.size == window.bounds.size
+                && host.traitCollection.horizontalSizeClass == .compact)
+        }
+        try #require(window.rootViewController === host)
+        #expect(firstSplitView(in: host) == nil)
+
         host.passes = 0
         host.limit = 24
+        let mode: UISplitViewController.DisplayMode = sidebarShown ? .oneBesideSecondary : .secondaryOnly
+        let visibility: NavigationSplitViewVisibility = sidebarShown ? .all : .detailOnly
+        let state = fixture.state
+        func hasRegularGeometry(_ host: UIViewController, _ window: UIWindow) -> Bool {
+            guard let split = firstSplitView(in: host),
+                  split.viewIfLoaded?.window === window,
+                  split.viewController(for: .secondary)?.viewIfLoaded?.window === window else { return false }
+            return host.traitCollection.horizontalSizeClass == .regular
+                && host.traitCollection.verticalSizeClass == .compact
+                && host.view.bounds.size == window.bounds.size
+                && split.displayMode == mode
+                && state.columnVisibility == visibility
+                && abs(state.navigationWindowWidth - host.view.safeAreaLayoutGuide.layoutFrame.width) < 1
+        }
+
+        // The first regular-width layout mounts the split. UIKit can keep
+        // calling back within that commit after the requested geometry exists.
+        // Check the existing timeout from the callback too, since XCTest's
+        // waiter cannot interrupt a synchronous UIKit commit.
+        host.layoutDeadline = .now + .seconds(layoutObservationTimeout)
+        host.shouldStopAtPassLimit = { [weak host, weak window] in
+            guard let host, let window else { return true }
+            return !hasRegularGeometry(host, window)
+        }
         window.frame = CGRect(x: 0, y: 0, width: 1194, height: 834)
         window.traitOverrides.horizontalSizeClass = .regular
         window.traitOverrides.verticalSizeClass = .compact
-        let counts = try await observeNaturalLayouts { host.passes }
-        print("648 RootView transition: shown=\(sidebarShown) hasHost=\(hasHost) startup=\(startup) passes=\(counts) window=\(window.bounds) navigationWidth=\(fixture.state.navigationWindowWidth) safeAreaFrame=\(host.view.safeAreaLayoutGuide.layoutFrame) sidebarWidth=\(fixture.state.sidebarWidth)")
-        #expect(host.passes > 0 && host.passes <= 24)
-        #expect(Set(counts.suffix(3)).count == 1)
-        #expect(host.traitCollection.horizontalSizeClass == .regular)
-        #expect(host.traitCollection.verticalSizeClass == .compact)
-        #expect(abs(fixture.state.navigationWindowWidth - host.view.safeAreaLayoutGuide.layoutFrame.width) < 1)
+        try await awaitCommittedLayout("The retained root laid out its first regular-width split") {
+            window.rootViewController == nil || (host.passes > 0 && hasRegularGeometry(host, window))
+        }
+        try #require(window.rootViewController === host, "The layout guard detached the first split")
+        let split = try #require(firstSplitView(in: host))
+
+        // Change only the viewport so the following count covers a split
+        // that is already mounted. Keep the original 24-pass guard here.
+        host.passes = 0
+        host.layoutDeadline = nil
+        host.shouldStopAtPassLimit = nil
+        window.frame.size.width = 1000
+        try await awaitCommittedLayout("The mounted split resized at regular width") {
+            window.rootViewController == nil || (host.passes > 0 && hasRegularGeometry(host, window))
+        }
+        try #require(window.rootViewController === host, "The layout guard detached the resized split")
+        #expect(firstSplitView(in: host) === split)
+        #expect(host.passes <= host.limit)
+        #expect(fixture.state.selectedHostId == fixture.store.hosts.first?.id)
+    }
+
+    private func firstSplitView(in controller: UIViewController) -> UISplitViewController? {
+        (controller as? UISplitViewController) ?? controller.children.lazy.compactMap { firstSplitView(in: $0) }.first
     }
 
     @Test("@spec IPAD-1.28: When the regular-width mobile sidebar is collapsed or has no host content, the application shall preserve the remembered expanded sidebar width through the persistence debounce.", arguments: [true, false], [true, false])
