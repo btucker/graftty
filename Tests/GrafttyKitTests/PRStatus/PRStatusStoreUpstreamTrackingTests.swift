@@ -5,9 +5,9 @@ import Foundation
 import GrafttyKitTestSupport
 
 /// PR/MR association keys off the **tracked remote branch**, not the
-/// local branch name. GitHub's `gh pr list` keys results by
-/// `headRefName` and GitLab's merge request list by `source_branch` —
-/// both the remote-side ref. When a worktree's local branch tracks
+/// local branch name. GitHub PRs identify the head branch with
+/// `headRefName` and GitLab merge requests use `source_branch`.
+/// When a worktree's local branch tracks
 /// a differently-named upstream (e.g. local `pr-cleanup` →
 /// `origin/feature/foo`, or any branch renamed locally only), a
 /// literal `prsByBranch[localBranch]` lookup misses and the
@@ -32,7 +32,7 @@ struct PRStatusStoreUpstreamTrackingTests {
             output: CLIOutput(
                 stdout: gitHubPRResponse("""
                 [
-                  {"number":77,"title":"Pull","url":"https://github.com/foo/bar/pull/77","state":"OPEN","headRefName":"feature/foo","headRepositoryOwner":{"login":"foo"},"mergeable":"MERGEABLE","headRefOid":"test-head-77","commits":{"nodes":[]}}
+                  {"number":77,"title":"Pull","url":"https://github.com/foo/bar/pull/77","state":"OPEN","headRefName":"feature/foo","headRepositoryOwner":{"login":"foo"},"mergeable":"MERGEABLE","headRefOid":"test-head-77","headRef":null}
                 ]
                 """),
                 stderr: "", exitCode: 0

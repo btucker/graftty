@@ -2570,7 +2570,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-8.31** When a runner observes a pull or merge request for a worktree's tracked branch, the application shall publish its status in worktree snapshots and its summary in branch choices.
 
-**PR-8.32** When an open GitHub pull request's head commit has a cancelled Actions run and a newer run from the same app, workflow, and event, the application shall exclude every check from the cancelled run before computing CI status. A queued replacement shall report pending unless a current check reports failure.
+**PR-8.32** When a cancelled GitHub Actions run for an open pull request's head commit shares its app, workflow, triggering push, and push or pull_request event with a newer run, the application shall exclude the cancelled run's checks from the fetched contexts. A queued replacement shall report pending unless a current check reports failure or GitHub reports failure for a truncated check list.
 
 ## IOS — iOS App
 

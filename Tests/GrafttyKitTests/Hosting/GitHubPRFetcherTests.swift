@@ -38,7 +38,7 @@ struct GitHubPRFetcherTests {
     }
 
     @Test("""
-    @spec PR-8.32: When an open GitHub pull request's head commit has a cancelled Actions run and a newer run from the same app, workflow, and event, the application shall exclude every check from the cancelled run before computing CI status. A queued replacement shall report pending unless a current check reports failure.
+    @spec PR-8.32: When a cancelled GitHub Actions run for an open pull request's head commit shares its app, workflow, triggering push, and push or pull_request event with a newer run, the application shall exclude the cancelled run's checks from the fetched contexts. A queued replacement shall report pending unless a current check reports failure or GitHub reports failure for a truncated check list.
     """)
     func reportsPassingReplacementWorkflow() async throws {
         let fake = FakeCLIExecutor()
@@ -75,19 +75,41 @@ struct GitHubPRFetcherTests {
         #expect(checks == .failure)
     }
 
+    @Test func replacementThatFailsBeforeCreatingJobsIsFailure() async throws {
+        let checks = try await fetchChecks(
+            jobs: #"{"status":"COMPLETED","conclusion":"FAILURE","checkSuite":{"id":"old"}}"#,
+            latestConclusion: "STARTUP_FAILURE"
+        )
+        #expect(checks == .failure)
+    }
+
     @Test(arguments: [
-        #"{"app":{"id":"actions"},"workflowRun":{"runNumber":20,"event":"push","workflow":{"id":"ci"}}}"#,
-        #"{"app":{"id":"actions"},"workflowRun":{"runNumber":20,"event":"pull_request","workflow":{"id":"other-ci"}}}"#,
-        #"{"app":{"id":"other-app"},"workflowRun":{"runNumber":20,"event":"pull_request","workflow":{"id":"ci"}}}"#,
+        #"{"app":{"id":"actions"},"push":{"id":"push"},"workflowRun":{"runNumber":20,"event":"push","workflow":{"id":"ci"}}}"#,
+        #"{"app":{"id":"actions"},"push":{"id":"push"},"workflowRun":{"runNumber":20,"event":"pull_request","workflow":{"id":"other-ci"}}}"#,
+        #"{"app":{"id":"other-app"},"push":{"id":"push"},"workflowRun":{"runNumber":20,"event":"pull_request","workflow":{"id":"ci"}}}"#,
+        #"{"app":{"id":"actions"},"push":{"id":"other-push"},"workflowRun":{"runNumber":20,"event":"pull_request","workflow":{"id":"ci"}}}"#,
+        #"{"app":{"id":"actions"},"push":null,"workflowRun":{"runNumber":20,"event":"pull_request","workflow":{"id":"ci"}}}"#,
         #"{"app":{"id":"other-app"},"workflowRun":null}"#,
     ])
-    func keepsSameNamedFailureInAnotherWorkflowEventOrProvider(suite: String) async throws {
+    func keepsSameNamedFailuresWithoutSharedRunIdentity(suite: String) async throws {
         let checks = try await fetchChecks(
             jobs: """
             {"name":"build","status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"latest"}},
             {"name":"build","status":"COMPLETED","conclusion":"FAILURE","checkSuite":{"id":"old"}}
             """,
             oldSuiteIdentity: suite
+        )
+        #expect(checks == .failure)
+    }
+
+    @Test func keepsManualDispatchesIndependent() async throws {
+        let checks = try await fetchChecks(
+            jobs: """
+            {"status":"COMPLETED","conclusion":"FAILURE","checkSuite":{"id":"old"}},
+            {"status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"id":"latest"}}
+            """,
+            oldSuiteIdentity: #"{"app":{"id":"actions"},"push":{"id":"push"},"workflowRun":{"runNumber":20,"event":"workflow_dispatch","workflow":{"id":"ci"}}}"#,
+            latestEvent: "workflow_dispatch"
         )
         #expect(checks == .failure)
     }
@@ -100,6 +122,11 @@ struct GitHubPRFetcherTests {
             """
         )
         #expect(checks == .failure)
+    }
+
+    @Test func nullableSuitesStillAllowLegacyStatus() async throws {
+        let checks = try await fetchChecks(jobs: #"{"context":"build","state":"PENDING"}"#, suitesAvailable: false)
+        #expect(checks == .pending)
     }
 
     @Test func keepsJobsInCurrentSuiteAfterPartialRerun() async throws {
@@ -132,29 +159,40 @@ struct GitHubPRFetcherTests {
         #expect(checks == .failure)
     }
 
+    @Test func dropsChecksIfHeadRefMovesDuringQuery() async throws {
+        let checks = try await fetchChecks(jobs: #"{"state":"FAILURE"}"#, queriedCommit: "new-head")
+        #expect(checks == .none)
+    }
+
     private func fetchChecks(
         jobs: String,
-        oldSuiteIdentity: String = #"{"app":{"id":"actions"},"workflowRun":{"runNumber":20,"event":"pull_request","workflow":{"id":"ci"}}}"#,
+        oldSuiteIdentity: String = #"{"app":{"id":"actions"},"push":{"id":"push"},"workflowRun":{"runNumber":20,"event":"pull_request","workflow":{"id":"ci"}}}"#,
         oldConclusion: String = "CANCELLED",
         latestStatus: String = "COMPLETED",
         latestConclusion: String? = "SUCCESS",
-        hasNextPage: Bool = false
+        latestEvent: String = "pull_request",
+        suitesAvailable: Bool = true,
+        hasNextPage: Bool = false,
+        queriedCommit: String = "head"
     ) async throws -> PRInfo.Checks {
         let identityFields = oldSuiteIdentity.dropFirst().dropLast()
         let conclusion = latestConclusion.map { "\"\($0)\"" } ?? "null"
+        let suites = """
+        {"nodes":[
+          {"id":"latest","status":"\(latestStatus)","conclusion":\(conclusion),"app":{"id":"actions"},"push":{"id":"push"},
+           "workflowRun":{"runNumber":21,"event":"\(latestEvent)","workflow":{"id":"ci"}}},
+          {"id":"old","status":"COMPLETED","conclusion":"\(oldConclusion)",\(identityFields)}
+        ]}
+        """
         let response = gitHubPRResponse("""
         [{
           "number":1,"title":"CI","url":"https://github.com/btucker/graftty/pull/1","state":"OPEN",
           "headRefName":"ci","headRefOid":"head","headRepositoryOwner":{"login":"btucker"},
-          "commits":{"nodes":[{"commit":{
-            "oid":"head",
+          "headRef":{"target":{
+            "oid":"\(queriedCommit)",
             "statusCheckRollup":{"state":"FAILURE","contexts":{"pageInfo":{"hasNextPage":\(hasNextPage)},"nodes":[\(jobs)]}},
-            "checkSuites":{"nodes":[
-              {"id":"latest","status":"\(latestStatus)","conclusion":\(conclusion),"app":{"id":"actions"},
-               "workflowRun":{"runNumber":21,"event":"pull_request","workflow":{"id":"ci"}}},
-              {"id":"old","status":"COMPLETED","conclusion":"\(oldConclusion)",\(identityFields)}
-            ]}
-          }}]}
+            "checkSuites":\(suitesAvailable ? suites : "null")
+          }}
         }]
         """)
         let fake = FakeCLIExecutor()
@@ -214,6 +252,12 @@ struct GitHubPRFetcherTests {
         #expect(snapshot.prsByBranch["feature/git-improvements"]?.number == 412)
     }
 
+    @Test(arguments: [("ssh.github.com", "github.com"), ("github.example.com", "github.example.com")])
+    func usesTheGitHubAPIHostname(remoteHost: String, apiHost: String) {
+        let origin = HostingOrigin(provider: .github, host: remoteHost, owner: "owner", repo: "repo")
+        #expect(GitHubPRFetcher.listArguments(origin: origin).prefix(4) == ["api", "graphql", "--hostname", apiHost])
+    }
+
     @Test func returnsEmptySnapshotWhenNoOpenOrMerged() async throws {
         let fake = FakeCLIExecutor()
         fake.stub(
@@ -232,7 +276,7 @@ struct GitHubPRFetcherTests {
     """)
     func stripsBidiOverrideScalarsFromTitle() async throws {
         let rawJSON = #"""
-        [{"number":1,"title":"Fix \#u{202E}redli\#u{202C} helper","url":"https://github.com/btucker/graftty/pull/1","state":"OPEN","headRefName":"feature/git-improvements","headRepositoryOwner":{"login":"btucker"},"mergeable":"MERGEABLE","headRefOid":"test-head-1","commits":{"nodes":[]}}]
+        [{"number":1,"title":"Fix \#u{202E}redli\#u{202C} helper","url":"https://github.com/btucker/graftty/pull/1","state":"OPEN","headRefName":"feature/git-improvements","headRepositoryOwner":{"login":"btucker"},"mergeable":"MERGEABLE","headRefOid":"test-head-1","headRef":null}]
         """#
         let fake = FakeCLIExecutor()
         fake.stub(command: "gh", args: GitHubPRFetcher.listArguments(origin: origin),
@@ -253,9 +297,9 @@ struct GitHubPRFetcherTests {
         let fake = FakeCLIExecutor()
         let multiPR = """
         [
-          {"number":1,"title":"A","url":"https://github.com/btucker/graftty/pull/1","state":"OPEN","headRefName":"branchA","headRepositoryOwner":{"login":"btucker"},"mergeable":"MERGEABLE","headRefOid":"test-head-1","commits":{"nodes":[{"commit":{"oid":"test-head-1","statusCheckRollup":{"state":"SUCCESS","contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}},"checkSuites":{"nodes":[]}}}]}},
-          {"number":2,"title":"B","url":"https://github.com/btucker/graftty/pull/2","state":"OPEN","headRefName":"branchB","headRepositoryOwner":{"login":"btucker"},"mergeable":"CONFLICTING","headRefOid":"test-head-2","commits":{"nodes":[{"commit":{"oid":"test-head-2","statusCheckRollup":{"state":"SUCCESS","contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"status":"IN_PROGRESS"}]}},"checkSuites":{"nodes":[]}}}]}},
-          {"number":3,"title":"C","url":"https://github.com/btucker/graftty/pull/3","state":"MERGED","headRefName":"branchC","headRepositoryOwner":{"login":"btucker"},"mergeable":"UNKNOWN","headRefOid":"test-head-3","commits":{"nodes":[]}}
+          {"number":1,"title":"A","url":"https://github.com/btucker/graftty/pull/1","state":"OPEN","headRefName":"branchA","headRepositoryOwner":{"login":"btucker"},"mergeable":"MERGEABLE","headRefOid":"test-head-1","headRef":{"target":{"oid":"test-head-1","statusCheckRollup":{"state":"SUCCESS","contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}},"checkSuites":{"nodes":[]}}}},
+          {"number":2,"title":"B","url":"https://github.com/btucker/graftty/pull/2","state":"OPEN","headRefName":"branchB","headRepositoryOwner":{"login":"btucker"},"mergeable":"CONFLICTING","headRefOid":"test-head-2","headRef":{"target":{"oid":"test-head-2","statusCheckRollup":{"state":"SUCCESS","contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"status":"IN_PROGRESS"}]}},"checkSuites":{"nodes":[]}}}},
+          {"number":3,"title":"C","url":"https://github.com/btucker/graftty/pull/3","state":"MERGED","headRefName":"branchC","headRepositoryOwner":{"login":"btucker"},"mergeable":"UNKNOWN","headRefOid":"test-head-3","headRef":{"target":null}}
         ]
         """
         fake.stub(command: "gh", args: GitHubPRFetcher.listArguments(origin: origin),
@@ -283,8 +327,8 @@ struct GitHubPRFetcherTests {
         let fake = FakeCLIExecutor()
         let stdout = """
         [
-          {"number":99,"title":"old","url":"https://github.com/btucker/graftty/pull/99","state":"MERGED","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"mergeable":"UNKNOWN","headRefOid":"test-head-99","commits":{"nodes":[]}},
-          {"number":100,"title":"new","url":"https://github.com/btucker/graftty/pull/100","state":"OPEN","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"mergeable":"MERGEABLE","headRefOid":"test-head-100","commits":{"nodes":[]}}
+          {"number":99,"title":"old","url":"https://github.com/btucker/graftty/pull/99","state":"MERGED","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"mergeable":"UNKNOWN","headRefOid":"test-head-99","headRef":null},
+          {"number":100,"title":"new","url":"https://github.com/btucker/graftty/pull/100","state":"OPEN","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"mergeable":"MERGEABLE","headRefOid":"test-head-100","headRef":null}
         ]
         """
         fake.stub(command: "gh", args: GitHubPRFetcher.listArguments(origin: origin),
@@ -300,7 +344,7 @@ struct GitHubPRFetcherTests {
         let fake = FakeCLIExecutor()
         let stdout = """
         [
-          {"number":55,"title":"abandoned","url":"https://github.com/btucker/graftty/pull/55","state":"CLOSED","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"mergeable":"CONFLICTING","headRefOid":"test-head-55","commits":{"nodes":[{"commit":{"oid":"test-head-55","statusCheckRollup":{"state":"FAILURE","contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"status":"COMPLETED","conclusion":"FAILURE"}]}},"checkSuites":{"nodes":[]}}}]}}
+          {"number":55,"title":"abandoned","url":"https://github.com/btucker/graftty/pull/55","state":"CLOSED","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"mergeable":"CONFLICTING","headRefOid":"test-head-55","headRef":{"target":{"oid":"test-head-55","statusCheckRollup":{"state":"FAILURE","contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"status":"COMPLETED","conclusion":"FAILURE"}]}},"checkSuites":{"nodes":[]}}}}
         ]
         """
         fake.stub(command: "gh", args: GitHubPRFetcher.listArguments(origin: origin),
@@ -322,8 +366,8 @@ struct GitHubPRFetcherTests {
         let fake = FakeCLIExecutor()
         let stdout = """
         [
-          {"number":201,"title":"old","url":"https://github.com/btucker/graftty/pull/201","state":"CLOSED","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"mergeable":"UNKNOWN","headRefOid":"test-head-201","commits":{"nodes":[]}},
-          {"number":202,"title":"new","url":"https://github.com/btucker/graftty/pull/202","state":"OPEN","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"mergeable":"MERGEABLE","headRefOid":"test-head-202","commits":{"nodes":[]}}
+          {"number":201,"title":"old","url":"https://github.com/btucker/graftty/pull/201","state":"CLOSED","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"mergeable":"UNKNOWN","headRefOid":"test-head-201","headRef":null},
+          {"number":202,"title":"new","url":"https://github.com/btucker/graftty/pull/202","state":"OPEN","headRefName":"feat","headRepositoryOwner":{"login":"btucker"},"mergeable":"MERGEABLE","headRefOid":"test-head-202","headRef":null}
         ]
         """
         fake.stub(command: "gh", args: GitHubPRFetcher.listArguments(origin: origin),

@@ -36,7 +36,7 @@ struct PRStatusStoreIntegrationTests {
             command: "gh",
             args: GitHubPRFetcher.listArguments(origin: Self.origin),
             output: CLIOutput(
-                stdout: gitHubPRResponse(#"[{"number":10,"title":"hello","url":"https://github.com/foo/bar/pull/10","state":"OPEN","headRefName":"feature/x","headRepositoryOwner":{"login":"foo"},"mergeable":"MERGEABLE","headRefOid":"test-head-10","commits":{"nodes":[]}}]"#),
+                stdout: gitHubPRResponse(#"[{"number":10,"title":"hello","url":"https://github.com/foo/bar/pull/10","state":"OPEN","headRefName":"feature/x","headRepositoryOwner":{"login":"foo"},"mergeable":"MERGEABLE","headRefOid":"test-head-10","headRef":null}]"#),
                 stderr: "",
                 exitCode: 0
             )
@@ -93,8 +93,8 @@ struct PRStatusStoreIntegrationTests {
             output: CLIOutput(
                 stdout: gitHubPRResponse("""
                 [
-                  {"number":100,"title":"A","url":"https://github.com/foo/bar/pull/100","state":"OPEN","headRefName":"branchA","headRepositoryOwner":{"login":"foo"},"mergeable":"MERGEABLE","headRefOid":"test-head-100","commits":{"nodes":[]}},
-                  {"number":200,"title":"B","url":"https://github.com/foo/bar/pull/200","state":"OPEN","headRefName":"branchB","headRepositoryOwner":{"login":"foo"},"mergeable":"MERGEABLE","headRefOid":"test-head-200","commits":{"nodes":[]}}
+                  {"number":100,"title":"A","url":"https://github.com/foo/bar/pull/100","state":"OPEN","headRefName":"branchA","headRepositoryOwner":{"login":"foo"},"mergeable":"MERGEABLE","headRefOid":"test-head-100","headRef":null},
+                  {"number":200,"title":"B","url":"https://github.com/foo/bar/pull/200","state":"OPEN","headRefName":"branchB","headRepositoryOwner":{"login":"foo"},"mergeable":"MERGEABLE","headRefOid":"test-head-200","headRef":null}
                 ]
                 """),
                 stderr: "", exitCode: 0

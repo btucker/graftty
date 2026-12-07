@@ -610,10 +610,9 @@ extension PRStatusStore {
         .seconds(20)
     }
 
-    /// Per-repo polling eligibility floor. Base value 60s: `gh api
-    /// graphql` is counted
-    /// against the 5,000-point/hour GraphQL budget, separate from
-    /// REST), and PR/CI/merge state changes on a minute scale, so a
+    /// Per-repo polling eligibility floor. Base value 60s: GitHub's GraphQL
+    /// API has a separate 5,000-point hourly budget, and PR/CI/merge state
+    /// changes on a minute scale, so a
     /// tighter cadence only burns quota — a 5s cadence exhausted the
     /// entire GraphQL budget on a single repo. Window focus and push
     /// events still `pulse()` an immediate fetch, so perceived
