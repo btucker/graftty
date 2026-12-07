@@ -6084,6 +6084,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.222** When a Claude transcript line is written in two pieces, the application shall decode it once, after it is complete.
 
+**AGENT-6.223** While Chat follows a Claude tab, the application shall show the session file's idle, busy, and waiting status as an idle, active, and waiting-on-request turn.
+
 ## CLI — CLI
 
 ### CLI-1.x
