@@ -7,6 +7,13 @@ private struct OpenWorktreeContextKey: EnvironmentKey {
     static let defaultValue: (() -> Void)? = nil
 }
 
+extension Host {
+    /// The owning host and the worktree's path, for where the user left it on this phone (CONTEXT-113).
+    func departureKey(worktreePath: String) -> String {
+        WorktreeDepartureStore.key(host: remoteDeviceID?.value ?? id.uuidString, worktreePath: worktreePath)
+    }
+}
+
 extension EnvironmentValues {
     var openWorktreeContext: (() -> Void)? {
         get { self[OpenWorktreeContextKey.self] }
@@ -19,6 +26,8 @@ struct MobileWorktreeContextDrawer: ViewModifier {
     var theme: GhosttyThemeColors = .fallback
     /// The phone's sidebar of the worktree's panel and agent cards. It receives the drawer's close action.
     var sidebar: ((@escaping () -> Void) -> AnyView)? = nil
+    /// Opening the sidebar is an arrival in this worktree (CONTEXT-113).
+    var departureKey: String? = nil
     @Environment(\.biometricGate) private var gate
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -93,6 +102,7 @@ struct MobileWorktreeContextDrawer: ViewModifier {
     private func open() {
         guard gate?.state != .locked else { return }
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        if let departureKey { WorktreeDepartureStore.shared.arrived(at: departureKey) }
         withAnimation(.easeInOut(duration: reduceMotion ? 0 : 0.22)) { isPresented = true }
     }
 

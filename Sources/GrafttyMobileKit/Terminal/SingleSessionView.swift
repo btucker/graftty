@@ -308,14 +308,20 @@ struct SingleSessionView: View {
         .ignoresSafeArea(.keyboard, edges: isTerminalSheet || compactWorkspace != nil ? .bottom : [])
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topSafeAreaInset = $0 }
         .onAppear { agentLaunchSelection.activate() }
-        .onDisappear { agentLaunchSelection.invalidate() }
+        .onDisappear {
+            agentLaunchSelection.invalidate()
+            // Leaving the worktree's view ends a visit the sidebar began (CONTEXT-113).
+            if !isTerminalSheet, let path = compactWorkspace?.path ?? step.worktreePath {
+                WorktreeDepartureStore.shared.left(step.host.departureKey(worktreePath: path))
+            }
+        }
         .onChange(of: compactWorkspace) { _, workspace in
             if let session = agentLaunchSelection.takeReady(in: workspace) { selectWorkspaceSession(session) }
         }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY + $0.safeAreaInsets.bottom } action: { windowBottom = $0 }
         .modifier(MobileWorktreeContextDrawer(theme: terminalTheme, sidebar: compactWorkspace.map { workspace in
             { close in AnyView(compactSidebar(workspace, close: close)) }
-        }))
+        }, departureKey: compactWorkspace.map { step.host.departureKey(worktreePath: $0.path) }))
         .task(id: isCompactShellRoute) {
             guard isCompactShellRoute, let workspace = compactWorkspace else { return }
             terminalSheetWorktree = workspace
@@ -864,7 +870,11 @@ struct SingleSessionView: View {
                 remoteOpenControls.fixedSize()
             }
             WorkspaceInputRequest(context: worktreeContext, selectedSession: step.sessionName,
-                                  reservesSpaceWhenDismissed: true, onSelect: selectWorkspaceSession)
+                                  reservesSpaceWhenDismissed: true, onSelect: { session in
+                                      // Going to the question acts in this worktree (CONTEXT-113).
+                                      WorktreeDepartureStore.shared.acted(in: step.host.departureKey(worktreePath: workspace.path))
+                                      selectWorkspaceSession(session)
+                                  })
             if let chip = CompactAgentBar.askingChip(worktree: workspace,
                 context: worktreeContext ?? SidebarWorktreeContext(worktree: workspace), session: step.sessionName) {
                 Button { selectWorkspaceSession(chip.session) } label: {

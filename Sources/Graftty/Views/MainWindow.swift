@@ -366,8 +366,10 @@ struct MainWindow: View {
                 terminalManager.view(for: target.pane)?.window?.makeKeyAndOrderFront(nil)
             })
         }
-        .onChange(of: currentNavigationTarget, initial: true) { _, target in
+        .onChange(of: currentNavigationTarget, initial: true) { previous, target in
             worktreeHistory.record(target)
+            if let previous, previous != target { WorktreeDepartureStore.shared.left(previous.departureKey) }
+            if let target { WorktreeDepartureStore.shared.arrived(at: target.departureKey) }
             if selectedRemoteWorktreePath == nil { workspaceWindow.remotePaneID = nil }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeMainNotification)) { event in
@@ -547,7 +549,13 @@ struct MainWindow: View {
             openContextWorktree(path, remoteIdentity: identity)
         }, revealInTerminal: { [identity = selectedRemoteIdentity] request in
             await revealInTerminal(request, remoteIdentity: identity)
-        }, answerQuestion: contextAnswer, dismissNotice: contextNoticeDismissal)
+        }, answerQuestion: contextAnswer.map { answer in
+            { [key = currentNavigationTarget?.departureKey] request in
+                // Answering counts the visit (CONTEXT-113).
+                if let key { WorktreeDepartureStore.shared.acted(in: key) }
+                return await answer(request)
+            }
+        }, dismissNotice: contextNoticeDismissal)
     }
 
     /// Answers go to this Mac's own pane, or through the selected remote Mac.

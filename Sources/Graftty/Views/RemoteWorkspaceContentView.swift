@@ -142,7 +142,9 @@ struct RemoteWorkspaceContentView: View {
             purpose: context.brief.map {
                 AnyView(WorktreePurposeBlock(brief: $0, foreground: terminalManager.theme.foreground,
                                              stats: worktree.stats, prBadge: worktree.prBadge,
-                                             showsNowSummary: WorktreePurposeBlock.showsStatus(leadIsShown: leadIsShown)))
+                                             showsNowSummary: WorktreePurposeBlock.showsStatus(leadIsShown: leadIsShown),
+                                             agents: worktree.agents ?? [],
+                                             since: WorktreeDepartureStore.shared.leftAt(WorktreeNavigationTarget.remote(identity, worktree.path).departureKey)))
             },
             notices: WorktreeUnroutedNotices(context: attentionContext, cardSessions: Set(tiles.compactMap(\.session)),
                                              foreground: terminalManager.theme.foreground).map { AnyView($0) },

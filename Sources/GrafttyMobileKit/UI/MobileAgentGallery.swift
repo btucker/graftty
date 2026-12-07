@@ -203,7 +203,9 @@ struct MobileAgentGalleryColumn: View {
                     WorktreePurposeBlock(brief: brief, foreground: theme.foreground,
                                          stats: worktree.stats, prBadge: worktree.prBadge,
                                          showsNowSummary: WorktreePurposeBlock.showsStatus(
-                                             leadIsShown: agents.contains { $0.isPrimary && !$0.status.isFinished }))
+                                             leadIsShown: agents.contains { $0.isPrimary && !$0.status.isFinished }),
+                                         agents: worktree.agents ?? [],
+                                         since: WorktreeDepartureStore.shared.leftAt(host.departureKey(worktreePath: worktree.path)))
                 }
                 MobileAgentGalleryGrid(host: host, worktree: worktree, context: context, agents: agents, onStage: onStage,
                     columns: 1, tileSize: CGSize(width: Self.width - 20, height: 150), theme: theme,
@@ -212,6 +214,13 @@ struct MobileAgentGalleryColumn: View {
             .padding(.horizontal, 10).padding(.vertical, 10)
         }
         .scrollClipDisabled()
+        // The iPad keeps this column beside the worktree, so showing it is the visit (CONTEXT-113).
+        .onAppear { WorktreeDepartureStore.shared.arrived(at: host.departureKey(worktreePath: worktree.path)) }
+        .onDisappear { WorktreeDepartureStore.shared.left(host.departureKey(worktreePath: worktree.path)) }
+        .onChange(of: worktree.path) { previous, path in
+            WorktreeDepartureStore.shared.left(host.departureKey(worktreePath: previous))
+            WorktreeDepartureStore.shared.arrived(at: host.departureKey(worktreePath: path))
+        }
         .frame(width: Self.width)
         .worktreeColumnWash()
         .background {
@@ -266,7 +275,9 @@ struct MobileAgentSidebar: View {
                             WorktreePurposeBlock(brief: brief, foreground: theme.foreground,
                                                  stats: worktree.stats, prBadge: worktree.prBadge,
                                                  showsNowSummary: WorktreePurposeBlock.showsStatus(
-                                                 leadIsShown: agents.contains { $0.isPrimary && !$0.status.isFinished }))
+                                                 leadIsShown: agents.contains { $0.isPrimary && !$0.status.isFinished }),
+                                                 agents: worktree.agents ?? [],
+                                                 since: WorktreeDepartureStore.shared.leftAt(host.departureKey(worktreePath: worktree.path)))
                         }
                         MobileAgentGalleryGrid(host: host, worktree: worktree, context: context,
                             agents: agents, onStage: [stagedSession],
