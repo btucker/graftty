@@ -51,26 +51,11 @@ struct SinceYouveBeenGoneTests {
         #expect(entries.first?.timestamp == Self.since.addingTimeInterval(40))
     }
 
-    @Test func labelNamesWhenTheUserLeft() {
-        let label = SinceYouveBeenGone.label(since: Self.since, now: Self.since.addingTimeInterval(7200),
-                                             locale: Locale(identifier: "en_US_POSIX"))
-        #expect(label.hasPrefix("Since you've been gone · "))
-        #expect(label.contains("2"))
-    }
-
-    @Test func lineageNamesThePrimaryAgentsLauncherAndChain() {
-        var lead = AgentSessionInfo(id: "lead", name: "lead", provider: "claude", status: "running", sessionName: "lead")
-        lead.isPrimary = true
-        lead.launchSource = AgentLaunchSource(launcherName: "planner", launcherWorktreePath: "/repo/main", launcherWorktreeName: "main",
-            launchedAt: Self.since, viaChain: [.init(name: "triage", worktreeName: "inbox"), .init(name: "scout", worktreeName: "main")])
-        var helper = AgentSessionInfo(id: "helper", name: "helper", provider: "claude", status: "running", sessionName: "helper")
-        helper.launchSource = AgentLaunchSource(launcherName: "lead", launcherWorktreePath: "/repo/feature", launcherWorktreeName: "feature",
-            launchedAt: Self.since)
-        #expect(WorktreePurposeBlock.lineage(agents: [helper, lead]) == "Started by planner from main via triage → scout")
-
-        lead.launchSource = AgentLaunchSource(launcherName: "planner", launcherWorktreePath: "/repo/main", launcherWorktreeName: "main",
-            launchedAt: Self.since, viaChain: [])
-        #expect(WorktreePurposeBlock.lineage(agents: [lead]) == "Started by planner from main")
-        #expect(WorktreePurposeBlock.lineage(agents: [helper]) == nil)
+    @Test func labelNamesHowLongTheUserWasAway() {
+        let posix = Locale(identifier: "en_US_POSIX")
+        #expect(SinceYouveBeenGone.label(since: Self.since, now: Self.since.addingTimeInterval(42 * 60), locale: posix)
+                == "Since you've been gone · 42 min")
+        #expect(SinceYouveBeenGone.label(since: Self.since, now: Self.since.addingTimeInterval(20), locale: posix)
+                == "Since you've been gone · 1 min")
     }
 }

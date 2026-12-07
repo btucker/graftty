@@ -33,11 +33,17 @@ public struct SinceYouveBeenGone {
         }
     }
 
+    /// "Since you've been gone · 42 min": how long ago, in its largest unit, at least a minute.
     public static func label(since: Date, now: Date = Date(), locale: Locale = .current) -> String {
-        let formatter = RelativeDateTimeFormatter()
+        let formatter = DateComponentsFormatter()
+        var calendar = Calendar.current
+        calendar.locale = locale
+        formatter.calendar = calendar
         formatter.unitsStyle = .short
-        formatter.locale = locale
-        return "Since you've been gone · " + formatter.localizedString(for: since, relativeTo: now)
+        formatter.allowedUnits = [.day, .hour, .minute]
+        formatter.maximumUnitCount = 1
+        let elapsed = max(60, now.timeIntervalSince(since))
+        return "Since you've been gone · " + (formatter.string(from: elapsed) ?? "")
     }
 }
 

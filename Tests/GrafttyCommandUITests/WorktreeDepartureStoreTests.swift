@@ -83,6 +83,19 @@ struct WorktreeDepartureStoreTests {
         #expect(store.leftAt(Self.key) == leftAt)
     }
 
+    @Test func readingDoesNotWrite() {
+        let (store, clock, defaults) = makeStore()
+        store.arrived(at: Self.key)
+        clock.advance(12)
+        let leftAt = clock.now
+        store.left(Self.key)
+        let before = NSDictionary(dictionary: defaults.dictionaryRepresentation().filter { $0.key.hasPrefix("graftty.worktreeDeparture.") })
+        clock.advance(121)
+        #expect(store.leftAt(Self.key) == leftAt)
+        let after = NSDictionary(dictionary: defaults.dictionaryRepresentation().filter { $0.key.hasPrefix("graftty.worktreeDeparture.") })
+        #expect(before.isEqual(after))
+    }
+
     @Test func keysAreSeparatePerHostAndWorktree() {
         let (store, clock, _) = makeStore()
         let other = WorktreeDepartureStore.key(host: "host-b", worktreePath: "/repo/feature")

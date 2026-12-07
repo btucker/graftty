@@ -50,18 +50,26 @@ public final class WorktreeDepartureStore {
         store(record, for: key)
     }
 
-    /// Where the user last left this worktree, once the departure has committed.
+    /// Where the user last left this worktree, once the departure has committed. A pure read, safe in a view body.
     public func leftAt(_ key: String) -> Date? {
-        settle(key)
-        return record(key).leftAt.map(Date.init(timeIntervalSinceReferenceDate:))
+        committed(record(key)).map(Date.init(timeIntervalSinceReferenceDate:))
     }
 
     private struct Record { var leftAt: Double?; var pendingAt: Double? }
 
+    private func isAged(_ pendingAt: Double) -> Bool {
+        now().timeIntervalSinceReferenceDate - pendingAt >= Self.pendingCommit
+    }
+
+    /// The committed departure, counting a pending one that has aged past two minutes.
+    private func committed(_ record: Record) -> Double? {
+        if let pendingAt = record.pendingAt, isAged(pendingAt) { return pendingAt }
+        return record.leftAt
+    }
+
     private func settle(_ key: String) {
         var record = self.record(key)
-        guard let pendingAt = record.pendingAt,
-              now().timeIntervalSinceReferenceDate - pendingAt >= Self.pendingCommit else { return }
+        guard let pendingAt = record.pendingAt, isAged(pendingAt) else { return }
         record.leftAt = pendingAt
         record.pendingAt = nil
         store(record, for: key)
