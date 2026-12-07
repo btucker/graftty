@@ -13,16 +13,24 @@ public struct PushSettingsView: View {
     }
     public var body: some View {
         Section {
-            TextField("Graftty server URL", text: $service.serviceURL)
+            if !service.isSignedIn {
+                Text("""
+                    To get an alert on your iPhone or iPad when an agent on your Mac needs attention, \
+                    sign in with the same GitHub account on both devices. \
+                    Your Mac encrypts the alert text so only the paired device receiving it can read it. \
+                    You can pair devices and use terminals without signing in.
+                    """)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            TextField("Notification relay URL", text: $service.serviceURL)
                 .disabled(service.isSignedIn || service.isBusy)
                 .autocorrectionDisabled()
-            Text("Send encrypted agent alerts between paired devices signed in to the same relay account.")
-                .font(.caption).foregroundStyle(.secondary)
             if service.isSignedIn {
                 if let requestPermission {
                     Button("Allow notifications") { Task { await requestPermission() } }
                 }
-                Button("Sign out", role: .destructive) {
+                Button("Sign out of notifications", role: .destructive) {
                     Task {
                         if let signOut { await signOut() }
                         else { await service.signOut() }
