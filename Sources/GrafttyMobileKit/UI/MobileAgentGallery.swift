@@ -195,6 +195,7 @@ struct MobileAgentGalleryColumn: View {
     let onNewAgent: (String) -> Void
     let onMove: (String, String, Bool) -> Void
     var chatSwitch: (String) -> AnyView? = { _ in nil }
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ScrollView(.vertical) {
@@ -220,6 +221,11 @@ struct MobileAgentGalleryColumn: View {
         .onChange(of: worktree.path) { previous, path in
             WorktreeDepartureStore.shared.left(host.departureKey(worktreePath: previous))
             WorktreeDepartureStore.shared.arrived(at: host.departureKey(worktreePath: path))
+        }
+        // Leaving the app leaves the worktree; the two-minute rule absorbs a quick switch.
+        .onChange(of: scenePhase) { _, phase in
+            let key = host.departureKey(worktreePath: worktree.path)
+            if phase == .active { WorktreeDepartureStore.shared.arrived(at: key) } else { WorktreeDepartureStore.shared.left(key) }
         }
         .frame(width: Self.width)
         .worktreeColumnWash()

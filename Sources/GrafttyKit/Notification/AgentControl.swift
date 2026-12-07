@@ -333,8 +333,8 @@ public enum AgentControl {
         }
         if let error = WorktreeAgentLaunchCommand.validationError(prompt: request.prompt) { return .error(error) }
         let repoPath = platform.state.repos[repoIndex].path
-        // The caller's turn-start event may still be a pending handoff file (CONTEXT-107).
-        let drained = await platform.drainAttentionHandoff()
+        // The caller's turn-start event may still be a pending handoff file (CONTEXT-107). Only a caller's turn is read.
+        let drained = request.callerAgentID == nil ? true : await platform.drainAttentionHandoff()
         if let caller = request.callerAgentID, let provider = TeamAgentIdentity(rawValue: caller)?.runtime,
            request.paneSessionName != nil {
             _ = try await sessionContext(path: request.callerWorktree, agentID: caller,

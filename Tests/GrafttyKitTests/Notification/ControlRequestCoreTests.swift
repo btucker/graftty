@@ -186,6 +186,20 @@ struct ControlRequestCoreTests {
         #expect(platform.notifications.count == 1)
     }
 
+    /// CONTEXT-107: only an agent's launch reads its caller's turn, so a launch with no caller agent skips the drain.
+    @Test("A launch without a caller agent does not wait for the Attention handoff")
+    func callerlessLaunchSkipsTheHandoffDrain() async throws {
+        let platform = try RecordingPlatform()
+        platform.controlCapabilities.insert(.paneAgent)
+        let response = await ControlRequestCore.handleRequest(.agent(.init(action: .add, callerWorktree: "/repo",
+            name: "Uploader", worktree: "/repo", provider: .claude)), platform: platform)
+        guard case .agents = response else {
+            Issue.record("Expected agent launch, got \(String(describing: response))")
+            return
+        }
+        #expect(platform.drainCalls == 0)
+    }
+
     /// CONTEXT-106: a stop that reaches the host through the socket fallback ends the agent's turn too.
     @Test("A socket Stop ends the agent's active turn")
     func socketStopEndsActiveTurn() async throws {

@@ -26,12 +26,13 @@ public final class WorktreeDepartureStore {
     public func arrived(at key: String) {
         settle(key)
         var record = self.record(key)
-        if record.pendingAt != nil {
-            // Back within two minutes: the earlier departure stands.
+        let resumesCountedVisit = record.pendingAt != nil
+        if resumesCountedVisit {
+            // Back within two minutes: the earlier departure stands, and the counted visit resumes.
             record.pendingAt = nil
             store(record, for: key)
         }
-        if visits[key] == nil { visits[key] = (now(), false) }
+        if visits[key] == nil { visits[key] = (now(), resumesCountedVisit) }
     }
 
     /// An action counts the visit at once; outside a visit it begins a counted one.

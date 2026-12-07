@@ -3,16 +3,19 @@ import Testing
 @testable import GrafttyCommandUI
 
 @Suite("@spec CONTEXT-113: When the user leaves a worktree after a counted visit and does not return within two minutes, the application shall record where the user left on that device.")
-struct WorktreeDepartureStoreTests {
+final class WorktreeDepartureStoreTests {
     private final class Clock: @unchecked Sendable {
         var now = Date(timeIntervalSinceReferenceDate: 800_000_000)
         func advance(_ seconds: TimeInterval) { now += seconds }
     }
 
     private static let key = WorktreeDepartureStore.key(host: "host-a", worktreePath: "/repo/feature")
+    private let suiteName = "WorktreeDepartureStoreTests.\(UUID().uuidString)"
+
+    deinit { UserDefaults().removePersistentDomain(forName: suiteName) }
 
     private func makeStore() -> (WorktreeDepartureStore, Clock, UserDefaults) {
-        let defaults = UserDefaults(suiteName: "WorktreeDepartureStoreTests.\(UUID().uuidString)")!
+        let defaults = UserDefaults(suiteName: suiteName)!
         let clock = Clock()
         return (WorktreeDepartureStore(defaults: defaults, now: { clock.now }), clock, defaults)
     }
@@ -57,6 +60,21 @@ struct WorktreeDepartureStoreTests {
         store.arrived(at: Self.key)
         clock.advance(200)
         #expect(store.leftAt(Self.key) == earlier)
+    }
+
+    /// A quick return resumes the counted visit, so leaving it soon after still records the departure.
+    @Test func quickReturnResumesTheCountedVisit() {
+        let (store, clock, _) = makeStore()
+        store.arrived(at: Self.key)
+        clock.advance(30)
+        store.left(Self.key)
+        clock.advance(20)
+        store.arrived(at: Self.key)
+        clock.advance(3)
+        let leftAt = clock.now
+        store.left(Self.key)
+        clock.advance(121)
+        #expect(store.leftAt(Self.key) == leftAt)
     }
 
     @Test func shortVisitWithActionCounts() {

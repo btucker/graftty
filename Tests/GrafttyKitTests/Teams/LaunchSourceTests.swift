@@ -118,6 +118,7 @@ struct LaunchSourceTests {
         @Test("A launcher's own launch prompt is never quoted as the user's words", arguments: [
             "Investigate the flaky upload test",
             "  \nInvestigate the flaky upload test",
+            "Investigate the flaky upload test  \t",
             String(repeating: "Investigate the flaky upload test. ", count: 80),
         ])
         func launcherLaunchPromptIsNeverUserWords(task: String) async throws {
@@ -128,6 +129,24 @@ struct LaunchSourceTests {
             #expect(launch.answeredProposal == nil)
             #expect(launch.launcherName == "Planner")
             #expect(launch.launcherWorktreePath == "/repo")
+        }
+
+        @Test("User words that only begin with the launcher's task are still the user's")
+        func userWordsBeginningWithTheLaunchTaskAreKept() async throws {
+            let (source, _) = try await base.launch(prepareOwner: { $0.initialPrompt = "Fix the tests" },
+                                                    stage: LaunchSourceTests.userTurn("Fix the tests in Parser too, then add a reviewer"))
+            #expect(try #require(source).words == "Fix the tests in Parser too, then add a reviewer")
+        }
+
+        @Test func launcherLaunchPromptWithImageReferencesIsNeverUserWords() async throws {
+            let (source, _) = try await base.launch(prepareOwner: { $0.initialPrompt = "Investigate the flaky upload test" }) { row in
+                let owner = row.agents[0]
+                let task = WorktreeAgentLaunchCommand.initialPrompt(owner.initialPrompt)
+                    + "\n\nRead the following attached images before working on this task:\n- /tmp/a.png"
+                let input = WorktreeHistory.UserInput(text: owner.launchPrompt(task), at: .now, runtime: "codex")
+                row.recordTurnProgress(input: input, agentID: LaunchSourceTests.caller, sessionID: "s1", hookEvent: .userPromptSubmit)
+            }
+            #expect(try #require(source).words == nil)
         }
 
         @Test func retriedLauncherLaunchPromptIsNeverUserWords() async throws {
