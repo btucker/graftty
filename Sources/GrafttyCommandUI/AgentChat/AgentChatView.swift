@@ -223,6 +223,13 @@ public struct AgentChatView: View {
         !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// AGENT-6.233: the user's text no longer matches what the terminal holds.
+    private var terminalDraftHint: some View {
+        Label("Terminal draft changed", systemImage: "apple.terminal")
+            .font(.caption).foregroundStyle(.secondary)
+            .help(model.snapshot?.terminalDraft ?? "")
+    }
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !model.isBrowsingCommands { matchRow }
@@ -232,6 +239,8 @@ public struct AgentChatView: View {
             } else if model.snapshot?.turnState == .active, hasNonEmptyDraft {
                 Text("Working — you can send once this turn finishes.")
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
+            } else if model.terminalDraftDiverged {
+                terminalDraftHint.padding(.horizontal, 4)
             }
             HStack(alignment: .bottom, spacing: 4) {
                 if model.snapshot?.commands.isEmpty == false {
@@ -449,6 +458,11 @@ public struct AgentChatView: View {
                 Divider().opacity(0.5)
                 Label(notice, systemImage: "exclamationmark.circle")
                     .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+            } else if model.terminalDraftDiverged {
+                Divider().opacity(0.5)
+                terminalDraftHint
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14).padding(.vertical, 8)
             }

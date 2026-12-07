@@ -9,18 +9,22 @@ public final class AgentChatService {
     private let host: AgentChatHost
     private let storage: CodexAppServerSessionStorage
     private let presence: TeamPresenceStorage?
+    private let claudeDirectory: URL
     private let state: @MainActor () -> AppState
 
-    /// `presence` holds the records that locate Antigravity agent servers.
+    /// `presence` holds the records that locate Antigravity agent servers;
+    /// `claudeDirectory` holds Claude's `sessions` and `projects`.
     public init(
         host: AgentChatHost = AgentChatHost(),
         storage: CodexAppServerSessionStorage,
         presence: TeamPresenceStorage? = nil,
+        claudeDirectory: URL = ClaudePeerSessionRegistry.defaultDirectory().deletingLastPathComponent(),
         state: @escaping @MainActor () -> AppState
     ) {
         self.host = host
         self.storage = storage
         self.presence = presence
+        self.claudeDirectory = claudeDirectory
         self.state = state
     }
 
@@ -103,6 +107,9 @@ public final class AgentChatService {
         if agent.provider == .antigravity {
             return await resolveAntigravity(agent, teamID: teamID, worktreePath: worktreePath, sessionName: sessionName)
         }
+        if agent.provider == .claude {
+            return await resolveClaude(agent, worktreePath: worktreePath, sessionName: sessionName)
+        }
         let storage = storage
         let record: CodexAppServerSessionRecord? = await OffMainIO.run {
             guard let sessionName else { return nil }
@@ -115,6 +122,20 @@ public final class AgentChatService {
             } ?? false
         } ?? false
         return AgentChatHost.resolve(agent: agent, record: record, appServerIsRunning: running)
+    }
+
+    /// Claude's session file for the conversation names a live pid, and the
+    /// conversation's transcript exists.
+    private func resolveClaude(_ agent: ManagedAgent, worktreePath: String, sessionName: String?) async -> AgentChatResolution {
+        let sessions = claudeDirectory.appendingPathComponent("sessions")
+        let projects = claudeDirectory.appendingPathComponent("projects")
+        let sessionID = agent.providerSessionID ?? ""
+        let (transcript, status) = await OffMainIO.run {
+            (ClaudeTranscriptLocator.transcript(sessionID: sessionID, worktreePath: worktreePath, projectsDirectory: projects),
+             ClaudeSessionStatus.find(sessionID: sessionID, in: sessions, isAlive: TeamPresenceMonitor.kernelIsAlive))
+        }
+        return AgentChatHost.resolveClaude(agent: agent, transcript: transcript, status: status,
+                                           sessionsDirectory: sessions, paneSessionName: sessionName)
     }
 
     /// The tab's own pane registered the `agy` process, and that process is

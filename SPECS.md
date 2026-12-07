@@ -6104,6 +6104,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.232** When a Chat message is submitted to an idle Claude tab, the application shall clear the terminal draft with Ctrl-E, Ctrl-U, Backspace passes, paste the text in one bracketed paste, then send Return as a separate write.
 
+**AGENT-6.233** While a Chat composer is untouched, the application shall follow the mirrored terminal draft; once the user edits it, the application shall keep the user's text and show that the terminal draft changed.
+
+**AGENT-6.234** When a viewer opens Chat on a Claude tab, the application shall attach only when Claude's live session file and transcript for the tab's conversation exist, and otherwise report that the session is not connected.
+
 ## CLI — CLI
 
 ### CLI-1.x

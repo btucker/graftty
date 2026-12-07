@@ -213,6 +213,8 @@ struct ClaudeChatSessionTests {
             "\u{05}\u{15}\u{7F}", "\u{05}\u{15}\u{7F}", "\u{1B}[200~Run the tests\u{1B}[201~", "\r",
         ])
         #expect(await session.snapshot.turnState == .active)
+        // Mirroring pauses for the turn; viewers see the box Claude emptied.
+        #expect(await session.snapshot.terminalDraft == "")
         #expect(await session.submit(submission("Run the tests", expected: "first line\nsecond line"), features: .terminalDraft) == .accepted)
         #expect(pane.sent.count == 4)
 

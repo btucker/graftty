@@ -391,4 +391,91 @@ struct AgentChatModelTests {
         #expect(model.unavailable == "Chat is not available for this agent yet. Use Terminal.")
         #expect(model.canSend == false)
     }
+
+    // MARK: - Terminal draft mirroring
+
+    /// Pushes a mirrored terminal draft and waits for the model to see it.
+    private func mirror(_ draft: String?, _ host: Host, _ model: AgentChatModel, sequence: Int) async {
+        host.push.yield(.init(sequence: sequence, event: .terminalDraft(draft)))
+        while model.snapshot?.sequence != sequence { await Task.yield() }
+    }
+
+    @Test("@spec AGENT-6.233: While a Chat composer is untouched, the application shall follow the mirrored terminal draft; once the user edits it, the application shall keep the user's text and show that the terminal draft changed.")
+    func anUntouchedComposerFollowsTheTerminalDraft() async {
+        let host = idleHost()
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+
+        await mirror("draft one", host, model, sequence: 1)
+        #expect(model.draft == "draft one")
+        await mirror("draft two", host, model, sequence: 2)
+        #expect(model.draft == "draft two")
+        #expect(!model.terminalDraftDiverged)
+
+        model.draft = "my words"
+        await mirror("draft three", host, model, sequence: 3)
+        #expect(model.draft == "my words")
+        #expect(model.terminalDraftDiverged)
+
+        host.result = .rejected(.busy)
+        await model.send()
+        #expect(host.submissions.last?.expectedDraft == "draft two")
+    }
+
+    @Test func aChangedTerminalDraftRebasesTheNextSend() async {
+        let host = idleHost()
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        await mirror("a", host, model, sequence: 1)
+        model.draft = "mine"
+        await mirror("b", host, model, sequence: 2)
+
+        host.result = .rejected(.draftChanged)
+        await model.send()
+        #expect(model.notice == "The terminal draft changed. Review and send again.")
+        #expect(model.draft == "mine")
+        #expect(!model.terminalDraftDiverged)
+        host.result = .accepted
+        await model.send()
+        #expect(host.submissions.map(\.expectedDraft) == ["a", "b"])
+    }
+
+    @Test func anAcceptedSendFollowsTheTerminalAgain() async {
+        let host = idleHost()
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        await mirror("", host, model, sequence: 1)
+        model.draft = "hello"
+        await model.send()
+        #expect(model.draft == "")
+        await mirror("typed in the terminal", host, model, sequence: 2)
+        #expect(model.draft == "typed in the terminal")
+    }
+
+    @Test func terminalBackedRejectionsExplainWhatToDo() async {
+        let host = idleHost()
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        await mirror("", host, model, sequence: 1)
+        host.result = .rejected(.unavailable)
+
+        model.draft = "/compact"
+        await model.send()
+        #expect(model.notice == "Slash commands and shell mode aren't supported from Chat.")
+        model.draft = "!ls"
+        await model.send()
+        #expect(model.notice == "Slash commands and shell mode aren't supported from Chat.")
+        model.draft = "hello"
+        await model.send()
+        #expect(model.notice == "Clear the terminal's draft to send from Chat.")
+
+        // A conversation with no terminal draft keeps the general copy.
+        let codex = idleHost()
+        codex.result = .rejected(.unavailable)
+        let (other, otherTask) = await attached(codex)
+        defer { otherTask.cancel() }
+        other.draft = "/review"
+        await other.send()
+        #expect(other.notice == "The agent could not be reached. Your message was not sent.")
+    }
 }

@@ -29,6 +29,8 @@ final class SocketRequestRouter {
     let agentRegistry: ClaudeSessionRegistry
     let remoteMacsModel: RemoteMacsModel
     let remoteTeamRouter: RemoteTeamRouter
+    /// AGENT-6.225: nil leaves Claude's permission hook with the terminal.
+    let chatPermissions: ClaudeChatPermissionRegistry?
 
     init(
         appState: Binding<AppState>,
@@ -43,7 +45,8 @@ final class SocketRequestRouter {
         remoteBranchStore: RemoteBranchStore,
         agentRegistry: ClaudeSessionRegistry,
         remoteMacsModel: RemoteMacsModel,
-        remoteTeamRouter: RemoteTeamRouter
+        remoteTeamRouter: RemoteTeamRouter,
+        chatPermissions: ClaudeChatPermissionRegistry? = nil
     ) {
         self.appState = appState
         self.terminalManager = terminalManager
@@ -61,6 +64,7 @@ final class SocketRequestRouter {
         self.agentRegistry = agentRegistry
         self.remoteMacsModel = remoteMacsModel
         self.remoteTeamRouter = remoteTeamRouter
+        self.chatPermissions = chatPermissions
     }
 
     var parentMCPConnections: MCPConnectionSupervisor?
@@ -86,7 +90,8 @@ final class SocketRequestRouter {
             remoteBranchStore: services.remoteBranchStore,
             agentRegistry: services.claudeSessionRegistry,
             remoteMacsModel: services.remoteMacsModel,
-            remoteTeamRouter: services.remoteTeamRouter
+            remoteTeamRouter: services.remoteTeamRouter,
+            chatPermissions: services.claudeChatPermissions
         )
         parentMCPConnections = services.parentMCPConnections
         drainPendingAttention = { [weak services] in await services?.attentionDrain?.drainAndWait() ?? true }

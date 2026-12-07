@@ -158,6 +158,23 @@ struct AgentChatHostTests {
                                                   appServerIsRunning: true)))
     }
 
+    @Test func claudeTabsOfferChatAndLocateTheirTranscript() throws {
+        var claude = ManagedAgent(name: "Claude", provider: .claude, parent: nil)
+        claude.providerSessionID = "session-1"
+        #expect(AgentChatHost.offers(claude))
+
+        #expect(ClaudeTranscriptLocator.slug("/private/tmp/a.b_c d") == "-private-tmp-a-b-c-d")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("claude-projects-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let elsewhere = root.appendingPathComponent("-somewhere-else")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try Data().write(to: elsewhere.appendingPathComponent("session-1.jsonl"))
+        #expect(ClaudeTranscriptLocator.transcript(sessionID: "session-1", worktreePath: "/repo/wt", projectsDirectory: root)
+            == elsewhere.appendingPathComponent("session-1.jsonl"))
+        #expect(ClaudeTranscriptLocator.transcript(sessionID: "session-9", worktreePath: "/repo/wt", projectsDirectory: root) == nil)
+        #expect(ClaudeTranscriptLocator.transcript(sessionID: "../x", worktreePath: "/repo/wt", projectsDirectory: root) == nil)
+    }
+
     @Test("@spec AGENT-6.216: When a viewer opens Chat on an Antigravity tab, the application shall attach only to a live agent server serving the tab's own conversation and otherwise say why Chat is unavailable.")
     func antigravityResolutionRequiresTheLiveServerForTheConversation() {
         var agent = ManagedAgent(name: "Antigravity", provider: .antigravity, parent: nil)

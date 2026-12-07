@@ -52,12 +52,18 @@ public actor AgentChatHost {
     private let startTimeout: Duration
     private var sessions: [String: (endpoint: AgentChatEndpoint, session: any AgentChatBackend)] = [:]
 
-    public init() {
-        self.init(makeBackend: Self.makeDefaultBackend)
+    /// `claudePermissions` is the registry the control socket fills from
+    /// Claude's permission hook; `zmx` reaches Claude tabs' terminals.
+    public init(claudePermissions: ClaudeChatPermissionRegistry = ClaudeChatPermissionRegistry(), zmx: ZmxLauncher? = nil) {
+        self.init(makeBackend: { endpoint in
+            try await Self.makeDefaultBackend(endpoint, claudePermissions: claudePermissions, zmx: zmx)
+        })
     }
 
     /// Chat is served only by the Mac app; other platforms have no backends.
-    private static func makeDefaultBackend(_ endpoint: AgentChatEndpoint) async throws -> any AgentChatBackend {
+    private static func makeDefaultBackend(
+        _ endpoint: AgentChatEndpoint, claudePermissions: ClaudeChatPermissionRegistry, zmx: ZmxLauncher?
+    ) async throws -> any AgentChatBackend {
         #if os(macOS)
         switch endpoint.target {
         case .codex(let socketPath, let binaryPath):
@@ -73,8 +79,12 @@ public actor AgentChatHost {
                 binding: endpoint.binding, conversationID: conversationID,
                 rpc: AntigravityHTTPRPC(port: port, token: token)
             )
-        case .claude:
-            throw AgentChatHostError.unsupportedPlatform
+        case .claude(let target):
+            guard let zmx else { throw AgentChatHostError.unsupportedPlatform }
+            return ClaudeChatSession(
+                binding: endpoint.binding, target: target,
+                pane: .zmx(launcher: zmx, sessionName: target.paneSessionName), registry: claudePermissions
+            )
         }
         #else
         throw AgentChatHostError.unsupportedPlatform
@@ -96,7 +106,7 @@ public actor AgentChatHost {
     /// Whether a tab may show the Chat / Terminal switch, judged from the
     /// agent alone. `resolve` still decides whether Chat can attach.
     public static func offers(_ agent: ManagedAgent) -> Bool {
-        [.codex, .antigravity].contains(agent.provider) && (agent.status == .running || agent.status == .waiting)
+        [.codex, .antigravity, .claude].contains(agent.provider) && (agent.status == .running || agent.status == .waiting)
             && agent.providerSessionID?.isEmpty == false
     }
 
@@ -118,6 +128,27 @@ public actor AgentChatHost {
         return .endpoint(AgentChatEndpoint(
             binding: binding(agent, conversation),
             target: .antigravity(port: port, conversationID: conversationID, tokenPath: tokenPath)
+        ))
+    }
+
+    /// Binds a Claude tab to its live process: the session file names the
+    /// tab's conversation and its pid is alive, and the transcript exists.
+    static func resolveClaude(
+        agent: ManagedAgent, transcript: URL?, status: ClaudeSessionStatus?, sessionsDirectory: URL,
+        paneSessionName: String?
+    ) -> AgentChatResolution {
+        guard offers(agent), agent.provider == .claude, let conversation = agent.providerSessionID else {
+            return .unavailable("This agent has no running conversation.")
+        }
+        guard let transcript, let status, status.sessionID == conversation, let paneSessionName else {
+            return .unavailable("This Claude session is not connected to Graftty, so Chat cannot attach to it.")
+        }
+        return .endpoint(AgentChatEndpoint(
+            binding: binding(agent, conversation),
+            target: .claude(ClaudeChatTarget(
+                sessionID: conversation, transcriptURL: transcript, sessionsDirectory: sessionsDirectory,
+                paneSessionName: paneSessionName, pid: status.pid
+            ))
         ))
     }
 

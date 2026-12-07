@@ -202,6 +202,67 @@ struct AgentChatServiceTests {
         #expect(opened.all == [.antigravity(port: 6100, conversationID: "conv-1", tokenPath: "/t/1.token")])
     }
 
+    @Test("@spec AGENT-6.234: When a viewer opens Chat on a Claude tab, the application shall attach only when Claude's live session file and transcript for the tab's conversation exist, and otherwise report that the session is not connected.")
+    func aClaudeTabOpensFromItsSessionFileAndTranscript() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-claude-\(UUID().uuidString)")
+        let worktreePath = "/repo/wt"
+        let projects = root.appendingPathComponent("projects/\(ClaudeTranscriptLocator.slug(worktreePath))")
+        let sessions = root.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let slot = PaneSlotID(), pane = PaneSessionID()
+        var agent = ManagedAgent(name: "Claude", provider: .claude, parent: nil)
+        agent.paneSlotID = slot
+        agent.providerSessionID = "session-1"
+        var worktree = WorktreeEntry(path: worktreePath, branch: "wt", state: .running)
+        worktree.paneSessions[slot] = pane
+        worktree.agents = [agent]
+        let state = AppState(repos: [RepoEntry(path: "/repo", displayName: "Repo", worktrees: [worktree])])
+        let opened = Targets()
+        let service = AgentChatService(
+            host: AgentChatHost(makeBackend: { endpoint in
+                opened.append(endpoint.target)
+                return AntigravityChatSession(
+                    binding: endpoint.binding, conversationID: "x",
+                    rpc: FakeAntigravityRPC(history: Data(#"{"steps":[]}"#.utf8))
+                )
+            }),
+            storage: CodexAppServerSessionStorage(rootDirectory: root), claudeDirectory: root,
+            state: { state }
+        )
+        let notConnected = "This Claude session is not connected to Graftty, so Chat cannot attach to it."
+
+        if case .unavailable(let reason) = await service.open(worktreePath: worktreePath, agentID: agent.id) {
+            #expect(reason == notConnected)
+        } else {
+            Issue.record("expected Chat to be unavailable without a transcript")
+        }
+
+        let transcript = projects.appendingPathComponent("session-1.jsonl")
+        try Data().write(to: transcript)
+        let pid = ProcessInfo.processInfo.processIdentifier
+        if case .unavailable(let reason) = await service.open(worktreePath: worktreePath, agentID: agent.id) {
+            #expect(reason == notConnected)
+        } else {
+            Issue.record("expected Chat to be unavailable without a live session file")
+        }
+
+        try Data(#"{"pid":\#(pid),"sessionId":"session-1","status":"idle"}"#.utf8)
+            .write(to: sessions.appendingPathComponent("\(pid).json"))
+        #expect(attached(await service.open(worktreePath: worktreePath, agentID: agent.id)) != nil)
+        guard case .claude(let target)? = opened.all.first else {
+            Issue.record("expected a Claude target")
+            return
+        }
+        #expect(target.sessionID == "session-1")
+        #expect(target.transcriptURL.standardizedFileURL.path == transcript.standardizedFileURL.path)
+        #expect(target.sessionsDirectory.standardizedFileURL.path == sessions.standardizedFileURL.path)
+        #expect(target.paneSessionName == ZmxLauncher.sessionName(for: pane))
+        #expect(target.pid == pid)
+    }
+
     final class Targets: @unchecked Sendable {
         private let lock = NSLock()
         private var targets: [AgentChatEndpoint.Target] = []

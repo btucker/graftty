@@ -182,6 +182,8 @@ actor ClaudeChatSession: AgentChatBackend {
             if !confirmed { confirmed = await readDraft() == "" }
             if confirmed {
                 if !feed.isEnded, feed.snapshot.turnState == .idle { feed.emit(.turnState(.active)) }
+                // Mirroring pauses until the turn ends; the box Claude submitted is empty.
+                if !feed.isEnded, feed.snapshot.terminalDraft != "" { feed.emit(.terminalDraft("")) }
                 return .accepted
             }
         }
