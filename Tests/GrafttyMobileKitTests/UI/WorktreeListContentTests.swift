@@ -372,6 +372,65 @@ struct WorktreeListContentTests {
         #expect(selection?.1.layout?.leaves.first?.sessionName == "relay-pane-pin")
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func pinnedPileFansOutInlineAndOpensSelectedHost() async throws {
+        let directory = try RemoteConnectionTestSupport.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let studioHost = try RemoteConnectionTestSupport.makePairedHost(directory: directory)
+        let miniHost = try RemoteConnectionTestSupport.makePairedHost(directory: directory)
+        let coordinator = RemoteConnectionCoordinator(directory: directory)
+
+        let studioOrigin = WorktreeOrigin(deviceID: RemoteDeviceID(value: "studio"), deviceLabel: "Studio", relayDepth: 0)
+        let miniOrigin = WorktreeOrigin(deviceID: RemoteDeviceID(value: "mini"), deviceLabel: "Mini", relayDepth: 0)
+        let studioProject = SidebarProject(
+            id: "studio:repo", repositoryID: "studio:repo", name: "repo",
+            owner: studioOrigin, isAvailable: true, originKey: "github.com/org/repo"
+        )
+        let miniProject = SidebarProject(
+            id: "mini:repo", repositoryID: "mini:repo", name: "repo",
+            owner: miniOrigin, isAvailable: true, originKey: "github.com/org/repo"
+        )
+        let studioMain = WorktreePanes(
+            path: "/repo", displayName: "repo", repoDisplayName: "repo", repositoryID: "studio:repo",
+            displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil, stats: nil,
+            attentionText: nil, layout: nil, origin: studioOrigin,
+            sidebar: .init(id: "studio:main", projectID: studioProject.id, isPinned: true)
+        )
+        let miniMain = WorktreePanes(
+            path: "/repo", displayName: "repo", repoDisplayName: "repo", repositoryID: "mini:repo",
+            displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil, stats: nil,
+            attentionText: nil, layout: nil, origin: miniOrigin,
+            sidebar: .init(id: "mini:main", projectID: miniProject.id, isPinned: true)
+        )
+
+        let feed = MultiHostFeed(coordinator: coordinator)
+        feed.setHosts([studioHost, miniHost])
+        feed.receive(.frame(.snapshot([studioMain], sidebar: SidebarSnapshot(projects: [studioProject]))), from: studioHost)
+        feed.receive(.frame(.snapshot([miniMain], sidebar: SidebarSnapshot(projects: [miniProject]))), from: miniHost)
+
+        var selection: (Host, WorktreePanes)?
+        let window = try hostProjects(feed, project: studioProject, onSelect: { selection = ($0, $1) })
+        defer { window.isHidden = true }
+
+        // Collapsed pile shows as one tile summarizing both hosts.
+        let pileLabel = "main, 2 hosts"
+        try await waitUntilRendered(window, [pileLabel])
+        try #require(renderedObjects(in: window)[pileLabel]?.accessibilityActivate() == true)
+
+        // Inline fan-out reveals the collapse header and both individual host tiles.
+        let collapseLabel = "Collapse main pile, 2 hosts"
+        let studioLabel = PinnedTile.accessibilityLabel(name: "repo", host: "Studio", state: .idle)
+        let miniLabel = PinnedTile.accessibilityLabel(name: "repo", host: "Mini", state: .idle)
+        try await waitUntilRendered(window, [collapseLabel, studioLabel, miniLabel])
+
+        // Tapping a fanned host tile selects that host and collapses the pile.
+        try #require(renderedObjects(in: window)[studioLabel]?.accessibilityActivate() == true)
+        for _ in 0..<100 where selection == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(selection?.0.id == studioHost.id)
+        #expect(selection?.1.origin?.deviceLabel == "Studio")
+        try await waitUntilRendered(window, [pileLabel])
+    }
+
     private func activityWorktree(_ name: String, project: String = "repo", pinned: Bool = false,
                                   notice: String? = nil, layout: PaneLayoutNode? = nil,
                                   stop: SidebarAgentStop? = nil, paneIDs: [String: String]? = nil) -> WorktreePanes {

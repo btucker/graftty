@@ -1,0 +1,262 @@
+import SwiftUI
+import GrafttyProtocol
+
+/// A collapsed pile of matching pinned worktrees across multiple hosts
+/// (LAYOUT-2.318). Keeps the bare-shelf look of `PinnedTileFace` while fanning
+/// subtle ghost copies behind the top icon and showing a compact host count pill.
+public struct PinnedTilePileFace: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    let identity: WorktreeIconIdentity
+    let project: SidebarProject
+    let imageData: Data?
+    let word: String
+    /// Shown only while one of the pile's hosts is selected.
+    let hostBadge: String?
+    let hostCount: Int
+    let state: PinnedTileState
+    let isSelected: Bool
+    let isOpening: Bool
+
+    public init(identity: WorktreeIconIdentity, project: SidebarProject, imageData: Data? = nil,
+                word: String, hostBadge: String?, hostCount: Int, state: PinnedTileState,
+                isSelected: Bool, isOpening: Bool = false) {
+        self.identity = identity
+        self.project = project
+        self.imageData = imageData
+        self.word = word
+        self.hostBadge = hostBadge
+        self.hostCount = hostCount
+        self.state = state
+        self.isSelected = isSelected
+        self.isOpening = isOpening
+    }
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    public var body: some View {
+        PinnedTileChrome(word: word, hostBadge: hostBadge, state: state, isSelected: isSelected,
+                         isOpening: isOpening, statusCorner: .topLeading) {
+            fannedIcon
+                .overlay(alignment: .topTrailing) {
+                    countPill
+                        .offset(x: 4, y: -2)
+                }
+        }
+    }
+
+    private var fannedIcon: some View {
+        ZStack {
+            if hostCount >= 3 {
+                iconGlyph
+                    .scaleEffect(0.84)
+                    .rotationEffect(.degrees(10))
+                    .offset(x: 6, y: -2)
+                    .opacity(isDark ? 0.42 : 0.35)
+            }
+            if hostCount >= 2 {
+                iconGlyph
+                    .scaleEffect(0.88)
+                    .rotationEffect(.degrees(-8))
+                    .offset(x: -5, y: -1)
+                    .opacity(isDark ? 0.62 : 0.55)
+            }
+            iconGlyph
+                .scaleEffect(0.94)
+                .offset(y: 2)
+                .shadow(color: .black.opacity(isDark ? 0.38 : 0.16), radius: 2, y: 1)
+        }
+        .frame(minWidth: 44)
+    }
+
+    @ViewBuilder
+    private var iconGlyph: some View {
+        if identity == .none {
+            Image(systemName: "arrow.triangle.branch").font(.system(size: 17)).foregroundStyle(.secondary)
+        } else {
+            WorktreeIdentityView(identity: identity, project: project, imageData: imageData, size: 34, maxWidth: 44)
+        }
+    }
+
+    private var countPill: some View {
+        let isWaiting = state == .waiting
+        return Text("\(hostCount)")
+            .font(.system(size: 9, weight: .bold))
+            .monospacedDigit()
+            .foregroundStyle(isWaiting ? Color.black.opacity(0.85) : Color.primary)
+            .padding(.horizontal, 4)
+            .frame(minWidth: 15, minHeight: 15)
+            .background {
+                Capsule()
+                    .fill(isWaiting ? AgentStatusDot.asking : (isDark ? Color(white: 0.22) : Color(white: 0.96)))
+                    .overlay {
+                        Capsule().strokeBorder(
+                            isWaiting ? Color.white.opacity(0.28) : Color.primary.opacity(isDark ? 0.18 : 0.14),
+                            lineWidth: 0.75
+                        )
+                    }
+                    .shadow(color: .black.opacity(isDark ? 0.4 : 0.14), radius: 1.5, y: 0.5)
+            }
+            .allowsHitTesting(false)
+    }
+}
+
+/// Inline fan-out tray inside `PinnedTileShelf` for an expanded `PinnedTilePile`
+/// (LAYOUT-2.318). Hosts render as normal interactive tiles so selection,
+/// context menus, and reordering work identically on Mac and mobile.
+public struct PinnedTilePileTray<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    let title: String
+    let hostCount: Int
+    let columns: [GridItem]
+    let spacing: CGFloat
+    let onCollapse: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    public init(title: String, hostCount: Int, columns: [GridItem], spacing: CGFloat,
+                onCollapse: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.hostCount = hostCount
+        self.columns = columns
+        self.spacing = spacing
+        self.onCollapse = onCollapse
+        self.content = content
+    }
+
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: PinnedTileFace.cornerRadius, style: .continuous) }
+    private var isDark: Bool { colorScheme == .dark }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Button(action: onCollapse) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text("· \(hostCount) hosts")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 4)
+                    Text("Stack")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.primary.opacity(isDark ? 0.08 : 0.06)))
+                }
+                .padding(.horizontal, 5)
+                .padding(.top, 2)
+                #if !os(macOS)
+                .frame(minHeight: 32)
+                #endif
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Collapse \(title) pile, \(hostCount) hosts")
+
+            LazyVGrid(columns: columns, spacing: spacing) {
+                content()
+            }
+        }
+        .padding(5)
+        .background {
+            shape
+                .fill(isDark ? Color.white.opacity(0.055) : Color.white.opacity(0.45))
+                .overlay {
+                    shape.strokeBorder(Color.primary.opacity(isDark ? 0.10 : 0.08), lineWidth: 0.75)
+                }
+        }
+    }
+}
+
+/// Lays out pinned tiles and piles inside a `PinnedTileShelf`, splitting the
+/// adaptive grid into fixed leading/expanded/trailing slots so an expanded pile
+/// fans out full-width while surrounding grids keep stable SwiftUI identity
+/// (LAYOUT-2.318).
+public struct PinnedTileShelfContent<SingleTile: View, PileTile: View, FannedTile: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let items: [PinnedTileItem]
+    let expandedPileID: String?
+    let columns: [GridItem]
+    let spacing: CGFloat
+    let onCollapse: () -> Void
+    @ViewBuilder let single: (MergedWorktreeRow) -> SingleTile
+    @ViewBuilder let pile: (PinnedTilePile) -> PileTile
+    @ViewBuilder let fanned: (PinnedTilePile, MergedWorktreeRow) -> FannedTile
+
+    public init(
+        items: [PinnedTileItem],
+        expandedPileID: String?,
+        columns: [GridItem],
+        spacing: CGFloat,
+        onCollapse: @escaping () -> Void,
+        @ViewBuilder single: @escaping (MergedWorktreeRow) -> SingleTile,
+        @ViewBuilder pile: @escaping (PinnedTilePile) -> PileTile,
+        @ViewBuilder fanned: @escaping (PinnedTilePile, MergedWorktreeRow) -> FannedTile
+    ) {
+        self.items = items
+        self.expandedPileID = expandedPileID
+        self.columns = columns
+        self.spacing = spacing
+        self.onCollapse = onCollapse
+        self.single = single
+        self.pile = pile
+        self.fanned = fanned
+    }
+
+    public var body: some View {
+        let split = PinnedTilePile.shelfSplit(items: items, expandedPileID: expandedPileID)
+        VStack(alignment: .leading, spacing: spacing) {
+            if !split.before.isEmpty {
+                grid(split.before)
+            }
+            if let grouped = split.expanded {
+                PinnedTilePileTray(
+                    title: grouped.baseWord,
+                    hostCount: grouped.rows.count,
+                    columns: columns,
+                    spacing: spacing,
+                    onCollapse: onCollapse
+                ) {
+                    // LAYOUT-2.232: fanned tiles keep their per-host row identity.
+                    ForEach(grouped.rows) { row in
+                        fanned(grouped, row)
+                    }
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+            }
+            if !split.after.isEmpty {
+                grid(split.after)
+            }
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: expandedPileID)
+        .onChange(of: items) { _, newItems in
+            guard let expandedPileID else { return }
+            let stillExists = newItems.contains {
+                if case .pile(let grouped) = $0 { return grouped.id == expandedPileID }
+                return false
+            }
+            if !stillExists { onCollapse() }
+        }
+    }
+
+    private func grid(_ slice: [PinnedTileItem]) -> some View {
+        LazyVGrid(columns: columns, spacing: spacing) {
+            // LAYOUT-2.232: items are keyed by host+worktree identity, never path alone.
+            ForEach(slice) { item in
+                switch item {
+                case .single(let row): single(row)
+                case .pile(let grouped): pile(grouped)
+                }
+            }
+        }
+    }
+}

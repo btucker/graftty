@@ -1,13 +1,72 @@
 import SwiftUI
 import GrafttyProtocol
 
+/// Shared chrome for `PinnedTileFace` and `PinnedTilePileFace` (LAYOUT-2.242,
+/// LAYOUT-2.318): bare icon + caption + optional subtitle, concentric selected
+/// pad, opening spinner / sleeping moon indicator, and asleep fade.
+struct PinnedTileChrome<Icon: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    let word: String
+    let hostBadge: String?
+    let state: PinnedTileState
+    let isSelected: Bool
+    let isOpening: Bool
+    let statusCorner: Alignment
+    @ViewBuilder let icon: () -> Icon
+
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: PinnedTileFace.cornerRadius, style: .continuous) }
+    private var isDark: Bool { colorScheme == .dark }
+
+    var body: some View {
+        VStack(spacing: 3) {
+            icon()
+                // Full colour whatever the state: on a bare shelf a faded drawing just looks washed out.
+                .frame(height: 36)
+            HStack(spacing: 4) {
+                AgentStatusDot(dot: state.pip.map { $0 == .filled ? .asking : .working })
+                Text(word)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1).truncationMode(.tail)
+            }
+            if let hostBadge {
+                Text(hostBadge)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.tail)
+            }
+        }
+        .padding(.horizontal, 3).padding(.vertical, 5)
+        .frame(maxWidth: .infinity, minHeight: PinnedTileFace.height)
+        .background {
+            // A plain fill: the shelf's glass edge is the only outline, so borders never nest.
+            // Dark: a light pill. Light: a white pill lifted by a hairline shadow, like a
+            // selected segment, so it reads brighter than the niche in both.
+            if isSelected {
+                if isDark {
+                    shape.fill(Color.white.opacity(0.16))
+                } else {
+                    shape.fill(Color.white).shadow(color: .black.opacity(0.12), radius: 1.5, y: 0.5)
+                }
+            }
+        }
+        .overlay(alignment: statusCorner) {
+            if isOpening {
+                ProgressView().controlSize(.mini).padding(4).allowsHitTesting(false)
+            } else if state == .asleep {
+                Image(systemName: "moon.zzz.fill").font(.system(size: 8)).foregroundStyle(.secondary).padding(4)
+            }
+        }
+        .opacity(state == .asleep && !isOpening ? 0.55 : 1)
+        .contentShape(shape)
+    }
+}
+
 /// A pinned agent's tile, the same on Mac and mobile: its icon with its name
 /// below, sitting bare on the shared glass shelf (LAYOUT-2.242). Only the
 /// selected tile gets a pad of its own, and status is one small pip before the
 /// name (LAYOUT-2.225), so a tile never carries more than one cue.
 public struct PinnedTileFace: View {
-    @Environment(\.colorScheme) private var colorScheme
-
     public static let height: CGFloat = 64
     /// Concentric with the shelf, like a selected item in a glass toolbar.
     static let cornerRadius: CGFloat = PinnedTileShelf.cornerRadius - PinnedTileShelf.inset
@@ -28,60 +87,15 @@ public struct PinnedTileFace: View {
         self.hostBadge = hostBadge; self.state = state; self.isSelected = isSelected; self.isOpening = isOpening
     }
 
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous) }
-    private var isDark: Bool { colorScheme == .dark }
-
     public var body: some View {
-        VStack(spacing: 3) {
-            Group {
-                if identity == .none {
-                    Image(systemName: "arrow.triangle.branch").font(.system(size: 17)).foregroundStyle(.secondary)
-                } else {
-                    WorktreeIdentityView(identity: identity, project: project, imageData: imageData, size: 36, maxWidth: 54)
-                }
-            }
-            // Full colour whatever the state: on a bare shelf a faded drawing just looks washed out.
-            .frame(height: 36)
-            HStack(spacing: 4) {
-                pip
-                Text(word)
-                    .font(.system(size: 11, weight: .semibold))
-                    .lineLimit(1).truncationMode(.tail)
-            }
-            if let hostBadge {
-                Text(hostBadge)
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.tail)
+        PinnedTileChrome(word: word, hostBadge: hostBadge, state: state, isSelected: isSelected,
+                         isOpening: isOpening, statusCorner: .topTrailing) {
+            if identity == .none {
+                Image(systemName: "arrow.triangle.branch").font(.system(size: 17)).foregroundStyle(.secondary)
+            } else {
+                WorktreeIdentityView(identity: identity, project: project, imageData: imageData, size: 36, maxWidth: 54)
             }
         }
-        .padding(.horizontal, 3).padding(.vertical, 5)
-        .frame(maxWidth: .infinity, minHeight: Self.height)
-        .background {
-            // A plain fill: the shelf's glass edge is the only outline, so borders never nest.
-            // Dark: a light pill. Light: a white pill lifted by a hairline shadow, like a
-            // selected segment, so it reads brighter than the niche in both.
-            if isSelected {
-                if isDark {
-                    shape.fill(Color.white.opacity(0.16))
-                } else {
-                    shape.fill(Color.white).shadow(color: .black.opacity(0.12), radius: 1.5, y: 0.5)
-                }
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            if isOpening {
-                ProgressView().controlSize(.mini).padding(4).allowsHitTesting(false)
-            } else if state == .asleep {
-                Image(systemName: "moon.zzz.fill").font(.system(size: 8)).foregroundStyle(.secondary).padding(4)
-            }
-        }
-        .opacity(state == .asleep && !isOpening ? 0.55 : 1)
-        .contentShape(shape)
-    }
-
-    private var pip: some View {
-        AgentStatusDot(dot: state.pip.map { $0 == .filled ? .asking : .working })
     }
 }
 
@@ -116,12 +130,18 @@ public struct PinnedTileShelf: ViewModifier {
 extension View {
     public func pinnedTileShelf() -> some View { modifier(PinnedTileShelf()) }
 
+    /// Shared accessibility button wrapper for single pinned tiles and piles.
+    public func pinnedTileAccessibility(label: String, isSelected: Bool, open: @escaping () -> Void) -> some View {
+        accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { open() }
+    }
+
     /// A tile reads as one button, named for its agent, host, and state.
     public func pinnedTileAccessibility(name: String, host: String?, state: PinnedTileState, isSelected: Bool,
                                         open: @escaping () -> Void) -> some View {
-        accessibilityElement(children: .ignore)
-            .accessibilityLabel(PinnedTile.accessibilityLabel(name: name, host: host, state: state))
-            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction { open() }
+        pinnedTileAccessibility(label: PinnedTile.accessibilityLabel(name: name, host: host, state: state),
+                                isSelected: isSelected, open: open)
     }
 }

@@ -1,27 +1,5 @@
 import SwiftUI
-import GrafttyKit
-import GrafttyProtocol
 import GrafttyCommandUI
-
-/// Pinned agents as a grid that grows with them. It never scrolls on its own,
-/// so a tile that lights up can't be hidden.
-struct PinnedTileGrid<Tile: View>: View {
-    let rows: [MergedWorktreeRow]
-    @ViewBuilder let tile: (MergedWorktreeRow) -> Tile
-
-    static var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: PinnedTile.minimumWidth), spacing: 6)]
-    }
-
-    var body: some View {
-        LazyVGrid(columns: Self.columns, spacing: 6) {
-            // LAYOUT-2.232: tiles are keyed by their row, which names the host.
-            // A tile must not set its own `.id` from its path: two hosts can
-            // keep a checkout at the same path, and the clash blanks a cell.
-            ForEach(rows) { tile($0) }
-        }
-    }
-}
 
 /// A tile accepts the same drops a pinned row does. Tiles sit side by side,
 /// so a drop lands before or after a tile by which half it falls on.

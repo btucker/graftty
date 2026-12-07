@@ -556,6 +556,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.317** When a Docker runner serves a linked worktree drawing, the application shall return a palette-colored, outlined PNG at the revision advertised to Mac and mobile clients.
 
+**LAYOUT-2.318** While the same pinned worktree exists on multiple hosts, the application shall stack its hosts into one pinned pile tile showing the selected or local host on top, the host count, and the highest-priority status across its hosts, and shall fan the pile out inline inside the pinned shelf when opened so each host can be selected or collapsed back.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Repository", the application shall present a standard macOS open panel for selecting a directory.
