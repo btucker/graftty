@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Train of thought · 02 Arrival</title>
+<style>
+:root{color-scheme:dark;--page:#141617;--panel:#1d2022;--insp:#23272b;--term:#282c34;--chrome:#242729;--fg:#e2e5e7;--muted:#a3aaae;--dim:#6c7479;--line:#383e42;--accent:#a8c9e9;--green:#a6c9a4;--amber:#e8bd88;--red:#e39a9a;--you:#f3e3c7;--youbg:#2f2a22;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--serif:'New York',ui-serif,Georgia,serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--fg);font:13px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;-webkit-font-smoothing:antialiased}
+h1,h2,h3,p{margin:0}
+h1{font-size:29px;letter-spacing:-.8px;line-height:1.2;font-weight:620}
+h2{font-size:19px;font-weight:620;letter-spacing:-.3px}
+h3{font-size:13px;font-weight:600}
+main{max-width:1180px;margin:auto;padding:36px 28px 60px}
+.kicker{font-size:11px;color:var(--muted);margin-bottom:9px;text-transform:uppercase;letter-spacing:.6px}
+.lede{max-width:800px;color:var(--muted);margin-top:10px;font-size:14px}
+.lede b{color:var(--fg);font-weight:600}
+section{margin-top:42px}
+.rule{border-top:1px solid var(--line);padding-top:26px}
+.cap{font-size:11px;color:var(--muted);margin-top:7px}
+.changed{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin-top:18px;font-size:12.5px;color:#c4ccd0}
+.changed b{color:var(--fg)}
+.changed ul{margin:6px 0 0;padding-left:18px}
+.changed li{margin-bottom:3px}
+
+/* four questions */
+.four{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;margin-top:16px;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.q{padding:13px 15px;background:var(--panel)}
+.q+.q{border-left:1px solid var(--line)}
+.q .n{font-size:11px;color:var(--accent)}
+.q b{display:block;font-size:14px;margin:2px 0 4px}
+.q span{font-size:12px;color:var(--muted)}
+.q .how{display:block;margin-top:7px;color:#c4ccd0}
+
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:22px;margin-top:18px;align-items:start}
+.mac{background:var(--chrome);border:1px solid #464d51;border-radius:10px;overflow:hidden;box-shadow:0 18px 40px rgba(0,0,0,.35)}
+.titlebar{height:28px;display:flex;align-items:center;gap:6px;padding:0 10px;border-bottom:1px solid #31373a}
+.titlebar i{width:10px;height:10px;border-radius:50%;background:#4a5156;display:block}
+.titlebar .t{margin-left:10px;font-size:11px;color:var(--muted)}
+.body{display:grid;grid-template-columns:170px minmax(0,1fr) 300px;height:560px}
+.side{background:#1b1e20;border-right:1px solid #31373a;padding:8px 6px;overflow:hidden}
+.side .proj{font-size:10px;color:var(--dim);padding:4px 8px 6px;text-transform:uppercase;letter-spacing:.5px}
+.wt{padding:5px 8px;border-radius:6px;margin-bottom:2px}
+.wt.sel{background:#2c3236}
+.wt .top{display:flex;align-items:center;gap:7px}
+.wt svg{width:27px;height:18px;flex-shrink:0}
+.wt b{font-size:10.5px;font-weight:600;letter-spacing:.2px;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wt small{display:block;color:var(--muted);font-size:10px;margin-left:34px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wt small.q{color:var(--amber)}
+.term{background:var(--term);position:relative;overflow:hidden;font:10.5px/1.55 var(--mono);color:#d7dbe0;padding:12px 26px 12px 14px}
+.term .ln{white-space:pre-wrap}
+.term .ag::before{content:'⏺ ';color:#8abeb7}
+.term .ok{color:#b5bd68}.term .bad{color:#cc6666}.term .acc{color:#f0c674}.term .mut{color:#80878c}
+.seen{opacity:.5}
+.seam{display:flex;align-items:center;gap:8px;margin:7px 0;color:var(--accent);font:600 10px/1 -apple-system,sans-serif}
+.seam::before,.seam::after{content:'';flex:1;height:1px;background:var(--accent);opacity:.55}
+.rail{position:absolute;right:7px;top:10px;bottom:10px;width:8px;border-radius:4px;background:rgba(255,255,255,.04)}
+.rail .mk{position:absolute;left:0;width:8px;height:3px;border-radius:2px;background:#8d9da8}
+.rail .mk.you{background:var(--amber)}
+.rail .mk.pr{height:1px;left:-3px;width:14px;background:var(--red)}
+.rail .here{position:absolute;left:-7px;width:22px;height:2px;background:var(--accent)}
+.rail .after{position:absolute;left:0;width:8px;background:rgba(168,201,233,.22);border-radius:3px}
+.insp{background:var(--insp);border-left:1px solid #33393d;overflow:hidden;padding:13px 13px}
+.lbl{font-size:10.5px;color:var(--muted);font-weight:500;margin:12px 0 5px;display:flex;justify-content:space-between}
+.lbl:first-child{margin-top:0}
+
+/* arrival block */
+.arrive{border:1px solid #3c454b;border-radius:9px;background:#262b2f;overflow:hidden}
+.arrive .sec{padding:9px 10px}
+.arrive .sec+.sec{border-top:1px solid #343b40}
+.ask .k{font-size:10px;color:var(--amber);margin-bottom:3px;display:flex;justify-content:space-between}
+.ask .qq{font-size:12px;font-weight:550}
+.opt{display:flex;justify-content:space-between;font-size:11px;padding:4px 7px;border-radius:5px;background:#30363b;margin-top:5px}
+.opt i{font-style:normal;color:var(--muted);font-size:10px}
+.strip{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:10.5px;color:#c4ccd0}
+.dbar{display:inline-flex;height:7px;width:64px;border-radius:2px;overflow:hidden;background:#3a4146;vertical-align:middle}
+.dbar b{display:block;height:100%}
+.dots{display:inline-flex;gap:2px;vertical-align:middle}
+.dots b{width:6px;height:6px;border-radius:50%;display:block;background:var(--green)}
+.dots b.f{background:var(--red)}.dots b.p{background:var(--amber)}
+.was{display:grid;grid-template-columns:44px 1fr;gap:2px 7px;font-size:11px;margin-top:7px}
+.was .f{color:var(--dim);font-size:10px;padding-top:1px}
+.was .old{color:var(--dim);text-decoration:line-through;text-decoration-color:#7a8186}
+.was .new{color:#dfe3e6}
+.from{font-size:10.5px;color:var(--muted)}
+.from .words{font-family:var(--serif);color:var(--you);font-size:12.5px;line-height:1.4;display:block;margin-top:4px;padding-left:8px;border-left:2px solid var(--amber)}
+.from .more{color:var(--accent);font-size:10.5px}
+.crumb{display:flex;align-items:center;flex-wrap:wrap;gap:3px;font-size:10px;color:var(--muted);margin-top:7px}
+.crumb svg{width:20px;height:13px}
+.crumb .c{display:inline-flex;align-items:center;gap:3px;padding:1px 5px 1px 3px;border-radius:5px;background:#30363b}
+.crumb .c.here{background:#2c3a46;color:#d6e6f5}
+.crumb .sep{color:var(--dim)}
+.purpose{font-size:12.5px;font-weight:600}
+.purpose small{display:block;font-weight:400;color:var(--muted);font-size:11px}
+.card{border:1px solid #3a4248;border-radius:8px;padding:8px 9px;margin-top:7px;font-size:11px;background:#262a2e}
+.card .h{display:flex;justify-content:space-between;align-items:center}
+.card .h b{font-size:11.5px}
+.card .st{font-size:10px;color:var(--muted)}
+.card .st.a{color:var(--amber)}
+.card .r{color:var(--muted);margin-top:2px}
+.collapsed{font-size:11px;color:var(--muted);border:1px solid #343b40;border-radius:7px;padding:6px 9px;display:flex;justify-content:space-between;gap:6px;background:#262b2f}
+.collapsed .w{font-family:var(--serif);color:var(--you);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* phone */
+.phone{width:250px;height:560px;border-radius:38px;border:7px solid #0d0f10;background:var(--insp);position:relative;overflow:hidden;box-shadow:0 18px 40px rgba(0,0,0,.35);justify-self:center}
+.phone .island{width:84px;height:22px;border-radius:12px;background:#000;position:absolute;top:8px;left:50%;transform:translateX(-50%)}
+.phone .hdr{padding:40px 13px 9px;display:flex;align-items:center;gap:7px;border-bottom:1px solid #353b42}
+.phone .hdr svg{width:30px;height:20px}
+.phone .hdr b{font-size:11.5px;text-transform:uppercase;letter-spacing:.2px}
+.phone .hdr small{display:block;font-size:10px;color:var(--muted);font-weight:400;text-transform:none;letter-spacing:0}
+.phone .pbody{padding:10px 11px}
+
+.notes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-top:18px}
+.notes h3{font-size:12px;color:var(--muted);font-weight:500;margin-bottom:5px}
+.notes ul{margin:0;padding-left:16px;color:#c4ccd0;font-size:12px}
+.notes li{margin-bottom:4px}
+.have{color:var(--green)}.new{color:var(--amber)}
+table{border-collapse:collapse;width:100%;margin-top:14px;font-size:12px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:500}
+td{color:#c4ccd0}
+.str{font-size:11px;white-space:nowrap}
+.str.s{color:var(--green)}.str.m{color:var(--amber)}.str.w{color:var(--red)}
+td code{font:11px var(--mono);color:#d7dbe0;background:#2a2f33;padding:0 4px;border-radius:3px}
+.reco{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px 20px;margin-top:16px}
+.reco p{color:#c4ccd0;max-width:900px}
+.reco p+p{margin-top:8px}
+.reco b{color:var(--fg)}
+@media (max-width:980px){
+ .four,.notes{grid-template-columns:1fr}
+ .q+.q{border-left:0;border-top:1px solid var(--line)}
+ .stage{grid-template-columns:1fr}
+ .body{grid-template-columns:1fr;height:auto}
+ .side,.term{display:none}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+ <defs>
+  <symbol id="i-compass" viewBox="0 0 96 64"><g stroke="#1d1f21" stroke-width="3" stroke-linejoin="round"><circle cx="48" cy="32" r="26" fill="#81a2be"/><path d="M48 12l8 20-8 20-8-20Z" fill="#eaeaea"/><path d="M48 12l8 20H40Z" fill="#cc6666"/></g></symbol>
+  <symbol id="i-magnet" viewBox="0 0 96 64"><g stroke="#1d1f21" stroke-width="3" stroke-linejoin="round"><path d="M28 8h14v26a6 6 0 0 0 12 0V8h14v26a20 20 0 0 1-40 0Z" fill="#b294bb"/><path d="M28 8h14v9H28ZM54 8h14v9H54Z" fill="#eaeaea"/></g></symbol>
+  <symbol id="i-parcel" viewBox="0 0 96 64"><g stroke="#1d1f21" stroke-width="3" stroke-linejoin="round"><path d="M20 22l28-12 28 12v26L48 58 20 48Z" fill="#f0c674"/><path d="M20 22l28 12 28-12M48 34v24" fill="none"/><path d="M62 14l-6 12 10 2" fill="none" stroke="#cc6666"/></g></symbol>
+  <symbol id="i-clock" viewBox="0 0 96 64"><g stroke="#1d1f21" stroke-width="3" stroke-linecap="round"><circle cx="48" cy="32" r="26" fill="#b5bd68"/><path d="M48 44V20m0 15c0-6 11-4 11-11" fill="none"/><circle cx="59" cy="24" r="3.5" fill="#cc6666"/></g></symbol>
+  <symbol id="i-boat" viewBox="0 0 96 64"><g stroke="#1d1f21" stroke-width="3" stroke-linejoin="round"><path d="M48 4v30" fill="none"/><path d="M48 8l-22 26h22Z" fill="#eaeaea"/><path d="M14 40h68l-12 16H26Z" fill="#cc6666"/></g></symbol>
+ </defs>
+</svg>
+<main>
+<div class="kicker">Design sprint · Train of thought · 02 Arrival · sample data · supersedes 01</div>
+<h1>Arrive ready to steer</h1>
+<p class="lede">When you switch into a worktree, often one another agent created, you need four things before you can steer it: <b>what it needs from you, what changed since you looked, where the work stands, and why it exists</b>. This revision answers all four in one arrival block at the top of the right column, mostly with marks you can read at a glance, and keeps your own words one line away rather than in a tall card.</p>
+
+<div class="changed"><b>What changed from 01, after review.</b>
+<ul>
+ <li>Leads with the ask and what changed since you looked; the origin is a one-line anchor that opens fully only on your first visit.</li>
+ <li>No quoting ritual for agents and no self-graded drift marks. Graftty tracks lineage itself from data it already records.</li>
+ <li>Your words are matched only against parts of a message that you typed, never generated or agent parts of a mixed input.</li>
+ <li>Research claims restated with their limits; several numbers used in 01 were misapplied (see the table below).</li>
+ <li>Covers every worktree, not just agent-created ones.</li>
+</ul></div>
+
+<section>
+<h2>Four questions on arrival</h2>
+<div class="four">
+ <div class="q"><span class="n">1 · comprehension</span><b>What does it need from me?</b><span>The open ask and its options, at the top, in place.</span><span class="how">Moves the existing ask (CONTEXT-61) to the top of the column on arrival.</span></div>
+ <div class="q"><span class="n">2 · perception</span><b>What changed since I looked?</b><span>Turns, lines, checks, and any changed purpose, plan or decision, old next to new.</span><span class="how">New: when you last looked, per device. Changes are computed, not judged.</span></div>
+ <div class="q"><span class="n">3 · perception</span><b>Where does the work stand?</b><span>Diff shape, check dots, PR state: marks, not prose.</span><span class="how">Reuses divergence (DIVERGE-1) and PR checks (PR-6).</span></div>
+ <div class="q"><span class="n">4 · purpose</span><b>Why does this exist?</b><span>Your last message before it started, verbatim, and the path from there.</span><span class="how">New: recorded by the host when an agent starts another.</span></div>
+</div>
+<p class="cap">The order follows situation-awareness research on supervising automation: perceive the current state, understand what it means for you, then decide. The arrival block answers 1 first because it is the reason you came.</p>
+</section>
+
+<section class="rule">
+<h2>On arrival: Mac</h2>
+<div class="stage">
+ <div>
+ <div class="mac">
+  <div class="titlebar"><i></i><i></i><i></i><span class="t">graftty · paste-upload-channel</span></div>
+  <div class="body">
+   <div class="side">
+    <div class="proj">graftty</div>
+    <div class="wt"><div class="top"><svg><use href="#i-compass"/></svg><b>main</b></div><small>lead</small></div>
+    <div class="wt"><div class="top"><svg><use href="#i-magnet"/></svg><b>mobile-paste-inv…</b></div><small>Waiting on a child</small></div>
+    <div class="wt sel"><div class="top"><svg><use href="#i-parcel"/></svg><b>paste-upload-ch…</b></div><small class="q">Mac drops too?</small></div>
+    <div class="wt"><div class="top"><svg><use href="#i-clock"/></svg><b>branch-dates</b></div><small>Parsing committer dates</small></div>
+    <div class="wt"><div class="top"><svg><use href="#i-boat"/></svg><b>appcast-v0.9</b></div><small>Merged</small></div>
+   </div>
+   <div class="term">
+    <div class="seen">
+     <div class="ln ag">Plan: 1. upload channel  2. host staging</div>
+     <div class="ln ag">       3. leave Mac drops as they are</div>
+     <div class="ln mut">  PasteUploadTests ...... 9 passed</div>
+    </div>
+    <div class="seam">since you looked · 42 min</div>
+    <div class="ln ag">Revised plan: 3. route Mac drops through</div>
+    <div class="ln">       the same channel, for consistency.</div>
+    <div class="ln mut">  StagedFileUpload.swift <span class="ok">+144</span> <span class="bad">−6</span></div>
+    <div class="ln mut">  PasteUploadTests ...... <span class="ok">12 passed</span></div>
+    <div class="ln mut">  PR #971 checks ........ <span class="bad">1 failing</span></div>
+    <div class="ln"> </div>
+    <div class="ln acc">? Should Mac drops also use the upload channel?</div>
+    <div class="ln">  1. Yes, unify both paths</div>
+    <div class="ln">  2. No, phone only</div>
+    <div class="rail">
+     <div class="mk you" style="top:3%"></div><div class="mk" style="top:10%"></div><div class="mk" style="top:20%"></div>
+     <div class="here" style="top:33%"></div>
+     <div class="after" style="top:33%;height:67%"></div>
+     <div class="mk" style="top:45%"></div><div class="mk pr" style="top:62%"></div><div class="mk" style="top:74%"></div><div class="mk" style="top:92%;background:var(--amber)"></div>
+    </div>
+   </div>
+   <div class="insp">
+    <div class="arrive">
+     <div class="sec ask"><div class="k"><span>Needs you · agent 3</span><span>4 min</span></div><div class="qq">Should Mac drops also use the upload channel?</div><div class="opt"><span>Yes, unify both paths</span><i>touches Mac paste</i></div><div class="opt"><span>No, phone only</span><i>suggested</i></div></div>
+     <div class="sec"><div class="lbl" style="margin:0 0 6px"><span>Since you looked</span><span>42 min ago</span></div>
+      <div class="strip"><span>3 turns</span><span><span class="dbar"><b style="width:80%;background:var(--green)"></b><b style="width:6%;background:var(--red)"></b></span> +144 −6</span><span><span class="dots"><b></b><b></b><b class="f"></b><b></b></span> 1 failing</span></div>
+      <div class="was"><span class="f">next</span><span class="old">Leave Mac drops as they are.</span><span></span><span class="new">Route Mac drops through the same channel.</span></div>
+     </div>
+     <div class="sec from">From your message to the lead in main · 2:14 PM
+      <span class="words">Pasting a PDF on the phone gives a path that doesn't exist on the Mac. Get someone on it, but don't change how Mac paste works.</span>
+      <div class="crumb"><span class="c"><svg><use href="#i-compass"/></svg>main</span><span class="sep">›</span><span class="c"><svg><use href="#i-magnet"/></svg>investigate</span><span class="sep">›</span><span class="c here"><svg><use href="#i-parcel"/></svg>here</span></div>
+     </div>
+    </div>
+    <div class="lbl">Purpose</div>
+    <div class="purpose">Upload pasted files to the host<small>Phone pastes typed paths that only exist on the phone.</small></div>
+    <div class="lbl">Agents</div>
+    <div class="card"><div class="h"><b>agent 3</b><span class="st a">asking you · above</span></div><div class="r">Builds the upload channel</div></div>
+   </div>
+  </div>
+ </div>
+ <p class="cap">First visit to this worktree: the origin is open. Your words sit next to the ask they bear on, which is when drift matters: at decision time, not at launch. The changed plan line shows old next to new. The terminal dims what you had seen, and the rail marks where you left.</p>
+ </div>
+ <div class="phone">
+  <div class="island"></div>
+  <div class="hdr"><svg><use href="#i-parcel"/></svg><b>paste-upload-channel<small>agent 3 · asking you</small></b></div>
+  <div class="pbody">
+   <div class="arrive">
+    <div class="sec ask"><div class="k"><span>Needs you</span><span>4 min</span></div><div class="qq">Should Mac drops also use the upload channel?</div><div class="opt"><span>Yes, unify</span></div><div class="opt"><span>No, phone only</span></div></div>
+    <div class="sec"><div class="lbl" style="margin:0 0 5px"><span>Since you looked</span><span>42 min</span></div><div class="strip"><span>3 turns</span><span class="dbar" style="width:44px"><b style="width:80%;background:var(--green)"></b><b style="width:6%;background:var(--red)"></b></span><span class="dots"><b></b><b></b><b class="f"></b></span></div><div class="was" style="grid-template-columns:34px 1fr"><span class="f">next</span><span class="old">leave Mac drops</span><span></span><span class="new">route Mac drops through it</span></div></div>
+    <div class="sec from">Your message to the lead · 2:14 PM<span class="words" style="font-size:11.5px">…but don't change how Mac paste works.</span><span class="more">Full message ›</span></div>
+   </div>
+  </div>
+ </div>
+</div>
+</section>
+
+<section class="rule">
+<h2>On a return visit</h2>
+<div class="stage" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr)">
+ <div class="insp" style="border:1px solid var(--line);border-radius:9px">
+  <div class="arrive">
+   <div class="sec"><div class="lbl" style="margin:0 0 6px"><span>Since you looked</span><span>6 min ago</span></div><div class="strip"><span>1 turn</span><span><span class="dbar"><b style="width:20%;background:var(--green)"></b><b style="width:2%;background:var(--red)"></b></span> +31 −2</span><span><span class="dots"><b></b><b></b><b></b><b></b></span> passing</span></div></div>
+  </div>
+  <div class="collapsed" style="margin-top:7px"><span class="w">“…don't change how Mac paste works.”</span><span>main ›</span></div>
+  <div class="lbl">Purpose</div>
+  <div class="purpose">Upload pasted files to the host</div>
+  <div class="card"><div class="h"><b>agent 3</b><span class="st">working</span></div><div class="r">Builds the upload channel</div></div>
+ </div>
+ <div>
+  <p style="color:#c4ccd0;font-size:13px;max-width:440px">After your first visit, the origin collapses to one line: a quoted fragment of your words in your style and the worktree it came from. Nothing new asks for you, so there is no ask section; the change strip is the whole arrival block. With nothing new at all, the block is absent and the column starts at Purpose.</p>
+  <p class="cap" style="max-width:440px">Repeating the same root words in every sibling worktree would not tell siblings apart, so the collapsed line yields to Purpose and the worktree's drawing, which differ.</p>
+ </div>
+</div>
+</section>
+
+<section class="rule">
+<h2>What it needs</h2>
+<div class="notes">
+ <div><h3>Exists today</h3><ul><li><span class="have">Ask</span> with options per agent (CONTEXT-61).</li><li><span class="have">Divergence</span> line counts and <span class="have">PR checks</span> rollup (DIVERGE-1, PR-6).</li><li><span class="have">Purpose history</span> with times (CONTEXT-90); now summary and decisions per agent.</li><li><span class="have">Conversation map</span> and rail with PR landmarks (CONTEXT-34, 95).</li><li><span class="have">Parent agent</span> and worktree on each launched agent; your typed inputs with IDs.</li></ul></div>
+ <div><h3>New</h3><ul><li><span class="new">Last looked</span>: per device, per worktree, the time and the scrollback position when you last left.</li><li><span class="new">Snapshots at last look</span>: line counts, checks, purpose, now, decisions, so changes can be shown as old next to new.</li><li><span class="new">Origin</span>: at launch, the ID and user-typed text of the caller's last message to the launching agent; agent ID added to stored inputs.</li></ul></div>
+ <div><h3>Not in this build</h3><ul><li>The quoted-words block and restatement from 01.</li><li>Any model judgment by Graftty.</li><li>Sidebar nesting by lineage (open question).</li><li>Detecting that a new line overturns an old one; only fields Graftty already keeps get old-next-to-new.</li></ul></div>
+</div>
+</section>
+
+<section class="rule">
+<h2>Research, restated with its limits</h2>
+<table>
+ <tr><th>Design choice</th><th>What the source actually shows</th><th>Strength here</th></tr>
+ <tr><td>Lead with the ask; order perceive → understand → act</td><td>Situation awareness has three levels: perception, comprehension, projection (Endsley 1995). In multi-UAV supervision, lost situation awareness was the main source of operator wait time (Cummings &amp; Mitchell 2008).</td><td class="str m">Analogy, secondary sources</td></tr>
+ <tr><td>Since you looked, with old next to new</td><td>A change that is noticed and later recalled helps memory of the new version; an unnoticed change interferes (Wahlheim &amp; Jacoby 2013). Showing the full old item before the change helped; a bare cue did not (Wahlheim, Smith &amp; Delaney 2019). Lab studies of word pairs and events, abstracts only.</td><td class="str m">Lab, extrapolated</td></tr>
+ <tr><td>Marks over prose for state</td><td>Mostly visible windows were returned to sooner (Iqbal &amp; Horvitz 2007). A chronological trail of real code doubled resumption success over notes (DeLine &amp; Parnin 2010). Restoring artifacts cut time to first edit, from 6.1 to 4.8 minutes (de Souza et al. 2026, TaskSnap).</td><td class="str s">Direct, developer studies</td></tr>
+ <tr><td>Your words near the ask, at decision time</td><td>Company commanders with a written intent and a back-brief still matched intent in 11 of 32 episodes once conditions changed (Shattuck 2000). Carrying words down is not enough; drift shows when the situation changes, which is when an agent asks.</td><td class="str m">Field study, different domain</td></tr>
+ <tr><td>Your words styled apart from agent text</td><td>People misremember who had an idea after mixed human and AI work (64% correct for their own ideas that AI elaborated, after one week; Zindulka et al. 2026). Source-monitoring theory says several differing features separate sources (Mitchell &amp; Johnson 2009). No study tests UI styling for this: a design hypothesis.</td><td class="str w">Hypothesis</td></tr>
+ <tr><td>Stable places, distinct drawings</td><td>Self-arranged layouts stayed fast to search months later (Czerwinski et al. 1999). Distinct icons sped file search about 30% (Lewis et al. 2004).</td><td class="str s">Direct, small studies</td></tr>
+ <tr><td>Collapse the origin after the first visit</td><td>A cue mapped to many targets loses power (cue overload; Watkins &amp; Watkins 1975). The same root words in every sibling worktree don't distinguish them.</td><td class="str m">Theory</td></tr>
+</table>
+<p class="cap">Dropped from 01: the handover 99% vs 2.5% (compared unrecorded speech with a sheet; notes kept 85.5%), the LLM 0.95 → 0.6 drift (bilingual round-trip translation, not task briefs), the I-PASS 31 → 83% restatement figure (from a 2023 study of a five-part bundle; restatement alone was not isolated), and the 38% misattribution figure (AI's idea elaborated by people, the reverse of this case).</p>
+</section>
+
+<section class="rule">
+<h2>How we'd know it works</h2>
+<table>
+ <tr><th>Measure</th><th>How</th></tr>
+ <tr><td>Time to first steering action</td><td>From switching into a worktree to the first answer or keystroke sent to its agent.</td></tr>
+ <tr><td>Reversed answers</td><td>Answers to asks that are later undone because they contradicted something the user had said or something that changed.</td></tr>
+ <tr><td>Re-asks</td><td>"Where are we?" style prompts sent right after a switch.</td></tr>
+ <tr><td>Freeze probe (study only)</td><td>Five seconds after a switch, hide the screen and ask what the agent needs and what changed; score against the transcript.</td></tr>
+</table>
+</section>
+</main>
+</body>
+</html>

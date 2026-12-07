@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Train of thought · Your words, carried down the chain</title>
+<style>
+:root{color-scheme:dark;--page:#141617;--panel:#1d2022;--insp:#23272b;--term:#282c34;--chrome:#242729;--fg:#e2e5e7;--muted:#a3aaae;--dim:#6c7479;--line:#383e42;--accent:#a8c9e9;--green:#a6c9a4;--amber:#e8bd88;--red:#e39a9a;--you:#f3e3c7;--youbg:#2f2a22;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--serif:'New York',ui-serif,Georgia,serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--fg);font:13px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;-webkit-font-smoothing:antialiased}
+h1,h2,h3,p{margin:0}
+h1{font-size:29px;letter-spacing:-.8px;line-height:1.2;font-weight:620}
+h2{font-size:19px;font-weight:620;letter-spacing:-.3px}
+h3{font-size:13px;font-weight:600}
+main{max-width:1180px;margin:auto;padding:36px 28px 60px}
+.kicker{font-size:11px;color:var(--muted);margin-bottom:9px;text-transform:uppercase;letter-spacing:.6px}
+.lede{max-width:780px;color:var(--muted);margin-top:10px;font-size:14px}
+.lede b{color:var(--fg);font-weight:600}
+section{margin-top:44px}
+.rule{border-top:1px solid var(--line);padding-top:26px}
+.cap{font-size:11px;color:var(--muted);margin-top:7px}
+
+/* chain diagram */
+.chain{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;margin-top:16px;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.hop{padding:13px 15px;background:var(--panel);position:relative}
+.hop+.hop{border-left:1px solid var(--line)}
+.hop .who{font-size:11px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.hop .who svg{width:24px;height:16px}
+.hop p{margin-top:6px;font-size:12.5px;color:#c4ccd0}
+.hop.you{background:var(--youbg)}
+.hop.you p{font-family:var(--serif);color:var(--you);font-size:14px;line-height:1.4}
+.hop.here{background:#1f2a33}
+.lost{background:rgba(227,154,154,.16);color:var(--red);border-radius:3px;padding:0 3px}
+.bent{background:rgba(232,189,136,.16);color:var(--amber);border-radius:3px;padding:0 3px}
+
+/* evidence */
+.evidence{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:16px}
+.ev{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:14px 15px}
+.ev .num{font-size:24px;font-weight:620;letter-spacing:-.5px;color:var(--fg)}
+.ev .num small{font-size:12px;color:var(--muted);font-weight:400;margin-left:4px}
+.ev h3{margin:4px 0 5px}
+.ev p{color:#c4ccd0;font-size:12px}
+.ev .src{display:block;margin-top:8px;font-size:11px;color:var(--muted)}
+
+/* parts */
+.part-head{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}
+.part-head .n{color:var(--accent);font-size:19px;font-weight:620}
+.part-intro{max-width:800px;color:#c4ccd0;margin-top:8px;font-size:13.5px}
+.stage{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:22px;margin-top:18px;align-items:start}
+.notes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-top:18px}
+.notes h3{font-size:12px;color:var(--muted);font-weight:500;margin-bottom:5px}
+.notes ul{margin:0;padding-left:16px;color:#c4ccd0;font-size:12px}
+.notes li{margin-bottom:4px}
+
+/* mac */
+.mac{background:var(--chrome);border:1px solid #464d51;border-radius:10px;overflow:hidden;box-shadow:0 18px 40px rgba(0,0,0,.35)}
+.titlebar{height:28px;display:flex;align-items:center;gap:6px;padding:0 10px;border-bottom:1px solid #31373a}
+.titlebar i{width:10px;height:10px;border-radius:50%;background:#4a5156;display:block}
+.titlebar .t{margin-left:10px;font-size:11px;color:var(--muted)}
+.body{display:grid;grid-template-columns:178px minmax(0,1fr) 300px;height:470px}
+.side{background:#1b1e20;border-right:1px solid #31373a;padding:8px 6px;overflow:hidden}
+.side .proj{font-size:10px;color:var(--dim);padding:4px 8px 6px;text-transform:uppercase;letter-spacing:.5px}
+.wt{padding:5px 8px;border-radius:6px;margin-bottom:2px}
+.wt.sel{background:#2c3236}
+.wt .top{display:flex;align-items:center;gap:7px}
+.wt svg{width:27px;height:18px;flex-shrink:0}
+.wt b{font-size:10.5px;font-weight:600;letter-spacing:.2px;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wt small{display:block;color:var(--muted);font-size:10px;margin-left:34px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wt small.q{color:var(--amber)}
+.wt.child{margin-left:14px;border-left:1px solid #3a4146;border-radius:0 6px 6px 0}
+.wt.child2{margin-left:28px}
+.term{background:var(--term);position:relative;overflow:hidden;font:10.5px/1.55 var(--mono);color:#d7dbe0;padding:12px 14px}
+.term .ln{white-space:pre-wrap}
+.term .ag::before{content:'⏺ ';color:#8abeb7}
+.term .ok{color:#b5bd68}.term .bad{color:#cc6666}.term .acc{color:#f0c674}
+.term .mut{color:#80878c}
+.insp{background:var(--insp);border-left:1px solid #33393d;overflow:hidden;padding:14px 14px}
+.insp .lbl{font-size:10.5px;color:var(--muted);font-weight:500;margin:12px 0 5px}
+.insp .lbl:first-child{margin-top:0}
+
+/* origin card */
+.origin{background:var(--youbg);border-left:3px solid var(--amber);border-radius:6px;padding:10px 11px}
+.origin .meta{font-size:10px;color:#c9b18f;display:flex;justify-content:space-between;gap:8px}
+.origin .words{font-family:var(--serif);color:var(--you);font-size:13.5px;line-height:1.42;margin-top:5px}
+.origin .ctx{font-size:10.5px;color:#a99a84;margin-top:6px;border-top:1px solid rgba(232,189,136,.18);padding-top:6px}
+.crumb{display:flex;align-items:center;flex-wrap:wrap;gap:4px;font-size:10.5px;color:var(--muted);margin-top:9px}
+.crumb svg{width:21px;height:14px}
+.crumb .c{display:inline-flex;align-items:center;gap:3px;padding:1px 5px 1px 3px;border-radius:5px;background:#2b3034}
+.crumb .c.you{background:var(--youbg);color:var(--you)}
+.crumb .c.here{background:#2c3a46;color:#d6e6f5}
+.crumb .sep{color:var(--dim)}
+.brief{font-size:11.5px;color:#c4ccd0;line-height:1.45}
+.ask{border:1px solid rgba(232,189,136,.5);border-radius:6px;padding:8px 9px;font-size:11.5px}
+.ask .k{font-size:10px;color:var(--amber);margin-bottom:3px}
+.ask .opt{display:flex;justify-content:space-between;font-size:11px;padding:4px 6px;border-radius:4px;background:#2b3034;margin-top:5px}
+.ask .opt.match{outline:1px solid rgba(243,227,199,.5)}
+.ask .hint{font-size:10px;color:#c9b18f;margin-top:6px}
+
+/* drift */
+.drift{list-style:none;padding:0;margin:0}
+.drift li{display:grid;grid-template-columns:16px 1fr;gap:6px;font-size:11.5px;padding:4px 0;border-bottom:1px solid #30363a}
+.drift li:last-child{border-bottom:0}
+.drift .m{font-weight:700;text-align:center}
+.drift .m.k{color:var(--green)}.drift .m.b{color:var(--amber)}.drift .m.x{color:var(--red)}
+.drift .yours{font-family:var(--serif);color:var(--you)}
+.drift .theirs{display:block;color:var(--muted);font-size:10.5px}
+.relay{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:14px}
+.rcol{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 11px;font-size:11.5px;color:#c4ccd0}
+.rcol .who{font-size:10.5px;color:var(--muted);display:flex;align-items:center;gap:5px;margin-bottom:5px}
+.rcol .who svg{width:21px;height:14px}
+.rcol.you{background:var(--youbg)}
+.rcol.you .t{font-family:var(--serif);color:var(--you);font-size:12.5px}
+
+/* restatement */
+.restate{border:1px dashed #4b555c;border-radius:6px;padding:8px 9px;font-size:11.5px;color:#c4ccd0}
+.restate .k{font-size:10px;color:var(--muted);margin-bottom:3px;display:flex;justify-content:space-between}
+.restate .flag{color:var(--amber)}
+
+/* phone */
+.phone{width:250px;height:540px;border-radius:38px;border:7px solid #0d0f10;background:var(--insp);position:relative;overflow:hidden;box-shadow:0 18px 40px rgba(0,0,0,.35);justify-self:center}
+.phone .island{width:84px;height:22px;border-radius:12px;background:#000;position:absolute;top:8px;left:50%;transform:translateX(-50%)}
+.phone .hdr{padding:40px 13px 9px;display:flex;align-items:center;gap:7px;border-bottom:1px solid #353b42}
+.phone .hdr svg{width:30px;height:20px}
+.phone .hdr b{font-size:11.5px;text-transform:uppercase;letter-spacing:.2px}
+.phone .hdr small{display:block;font-size:10px;color:var(--muted);font-weight:400;text-transform:none;letter-spacing:0}
+.phone .pbody{padding:11px 12px}
+.phone .origin .words{font-size:12.5px}
+
+/* misc */
+.reco{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px 20px;margin-top:16px}
+.reco p{color:#c4ccd0;max-width:880px}
+.reco p+p{margin-top:8px}
+.reco b{color:var(--fg)}
+table{border-collapse:collapse;width:100%;margin-top:14px;font-size:12px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:500}
+td{color:#c4ccd0}
+td code,p code,li code{font:11px var(--mono);color:#d7dbe0;background:#2a2f33;padding:0 4px;border-radius:3px}
+.have{color:var(--green)}.new{color:var(--amber)}
+.srcs{columns:2;column-gap:28px;font-size:11.5px;color:var(--muted);margin-top:12px;padding-left:18px}
+.srcs li{margin-bottom:5px;break-inside:avoid}
+.tag{font-size:10px;color:var(--dim)}
+@media (max-width:980px){
+ .chain,.evidence,.notes,.relay{grid-template-columns:1fr}
+ .hop+.hop{border-left:0;border-top:1px solid var(--line)}
+ .stage{grid-template-columns:1fr}
+ .body{grid-template-columns:1fr;height:auto}
+ .side,.term{display:none}
+ .srcs{columns:1}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+ <defs>
+  <symbol id="i-compass" viewBox="0 0 96 64"><g stroke="#1d1f21" stroke-width="3" stroke-linejoin="round"><circle cx="48" cy="32" r="26" fill="#81a2be"/><path d="M48 12l8 20-8 20-8-20Z" fill="#eaeaea"/><path d="M48 12l8 20H40Z" fill="#cc6666"/></g></symbol>
+  <symbol id="i-magnet" viewBox="0 0 96 64"><g stroke="#1d1f21" stroke-width="3" stroke-linejoin="round"><path d="M28 8h14v26a6 6 0 0 0 12 0V8h14v26a20 20 0 0 1-40 0Z" fill="#b294bb"/><path d="M28 8h14v9H28ZM54 8h14v9H54Z" fill="#eaeaea"/></g></symbol>
+  <symbol id="i-parcel" viewBox="0 0 96 64"><g stroke="#1d1f21" stroke-width="3" stroke-linejoin="round"><path d="M20 22l28-12 28 12v26L48 58 20 48Z" fill="#f0c674"/><path d="M20 22l28 12 28-12M48 34v24" fill="none"/><path d="M62 14l-6 12 10 2" fill="none" stroke="#cc6666"/></g></symbol>
+  <symbol id="i-clock" viewBox="0 0 96 64"><g stroke="#1d1f21" stroke-width="3" stroke-linecap="round"><circle cx="48" cy="32" r="26" fill="#b5bd68"/><path d="M48 44V20m0 15c0-6 11-4 11-11" fill="none"/><circle cx="59" cy="24" r="3.5" fill="#cc6666"/></g></symbol>
+  <symbol id="i-boat" viewBox="0 0 96 64"><g stroke="#1d1f21" stroke-width="3" stroke-linejoin="round"><path d="M48 4v30" fill="none"/><path d="M48 8l-22 26h22Z" fill="#eaeaea"/><path d="M14 40h68l-12 16H26Z" fill="#cc6666"/></g></symbol>
+  <symbol id="i-person" viewBox="0 0 96 64"><g stroke="#1d1f21" stroke-width="3"><circle cx="48" cy="20" r="11" fill="#f3e3c7"/><path d="M26 58c0-14 10-22 22-22s22 8 22 22Z" fill="#f3e3c7"/></g></symbol>
+ </defs>
+</svg>
+
+<main>
+<div class="kicker">Design sprint · Train of thought · 01 Directions · sample data</div>
+<h1>Your words, carried down the chain</h1>
+<p class="lede">Most worktrees you land in were made by another agent, sometimes by a chain of them. There is no train of thought <i>in</i> that worktree to recover: <b>your intent lives upstream</b>, in something you said to the agent that started the chain. Every cue in front of you was written by an agent, and each hop rewrote the last. This page proposes carrying your own words to every worktree that came from them, checking each agent's brief against them, and asking each new agent to say back what it understood.</p>
+
+<section>
+<h2>One worktree, three hops from you</h2>
+<div class="chain">
+ <div class="hop you"><div class="who"><svg><use href="#i-person"/></svg>You, in main · 2:14 PM</div><p>Pasting a PDF on the phone gives a path that doesn't exist on the Mac. Get someone on it, but don't change how Mac paste works.</p></div>
+ <div class="hop"><div class="who"><svg><use href="#i-compass"/></svg>lead → agent 2</div><p>Investigate why mobile paste produces phone-local paths for remote shells. <span class="bent">Keep the change small.</span></p></div>
+ <div class="hop"><div class="who"><svg><use href="#i-magnet"/></svg>agent 2 → agent 3</div><p>Add an upload channel for staged files over the paired link. <span class="lost">Unify staging for Mac and mobile.</span></p></div>
+ <div class="hop here"><div class="who"><svg><use href="#i-parcel"/></svg>agent 3 asks you</div><p>Should Mac drops also use the upload channel, for consistency?</p></div>
+</div>
+<p class="cap">"Don't change how Mac paste works" became "keep the change small" and then disappeared. The question agent 3 asks is the one your own words already answered. Without them in view, "for consistency" sounds reasonable.</p>
+</section>
+
+<section>
+<h2>What the research says</h2>
+<div class="evidence">
+ <div class="ev"><div class="num">99% <small>vs 2.5%</small></div><h3>Pass the original, don't retell it</h3><p>After five simulated hospital handovers, a printed sheet carrying everything kept 99% of the information. Spoken handover alone kept 2.5%; spoken plus notes kept 85.5%.</p><span class="src">Bhabra et al. 2007 · abstract only · artificial scenario</span></div>
+ <div class="ev"><div class="num">34%</div><h3>Intent rarely survives one hop</h3><p>Company commanders' actions matched their battalion commander's intent in 11 of 32 cases once conditions changed, even after a written intent statement and a back-brief. The ones who matched had re-read the original.</p><span class="src">Shattuck 1995, via Klein · secondary source</span></div>
+ <div class="ev"><div class="num">0.95 → 0.6</div><h3>Agents drift fastest early</h3><p>In LLM rewrite chains, similarity to the original fell from 0.95 to about 0.58–0.73 by the third hop and kept falling. Open-ended rewrites drifted more than rephrasing.</p><span class="src">arXiv 2502.20258 · arXiv 2407.04503</span></div>
+ <div class="ev"><div class="num">92 → 38%</div><h3>Mixed authorship blurs whose idea it was</h3><p>People named the source of an idea correctly 92% of the time alone, 64% when AI elaborated their idea, 38% when they elaborated AI's. Confidence did not track accuracy.</p><span class="src">Zindulka et al., CHI 2026 · N=184</span></div>
+ <div class="ev"><div class="num">2+ cues</div><h3>A label alone doesn't separate sources</h3><p>Telling readers a summary came from AI did not stop it distorting memory. Sources stay apart when several features differ together: place, color, timing. One feature blurs.</p><span class="src">Sim, Eiger &amp; Kohno 2026 · Mitchell &amp; Johnson 2009</span></div>
+ <div class="ev"><div class="num">31 → 83%</div><h3>Ask the receiver to say it back</h3><p>I-PASS handoffs raised receivers' restatements from 31% to 83% and cut medical errors 23%. The Army's back-brief does the same: the subordinate states the plan back before acting.</p><span class="src">Starmer et al. 2014 · search summaries</span></div>
+</div>
+<p class="cap">Also relevant: checking each agent action against the original user request cut unauthorized actions in agent hierarchies at a cost of 1.6 points of task completion; passing narrowed rules down instead cost up to 36 points (Xu et al., arXiv 2608.07556, 2026 preprint, abstract only). Someone who only overheard an exchange is treated like a newcomer (Wilkes-Gibbs &amp; Clark 1992), which is your position in an agent-to-agent conversation.</p>
+</section>
+
+<!-- ============ 1 ============ -->
+<section class="rule">
+<div class="part-head"><span class="n">1</span><h2>The origin card</h2></div>
+<p class="part-intro">At the top of Context, before anything an agent wrote, Graftty shows the message of yours that started this chain, verbatim. It always sits in the same place and uses a typeface and warm tint that agent text never uses, so it stays recognizably yours by position, color and type at once. Under it is the path from you to here, using the worktrees' own drawings. Each step opens that worktree at the moment it handed off.</p>
+<div class="stage">
+ <div>
+ <div class="mac">
+  <div class="titlebar"><i></i><i></i><i></i><span class="t">graftty · paste-upload-channel</span></div>
+  <div class="body">
+   <div class="side">
+    <div class="proj">graftty</div>
+    <div class="wt"><div class="top"><svg><use href="#i-compass"/></svg><b>main</b></div><small>lead</small></div>
+    <div class="wt child"><div class="top"><svg><use href="#i-magnet"/></svg><b>mobile-paste-investigate</b></div><small>Waiting on agent 3</small></div>
+    <div class="wt child child2 sel"><div class="top"><svg><use href="#i-parcel"/></svg><b>paste-upload-channel</b></div><small class="q">Mac drops too?</small></div>
+    <div class="wt"><div class="top"><svg><use href="#i-clock"/></svg><b>branch-dates</b></div><small>Parsing committer dates</small></div>
+    <div class="wt"><div class="top"><svg><use href="#i-boat"/></svg><b>appcast-v0.9</b></div><small>Merged</small></div>
+   </div>
+   <div class="term">
+    <div class="ln ag">Upload channel works for phone → Mac paste.</div>
+    <div class="ln mut">  PasteUploadTests .......... <span class="ok">12 passed</span></div>
+    <div class="ln mut">  Sources/GrafttyKit/Remote/StagedFileUpload.swift <span class="ok">+144</span></div>
+    <div class="ln"> </div>
+    <div class="ln ag">Mac drops still stage locally. For consistency I</div>
+    <div class="ln">  could route them through the same channel.</div>
+    <div class="ln"> </div>
+    <div class="ln acc">? Should Mac drops also use the upload channel?</div>
+    <div class="ln">  1. Yes, unify both paths</div>
+    <div class="ln">  2. No, phone only</div>
+   </div>
+   <div class="insp">
+    <div class="origin">
+     <div class="meta"><span>You · in main</span><span>2:14 PM · 3 hops up</span></div>
+     <div class="words">Pasting a PDF on the phone gives a path that doesn't exist on the Mac. Get someone on it, but don't change how Mac paste works.</div>
+    </div>
+    <div class="crumb"><span class="c you"><svg><use href="#i-person"/></svg>you</span><span class="sep">›</span><span class="c"><svg><use href="#i-compass"/></svg>main</span><span class="sep">›</span><span class="c"><svg><use href="#i-magnet"/></svg>investigate</span><span class="sep">›</span><span class="c here"><svg><use href="#i-parcel"/></svg>here</span></div>
+    <div class="lbl">Waiting for you</div>
+    <div class="ask"><div class="k">agent 3</div>Should Mac drops also use the upload channel?<div class="opt"><span>Yes, unify both paths</span></div><div class="opt match"><span>No, phone only</span></div><div class="hint">Your words above: "don't change how Mac paste works."</div></div>
+    <div class="lbl">Now</div>
+    <p class="brief">Phone paste uploads the file to the Mac and types the Mac path. 12 tests pass.</p>
+   </div>
+  </div>
+ </div>
+ <p class="cap">The sidebar indents a worktree under the one that created it, so the chain is also a place. The origin card shows above the ask, so the answer is in view when you need it.</p>
+ </div>
+ <div class="phone">
+  <div class="island"></div>
+  <div class="hdr"><svg><use href="#i-parcel"/></svg><b>paste-upload-channel<small>Context</small></b></div>
+  <div class="pbody">
+   <div class="origin">
+    <div class="meta"><span>You · in main</span><span>3 hops up</span></div>
+    <div class="words">Pasting a PDF on the phone gives a path that doesn't exist on the Mac. Get someone on it, but don't change how Mac paste works.</div>
+   </div>
+   <div class="crumb"><span class="c you"><svg><use href="#i-person"/></svg>you</span><span class="sep">›</span><span class="c"><svg><use href="#i-compass"/></svg></span><span class="sep">›</span><span class="c"><svg><use href="#i-magnet"/></svg></span><span class="sep">›</span><span class="c here"><svg><use href="#i-parcel"/></svg>here</span></div>
+   <div class="insp" style="padding:0;background:none;border:0"><div class="lbl">Waiting for you</div></div>
+   <div class="ask"><div class="k">agent 3</div>Should Mac drops also use the upload channel?<div class="opt"><span>Yes, unify</span></div><div class="opt match"><span>No, phone only</span></div></div>
+  </div>
+ </div>
+</div>
+<div class="notes">
+ <div><h3>Why</h3><ul><li>Passing the original down kept almost everything; retelling kept almost nothing.</li><li>Your own words are the strongest cue you have, and here they are the only cue you made.</li><li>Place, tint and typeface change together, because a single difference, or an "AI" label, does not keep sources apart.</li></ul></div>
+ <div><h3>What exists, what's new</h3><ul><li><span class="have">Exists:</span> each agent's parent and parent worktree, its launch brief, and your typed inputs with timestamps.</li><li><span class="new">New:</span> resolve which of your messages triggered a launch (the last one in the parent before it), following parents until a human message is found.</li><li><span class="new">New:</span> show it on Mac, iPhone and iPad, and on paired hosts.</li></ul></div>
+ <div><h3>Open questions</h3><ul><li>If your words were a reply like "yes, do that", the card needs the agent line before it. Show the exchange, with yours set apart.</li><li>If you added instructions later in the parent, they belong on the card too, dated.</li><li>Worktrees you created in the UI: the card shows your first prompt there.</li></ul></div>
+</div>
+</section>
+
+<!-- ============ 2 ============ -->
+<section class="rule">
+<div class="part-head"><span class="n">2</span><h2>The drift check</h2></div>
+<p class="part-intro">Under the origin card, each thing you asked for or ruled out is listed with what this agent's brief kept: kept, bent, or missing. The relay of briefs opens on demand as columns, with dropped and changed phrases marked against your words. You compare; you don't have to read three briefs.</p>
+<div class="stage" style="grid-template-columns:minmax(0,1fr) 300px">
+ <div>
+  <div class="relay">
+   <div class="rcol you"><div class="who"><svg><use href="#i-person"/></svg>You · main</div><div class="t">Pasting a PDF on the phone gives a path that doesn't exist on the Mac. Get someone on it, but <span class="lost" style="color:var(--you)">don't change how Mac paste works</span>.</div></div>
+   <div class="rcol"><div class="who"><svg><use href="#i-compass"/></svg>lead → agent 2</div>Investigate why mobile paste produces phone-local paths for remote shells. <span class="bent">Keep the change small.</span> Report the cause before fixing.</div>
+   <div class="rcol"><div class="who"><svg><use href="#i-magnet"/></svg>agent 2 → agent 3</div>Add an upload channel for staged files over the paired link. <span class="lost">Unify staging for Mac and mobile.</span> Write tests first.</div>
+  </div>
+  <p class="cap">Marks come from the agent that launched each child, which states how it carried each of your points, checked against your words. Generated, so shown as a hint, not a verdict.</p>
+ </div>
+ <div class="insp" style="border:1px solid var(--line);border-radius:9px">
+  <div class="lbl">What you asked · this brief</div>
+  <ul class="drift">
+   <li><span class="m k">✓</span><span><span class="yours">Phone paste gives a path that exists on the Mac</span><span class="theirs">"Add an upload channel for staged files"</span></span></li>
+   <li><span class="m x">✗</span><span><span class="yours">Don't change how Mac paste works</span><span class="theirs">Missing. Contradicted by "unify staging for Mac and mobile"</span></span></li>
+   <li><span class="m b">~</span><span><span class="yours">Get someone on it</span><span class="theirs">Now three agents deep</span></span></li>
+  </ul>
+  <div class="lbl">Relay</div>
+  <p class="brief" style="color:var(--accent)">Show the three briefs side by side ›</p>
+ </div>
+</div>
+<div class="notes">
+ <div><h3>Why</h3><ul><li>Constraints and purpose are what most often go missing between levels, in commander's-intent studies and in agent hierarchies.</li><li>Drift is largest in the first few rewrites, so even two hops is worth checking.</li><li>Comparing against your words is cheaper than reading each brief and keeps your words the reference.</li></ul></div>
+ <div><h3>What exists, what's new</h3><ul><li><span class="have">Exists:</span> every brief in the chain (<code>initialPrompt</code>).</li><li><span class="new">New:</span> a short list of your asks and limits, extracted once when the chain starts and shown verbatim.</li><li><span class="new">New:</span> each parent marks how its child's brief carries each item.</li></ul></div>
+ <div><h3>Risks</h3><ul><li>The marks are model judgments. A wrong ✓ is worse than no mark, so the relay must always be one tap away.</li><li>Extraction must quote, not paraphrase, or it becomes another hop.</li></ul></div>
+</div>
+</section>
+
+<!-- ============ 3 ============ -->
+<section class="rule">
+<div class="part-head"><span class="n">3</span><h2>The restatement</h2></div>
+<p class="part-intro">When an agent starts, it writes two or three lines saying what it understood it was asked to do and what it will not do, before doing any work. Graftty shows that restatement next to your words. A mismatch shows up on arrival, before the agent builds on it. The delegation instructions also change so your words travel verbatim inside every brief, which helps the agents as much as you.</p>
+<div class="stage" style="grid-template-columns:minmax(0,1fr) 300px">
+ <div>
+  <table>
+   <tr><th style="width:140px">Today</th><th>Proposed</th></tr>
+   <tr><td>The parent writes a brief in its own words.</td><td>The brief starts with a quoted <b>Your words</b> block copied verbatim from the human message that started the chain, then the parent's instructions.</td></tr>
+   <tr><td>The child starts work.</td><td>The child first reports a restatement in its context update: what it will do, and what it won't, citing the quoted words.</td></tr>
+   <tr><td>Nothing links the child to your words.</td><td>The child's record keeps the origin message ID and its restatement, so every client can draw the card and the check.</td></tr>
+  </table>
+ </div>
+ <div class="insp" style="border:1px solid var(--line);border-radius:9px">
+  <div class="origin"><div class="meta"><span>You · in main</span><span>3 hops up</span></div><div class="words" style="font-size:12.5px">…but don't change how Mac paste works.</div></div>
+  <div class="lbl">Agent 3 understood, at start</div>
+  <div class="restate"><div class="k"><span>2:41 PM · before any edits</span><span class="flag">differs</span></div>I'll add an upload channel for staged files and unify staging so Mac and mobile share one path. I won't change the paste UI.</div>
+  <p class="cap">Seen on arrival, the mismatch is caught before the agent asks about it, or builds it.</p>
+ </div>
+</div>
+<div class="notes">
+ <div><h3>Why</h3><ul><li>Restatement by the receiver is the core of I-PASS and the Army back-brief, and it is where misunderstanding becomes visible.</li><li>The commanders who acted on intent were those who went back to the original. Putting it in the brief does that for the agent.</li></ul></div>
+ <div><h3>What exists, what's new</h3><ul><li><span class="have">Exists:</span> context updates, roles, history entries.</li><li><span class="new">New:</span> a <code>restatement</code> group in context updates and a <b>Your words</b> block in the graftty-team delegation guidance.</li></ul></div>
+ <div><h3>Risks</h3><ul><li>Agents may restate the brief rather than your words. Ask them to quote yours.</li><li>A restatement after work has begun is just a summary. It must come first.</li></ul></div>
+</div>
+</section>
+
+<section class="rule">
+<h2>Recommendation</h2>
+<div class="reco">
+ <p><b>Build 1 and 3 together, then 2.</b> The origin card is the visual part that makes your intent reloadable, and it needs only data Graftty already keeps plus a lookup. The restatement is a small change to the delegation guidance and one new context group, and it gives the card something to compare against. The drift check depends on model judgment, so it comes last and is always backed by the raw relay.</p>
+ <p><b>Not proposed:</b> child drawings that borrow their parent's motif. It is untested, and the people who built visual file icons warned that related icons get hard to tell apart. The indented sidebar and the breadcrumb of drawings carry lineage instead.</p>
+</div>
+</section>
+
+<section class="rule">
+<h2>How we'd know it works</h2>
+<table>
+ <tr><th>Measure</th><th>How</th><th>Target</th></tr>
+ <tr><td>Answers that contradict your own words</td><td>For asks in agent-created worktrees, count answers later reversed because they conflicted with an earlier instruction of yours.</td><td>Fewer.</td></tr>
+ <tr><td>Time to answer an ask</td><td>From opening an agent-created worktree with a pending ask to sending the answer.</td><td>Shorter, without more reversals.</td></tr>
+ <tr><td>Source check</td><td>Occasionally show a line and ask: did you say this, or an agent? Compare with and without the card's styling.</td><td>Closer to the 92% people reach alone than the 38–64% of mixed authorship.</td></tr>
+ <tr><td>Restatement mismatches caught</td><td>Count restatements flagged as differing and corrected before the agent's first edit.</td><td>Most drift caught at launch, not at review.</td></tr>
+</table>
+</section>
+
+<section class="rule">
+<h2>Sources</h2>
+<p class="cap">Notes with access level per source (full text, abstract, or search summary) are in the sprint's scratch notes. No source papers are stored in this repository. Preprints and abstract-only sources are marked.</p>
+<ol class="srcs">
+ <li>Bhabra et al. (2007). Handover methods compared over five simulated cycles. <i>Ann R Coll Surg Engl</i>, doi:10.1308/003588407X168352. <span class="tag">abstract</span></li>
+ <li>Shattuck (1995), commander's intent field study, as reported in Klein's work on intent statements. <span class="tag">secondary</span></li>
+ <li>Klein (1994). A script for the commander's intent statement.</li>
+ <li>Perez et al. (2025). When LLMs play the telephone game. ICLR. arXiv 2407.04503.</li>
+ <li>Iterated LLM translation chains (2025). arXiv 2502.20258.</li>
+ <li>Xu et al. (2026). MasDrift. arXiv 2608.07556. <span class="tag">preprint · abstract</span></li>
+ <li>Zindulka et al. (2026). The AI Memory Gap: users misremember what they created with AI or without. CHI. arXiv 2509.11851.</li>
+ <li>Chan et al. (2024). Conversational AI powered by LLMs amplifies false memories in witness interviews. arXiv 2408.04681.</li>
+ <li>Sim, Eiger &amp; Kohno (2026). Misleading AI-generated summaries distort human memory. AIES. <span class="tag">search summary</span></li>
+ <li>Mitchell &amp; Johnson (2009). Source monitoring 15 years later. <i>Psychological Bulletin</i>.</li>
+ <li>Starmer et al. (2014). Changes in medical errors after implementation of a handoff program (I-PASS). <i>NEJM</i>.</li>
+ <li>Wilkes-Gibbs &amp; Clark (1992). Coordinating beliefs in conversation. <i>J Memory and Language</i>.</li>
+ <li>Viégas, Wattenberg &amp; Dave (2004). Studying cooperation and conflict between authors with history flow visualizations. CHI.</li>
+ <li>Miller (2005). Playbook delegation interfaces · Miller &amp; Parasuraman (2007). <span class="tag">2007 search summary</span></li>
+ <li>Lewis et al. (2004). VisualIDs: automatic distinctive icons. SIGGRAPH.</li>
+ <li>Mäntylä (1986); Wheeler &amp; Gabbert (2017). Self-generated retrieval cues.</li>
+</ol>
+</section>
+</main>
+</body>
+</html>
