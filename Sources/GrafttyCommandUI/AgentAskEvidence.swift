@@ -37,12 +37,9 @@ public enum AgentAskEvidence {
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = timeZone
             func format(_ template: String) -> String {
-                let formatter = DateFormatter()
-                formatter.locale = locale
-                formatter.timeZone = timeZone
-                formatter.setLocalizedDateFormatFromTemplate(template)
                 // ICU puts a narrow no-break space before the day period; the line uses plain spaces.
-                return formatter.string(from: at).replacingOccurrences(of: "\u{202F}", with: " ")
+                formatter(template, locale: locale, timeZone: timeZone).string(from: at)
+                    .replacingOccurrences(of: "\u{202F}", with: " ")
             }
             let time = format("jmm")
             attribution += " · " + (calendar.isDate(at, inSameDayAs: now) ? time : format("MMMd") + ", " + time)
@@ -52,9 +49,23 @@ public enum AgentAskEvidence {
         return Quote(attribution: attribution, proposal: proposal?.isEmpty == false ? proposal : nil, words: ended)
     }
 
+    /// Formatters are costly to build and each card renders often.
+    private static let formatters = NSCache<NSString, DateFormatter>()
+
+    private static func formatter(_ template: String, locale: Locale, timeZone: TimeZone) -> DateFormatter {
+        let key = "\(template)|\(locale.identifier)|\(timeZone.identifier)" as NSString
+        if let cached = formatters.object(forKey: key) { return cached }
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = timeZone
+        formatter.setLocalizedDateFormatFromTemplate(template)
+        formatters.setObject(formatter, forKey: key)
+        return formatter
+    }
+
     /// Names the launcher when no words of the user's can be shown.
     public static func startedBy(_ source: AgentLaunchSource?) -> String? {
-        guard let source, quote(source, now: source.launchedAt) == nil,
+        guard let source, source.words?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true,
               !source.launcherName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return "Started by \(source.launcherName)"
     }
@@ -62,39 +73,46 @@ public enum AgentAskEvidence {
     /// The launch source of the agent in `session`, the pane that asks. Nil
     /// unless exactly one agent runs there, so words never show under another agent's question.
     public static func launchSource(context: SidebarWorktreeContext, session: String?) -> AgentLaunchSource? {
+        agent(context: context, session: session)?.launchSource
+    }
+
+    /// The one agent in `session`; nil when none or several share it.
+    static func agent(context: SidebarWorktreeContext, session: String?) -> AgentSessionInfo? {
         guard let session else { return nil }
         let agents = (context.worktree.agents ?? []).filter { $0.sessionName == session }
-        return agents.count == 1 ? agents[0].launchSource : nil
+        return agents.count == 1 ? agents[0] : nil
     }
 }
 
 /// File names and the user's verified words, beneath a question (CONTEXT-112).
 struct AgentAskEvidenceView: View {
     let files: [String]
-    let source: AgentLaunchSource?
+    let quote: AgentAskEvidence.Quote?
+    let startedBy: String?
     let secondary: Color
     /// Lines the user's words may take.
-    var wordsLineLimit: Int = 6
-    /// False where the card already names who started the agent.
-    var showsStartedBy: Bool = true
+    let wordsLineLimit: Int
 
-    static func isEmpty(files: [String], source: AgentLaunchSource?, showsStartedBy: Bool = true) -> Bool {
-        files.isEmpty && AgentAskEvidence.quote(source, now: Date()) == nil
-            && (!showsStartedBy || AgentAskEvidence.startedBy(source) == nil)
+    /// Nil when there is nothing to show. `showsStartedBy` is false where the card already names who started the agent.
+    init?(files: [String], source: AgentLaunchSource?, secondary: Color, wordsLineLimit: Int = 6, showsStartedBy: Bool = true) {
+        let quote = AgentAskEvidence.quote(source, now: Date())
+        let startedBy = quote == nil && showsStartedBy ? AgentAskEvidence.startedBy(source) : nil
+        guard !files.isEmpty || quote != nil || startedBy != nil else { return nil }
+        self.files = files; self.quote = quote; self.startedBy = startedBy
+        self.secondary = secondary; self.wordsLineLimit = wordsLineLimit
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !files.isEmpty {
-                let paths = files.joined(separator: "\n")
                 Text(AgentAskEvidence.fileLine(files))
                     .font(.system(.caption, design: .monospaced)).foregroundStyle(secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 220, alignment: .leading)
-                    .help(paths)
+                    .help(files.joined(separator: "\n"))
                     .accessibilityLabel("Files: \(files.joined(separator: ", "))")
             }
-            if let quote = AgentAskEvidence.quote(source, now: Date()) {
+            if let quote {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(quote.attribution).font(.caption).foregroundStyle(secondary)
                     if let proposal = quote.proposal {
@@ -108,7 +126,7 @@ struct AgentAskEvidenceView: View {
                         .help(quote.words)
                 }
                 .accessibilityElement(children: .combine)
-            } else if showsStartedBy, let startedBy = AgentAskEvidence.startedBy(source) {
+            } else if let startedBy {
                 Text(startedBy).font(.caption).foregroundStyle(secondary)
             }
         }

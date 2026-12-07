@@ -7,7 +7,7 @@ import GrafttyProtocol
 private let askedAt = Date(timeIntervalSince1970: 1_796_566_440)
 
 @MainActor
-@Suite("@spec CONTEXT-112: While an agent asks with files, its card and the iPhone request banner shall list the file names beneath the question, and show the launch source words only when they were verified.")
+@Suite("@spec CONTEXT-112: While an agent asks with files, its card and the full question view of the iPhone request banner shall list the file names beneath the question, and show the launch source words only when they were verified.")
 struct AgentAskEvidenceTests {
     private static let posix = Locale(identifier: "en_US_POSIX")
     private static let utc = TimeZone(identifier: "UTC")!
@@ -83,5 +83,20 @@ struct AgentAskEvidenceTests {
         #expect(AgentAskEvidence.launchSource(context: context, session: "review") == launch)
         #expect(AgentAskEvidence.launchSource(context: context, session: "lead") == nil)
         #expect(AgentAskEvidence.launchSource(context: context, session: nil) == nil)
+    }
+
+    @Test func noWordsWhenTwoAgentsShareTheAskingPane() {
+        let asks = PaneLayoutNode.leaf(sessionName: "review", title: "review", attentionText: "Ship now?", isBusy: false, attentionSource: .agentStop)
+        var first = AgentSessionInfo(id: "a", name: "a", provider: "codex", status: "running", sessionName: "review")
+        first.launchSource = source()
+        var second = AgentSessionInfo(id: "b", name: "b", provider: "codex", status: "running", sessionName: "review")
+        second.launchSource = source(words: "Something else entirely.")
+        let row = WorktreePanes(path: "/wt", displayName: "wt", repoDisplayName: "Project", displayBranch: "wt",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: asks, agents: [first, second])
+        let context = SidebarWorktreeContext(worktree: row)
+        #expect(context.questionPaneID == "review")
+        #expect(AgentAskEvidence.launchSource(context: context, session: "review") == nil)
+        #expect(AgentAskEvidenceView(files: [], source: AgentAskEvidence.launchSource(context: context, session: "review"),
+                                     secondary: .secondary) == nil)
     }
 }

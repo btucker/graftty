@@ -235,14 +235,10 @@ public struct WorkspaceInputRequest: View {
     private static let verticalInset: CGFloat = 0
     #endif
 
-    /// Set by the iPhone banner, which lists the question's files and the asking agent's verified words beneath it (CONTEXT-112).
-    private let showsEvidence: Bool
-
     public init(context: SidebarWorktreeContext?, selectedSession: String?, reservesSpaceWhenDismissed: Bool = false,
-                showsEvidence: Bool = false, onSelect: @escaping (String) -> Void) {
+                onSelect: @escaping (String) -> Void) {
         self.context = context; self.selectedSession = selectedSession; self.onSelect = onSelect
         self.reservesSpaceWhenDismissed = reservesSpaceWhenDismissed
-        self.showsEvidence = showsEvidence
     }
 
     public var body: some View {
@@ -281,28 +277,27 @@ public struct WorkspaceInputRequest: View {
 
     private func banner(_ question: String, paneID: String?, context: SidebarWorktreeContext,
                         dismiss: @escaping () -> Void) -> some View {
-        let source = showsEvidence ? AgentAskEvidence.launchSource(context: context, session: paneID) : nil
-        let files = showsEvidence ? context.questionFiles : []
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             Image(systemName: "hand.raised").foregroundStyle(.orange).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Button(question) { showsQuestion = true }
-                    .font(.callout).lineLimit(1)
-                    .buttonStyle(.plain)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .help(question)
-                    .popover(isPresented: $showsQuestion) {
-                        ScrollView {
+            Button(question) { showsQuestion = true }
+                .font(.callout).lineLimit(1)
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(question)
+                .popover(isPresented: $showsQuestion) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
                             Text(question).font(.body).textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(16)
-                        }.frame(width: 300, height: 220)
-                            .presentationCompactAdaptation(.popover)
-                    }
-                if !AgentAskEvidenceView.isEmpty(files: files, source: source) {
-                    AgentAskEvidenceView(files: files, source: source, secondary: .secondary, wordsLineLimit: 2)
-                        .padding(.bottom, 8)
+                            // The banner stays one line; this view carries the files and words (CONTEXT-112).
+                            if let evidence = AgentAskEvidenceView(files: context.questionFiles,
+                                source: AgentAskEvidence.launchSource(context: context, session: paneID), secondary: .secondary) {
+                                evidence
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                    }.frame(width: 300, height: 220)
+                        .presentationCompactAdaptation(.popover)
                 }
-            }
             if let paneID, paneID != selectedSession {
                 Button("Go to question") { onSelect(paneID) }.font(.caption).lineLimit(1)
             }

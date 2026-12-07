@@ -73,11 +73,10 @@ public struct AgentCardRequest: View {
 
     /// Beneath this agent's question: the files it named and the words that started it (CONTEXT-112).
     private func evidence(files: [String], secondary: Color) -> AgentAskEvidenceView? {
-        let source = AgentAskEvidence.launchSource(context: context, session: session)
+        let agent = AgentAskEvidence.agent(context: context, session: session)
         // The card already says who started its agent.
-        let showsStartedBy = context.worktree.agents?.first { $0.sessionName == session }?.startedBy?.isEmpty ?? true
-        guard !AgentAskEvidenceView.isEmpty(files: files, source: source, showsStartedBy: showsStartedBy) else { return nil }
-        return AgentAskEvidenceView(files: files, source: source, secondary: secondary, showsStartedBy: showsStartedBy)
+        return AgentAskEvidenceView(files: files, source: agent?.launchSource, secondary: secondary,
+                                    showsStartedBy: agent?.startedBy?.isEmpty ?? true)
     }
 
     private var full: some View {
