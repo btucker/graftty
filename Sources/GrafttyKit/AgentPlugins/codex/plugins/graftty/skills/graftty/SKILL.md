@@ -50,6 +50,15 @@ Omitted groups stay unchanged. A supplied group replaces that whole group.
   decision, changed request, or major outcome worth remembering. Omit it for
   routine updates. Keep headlines about 60 characters and use plain words.
   Say what changed and why. Distinguish proposals from decisions.
+- `revisions`: up to three facts the user may know that you changed. Send a
+  `revise` when you reverse or narrow the plan, scope, or a decision the user
+  may know, with `was` holding the old value. Send an `extend` when you add
+  one, without `was`. Each has a `subject` of at most 60 characters and a
+  `now` of at most 200. Never send them for routine progress.
+
+  ```json
+  {"revisions":[{"kind":"revise","subject":"Mac drops","now":"Route through the upload channel","was":"Leave as they are"}]}
+  ```
 - `emoji` and up to three distinct `emojiAlternatives`: task-specific single
   glyphs for initial identity. Omit them once identity is assigned.
 - `role`: one line of at most 80 characters saying what you are here to do

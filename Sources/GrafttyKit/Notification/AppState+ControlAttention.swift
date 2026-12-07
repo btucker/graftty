@@ -99,7 +99,7 @@ public extension AppState {
     mutating func recordAgentRecap(_ recap: AttentionRecap, callerPath: String, reportedAt: Date,
                                    callerAgentID: String? = nil, codeChurn: WorktreeBrief.CodeChurn? = nil) {
         guard let index = indices(forWorktreePath: callerPath) else { return }
-        // Role, per-agent now, and per-agent milestones describe the reporting agent, so any agent may record its own.
+        // Role, per-agent now, revisions, and per-agent milestones describe the reporting agent, so any agent may record its own.
         var attributedAgentID = callerAgentID
         if let callerAgentID,
            let agentIndex = repos[index.repo].worktrees[index.worktree].agents.firstIndex(where: { $0.id == callerAgentID || $0.nativeAgentID == callerAgentID }) {
@@ -109,6 +109,10 @@ public extension AppState {
             }
             if let summary = recap.contextUpdate?.now?.summary ?? (recap.contextUpdate == nil ? recap.completed : nil) {
                 repos[index.repo].worktrees[index.worktree].agents[agentIndex].recordNow(summary, at: reportedAt)
+            }
+            if let revisions = recap.contextUpdate?.revisions {
+                repos[index.repo].worktrees[index.worktree].agents[agentIndex].recordRevisions(
+                    revisions, receiptID: recap.contextUpdate?.receiptID, at: reportedAt)
             }
         }
         let owns = ownsContext(callerAgentID: callerAgentID, path: callerPath)

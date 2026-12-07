@@ -137,6 +137,23 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
         milestones = list
     }
 
+    /// Facts this agent reported revising or extending, oldest first (CONTEXT-111).
+    public private(set) var revisions: [ReportedRevision]?
+
+    public mutating func recordRevisions(_ revisions: [ContextRevision], receiptID: UUID?, at date: Date) {
+        guard !revisions.isEmpty else { return }
+        var list = self.revisions ?? []
+        for revision in revisions where !list.contains(where: {
+            $0.receiptID == receiptID && $0.subject == revision.subject && $0.now == revision.now
+        }) {
+            list.append(ReportedRevision(receiptID: receiptID, timestamp: date.timeIntervalSinceReferenceDate, revision: revision))
+        }
+        // Stable sort keeps the reported order of one update's entries.
+        list = list.enumerated().sorted { ($0.element.timestamp, $0.offset) < ($1.element.timestamp, $1.offset) }.map(\.element)
+        if list.count > 32 { list.removeFirst(list.count - 32) }
+        self.revisions = list
+    }
+
     /// The first sentence of the prompt this agent was launched with, as a role until it reports one.
     public var launchRole: String? {
         guard let prompt = initialPrompt, !prompt.hasPrefix(WorktreeAgentLaunchCommand.bootstrapPrompt),

@@ -43,6 +43,9 @@ struct ContextUpdateCLITests {
         #expect(recap.contextUpdate?.now?.summary == "Tests passed.")
         #expect(recap.emoji == nil)
         #expect(try ContextUpdate.decodeUpdate(Data(#"{"unchanged":true}"#.utf8)).isValid)
+        let revised = try ContextUpdate.decodeUpdate(Data(
+            #"{"revisions":[{"kind":"revise","subject":"Mac drops","now":"Route through the upload channel","was":"Leave as they are"}]}"#.utf8))
+        #expect(revised.contextUpdate?.revisions?.first?.was == "Leave as they are")
         for json in [#"{}"#, #"{"now":{"summary":"Done."},"typo":true}"#,
                      #"{"unchanged":true,"attention":{"kind":"ask","question":"Ship?"}}"#,
                      #"{"icon":"<svg viewBox='0 0 96 64'><script>x()</script></svg>"}"#] {

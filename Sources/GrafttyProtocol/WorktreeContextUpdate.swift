@@ -1,5 +1,51 @@
 import Foundation
 
+/// A fact the user may know that an agent changed: a revision replaces it (with the old value), an extension adds to it (CONTEXT-110).
+public struct ContextRevision: Codable, Sendable, Hashable {
+    public enum Kind: String, Codable, Sendable { case revise, extend }
+    public var kind: Kind
+    public var subject: String
+    public var now: String
+    public var was: String?
+
+    public init(kind: Kind, subject: String, now: String, was: String? = nil) {
+        self.kind = kind; self.subject = subject; self.now = now; self.was = was
+    }
+
+    public static let maximumPerUpdate = 3
+    public static let maximumSubjectLength = 60
+    public static let maximumValueLength = 200
+
+    public var isValid: Bool {
+        func fits(_ text: String, _ limit: Int) -> Bool {
+            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.count <= limit
+                && !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+        }
+        guard fits(subject, Self.maximumSubjectLength), fits(now, Self.maximumValueLength) else { return false }
+        switch kind {
+        case .revise: return was.map { fits($0, Self.maximumValueLength) } ?? false
+        case .extend: return was == nil
+        }
+    }
+}
+
+/// A revision as the host retained it on the reporting agent (CONTEXT-111).
+public struct ReportedRevision: Codable, Sendable, Hashable, Identifiable {
+    public let id: UUID
+    public let receiptID: UUID?
+    /// timeIntervalSinceReferenceDate of the report.
+    public let timestamp: Double
+    public let kind: ContextRevision.Kind
+    public let subject: String
+    public let now: String
+    public let was: String?
+
+    public init(id: UUID = UUID(), receiptID: UUID?, timestamp: Double, revision: ContextRevision) {
+        self.id = id; self.receiptID = receiptID; self.timestamp = timestamp
+        self.kind = revision.kind; self.subject = revision.subject; self.now = revision.now; self.was = revision.was
+    }
+}
+
 /// Agent-authored changes. Omitted retained groups survive; attention is turn-local.
 public struct WorktreeContextUpdate: Codable, Sendable, Hashable {
     public struct Purpose: Codable, Sendable, Hashable {
@@ -44,6 +90,8 @@ public struct WorktreeContextUpdate: Codable, Sendable, Hashable {
     public var iconDescription: String?
     /// One line on what the reporting agent is here to do (CONTEXT-89).
     public var role: String?
+    /// Facts the user may know that this update revised or extended (CONTEXT-110).
+    public var revisions: [ContextRevision]?
     /// Assigned by the CLI, preserved by transport retries, never authored in command input.
     public var receiptID: UUID?
 
@@ -58,7 +106,7 @@ public struct WorktreeContextUpdate: Codable, Sendable, Hashable {
     public var hasChanges: Bool {
         purpose != nil || now != nil || decisions != nil || historyEntry != nil
             || attention != nil || emoji != nil || emojiAlternatives != nil || icon != nil || iconDescription != nil
-            || role != nil
+            || role != nil || revisions != nil
     }
 
     public var isValid: Bool {
@@ -79,6 +127,10 @@ public struct WorktreeContextUpdate: Codable, Sendable, Hashable {
         }
         if iconDescription != nil && icon == nil { return false }
         if let role, AgentRole.valid(role) == nil { return false }
+        if let revisions {
+            guard (1...ContextRevision.maximumPerUpdate).contains(revisions.count),
+                  revisions.allSatisfy(\.isValid) else { return false }
+        }
         // Reuse the established text, option, emoji, and drawing size limits.
         var validation = AttentionRecap(title: purpose?.title ?? "Context", context: purpose?.context,
             completed: now?.summary ?? "Context updated.", next: now?.next ?? "None.",
