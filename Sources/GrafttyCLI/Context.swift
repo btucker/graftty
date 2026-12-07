@@ -64,7 +64,7 @@ struct ContextUpdate: ParsableCommand {
             }
         }
         guard update.isValid else {
-            throw ValidationError("supply changed context groups, an ask (question and optional background/options), a notice (message), or unchanged: true by itself; fields must be brief and valid")
+            throw ValidationError("supply changed context groups, an ask (question and optional background, options, and up to four files of at most 200 characters), a notice (message), or unchanged: true by itself; fields must be brief and valid")
         }
         return AttentionRecap(update: update)
     }

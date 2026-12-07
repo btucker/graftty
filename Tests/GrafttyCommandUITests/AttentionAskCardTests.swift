@@ -61,13 +61,16 @@ struct AttentionAskCardTests {
         let navigation = SidebarNavigationState(prefix: "ask-options.\(UUID())")
         var asked = stop(need: "Hold or ship?")
         asked.recap?.options = [.init(label: "Hold", suggested: true), .init(label: "Ship")]
+        asked.recap?.files = ["A.swift"]
         let context = navigation.worktreeContext(worktree(stop: asked,
             layout: .leaf(sessionName: "pane-1", title: "claude", attentionText: nil, isBusy: false, attentionSource: nil)))
         #expect(context.questionOptions.map(\.label) == ["Hold", "Ship"])
+        #expect(context.questionFiles == ["A.swift"])
         #expect(context.questionOccurrence == asked.occurrence)
 
         let quiet = navigation.worktreeContext(worktree(stop: stop(need: nil)))
         #expect(quiet.questionOptions.isEmpty)
+        #expect(quiet.questionFiles.isEmpty)
         #expect(quiet.questionOccurrence == nil)
     }
 
