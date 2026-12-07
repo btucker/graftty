@@ -113,7 +113,6 @@ let linuxKitExclusions = ["Updater", "Editor", "Model/PNGThumbnail.swift",
 // Shrink it as files are ported or moved under `Apple/`; do not add to it.
 // scripts/check-linux-test-allowlist.py checks both.
 let linuxPendingKitTests = [
-    "CLI/CLIRunnerTests.swift", // #666: GNU env not-found message
     "Git/WorktreeMonitorTests.swift", // contentStreamCountForTesting is macOS-only (FSEvents)
     "Remote/ZmxAttachEngineTests.swift", // runs the bundled macOS zmx
     "SidebarHostNavigationTests.swift", // uses ProjectIconDiscovery (ImageIO)

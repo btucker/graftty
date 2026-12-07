@@ -417,8 +417,8 @@ public final class HeadlessHostRuntime {
     /// save's errors are thrown unchanged, so each caller keeps its own wire:
     /// `graftty worktree remove` and the paired-client envelope map them to
     /// the Mac's failure responses. `pruneVanished` is GIT-4.13: when Git
-    /// refuses a worktree whose directory is already gone, prune Git's record
-    /// and report a dismissal.
+    /// refuses a worktree whose directory is already gone, attempt a prune
+    /// and report a dismissal. Git can retain a locked registration.
     func removeWorktree(_ path: String, force: Bool, pruneVanished: Bool = false) async throws -> WorktreeRemovalOutcome {
         let index = try indices(path)
         let repo = state.repos[index.repo]

@@ -144,16 +144,31 @@ struct CLIRunnerTests {
         #expect(weakTermination == nil)
     }
 
-    @Test func notFoundForMissingCommand() async throws {
-        do {
-            _ = try await runner.run(
-                command: "totally-not-a-real-command-zzzzz",
-                args: [],
-                at: NSTemporaryDirectory()
-            )
-            Issue.record("should have thrown")
-        } catch CLIError.notFound(let cmd) {
-            #expect(cmd == "totally-not-a-real-command-zzzzz")
+    @Test("@spec CLI-1.11: When env cannot find the requested command, the application shall report a typed command-not-found error on macOS and Linux.",
+          arguments: ["", " with spaces", "'s café"])
+    func notFoundForMissingCommand(suffix: String) async throws {
+        let command = "graftty-missing-\(UUID().uuidString)" + suffix
+        await #expect(throws: CLIError.notFound(command: command)) {
+            try await runner.run(command: command, args: [], at: NSTemporaryDirectory())
+        }
+        await #expect(throws: CLIError.notFound(command: command)) {
+            try await runner.capture(command: command, args: [], at: NSTemporaryDirectory())
+        }
+    }
+
+    @Test("@spec CLI-1.12: When a command runs and exits 127, the application shall preserve its exit status and stderr.",
+          arguments: ["", "env: another-command: No such file or directory\n",
+                      "/usr/bin/env: 'another-command': No such file or directory\n",
+                      "/usr/bin/env: '/bin/sh': No such file or directory\n"])
+    func runningCommandCanExit127(stderr: String) async throws {
+        let command = "/bin/sh"
+        let args = ["-c", "printf '%s' \"$1\" >&2; exit 127", "test", stderr]
+
+        let output = try await runner.capture(command: command, args: args, at: NSTemporaryDirectory())
+        #expect(output.exitCode == 127)
+        #expect(output.stderr == stderr)
+        await #expect(throws: CLIError.nonZeroExit(command: command, exitCode: 127, stderr: stderr)) {
+            try await runner.run(command: command, args: args, at: NSTemporaryDirectory())
         }
     }
 
