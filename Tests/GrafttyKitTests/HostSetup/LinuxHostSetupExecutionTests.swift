@@ -63,6 +63,22 @@ struct LinuxHostSetupExecutionTests {
         }
     }
 
+    @Test("@spec REMOTE-22.68: When Linux setup installs a selected missing Antigravity, the application shall run the official Antigravity installer for the agy command and report an Antigravity outcome, without installing another provider in its place.")
+    func installsAntigravity() async throws {
+        let ssh = RecordingSetupSSH()
+        let outcomes = SetupToolOutcomes()
+        let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "~/projects", projects: [], archive: .release(version: "1.0.0"),
+                                      client: .init(deviceID: "mac", displayName: "Mac", publicKey: Data(repeating: 1, count: 32).base64EncodedString()),
+                                      agentTools: [.antigravity])
+        _ = try await LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh, skillHome: FileManager.default.temporaryDirectory)
+            .run(plan: plan, toolOutcome: { await outcomes.append($0) })
+        let commands = await ssh.calls.compactMap(\.arguments.last)
+        #expect(commands.contains { $0.contains("https://antigravity.google/cli/install.sh") && $0.contains("agy") })
+        #expect(!commands.contains { $0.contains("chatgpt.com/codex") || $0.contains("claude.ai/install.sh") })
+        #expect(await outcomes.values.map(\.component) == [.antigravity])
+        #expect(await outcomes.values.map(\.status) == [.succeeded])
+    }
+
     @Test("@spec REMOTE-22.33: When fresh Linux setup installs selected missing agent tools, the application shall report each tool outcome before later identity or project setup failures, preserving existing installations and keeping sign-in separate.")
     func reportsToolsBeforeLaterSetupFailure() async throws {
         let ssh = RecordingSetupSSH(trustFailure: true, toolFailure: true)
@@ -208,6 +224,66 @@ struct LinuxHostSetupExecutionTests {
         await #expect(throws: CLIError.self) { try await runner.capture(arguments: ["10"], inputFile: nil) }
     }
 
+    @Test("@spec REMOTE-21.36: When Linux setup is asked for the latest published release, the application shall install the newest stable release that publishes an archive and checksum for the host architecture, and name that version in its progress.")
+    func latestPublishedRelease() async throws {
+        let ssh = RecordingSetupSSH()
+        let records: [LinuxHostRelease.Record] = [
+            .init(tag: "v0.10.0-beta.1", publishedAt: "2026-12-07", draft: false,
+                  assets: ["graftty-linux-0.10.0-beta.1-aarch64.tar.gz", "graftty-linux-0.10.0-beta.1-aarch64.tar.gz.sha256"]),
+            .init(tag: "v0.9.1", publishedAt: "2026-12-06", draft: false, assets: ["Graftty-0.9.1.zip"]),
+            .init(tag: "v0.9.0", publishedAt: "2026-12-05", draft: false,
+                  assets: ["graftty-linux-0.9.0-aarch64.tar.gz", "graftty-linux-0.9.0-aarch64.tar.gz.sha256"]),
+        ]
+        let setup = LinuxHostSetup(executor: SetupConfigExecutor(), ssh: ssh, skillHome: FileManager.default.temporaryDirectory,
+                                   releases: { records })
+        let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "~/projects", projects: [], archive: .latestRelease,
+                                      client: .init(deviceID: "mac", displayName: "Mac", publicKey: Data(repeating: 1, count: 32).base64EncodedString()))
+        let messages = SetupProgressMessages()
+        _ = try await setup.run(plan: plan, progress: { await messages.append($0.message) })
+        let install = try #require(await ssh.calls.first { $0.arguments.last?.contains("install.sh") == true })
+        #expect(install.arguments.last?.contains("/v0.9.0/graftty-linux-0.9.0-aarch64.tar.gz") == true)
+        #expect(await messages.values.contains { $0.contains("0.9.0") })
+
+        let none = LinuxHostSetup(executor: SetupConfigExecutor(), ssh: RecordingSetupSSH(), skillHome: FileManager.default.temporaryDirectory,
+                                  releases: { [] })
+        await #expect(throws: LinuxHostSetupError.self) { try await none.run(plan: plan) }
+    }
+
+    @Test("@spec REMOTE-21.37: When the Linux setup sheet opens in a development, nightly, or CI build, the application shall leave the release version blank so setup installs the latest published release, and prefill the app version otherwise.")
+    func setupDefaultVersion() {
+        #expect(LinuxHostRelease.setupDefaultVersion(appVersion: "0.9.0") == "0.9.0")
+        #expect(LinuxHostRelease.setupDefaultVersion(appVersion: "0.8.5-alpha.2") == "0.8.5-alpha.2")
+        #expect(LinuxHostRelease.setupDefaultVersion(appVersion: "0.0.0-dev.push-a043b4c5") == "")
+        #expect(LinuxHostRelease.setupDefaultVersion(appVersion: "1.0.0-nightly.3") == "")
+        // A locally signed build, as docs/release/README.md builds one.
+        #expect(LinuxHostRelease.setupDefaultVersion(appVersion: "0.0.0-local") == "")
+        #expect(LinuxHostRelease.setupDefaultVersion(appVersion: nil) == "")
+        #expect(LinuxHostArchive(version: "") == .latestRelease)
+        #expect(LinuxHostArchive(version: " 0.9.0 ") == .release(version: "0.9.0"))
+    }
+
+    @Test("@spec REMOTE-21.38: If a release archive download fails, then the application shall report that the version may have no published Linux archive for the host architecture and suggest the latest release.")
+    func missingReleaseArchive() {
+        let script = LinuxHostScripts.install(staging: "/tmp/s", archiveURL: URL(string: "https://example.com/a.tar.gz")!)
+        #expect(script.contains("GRAFTTY_RELEASE_DOWNLOAD_FAILED"))
+        let message = LinuxHostSetupError.remoteFailure("GRAFTTY_RELEASE_DOWNLOAD_FAILED\ncurl: (22) The requested URL returned error: 404").errorDescription ?? ""
+        #expect(message.contains("published Linux archive"))
+        #expect(message.contains("latest"))
+        // setup-linux requires --version or --archive, so a blank version is not an option there.
+        #expect(!message.contains("blank"))
+    }
+
+    @Test func cancellingLatestReleaseLookupCancelsSetup() async throws {
+        struct LookupFailed: Error {}
+        // URLSession reports a cancelled request as its own error, not CancellationError.
+        let setup = LinuxHostSetup(executor: SetupConfigExecutor(), ssh: RecordingSetupSSH(), skillHome: FileManager.default.temporaryDirectory,
+                                   releases: { withUnsafeCurrentTask { $0?.cancel() }; throw LookupFailed() })
+        let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "~/projects", projects: [], archive: .latestRelease,
+                                      client: .init(deviceID: "mac", displayName: "Mac", publicKey: Data(repeating: 1, count: 32).base64EncodedString()))
+        let task = Task { try await setup.run(plan: plan) }
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+
     @Test func invalidIdentityStopsBeforeBootstrap() async throws {
         let ssh = RecordingSetupSSH()
         let plan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "/tmp/projects", projects: [], archive: .release(version: "latest"), client: .init(deviceID: "mac", displayName: "Mac", publicKey: "private-key-is-not-allowed"))
@@ -288,6 +364,11 @@ private actor RecordingSetupSSH: LinuxHostSSHExecuting {
         }
         return .init(stdout: "", stderr: "", exitCode: 0)
     }
+}
+
+private actor SetupProgressMessages {
+    private(set) var values: [String] = []
+    func append(_ value: String) { values.append(value) }
 }
 
 private actor SetupToolOutcomes {

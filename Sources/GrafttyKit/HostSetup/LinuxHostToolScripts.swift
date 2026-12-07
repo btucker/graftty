@@ -1,23 +1,49 @@
 import Foundation
 
 public enum LinuxHostComponent: String, Codable, CaseIterable, Sendable, Identifiable {
-    case graftty, codex, claude
+    case graftty, codex, claude, antigravity
     public var id: String { rawValue }
     public var title: String {
-        switch self { case .graftty: "Graftty"; case .codex: "Codex"; case .claude: "Claude Code" }
+        switch self { case .graftty: "Graftty"; case .codex: "Codex"; case .claude: "Claude Code"; case .antigravity: "Antigravity" }
+    }
+    /// The agent provider this component installs, or nil for Graftty itself.
+    public var agent: TeamHookRuntime? {
+        switch self { case .graftty: nil; case .codex: .codex; case .claude: .claude; case .antigravity: .antigravity }
     }
 }
 
 /// Official native installers support Linux x86_64 and ARM64 without Node.
-/// https://github.com/openai/codex and https://code.claude.com/docs/en/setup
+/// https://github.com/openai/codex, https://code.claude.com/docs/en/setup and
+/// https://antigravity.google/cli/install.sh
 enum LinuxHostToolScripts {
     static func install(_ component: LinuxHostComponent, onlyIfMissing: Bool = false, replaceCustom: Bool = false) -> String {
-        precondition(component != .graftty)
-        let name = component.rawValue
-        let url = component == .codex ? "https://chatgpt.com/codex/install.sh" : "https://claude.ai/install.sh"
-        let shell = component == .codex ? "/bin/sh" : "/bin/bash"
-        let environment = component == .codex ? "CODEX_INSTALL_DIR=\"$HOME/.local/bin\" " : ""
-        let nativeRoot = component == .codex ? "${CODEX_HOME:-$HOME/.codex}/packages/standalone" : "$HOME/.local/share/claude/versions"
+        guard let agent = component.agent else { preconditionFailure("Graftty is not an agent tool") }
+        let name = agent.executable
+        let url: String, shell: String, environment: String, nativeRoot: String
+        switch agent {
+        case .codex:
+            url = "https://chatgpt.com/codex/install.sh"; shell = "/bin/sh"
+            environment = "CODEX_INSTALL_DIR=\"$HOME/.local/bin\" "
+            nativeRoot = "${CODEX_HOME:-$HOME/.codex}/packages/standalone"
+        case .claude:
+            url = "https://claude.ai/install.sh"; shell = "/bin/bash"; environment = ""
+            nativeRoot = "$HOME/.local/share/claude/versions"
+        case .antigravity:
+            // The installer copies agy into ~/.local/bin, and agy updates itself.
+            url = "https://antigravity.google/cli/install.sh"; shell = "/bin/bash"; environment = ""
+            nativeRoot = "$HOME/.local/bin"
+        }
+        let nativeUpdate: String
+        switch agent {
+        case .claude: nativeUpdate = "timeout --kill-after=5 300 \"$existing\" update\ntimeout --kill-after=1 15 \"$existing\" --version\nexit 0"
+        case .antigravity: nativeUpdate = "timeout --kill-after=1 15 \"$existing\" --version\nexit 0"
+        case .codex: nativeUpdate = ":"
+        }
+        // The Antigravity installer keeps any existing ~/.local/bin/agy, so a
+        // replacement first removes a link there to the custom build.
+        let replacement = agent == .antigravity
+            ? ": # Explicitly selected replacement\nif test -L \"$HOME/.local/bin/agy\"; then rm -f -- \"$HOME/.local/bin/agy\"; fi"
+            : ": # Explicitly selected replacement"
         let existing = """
         existing=$(command -v \(name) || true)
         if test -n "$existing"; then
@@ -25,8 +51,8 @@ enum LinuxHostToolScripts {
           native_root=$(readlink -m -- "\(nativeRoot)")
           case "$target" in
             "$native_root"/*)
-              \(component == .claude ? "timeout --kill-after=5 300 \"$existing\" update\ntimeout --kill-after=1 15 \"$existing\" --version\nexit 0" : ":") ;;
-            *) \(replaceCustom ? ": # Explicitly selected replacement" : "echo 'Existing \(name) is a custom or package-managed install. Select Replace custom installation to install the native tool in ~/.local/bin, or update it with its package manager.' >&2; exit 75") ;;
+              \(nativeUpdate) ;;
+            *) \(replaceCustom ? replacement : "echo 'Existing \(name) is a custom or package-managed install. Select Replace custom installation to install the native tool in ~/.local/bin, or update it with its package manager.' >&2; exit 75") ;;
           esac
         fi
         """

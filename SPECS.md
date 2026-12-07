@@ -2066,6 +2066,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIST-4.16** If a Linux smoke test package download times out, then the script shall retry the download once and install from the cache only after a successful download.
 
+**DIST-4.17** When the runner bootstrap script runs without a version, it shall install the latest published release for the host CPU after verifying its checksum, enable lingering, bind the runner to loopback, and print a one-time invite once the runner is online.
+
+**DIST-4.18** If the runner bootstrap script cannot verify a published archive, or the archive cannot issue invites, then it shall stop before changing lingering or installing, and name the cause.
+
+**DIST-4.19** If the runner bootstrap script cannot enable lingering for the user, then it shall stop before installing and print the administrator command that enables it.
+
+**DIST-4.20** When the runner bootstrap script runs with --no-invite, it shall install the runner without issuing an invite and print the command that issues one, so unattended setup leaves no unused secret.
+
+**DIST-4.21** If the runner bootstrap script runs as root, then it shall stop before downloading and name the command that runs it as the user who will own the runner.
+
+**DIST-4.22** If the runner bootstrap script runs on a host where systemd is not the running init system, then it shall stop before downloading or changing lingering and name the Docker image alternative.
+
+**DIST-4.23** If the runner does not come online before the invite timeout, then the runner bootstrap script shall stop within that timeout even when an invite request never returns, and print the last runner error with the command that issues an invite later.
+
 ## WEB — Web Access
 
 ### WEB-1.x — Binding
@@ -4346,6 +4360,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-21.35** When OpenSSH setup prepares an agent tool, the application shall transfer the local user plugin inventory and its enabled and disabled choices to the installed runner.
 
+**REMOTE-21.36** When Linux setup is asked for the latest published release, the application shall install the newest stable release that publishes an archive and checksum for the host architecture, and name that version in its progress.
+
+**REMOTE-21.37** When the Linux setup sheet opens in a development, nightly, or CI build, the application shall leave the release version blank so setup installs the latest published release, and prefill the app version otherwise.
+
+**REMOTE-21.38** If a release archive download fails, then the application shall report that the version may have no published Linux archive for the host architecture and suggest the latest release.
+
 ### REMOTE-22.x
 
 **REMOTE-22.1** When a headless host opens a worktree, the application shall start and persist its zmx pane without waiting for a visible client.
@@ -4481,6 +4501,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-22.66** While a headless host publishes its projects, the application shall give each an id unique to that host, so two hosts with the same checkout path stay separate members of a merged project.
 
 **REMOTE-22.67** When maintenance checks which service owns the paired state, the application shall query graftty-runner.service, or graftty-host.service on an install that predates the rename.
+
+**REMOTE-22.68** When Linux setup installs a selected missing Antigravity, the application shall run the official Antigravity installer for the agy command and report an Antigravity outcome, without installing another provider in its place.
+
+**REMOTE-22.69** When maintenance replaces a custom Antigravity linked from the user's local bin directory, the application shall install the native agy executable in place of that link rather than report the custom build as replaced.
 
 ### REMOTE-23.x
 

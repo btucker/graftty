@@ -40,8 +40,10 @@ enum LinuxHostScripts {
         if let archiveURL {
             download = """
             command -v curl >/dev/null 2>&1 || { echo 'GRAFTTY_MISSING:curl' >&2; exit 70; }
-            curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 300 --output archive.tar.gz \(quote(archiveURL.absoluteString))
-            curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 --output archive.sha256 \(quote(archiveURL.absoluteString + ".sha256"))
+            curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 300 --output archive.tar.gz \(quote(archiveURL.absoluteString)) \\
+              || { code=$?; echo 'GRAFTTY_RELEASE_DOWNLOAD_FAILED' >&2; exit "$code"; }
+            curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 --output archive.sha256 \(quote(archiveURL.absoluteString + ".sha256")) \\
+              || { code=$?; echo 'GRAFTTY_RELEASE_DOWNLOAD_FAILED' >&2; exit "$code"; }
             expected=$(awk 'NR == 1 {print $1}' archive.sha256)
             test "${#expected}" = 64 || { echo 'Invalid release checksum' >&2; exit 71; }
             printf '%s  archive.tar.gz\\n' "$expected" | sha256sum --check -

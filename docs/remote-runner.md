@@ -39,9 +39,11 @@ administrator to run `sudo loginctl enable-linger USER`, then retry.
 
 1. In Graftty's **Remote Hosts** menu, choose **Add Remote Host…** and then **Install on Linux via SSH…**.
 2. Enter the SSH destination and Linux project root.
-3. Select a release version that includes Linux archives. For a local build,
-   choose **Choose Development Archive…** and select the archive for the host's CPU.
-4. Review **Install Codex if missing** and **Install Claude Code if missing**. Both are selected by default. Existing installations are preserved.
+3. Leave **Release version** blank to install the latest published release, or
+   enter a release that includes Linux archives. A release build of Graftty
+   prefills its own version. For a local build, choose
+   **Choose Development Archive…** and select the archive for the host's CPU.
+4. Review **Install Codex if missing**, **Install Claude Code if missing** and **Install Antigravity if missing**. All are selected by default. Existing installations are preserved.
 5. Select the local repositories to import and choose a branch for each.
 6. Choose **Set Up and Connect**.
 
@@ -53,6 +55,24 @@ Only committed branch and tag history is imported, including unpushed commits.
 Working edits, untracked files, ignored files, stashes, and local Git configuration
 are excluded. Set up repository credentials on Linux separately if you need to
 fetch or push using the restored origin.
+
+## Install with one command on the host
+
+Instead of setting up from the Mac, you can sign in to the Linux host as the
+user who will own the runner and run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/btucker/graftty/main/scripts/linux/install-runner.sh | bash
+```
+
+The script installs the latest published release for the host's CPU after
+verifying its checksum, enables lingering, and starts the runner as a systemd
+user service bound to loopback. It then prints a one-time invite; add it as
+described in [Add a runner with an invite](#add-a-runner-with-an-invite).
+Options go after `bash -s --`: `--version 1.2.3` installs a specific release,
+and `--no-invite` skips the invite for unattended setup. Run
+`~/.local/bin/graftty-runner invite` later to get one. It does not import projects or install agent CLIs; create worktrees on
+the runner from the Mac or run `claude` and `codex` installers yourself.
 
 ## Set up from the Mac CLI
 
@@ -188,10 +208,10 @@ destination separately.
 ## Prepare development tools and agents
 
 Install the project's compilers and dependencies on Linux. The Mac setup wizard
-can install missing Codex and Claude executables using their official native
-installers. Installing an archive manually with `install.sh` does not install
+can install missing Codex, Claude and Antigravity (`agy`) executables using
+their official native installers. Installing an archive manually with `install.sh` does not install
 agent tools; install them separately or use **Update Runner…** after connecting.
-Authenticate Codex or Claude using that provider's Linux CLI. Mac credentials
+Authenticate Codex, Claude or Antigravity using that provider's Linux CLI. Mac credentials
 and installed tools are not copied during setup.
 
 The host prepares the selected provider's Graftty plugin when launching an agent.
@@ -234,7 +254,7 @@ use the new permission.
 3. Review its system SSH destination and choose **Check Host**. Older saved
    hosts need an SSH destination entered once. Use an SSH config alias for custom
    SSH ports; Graftty's terminal listener is a separate endpoint.
-4. Review Graftty, Codex, and Claude Code. All start selected. Graftty becomes
+4. Review Graftty, Codex, Claude Code and Antigravity. All start selected. Graftty becomes
    unavailable if no published release has both the architecture archive and
    checksum; you can still update agent tools.
 5. If the current Graftty build is newer or cannot be compared with the release,
@@ -245,7 +265,7 @@ Graftty selects the newest published Linux release allowed by your prerelease
 update setting. It verifies the saved host identity before changes and again
 inside the installation lock. It also verifies that the installed user service
 owns the paired host's state. Foreground hosts and services with an overridden
-`ExecStart` require manual Graftty updates. Codex and Claude maintenance remains
+`ExecStart` require manual Graftty updates. Agent tool maintenance remains
 available independently.
 
 Maintenance preserves pairing, repositories, terminal sessions, service ports,
@@ -253,8 +273,9 @@ other service options, and autostart settings. It restarts the Graftty user
 service and waits for reconnection. New terminal processes include
 `~/.local/bin` in their tool search path.
 
-Native Claude updates preserve its configured channel. Package-managed or
-custom tools require **Replace custom Codex or Claude installations**; this
+Native Claude updates preserve its configured channel. A native Antigravity
+updates itself, so maintenance only checks its version. Package-managed or
+custom tools require **Replace custom Codex, Claude or Antigravity installations**; this
 installs the native tool in `~/.local/bin` and may shadow another command.
 Authenticate agents on Linux separately. Mac credentials are never copied.
 

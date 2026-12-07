@@ -12,6 +12,7 @@ public struct LinuxHostSetup: Sendable {
     private let providerExecutor: (any CLIExecutor)?
     private let skillHome: URL
     private let skillEnvironment: [String: String]
+    private let releases: @Sendable () async throws -> [LinuxHostRelease.Record]
 
     public init(executor: (any CLIExecutor)? = nil, ssh: any LinuxHostSSHExecuting = LinuxHostSSHRunner()) {
         self.init(executor: executor, ssh: ssh, skillHome: FileManager.default.homeDirectoryForCurrentUser,
@@ -19,7 +20,9 @@ public struct LinuxHostSetup: Sendable {
     }
 
     init(executor: (any CLIExecutor)?, ssh: any LinuxHostSSHExecuting, skillHome: URL,
-         skillEnvironment: [String: String] = [:]) {
+         skillEnvironment: [String: String] = [:],
+         releases: @escaping @Sendable () async throws -> [LinuxHostRelease.Record] = { try await LinuxHostRelease.published() }) {
+        self.releases = releases
         self.executor = executor ?? LinuxHostSetupLocalRunner()
         self.ssh = ssh
         self.providerExecutor = executor
@@ -34,11 +37,13 @@ public struct LinuxHostSetup: Sendable {
     ) async throws -> LinuxHostSetupResult {
         try plan.client.validate()
         try Self.validateProjects(plan.projects, destinationRoot: plan.destinationRoot)
-        let version: String?
+        var version: String?
         switch plan.archive {
         case .release(let value):
             guard Self.validVersion(value) else { throw LinuxHostSetupError.invalidPlan("Enter a published release version, such as 1.2.3 or 1.2.3-beta.1.") }
             version = value
+        case .latestRelease:
+            version = nil
         case .local(let file):
             guard file.isFileURL, FileManager.default.isReadableFile(atPath: file.path) else {
                 throw LinuxHostSetupError.invalidPlan("Choose a readable local Linux release archive.")
@@ -51,6 +56,21 @@ public struct LinuxHostSetup: Sendable {
         let config = try await executor.run(command: "/usr/bin/ssh", args: ["-G", "--", plan.destination.value], at: NSHomeDirectory(), timeout: .seconds(15))
         let resolved = try LinuxHostResolvedSSH.parse(config.stdout)
         let platform = try LinuxHostPlatform.parse(try await remote(plan.destination, operation: "Checking SSH destination and Linux dependencies", command: LinuxHostScripts.detect).stdout)
+        if plan.archive == .latestRelease {
+            await progress(.init(message: "Finding the latest published Linux release", completed: 0, total: total))
+            let records: [LinuxHostRelease.Record]
+            do { records = try await self.releases() }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                // URLSession reports a cancelled request as URLError, not CancellationError.
+                try Task.checkCancellation()
+                throw LinuxHostSetupError.invalidPlan("Could not load published Graftty releases from GitHub. Check this Mac's network access, or enter a release version.")
+            }
+            guard let release = try LinuxHostRelease.select(from: records, architecture: platform.architecture) else {
+                throw LinuxHostSetupError.invalidPlan("No published Graftty release has a Linux archive for \(platform.architecture). Choose a development archive instead.")
+            }
+            version = release.version
+        }
         let root = plan.destinationRoot.hasPrefix("~/")
             ? platform.homeDirectory + String(plan.destinationRoot.dropFirst()) : plan.destinationRoot
         let local = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-linux-setup-\(UUID().uuidString)")
@@ -81,17 +101,17 @@ public struct LinuxHostSetup: Sendable {
             // private mktemp directory is removed; repositories remain intact.
             Task.detached { _ = try? await ssh.capture(arguments: arguments, inputFile: nil) }
         }
-        await progress(.init(message: "Installing Linux host and user service", completed: 1, total: total))
-        let archiveURL = version.map { URL(string: "https://github.com/btucker/graftty/releases/download/v\($0)/graftty-linux-\($0)-\(platform.architecture).tar.gz")! }
+        await progress(.init(message: version.map { "Installing Graftty \($0) host and user service" } ?? "Installing Linux host and user service", completed: 1, total: total))
+        let archiveURL = version.map { LinuxHostRelease(version: $0, architecture: platform.architecture).archiveURL }
         if case .local(let archive) = plan.archive {
             _ = try await remote(plan.destination, operation: "Uploading development archive", command: "umask 077; cat > \(LinuxHostScripts.quote(staging + "/archive.tar.gz"))", inputFile: archive)
         }
         _ = try await remote(plan.destination, operation: "Installing Linux host and user service", command: LinuxHostScripts.install(staging: staging, archiveURL: archiveURL))
         var toolOutcomes: [LinuxHostComponentOutcome] = []
         for tool in plan.agentTools {
+            guard let provider = tool.agent else { continue }
             await progress(.init(message: "Installing missing \(tool.title)", completed: 2, total: total))
             do {
-                let provider: TeamHookRuntime = tool == .claude ? .claude : .codex
                 _ = try await remote(plan.destination, operation: "Installing missing \(tool.title)", command: LinuxHostScripts.ensureAgentCLI(provider: provider, staging: staging))
                 await progress(.init(message: "Copying \(tool.title) configuration", completed: 2, total: total))
                 let message = try await syncPlugins(provider, destination: plan.destination, temporary: local)
