@@ -6,6 +6,22 @@
         <description>Updates for Graftty.</description>
         <language>en</language>
         <item>
+            <title>Version 0.9.2</title>
+            <sparkle:version>100.94.00</sparkle:version>
+            <sparkle:shortVersionString>0.9.2</sparkle:shortVersionString>
+            <pubDate>Tue, 08 Dec 2026 21:58:36 +0000</pubDate>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[<h2 dir="auto">What's Changed</h2>
+<ul dir="auto">
+<li>appcast: v0.9.1 by @github-actions[bot] in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="6858187278" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/982" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/982/hovercard" href="https://github.com/btucker/graftty/pull/982">#982</a></li>
+<li>Verify signed appcast updates without platform builds by <a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/btucker/hovercard" data-octo-click="hovercard-link-click" data-octo-dimensions="link_type:self" href="https://github.com/btucker">@btucker</a> in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="6859562271" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/983" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/983/hovercard" href="https://github.com/btucker/graftty/pull/983">#983</a></li>
+<li>Add worktree and remote host renaming by <a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/btucker/hovercard" data-octo-click="hovercard-link-click" data-octo-dimensions="link_type:self" href="https://github.com/btucker">@btucker</a> in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="6874604520" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/985" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/985/hovercard" href="https://github.com/btucker/graftty/pull/985">#985</a></li>
+<li>Support cross-project worktree creation in the CLI by <a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/btucker/hovercard" data-octo-click="hovercard-link-click" data-octo-dimensions="link_type:self" href="https://github.com/btucker">@btucker</a> in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="6874504142" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/984" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/984/hovercard" href="https://github.com/btucker/graftty/pull/984">#984</a></li>
+</ul>
+<p dir="auto"><strong>Full Changelog</strong>: <a class="commit-link" href="https://github.com/btucker/graftty/compare/v0.9.1...v0.9.2"><tt>v0.9.1...v0.9.2</tt></a></p>]]></description>
+            <enclosure url="https://github.com/btucker/graftty/releases/download/v0.9.2/Graftty-0.9.2.zip" length="57829851" type="application/octet-stream" sparkle:edSignature="tOQq95KjAAGeHP9XKE/auah8Emm2wDLP1ClAVkWZ4tdeQ/24zZvGfBs4qx6FXmepzJGja8o1ExFO1JOzYQZ1DA=="/>
+        </item>
+        <item>
             <title>Version 0.9.1</title>
             <sparkle:version>100.93.00</sparkle:version>
             <sparkle:shortVersionString>0.9.1</sparkle:shortVersionString>
