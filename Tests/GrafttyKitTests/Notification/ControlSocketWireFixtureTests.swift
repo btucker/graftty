@@ -104,6 +104,12 @@ struct ControlSocketWireFixtureTests {
              #"{"clearAfter":5,"pane_session_name":"s","path":"/r","text":"hi","type":"notify"}"#),
             (.clear(path: "/r", paneSessionName: "s"), #"{"pane_session_name":"s","path":"/r","type":"clear"}"#),
             (.listPanes(path: "/r"), #"{"path":"/r","type":"list_panes"}"#),
+            (.renameRemoteMac(target: "Studio", name: "Build Mac"),
+             #"{"name":"Build Mac","target":"Studio","type":"rename_remote_mac"}"#),
+            (.renameWorktree(target: "/r/wt", name: "Auth review", remote: nil),
+             #"{"name":"Auth review","target":"/r/wt","type":"rename_worktree"}"#),
+            (.renameWorktree(target: "auth", name: "Auth review", remote: "Studio"),
+             #"{"name":"Auth review","remote":"Studio","target":"auth","type":"rename_worktree"}"#),
             (.reconnectRemoteMac(target: "Studio"), #"{"target":"Studio","type":"reconnect_remote_mac"}"#),
             (.reconnectRemoteClient(target: "iPad"), #"{"target":"iPad","type":"reconnect_remote_client"}"#),
             (.remoteWorktree(target: "Studio", request: remoteCreate),
@@ -221,7 +227,8 @@ struct ControlSocketWireFixtureTests {
     static func fixtureCoverage(_ request: NotificationMessage, _ response: ResponseMessage) {
         switch request {
         case .addProject, .projectAddCapability, .linuxSetupIdentity, .completeLinuxSetup, .addInvitedRunner, .previewFiles, .previewImage, .offerResource, .notify, .clear,
-             .listPanes, .reconnectRemoteMac, .reconnectRemoteClient, .remoteWorktree, .addPane, .paneAgentCapability,
+             .listPanes, .renameRemoteMac, .reconnectRemoteMac, .reconnectRemoteClient,
+             .renameWorktree, .remoteWorktree, .addPane, .paneAgentCapability,
              .closePane, .showPane, .sendPane, .teamSend, .teamReply, .teamBroadcast, .teamHook,
              .providerActivity, .attentionReport, .teamInbox, .teamInboxAdvance, .teamMembers, .teamList,
              .createWorktree, .agentPromptStagingCapability, .worktreeBaseCapability,

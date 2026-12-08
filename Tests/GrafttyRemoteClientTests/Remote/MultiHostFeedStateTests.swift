@@ -33,6 +33,20 @@ struct MultiHostFeedStateTests {
         #expect(state.hostID(for: row("two", device: deviceB)) == hostB)
         #expect(state.merged(localDeviceID: nil).projects.count == 1)
     }
+    @Test func renamingPairedHostRelabelsItsRowsAndPreservesRelayOwnership() {
+        var state = state()
+        let direct = row("direct", device: deviceA)
+        let relayed = row("relayed", device: deviceB, depth: 1)
+        state.apply(rows: [direct, relayed], projects: [project(deviceA), project(deviceB, depth: 1)], from: hostA)
+        state.setHosts([.init(id: hostA, label: "Build Mac", deviceID: deviceA, isWakeable: false, customLabel: "Build Mac")])
+
+        #expect(state.rows.map(\.origin?.deviceLabel) == ["Build Mac", "b"])
+        #expect(state.projects.map(\.owner?.deviceLabel) == ["Build Mac", "b"])
+        #expect(state.hostID(for: direct) == hostA)
+        #expect(state.hostID(for: relayed) == hostA)
+        #expect(state.rawRows(of: hostA) == [direct, relayed])
+    }
+
     @Test func samePathOnTwoHostsDistinct() {
         var state = state()
         state.apply(rows: [row("w", device: deviceA, path: "/same")], projects: [], from: hostA)

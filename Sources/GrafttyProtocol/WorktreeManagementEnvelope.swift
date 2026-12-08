@@ -193,9 +193,11 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
         deviceID: RemoteDeviceID,
         fingerprint: RemoteIdentityFingerprint
     )
+    case renameRemoteMac(deviceID: RemoteDeviceID, fingerprint: RemoteIdentityFingerprint, name: String)
     case create(repositoryID: String, worktreeName: String, branchName: String, existingSource: RemoteRepositoryInfo.Branch.Source?, launchDefaultAgent: Bool = true, agent: WorktreeAgentConfiguration = .init())
     case pullDefaultBranch(repositoryID: String)
     case open(worktreeID: String)
+    case rename(worktreeID: String, name: String)
     case delete(worktreeID: String, force: Bool)
     case acknowledge(worktreeID: String, paneID: String?)
     case moveProject(id: String, relativeTo: String, after: Bool)
@@ -219,7 +221,7 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
 extension WorktreeManagementRequest: Codable {
     private enum CodingKeys: String, CodingKey {
         case projectSetup, setupProject, openResource, placement, agentSkills, agentID, action, conversation, provider, operationID, launchDefaultAgent, agent
-        case type, repositoryID, worktreeID, worktreeName, branchName,
+        case type, repositoryID, worktreeID, worktreeName, branchName, name,
              existingSource, force, paneID, deviceID, fingerprint, id, relativeTo, after, revision, occurrence, mode, rank, changedAt, text, lines
     }
 
@@ -324,6 +326,11 @@ extension WorktreeManagementRequest: Codable {
             try c.encode("connect_remote_mac", forKey: .type)
             try c.encode(deviceID, forKey: .deviceID)
             try c.encode(fingerprint, forKey: .fingerprint)
+        case let .renameRemoteMac(deviceID, fingerprint, name):
+            try c.encode("rename_remote_mac", forKey: .type)
+            try c.encode(deviceID, forKey: .deviceID)
+            try c.encode(fingerprint, forKey: .fingerprint)
+            try c.encode(name, forKey: .name)
         case let .create(repositoryID, worktreeName, branchName, existingSource, launchDefaultAgent, agent):
             // Older peers ignore unknown fields on `create`. Require them to
             // reject configured launches before they can discard the task.
@@ -345,6 +352,10 @@ extension WorktreeManagementRequest: Codable {
         case .open(let worktreeID):
             try c.encode("open", forKey: .type)
             try c.encode(worktreeID, forKey: .worktreeID)
+        case let .rename(worktreeID, name):
+            try c.encode("rename", forKey: .type)
+            try c.encode(worktreeID, forKey: .worktreeID)
+            try c.encode(name, forKey: .name)
         case let .delete(worktreeID, force):
             try c.encode("delete", forKey: .type)
             try c.encode(worktreeID, forKey: .worktreeID)
@@ -421,6 +432,10 @@ extension WorktreeManagementRequest: Codable {
                     forKey: .fingerprint
                 )
             )
+        case "rename_remote_mac":
+            self = .renameRemoteMac(deviceID: try c.decode(RemoteDeviceID.self, forKey: .deviceID),
+                                    fingerprint: try c.decode(RemoteIdentityFingerprint.self, forKey: .fingerprint),
+                                    name: try c.decode(String.self, forKey: .name))
         case "create", "create_with_agent", "create_with_prompt_images":
             self = .create(
                 repositoryID: try c.decode(String.self, forKey: .repositoryID),
@@ -441,6 +456,9 @@ extension WorktreeManagementRequest: Codable {
             self = .open(
                 worktreeID: try c.decode(String.self, forKey: .worktreeID)
             )
+        case "rename":
+            self = .rename(worktreeID: try c.decode(String.self, forKey: .worktreeID),
+                           name: try c.decode(String.self, forKey: .name))
         case "delete":
             self = .delete(
                 worktreeID: try c.decode(String.self, forKey: .worktreeID),

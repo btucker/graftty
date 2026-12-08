@@ -1126,6 +1126,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-3.24** When an FSEvents subscription is cancelled, the application shall keep its callback context alive until the native stream finishes all callbacks and releases the context, and shall release the subscription's stream at most once.
 
+**GIT-3.25** When a user renames a tracked worktree, the application shall persist its display name and resolve it by that name while preserving its Git path, branch, and terminal identity.
+
 ### GIT-4.x — Deleting a Worktree
 
 **GIT-4.1** While a worktree entry is not in the stale state and is not the repository's main checkout, the context menu shall include a "Delete Worktree" action.
@@ -4118,7 +4120,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.2** When GrafttyMobile connects to a Mac that has a live direct Remote Mac connection, the application shall expose that Remote Mac's repositories and worktrees as depth-one rows whose repository aliases match across listing and creation routes.
 
-**REMOTE-13.3** When a paired Mac or GrafttyMobile client manages a remote worktree or downstream Mac connection, the application shall round-trip host presentation, repository, connection status, reconnect, create, pull, open, delete, and acknowledgement requests over the authenticated worktree-management channel using opaque resource identifiers.
+**REMOTE-13.3** When a paired Mac or GrafttyMobile client manages a remote worktree or downstream Mac connection, the application shall round-trip host presentation, repository, connection status, reconnect, create, pull, open, rename, delete, and acknowledgement requests over the authenticated worktree-management channel using opaque resource identifiers.
 
 **REMOTE-13.5** While a Remote Mac is connected, when a remote worktree receives a new user-notify or agent-stop attention transition, the application shall deliver a macOS notification targeting that exact worktree or pane, but shall not replay attention already present in the first snapshot after connection.
 
@@ -4301,6 +4303,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-20.22** If SSH stream admission rejects an invalid input handle, then the application shall retain the caller's handles and accept a subsequent valid stream.
 
 **REMOTE-20.23** When the host closes an SSH stream server, the application shall close its active streams and accept fresh authenticated streams after restarting.
+
+**REMOTE-20.24** When a user renames a saved remote host, the application shall retain the chosen name across relaunch and rediscovery while preserving connection settings and trust identity.
 
 ### REMOTE-21.x
 

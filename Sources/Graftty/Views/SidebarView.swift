@@ -1430,6 +1430,14 @@ struct SidebarView: View {
         if worktree.state.isInFlight {
             return menu.droppingTrailingSeparator()
         }
+        menu.addItem(ClosureMenuItem(title: "Rename Worktree…") {
+            let name = SidebarWorktreeLabel.text(for: worktree, inRepoAtPath: repo.path,
+                                                 siblingPaths: repo.worktrees.map(\.path),
+                                                 defaultBranch: remoteBranchStore.resolvedDefaultBranch(forRepoAt: repo.path, hint: repo.defaultBranchHint))
+            DisplayNamePrompt.present(title: "Rename Worktree", name: name, in: window) { name in
+                try GrafttyApp.renameWorktree(target: worktree.path, name: name, appState: $appState)
+            }
+        })
         var hasPinnedActions = false
         if worktree.path != repo.path && (worktree.isPinned || worktree.state.hasOnDiskWorktree) {
             menu.addItem(ClosureMenuItem(title: worktree.isPinned ? "Unpin Agent" : "Pin Agent") {

@@ -29,6 +29,7 @@ struct WorktreeBlock: View {
     var eyebrow: String? = nil
     let onReport: () -> Void
     var onRemove: (() -> Void)? = nil
+    var onRename: (() -> Void)? = nil
     /// Hides the row's current request on this device (LAYOUT-2.216).
     var onDismissRequest: () -> Void = {}
     /// Opens one of the worktree's agents from its logo stack (LAYOUT-2.254).
@@ -76,6 +77,9 @@ struct WorktreeBlock: View {
         .contextMenu {
             if !worktree.state.isInFlight {
                 MobileWorktreeRowMenu(context: context, onReport: onReport, onDismiss: onDismissRequest)
+                if let onRename {
+                    Button("Rename Worktree…", systemImage: "pencil", action: onRename)
+                }
             }
         }
         .listRowInsets(EdgeInsets(

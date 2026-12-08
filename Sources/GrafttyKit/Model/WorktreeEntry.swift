@@ -86,6 +86,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     /// the relocate cascade, callers treat this as write-once.
     public var path: String
     public var branch: String
+    public internal(set) var customName: String?
     /// User-editable, worktree-scoped identity shown in navigation and Attention.
     public var emoji: String?
     /// Nil for pre-migration state. Current identities record their source.
@@ -242,7 +243,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     // everything.
     private enum CodingKeys: String, CodingKey {
         case historySnapshot = "history"
-        case id, path, branch, emoji, emojiSource, drawing, drawingHue, emojiChosenByUser, isPinned, pinnedRank, autoTrackEnabled, autoTrackLastAttempt, createdAt, creationProgress, state, staleSince, attention, unseenAgentStop, unreadAgentNotices, lastAgentStop, brief, agentProgressTimes, consumedAgentReports, paneAttention,
+        case id, path, branch, customName, emoji, emojiSource, drawing, drawingHue, emojiChosenByUser, isPinned, pinnedRank, autoTrackEnabled, autoTrackLastAttempt, createdAt, creationProgress, state, staleSince, attention, unseenAgentStop, unreadAgentNotices, lastAgentStop, brief, agentProgressTimes, consumedAgentReports, paneAttention,
              paneSessions, paneTitleMetadata, splitTree, primaryPaneSlotID, agents, conversationDestinations, conversationGrantSigners, conversationWriterHosts, conversationEpochs, conversationParents, runnerClaudeRevision, workspaceLayout, activeTurnInputs
         case focusedPaneSlotID = "focusedTerminalID"
     }
@@ -261,6 +262,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         self.workspaceLayout = try container.decodeIfPresent(WorkspaceLayout<PaneSlotID>.self, forKey: .workspaceLayout)
         self.path = try container.decode(String.self, forKey: .path)
         self.branch = try container.decode(String.self, forKey: .branch)
+        self.customName = try container.decodeIfPresent(String.self, forKey: .customName)
         self.emoji = try container.decodeIfPresent(String.self, forKey: .emoji)
         self.emojiSource = try container.decodeIfPresent(WorktreeEmojiSource.self, forKey: .emojiSource)
         self.drawing = try container.decodeIfPresent(WorktreeDrawing.self, forKey: .drawing)
@@ -781,6 +783,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     /// `siblingPaths` must include this worktree's own path; everything
     /// else is compared against the self candidate of the same depth.
     public func displayName(amongSiblingPaths siblingPaths: [String]) -> String {
+        if let customName { return customName }
         let selfComponents = WorktreeEntry.significantComponents(path)
         let fallback: String = selfComponents.last ?? branch
 

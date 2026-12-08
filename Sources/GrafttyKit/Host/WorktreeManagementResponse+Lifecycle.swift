@@ -2,6 +2,10 @@ import GrafttyProtocol
 
 /// The paired-device create/delete envelope shared by the Mac and headless hosts.
 public extension WorktreeManagementResponse {
+    static func renameFailure(_ error: Error) -> Self {
+        .error(code: "rename-failed", message: error.localizedDescription, forceAllowed: false, shortStatus: nil)
+    }
+
     static func creationFailure(message: String?) -> Self {
         .error(code: "create-failed", message: message ?? "could not create worktree",
                forceAllowed: false, shortStatus: nil)

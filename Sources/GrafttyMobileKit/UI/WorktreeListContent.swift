@@ -12,6 +12,7 @@ public struct WorktreeListContent: View {
 
     @State private var isAddSheetPresented: Bool = false
     @State private var pendingDelete: PendingDelete?
+    @State private var pendingRename: MobileRenameRequest?
     @State private var pendingForceDelete: PendingForceDelete?
     @State private var errorToast: String?
     @State private var errorToastTask: Task<Void, Never>?
@@ -434,6 +435,7 @@ public struct WorktreeListContent: View {
                 }
             }
         }
+        .sheet(item: $pendingRename) { MobileRenameSheet(request: $0) }
         .sheet(isPresented: $isAddSheetPresented) {
             AddWorktreeSheetView(targets: addWorktreeTargets,
                 initialProjectID: newWorktreeProjectID ?? destinationProjectID(in: merged) ?? (isSidebar ? selectedMergedID : nil),
@@ -1257,6 +1259,7 @@ public struct WorktreeListContent: View {
                 : nil,
             onReport: { showReport(wt) },
             onRemove: { pendingDelete = PendingDelete(worktree: wt, action: .delete) },
+            onRename: row.availability == .reachable ? { rename(wt) } : nil,
             onDismissRequest: { dismissRequest(wt) },
             onSelectAgent: { logo in
                 // Opening an agent from the logo stack follows the same route as opening its report.
@@ -1502,6 +1505,16 @@ public struct WorktreeListContent: View {
             force: force,
             requestContext: DeleteRequestContext(host: route.host, remoteConnectionProvider: route.provider)
         )
+    }
+
+    private func rename(_ worktree: WorktreePanes) {
+        guard let route = route(for: worktree) else { return }
+        pendingRename = MobileRenameRequest(title: "Rename Worktree", name: worktree.displayName) { name in
+            let response = try await RelayedWorktreeManagementClient.send(
+                .rename(worktreeID: worktree.path, name: name), using: route.provider)
+            try response.checkRenameResult()
+            await feed.refresh()
+        }
     }
 
     /// User confirmed Force Delete on a force-allowed error — re-issue

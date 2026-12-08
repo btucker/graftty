@@ -24,7 +24,7 @@ struct WorktreeManagementEnvelopeTests {
     @spec REMOTE-13.3: When a paired Mac or GrafttyMobile client manages a \
     remote worktree or downstream Mac connection, the application shall \
     round-trip host presentation, repository, connection status, reconnect, \
-    create, pull, open, delete, and acknowledgement requests over the \
+    create, pull, open, rename, delete, and acknowledgement requests over the \
     authenticated worktree-management channel using opaque resource \
     identifiers.
     """)
@@ -42,6 +42,7 @@ struct WorktreeManagementEnvelopeTests {
                 deviceID: RemoteDeviceID(value: "studio"),
                 fingerprint: fingerprint
             ),
+            .renameRemoteMac(deviceID: RemoteDeviceID(value: "studio"), fingerprint: fingerprint, name: "Studio Mac"),
             .create(
                 repositoryID: "repo-token",
                 worktreeName: "feature",
@@ -56,6 +57,7 @@ struct WorktreeManagementEnvelopeTests {
             ),
             .pullDefaultBranch(repositoryID: "repo-token"),
             .open(worktreeID: "worktree-token"),
+            .rename(worktreeID: "worktree-token", name: "Feature review"),
             .delete(worktreeID: "worktree-token", force: true),
             .acknowledge(
                 worktreeID: "worktree-token",

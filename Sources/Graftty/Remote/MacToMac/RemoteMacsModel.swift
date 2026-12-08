@@ -150,6 +150,9 @@ final class RemoteMacsModel: ObservableObject {
                   let remoteMac = self.savedRemoteMacs.first(where: { RemoteMacIdentity($0) == identity }) else { return }
             _ = self.beginReconnect(to: remoteMac)
         }
+        registry.savedHostLabel = { [weak self] identity in
+            self?.savedRemoteMacs.first { RemoteMacIdentity($0) == identity }?.label
+        }
         registry.onTailcatEndpointLearned = { [weak self] identity in
             self?.useTailcat(for: identity)
         }
@@ -318,22 +321,51 @@ final class RemoteMacsModel: ObservableObject {
         return summaries
     }
 
-    func reconnectRemoteMac(target: String) async -> ResponseMessage {
-        await loadSavedRemotes()
+    private func savedRemote(matching target: String) throws -> RemoteMac {
         let idMatches = savedRemoteMacs.filter { $0.id.value == target }
         let matches = idMatches.isEmpty
             ? savedRemoteMacs.filter { $0.label == target }
             : idMatches
         guard !matches.isEmpty else {
-            return .error(
+            throw ProjectControlError.host(
                 "Unknown Remote Host '\(target)'. Use a saved name or device ID from the Remote Hosts sidebar."
             )
         }
         guard matches.count == 1 else {
             let choices = matches.map { "\($0.label): \($0.id.value)" }.joined(separator: ", ")
-            return .error("Ambiguous remote host '\(target)'; use a unique device ID or name: \(choices)")
+            throw ProjectControlError.host("Ambiguous remote host '\(target)'; use a unique device ID or name: \(choices)")
         }
-        let remoteMac = matches[0]
+        return matches[0]
+    }
+
+    func renameSavedRemote(target: String, name: String) async -> ResponseMessage {
+        await store.loadIfNeeded()
+        savedRemoteMacs = store.remoteMacs
+        do {
+            let remote = try savedRemote(matching: target)
+            try applyRemoteHostName(RemoteMacIdentity(remote), name: name)
+            return .ok
+        } catch { return .error(error.localizedDescription) }
+    }
+
+    func renameSavedRemote(identity: RemoteMacIdentity, name: String) async throws {
+        await store.loadIfNeeded()
+        try applyRemoteHostName(identity, name: name)
+    }
+
+    private func applyRemoteHostName(_ identity: RemoteMacIdentity, name: String) throws {
+        try store.rename(id: identity.id, fingerprint: identity.fingerprint, name: name)
+        savedRemoteMacs = store.remoteMacs
+        if let label = savedRemoteMacs.first(where: { RemoteMacIdentity($0) == identity })?.label {
+            connectionRegistry.updateTeamLabel(for: identity, label: label)
+        }
+    }
+
+    func reconnectRemoteMac(target: String) async -> ResponseMessage {
+        await loadSavedRemotes()
+        let remoteMac: RemoteMac
+        do { remoteMac = try savedRemote(matching: target) }
+        catch { return .error(error.localizedDescription) }
         switch await reconnectRemoteMac(deviceID: remoteMac.id, fingerprint: remoteMac.fingerprint) {
         case .ok:
             return .ok
@@ -917,7 +949,26 @@ final class RemoteMacsModel: ObservableObject {
             request: .moveWorktree(repositoryID: repositoryID, worktreeID: source.path, relativeTo: target.path, after: after)))
     }
 
-    private func expectOK(_ response: WorktreeManagementResponse) throws {
+    func renameWorktree(target: String, name: String, on host: String) async throws {
+        await loadSavedRemotes()
+        let remoteMac = try savedRemote(matching: host)
+        try expectOK(await sendWorktreeManagement(identity: RemoteMacIdentity(remoteMac),
+            request: .rename(worktreeID: target, name: name)))
+    }
+
+    func renameWorktree(_ worktree: WorktreePanes, name: String, on remoteMac: RemoteMac) async throws {
+        let request = WorktreeManagementRequest.rename(worktreeID: worktree.path, name: name)
+        if worktree.path.hasPrefix("relay-worktree-") {
+            guard let response = await sendRelayedWorktreeManagement(request) else {
+                throw ProjectControlError.unavailable
+            }
+            try expectOK(response)
+        } else {
+            try expectOK(await sendWorktreeManagement(identity: RemoteMacIdentity(remoteMac), request: request))
+        }
+    }
+
+    func expectOK(_ response: WorktreeManagementResponse) throws {
         switch response {
         case .ok: return
         case .error(_, let message, _, _): throw ProjectControlError.host(message)
@@ -1235,7 +1286,7 @@ final class RemoteMacsModel: ObservableObject {
         _ request: WorktreeManagementRequest
     ) async -> WorktreeManagementResponse? {
         switch request {
-        case .projectSetup, .setupProject, .agentSkills, .placement: return nil // Admission belongs to the directly authenticated parent.
+        case .projectSetup, .setupProject, .agentSkills, .placement, .renameRemoteMac: return nil // Admission belongs to the directly authenticated parent.
         case let .addAgent(worktreeID, provider, operationID):
             guard let route = relayRouter.resolveWorktree(worktreeID) else { return nil }
             let response = await forwardManagement(identity: route.identity,
@@ -1337,6 +1388,10 @@ final class RemoteMacsModel: ObservableObject {
                 identity: route.identity,
                 request: .open(worktreeID: route.path)
             )
+
+        case .rename(let worktreeID, let name):
+            guard let route = relayRouter.resolveWorktree(worktreeID) else { return nil }
+            return await forwardManagement(identity: route.identity, request: .rename(worktreeID: route.path, name: name))
 
         case .delete(let worktreeID, let force):
             guard let route = relayRouter.resolveWorktree(worktreeID) else {

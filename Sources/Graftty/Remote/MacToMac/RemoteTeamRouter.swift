@@ -11,7 +11,7 @@ final class RemoteTeamRouter {
 
     private struct Route: Sendable {
         let id: UUID
-        let label: String
+        var label: String
         let order: UInt64
         let send: Sender
         let closeForReconnect: (@Sendable () async -> Void)?
@@ -35,6 +35,10 @@ final class RemoteTeamRouter {
             id: connectionID, label: label, order: sequence, send: send,
             closeForReconnect: closeForReconnect
         )
+    }
+
+    func updateLabel(deviceID: RemoteDeviceID, connectionID: UUID, label: String) {
+        routes[deviceID]?[connectionID]?.label = label
     }
 
     func reconnectClient(target: String) async -> ResponseMessage {

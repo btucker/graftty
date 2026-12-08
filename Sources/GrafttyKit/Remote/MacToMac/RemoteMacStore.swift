@@ -60,6 +60,7 @@ public final class RemoteMacStore {
         if let idx = next.firstIndex(where: { Self.sameIdentity($0, remoteMac) }) {
             var updated = remoteMac
             let existing = next[idx]
+            updated.customLabel = existing.customLabel
             updated.addedAt = existing.addedAt
             updated.lastKnownBaseURL = remoteMac.lastKnownBaseURL ?? existing.lastKnownBaseURL
             updated.routes = remoteMac.routes.isEmpty ? existing.routes : remoteMac.routes
@@ -81,7 +82,21 @@ public final class RemoteMacStore {
         guard let idx = next.firstIndex(where: { Self.sameIdentity($0, remoteMac) }) else {
             throw StoreError.notFound
         }
-        next[idx] = remoteMac
+        var updated = remoteMac
+        updated.customLabel = next[idx].customLabel
+        next[idx] = updated
+        try write(next)
+    }
+
+    public func rename(id: RemoteDeviceID, fingerprint: RemoteIdentityFingerprint, name: String) throws {
+        let name = try DisplayNameValidationError.normalized(name)
+        ensureLoaded()
+        var next = remoteMacs
+        guard let index = next.firstIndex(where: { $0.id == id && $0.fingerprint == fingerprint }) else {
+            throw StoreError.notFound
+        }
+        guard next[index].customLabel != name else { return }
+        next[index].customLabel = name
         try write(next)
     }
 

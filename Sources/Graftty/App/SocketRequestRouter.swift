@@ -287,6 +287,8 @@ extension SocketRequestRouter {
             return await remoteMacsModel.place(on: host, request: request)
         case .listRemoteHosts:
             return .remoteHosts(await remoteMacsModel.remoteMacConnectionSummaries())
+        case .renameRemoteMac(let target, let name):
+            return await remoteMacsModel.renameSavedRemote(target: target, name: name)
         case .reconnectRemoteMac(let target):
             return await remoteMacsModel.reconnectRemoteMac(target: target)
         case .remoteWorktree(let target, let request):
@@ -328,6 +330,15 @@ extension SocketRequestRouter {
                 path: path, index: index, text: text, pressEnter: pressEnter,
                 appState: appState, terminalManager: terminalManager
             )
+        case .renameWorktree(let target, let name, let remote):
+            do {
+                if let remote {
+                    try await remoteMacsModel.renameWorktree(target: target, name: name, on: remote)
+                } else {
+                    try GrafttyApp.renameWorktree(target: target, name: name, appState: appState)
+                }
+                return .ok
+            } catch { return .error(error.localizedDescription) }
         case .setWorktreePinned(let path, let isPinned):
             let response = WorktreePinRequestHandler.handle(
                 worktreePath: path, isPinned: isPinned, state: &appState.wrappedValue

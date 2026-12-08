@@ -93,7 +93,7 @@ public final class HostStore {
         if let deviceID = host.remoteDeviceID,
            let idx = next.firstIndex(where: { $0.remoteDeviceID == deviceID }) {
             var existing = next[idx]
-            existing.label = host.label
+            existing.discoveredLabel = host.discoveredLabel
             existing.baseURL = host.baseURL
             existing.routes = host.routes
             existing.lastUsedAt = host.lastUsedAt ?? Date()
@@ -106,7 +106,7 @@ public final class HostStore {
                 && ($0.remoteDeviceID == nil || host.remoteDeviceID == nil)
         }) {
             var existing = next[idx]
-            existing.label = host.label
+            existing.discoveredLabel = host.discoveredLabel
             existing.baseURL = host.baseURL
             existing.routes = host.routes.isEmpty ? existing.routes : host.routes
             existing.lastUsedAt = Date()
@@ -120,8 +120,10 @@ public final class HostStore {
             next[idx] = existing
             canonical = existing
         } else if let idx = next.firstIndex(where: { $0.id == host.id }) {
-            next[idx] = host
-            canonical = host
+            var updated = host
+            updated.customLabel = next[idx].customLabel
+            next[idx] = updated
+            canonical = updated
         } else {
             next.append(host)
             canonical = host
@@ -145,8 +147,8 @@ public final class HostStore {
         }
         var next = hosts
         var host = next[index]
-        guard host.label != label || host.baseURL != baseURL else { return }
-        host.label = label
+        guard host.discoveredLabel != label || host.baseURL != baseURL else { return }
+        host.discoveredLabel = label
         host.baseURL = baseURL
         next[index] = host
         try write(next)
@@ -167,7 +169,21 @@ public final class HostStore {
         guard let idx = next.firstIndex(where: { $0.id == host.id }) else {
             throw StoreError.io("no host with id \(host.id)")
         }
-        next[idx] = host
+        var updated = host
+        updated.customLabel = next[idx].customLabel
+        next[idx] = updated
+        try write(next)
+    }
+
+    public func rename(_ id: UUID, name: String) throws {
+        let name = try DisplayNameValidationError.normalized(name)
+        ensureLoaded()
+        var next = hosts
+        guard let index = next.firstIndex(where: { $0.id == id }) else {
+            throw StoreError.io("no host with id \(id)")
+        }
+        guard next[index].customLabel != name else { return }
+        next[index].customLabel = name
         try write(next)
     }
 

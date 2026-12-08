@@ -78,7 +78,7 @@ public final class MultiHostFeed {
         self.hosts = paired
         state.setHosts(paired.map { host in
             .init(id: host.id, label: host.label, deviceID: host.remoteDeviceID,
-                  isWakeable: coordinator?.hasWakeAddresses(host) ?? false)
+                  isWakeable: coordinator?.hasWakeAddresses(host) ?? false, customLabel: host.customLabel)
         })
         state.loadCaches { cache.load(hostID: $0) }
         settledHosts.formIntersection(paired.map(\.id))

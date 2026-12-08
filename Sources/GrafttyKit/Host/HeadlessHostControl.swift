@@ -117,6 +117,9 @@ public extension HeadlessHostRuntime {
                     return .creationFailure(message: WorktreeCreationError(gitAddFailure: error).userMessage)
                 } catch { return .creationFailure(message: String(describing: error)) }
             case .open(let path): _ = try await openWorktree(path)
+            case .rename(let target, let name):
+                do { try renameWorktree(target: target, name: name) }
+                catch { return .renameFailure(error) }
             case .delete(let path, let force):
                 return await manageDeletion(path, force: force)
             case .acknowledge(let path, let pane):
@@ -261,6 +264,10 @@ public extension HeadlessHostRuntime {
                 try await terminals.send(text + (enter ? "\r" : ""), to: paneSession(path, index: index))
             case .showPane(let path, let index, let lines):
                 return .paneShow(try await terminals.show(paneSession(path, index: index), lines: lines))
+            case .renameWorktree(let target, let name, let remote):
+                guard remote == nil else { return .error("remote worktree renaming is unavailable on this host") }
+                do { try renameWorktree(target: target, name: name) }
+                catch { return .error(error.localizedDescription) }
             case .setWorktreePinned(let path, let pinned):
                 let index = try indices(path)
                 state.repos[index.repo].worktrees[index.worktree].isPinned = pinned
@@ -269,6 +276,14 @@ public extension HeadlessHostRuntime {
             }
             return .ok
         } catch { return .error(String(describing: error)) }
+    }
+
+    private func renameWorktree(target: String, name: String) throws {
+        var candidate = state
+        try candidate.renameWorktree(target: target, name: name)
+        guard candidate.persistenceRevision != state.persistenceRevision else { return }
+        try candidate.save(to: configuration.stateDirectory)
+        state = candidate
     }
 
     func remoteTeam(_ request: RemoteTeamRequest, deviceID: RemoteDeviceID) async -> RemoteTeamResponse {
