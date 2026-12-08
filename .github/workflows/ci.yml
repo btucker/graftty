@@ -18,7 +18,9 @@ jobs:
       ((github.event_name == 'pull_request' && github.base_ref == 'main' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
         startsWith(github.head_ref, 'release/appcast-v')) ||
-       (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'appcast: v')))
+       (github.event_name == 'push' &&
+        github.event.head_commit.author.email == '41898282+github-actions[bot]@users.noreply.github.com' &&
+        startsWith(github.event.head_commit.message, 'appcast: v')))
     runs-on: ubuntu-latest
     outputs:
       appcast-base: ${{ steps.changed.outputs.appcast-base }}
