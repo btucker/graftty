@@ -302,6 +302,7 @@ jobs:
           # that produced the release.
           swift build -c release --product appcast-updater
           UPDATER="$(swift build -c release --show-bin-path)/appcast-updater"
+          APPCAST_SCRIPT="$PWD/scripts/ci/release_appcast.py"
 
           # main has branch protection (PR + status checks required) and
           # GITHUB_TOKEN cannot bypass it, so we push a release branch and
@@ -330,7 +331,10 @@ jobs:
           if [[ -n "$CHANNEL" ]]; then
             APPCAST_ARGS+=(--channel "$CHANNEL")
           fi
+          BASE_FEED="$(mktemp)"
+          cp appcast.xml "$BASE_FEED"
           "$UPDATER" "${APPCAST_ARGS[@]}"
+          python3 -B "$APPCAST_SCRIPT" preserve "$BASE_FEED" appcast.xml
 
           git config user.name  "graftty-release-bot"
           git config user.email "graftty-release-bot@users.noreply.github.com"

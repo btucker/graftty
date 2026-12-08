@@ -10,20 +10,82 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  classify:
+    # The ref and commit title only select when to inspect the tree. The exact
+    # tree diff below decides whether the signed-feed check replaces full CI.
+    if: >-
+      github.repository == 'btucker/graftty' &&
+      ((github.event_name == 'pull_request' && github.base_ref == 'main' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.head_ref, 'release/appcast-v')) ||
+       (github.event_name == 'push' &&
+        github.event.head_commit.author.email == '41898282+github-actions[bot]@users.noreply.github.com' &&
+        startsWith(github.event.head_commit.message, 'appcast: v')))
+    runs-on: ubuntu-latest
+    outputs:
+      appcast-base: ${{ steps.changed.outputs.appcast-base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Detect an appcast-only update
+        id: changed
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            base="$PR_BASE"
+            [[ "$(git rev-parse HEAD^1)" == "$base" ]] || exit 0
+          else
+            base="$PUSH_BEFORE"
+          fi
+          # If the comparison is unavailable, use every normal CI job.
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$base^{commit}" 2>/dev/null || exit 0
+          changed="$(git diff --name-only --no-renames --ignore-submodules=none "$base" HEAD)" || exit 0
+          [[ "$changed" == appcast.xml ]] || exit 0
+          for ref in "$base" HEAD; do
+            [[ "$(git ls-tree "$ref" -- appcast.xml)" == "100644 blob "* ]] || exit 0
+          done
+          echo "appcast-base=$base" >> "$GITHUB_OUTPUT"
+
   linux-build-and-test:
+    needs: classify
+    if: ${{ !cancelled() && needs.classify.outputs.appcast-base == '' }}
     uses: ./.github/workflows/linux.yml
 
   verify-web:
+    needs: classify
+    # Keep this required check active even if classification fails.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ needs.classify.outputs.appcast-base != '' && 2 || 1 }}
+
+      - name: Verify the signed Sparkle update
+        if: needs.classify.outputs.appcast-base != ''
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPCAST_BASE: ${{ needs.classify.outputs.appcast-base }}
+        run: |
+          set -euo pipefail
+          git show "$APPCAST_BASE:appcast.xml" > "$RUNNER_TEMP/base-appcast.xml"
+          python3 -B scripts/ci/release_appcast.py verify "$RUNNER_TEMP/base-appcast.xml" appcast.xml
 
       - name: Install pnpm
+        if: needs.classify.outputs.appcast-base == ''
         uses: pnpm/action-setup@v4
         with:
           version: 9
 
       - name: Setup Node
+        if: needs.classify.outputs.appcast-base == ''
         uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -31,16 +93,20 @@ jobs:
           cache-dependency-path: web-client/pnpm-lock.yaml
 
       - name: Verify web-client bundle is up to date
+        if: needs.classify.outputs.appcast-base == ''
         run: |
           ./scripts/build-web.sh
           git diff --exit-code Sources/GrafttyKit/Web/Resources/ \
             || { echo "::error::web-client/ changed but the committed bundle is stale. Run ./scripts/build-web.sh locally and recommit."; exit 1; }
 
       - name: Test web-client (vitest, including the host wire fixture)
+        if: needs.classify.outputs.appcast-base == ''
         timeout-minutes: 5
         run: pnpm --dir web-client test
 
   verify-specs:
+    needs: classify
+    if: ${{ !cancelled() && needs.classify.outputs.appcast-base == '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -65,8 +131,11 @@ jobs:
           python3 -B -m unittest discover -s scripts/agent-endpoint-spike -p 'test_*.py'
           python3 -B -m unittest discover -s scripts/agent-integration -p 'test_*.py'
           python3 -B scripts/ci/test_test_plan.py
+          python3 -B scripts/ci/test_release_appcast.py
 
   native-deps:
+    needs: classify
+    if: ${{ !cancelled() && needs.classify.outputs.appcast-base == '' }}
     # Builds libghostty and zmx once per input key (scripts/deps key) on the
     # self-hosted Mac, whose cache persists between runs, and hands them to
     # the hosted Mac and iOS jobs. Pull requests from forks cannot use the
@@ -106,10 +175,10 @@ jobs:
 
   macos-build-and-test:
     # Hosted Xcode 27 avoids the single-capacity self-hosted runner queue.
-    needs: native-deps
+    needs: [classify, native-deps]
     # A job skipped because native-deps failed reports as passing to branch
     # protection, so run anyway and fail this required check explicitly.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.classify.outputs.appcast-base == '' }}
     runs-on: xcode-27
     steps:
       - name: Require native dependencies
@@ -229,6 +298,9 @@ jobs:
     name: ios-test (${{ matrix.shard }})
     # Standard hosted arm64 runner, so iOS does not queue behind Mac on mini-m1.
     needs: native-deps
+    # An ordinary PR skips classify upstream. Check the direct dependency so
+    # that skip does not propagate past a successful native-deps job.
+    if: ${{ !cancelled() && needs.native-deps.result == 'success' }}
     runs-on: xcode-27
     # Leave thirty minutes for the build, simulator boot, and result upload.
     timeout-minutes: 70
@@ -351,10 +423,17 @@ jobs:
   # Preserve the original required-check name across both complete runners.
   ios-build-and-test:
     if: ${{ always() }}
-    needs: ios-test-shards
+    needs: [classify, ios-test-shards, verify-web]
     runs-on: ubuntu-latest
     steps:
+      - name: Require successful validation for an appcast-only update
+        if: needs.classify.outputs.appcast-base != ''
+        env:
+          APPCAST_RESULT: ${{ needs.verify-web.result }}
+        run: test "$APPCAST_RESULT" = success
+
       - name: Verify every iOS build and test shard succeeded
+        if: needs.classify.outputs.appcast-base == ''
         env:
           TEST_RESULT: ${{ needs.ios-test-shards.result }}
         run: |
