@@ -298,6 +298,9 @@ jobs:
     name: ios-test (${{ matrix.shard }})
     # Standard hosted arm64 runner, so iOS does not queue behind Mac on mini-m1.
     needs: native-deps
+    # An ordinary PR skips classify upstream. Check the direct dependency so
+    # that skip does not propagate past a successful native-deps job.
+    if: ${{ !cancelled() && needs.native-deps.result == 'success' }}
     runs-on: xcode-27
     # Leave thirty minutes for the build, simulator boot, and result upload.
     timeout-minutes: 70
