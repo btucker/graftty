@@ -139,7 +139,7 @@ struct WorktreeAdd: ParsableCommand {
         if remote == nil, command == nil {
             let operation = try managedCreationRequest(projectWorktree: projectWorktree, resolvedPrompt: resolvedPrompt)
             let records = try AgentCLI.exchange(operation, deadline: deadline)
-            try AgentCLI.printRecords(records, json: false)
+            try AgentCLI.printRecords(records, json: false, includeDetailsCommand: projectWorktree == nil)
             if wait, let id = records.first?.operationID {
                 try waitForCreation(response: CLIEnv.sendRequest(.worktreeCreateStatus(operationID: id)), deadline: deadline)
             }

@@ -39,9 +39,12 @@ enum LocalProjectLookup {
     ) throws -> String {
         let selector: String
         if project.contains("/") || project == "." || project == ".." {
-            let directory = URL(fileURLWithPath: workingDirectory, isDirectory: true)
-            let path = URL(fileURLWithPath: project, relativeTo: directory).standardizedFileURL.path
-            selector = CanonicalPath.canonicalize(path)
+            // Preserve symlink traversal before interpreting any ".." components.
+            let path = project.hasPrefix("/") ? project : workingDirectory + "/" + project
+            guard let resolved = CanonicalPath.canonicalizeExisting(path) else {
+                throw ValidationError("Could not resolve project path '\(project)'. Use an existing repository path or exact project name.")
+            }
+            selector = resolved
         } else {
             selector = project
         }
@@ -52,7 +55,8 @@ enum LocalProjectLookup {
         } catch {
             throw ValidationError(String(describing: error))
         }
-        guard repo.isGitTracked else {
+        let gitMarker = URL(fileURLWithPath: repo.path, isDirectory: true).appendingPathComponent(".git").path
+        guard repo.isGitTracked, FileManager.default.fileExists(atPath: gitMarker) else {
             throw ValidationError("Project '\(repo.displayName)' needs a Git repository before you can create a worktree")
         }
         return repo.path

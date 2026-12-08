@@ -15,7 +15,7 @@ package enum TrackedProjectLookup {
         return matches[0]
     }
 
-    private struct LookupError: Error, CustomStringConvertible {
+    struct LookupError: Error, CustomStringConvertible {
         let description: String
     }
 }

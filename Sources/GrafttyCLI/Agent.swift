@@ -83,7 +83,7 @@ struct AgentAdd: ParsableCommand {
                                               agentID: records.first?.agent.id)
             records = try AgentCLI.exchange(refresh, deadline: deadline)
         }
-        try AgentCLI.printRecords(records, json: json)
+        try AgentCLI.printRecords(records, json: json, includeDetailsCommand: projectWorktree == nil)
     }
 
     func launchRequest(target: String?, initialTask: String?, projectWorktree: String? = nil) throws -> AgentControlRequest {
@@ -328,7 +328,7 @@ enum AgentCLI {
         return data
     }
 
-    static func printRecords(_ records: [AgentControlRecord], json: Bool) throws {
+    static func printRecords(_ records: [AgentControlRecord], json: Bool, includeDetailsCommand: Bool = true) throws {
         if json {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -339,7 +339,7 @@ enum AgentCLI {
                 print("\(agent.id)  \(agent.status.rawValue)  \(agent.name)  worktree=\(record.worktree)")
                 print("assignment=\(agent.assignmentID.uuidString)" + (record.operationID.map { " operation=\($0)" } ?? ""))
                 if let next = record.nextOffset { print("next-offset=\(next)") }
-                if agent.detailsOmitted == true { print("details=graftty agent show \(agent.id) --json") }
+                if includeDetailsCommand, agent.detailsOmitted == true { print("details=graftty agent show \(agent.id) --json") }
                 if let failure = agent.failure { print("failure=\(failure)") }
                 if let completion = agent.completion {
                     print(completion.result)

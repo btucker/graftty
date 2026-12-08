@@ -202,20 +202,37 @@ struct CLIWorktreeCreationTests {
     func localProjectCreationOptions() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let destination = "/projects/other"
+        let root = CanonicalPath.canonicalize(directory.path)
+        let workingDirectory = root + "/shell"
+        let destination = root + "/other"
+        let lexicalDestination = workingDirectory + "/other"
+        let lexicalOnly = workingDirectory + "/lexical-only"
+        let linkedDirectory = root + "/linked"
+        let duplicateOne = root + "/one"
+        let duplicateTwo = root + "/two"
+        for path in [destination, lexicalDestination, lexicalOnly, linkedDirectory, duplicateOne, duplicateTwo] {
+            try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        }
+        for checkout in [destination, lexicalDestination, lexicalOnly, duplicateOne, duplicateTwo] {
+            try FileManager.default.createDirectory(atPath: checkout + "/.git", withIntermediateDirectories: false)
+        }
+        try FileManager.default.createSymbolicLink(atPath: workingDirectory + "/link", withDestinationPath: linkedDirectory)
         let state = AppState(repos: [
             RepoEntry(path: destination, displayName: "Other Project", worktrees: [
                 WorktreeEntry(path: destination, branch: "main"),
                 WorktreeEntry(path: destination + "/.worktrees/topic", branch: "topic")
             ]),
-            RepoEntry(path: "/projects/one", displayName: "Duplicate"),
-            RepoEntry(path: "/projects/two", displayName: "Duplicate"),
+            RepoEntry(path: lexicalDestination, displayName: "Lexical Destination"),
+            RepoEntry(path: lexicalOnly, displayName: "Lexical Only"),
+            RepoEntry(path: duplicateOne, displayName: "Duplicate"),
+            RepoEntry(path: duplicateTwo, displayName: "Duplicate"),
+            RepoEntry(path: linkedDirectory, displayName: "Stale Project"),
             RepoEntry(path: "/projects/notes", displayName: "Notes", isGitTracked: false)
         ])
         try state.save(to: directory)
 
         func resolve(_ selector: String) throws -> String {
-            try LocalProjectLookup.resolve(selector, workingDirectory: "/projects/untracked", stateDirectory: directory)
+            try LocalProjectLookup.resolve(selector, workingDirectory: workingDirectory, stateDirectory: directory)
         }
 
         let worktreeAdd = try WorktreeAdd.parse(["fix", "--project", "Other Project", "--base", "HEAD"])
@@ -232,14 +249,16 @@ struct CLIWorktreeCreationTests {
         #expect(launch.callerWorktree == destination)
         #expect(launch.worktree == nil)
         #expect(launch.base == "HEAD")
+        #expect(try resolve("link/../other") == destination)
+        #expect(throws: ValidationError.self) { try resolve("link/../lexical-only") }
 
-        let shell = try WorktreeAdd.parse(["fix", "--project", "/projects/two", "--command", "echo task"])
+        let shell = try WorktreeAdd.parse(["fix", "--project", duplicateTwo, "--command", "echo task"])
         let shellRequest = shell.creationRequest(callerWorktree: try resolve(try #require(shell.project)),
             names: ("fix", "fix"), agentRuntime: nil, resolvedPrompt: nil)
         guard case .createWorktree(let options) = shellRequest else {
             Issue.record("Expected local worktree creation"); return
         }
-        #expect(options.callerWorktree == "/projects/two")
+        #expect(options.callerWorktree == duplicateTwo)
         #expect(options.command == "echo task")
 
         for (selector, reason) in [("other project", "Unknown"), ("Duplicate", "Ambiguous")] {
@@ -248,10 +267,11 @@ struct CLIWorktreeCreationTests {
                 Issue.record("Expected project selection to fail for \(selector)")
             } catch let error as ValidationError {
                 #expect(error.description.contains("\(reason) destination project '\(selector)'"))
-                #expect(error.description.contains("Duplicate: /projects/one, Duplicate: /projects/two"))
+                #expect(error.description.contains("Duplicate: \(duplicateOne), Duplicate: \(duplicateTwo)"))
             }
         }
         #expect(throws: ValidationError.self) { try resolve("Notes") }
+        #expect(throws: ValidationError.self) { try resolve("Stale Project") }
         for args in [["fix", "--project", " "], ["fix", "--project", "other", "--worktree", "existing"]] {
             #expect(throws: (any Error).self) { _ = try AgentAdd.parse(args) }
         }
