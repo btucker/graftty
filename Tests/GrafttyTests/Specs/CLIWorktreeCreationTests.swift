@@ -165,7 +165,7 @@ struct CLIWorktreeCreationTests {
     }
 
     @MainActor
-    @Test("@spec AGENT-5.20: When worktree creation specifies an explicit base, the application shall capture its immutable commit in the caller's worktree before accepting asynchronous creation and shall share that capture across retries of the same operation.")
+    @Test("@spec AGENT-5.20: When worktree creation specifies an explicit base, the application shall capture its immutable commit in the checkout selected for revision lookup before accepting asynchronous creation and shall share that capture across retries of the same operation.")
     func baseCaptureIsSharedAcrossRetries() async throws {
         var head = "original-commit"
         var resolutions = 0
@@ -196,9 +196,66 @@ struct CLIWorktreeCreationTests {
     func remoteCreationOptions() throws {
         _ = try WorktreeAdd.parse(["fix", "--remote", "Studio", "--agent", "codex"])
         _ = try WorktreeAdd.parse(["fix", "--remote", "Laptop", "--project", "/src/other", "--base", "main"])
-        #expect(throws: (any Error).self) {
-            _ = try WorktreeAdd.parse(["fix", "--project", "other"])
+    }
+
+    @Test("@spec AGENT-5.34: When `graftty worktree add` or `graftty agent add` specifies a local `--project`, the CLI shall select a unique tracked Git project by exact name or repository path without requiring a tracked caller and shall resolve explicit Git bases in the selected project's main checkout. If the project is unknown, ambiguous, or lacks a Git repository, then the CLI shall report the error before requesting creation.")
+    func localProjectCreationOptions() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let destination = "/projects/other"
+        let state = AppState(repos: [
+            RepoEntry(path: destination, displayName: "Other Project", worktrees: [
+                WorktreeEntry(path: destination, branch: "main"),
+                WorktreeEntry(path: destination + "/.worktrees/topic", branch: "topic")
+            ]),
+            RepoEntry(path: "/projects/one", displayName: "Duplicate"),
+            RepoEntry(path: "/projects/two", displayName: "Duplicate"),
+            RepoEntry(path: "/projects/notes", displayName: "Notes", isGitTracked: false)
+        ])
+        try state.save(to: directory)
+
+        func resolve(_ selector: String) throws -> String {
+            try LocalProjectLookup.resolve(selector, workingDirectory: "/projects/untracked", stateDirectory: directory)
         }
+
+        let worktreeAdd = try WorktreeAdd.parse(["fix", "--project", "Other Project", "--base", "HEAD"])
+        let managed = try worktreeAdd.managedCreationRequest(
+            projectWorktree: resolve(try #require(worktreeAdd.project)), resolvedPrompt: "fix it")
+        #expect(managed.callerWorktree == destination)
+        #expect(managed.base == "HEAD")
+        #expect(managed.prompt == "fix it")
+        #expect(managed.callerAgentID == nil)
+
+        let agentAdd = try AgentAdd.parse(["fix", "--project", "../other", "--base", "HEAD"])
+        let launch = try agentAdd.launchRequest(target: nil, initialTask: nil,
+            projectWorktree: resolve(try #require(agentAdd.project)))
+        #expect(launch.callerWorktree == destination)
+        #expect(launch.worktree == nil)
+        #expect(launch.base == "HEAD")
+
+        let shell = try WorktreeAdd.parse(["fix", "--project", "/projects/two", "--command", "echo task"])
+        let shellRequest = shell.creationRequest(callerWorktree: try resolve(try #require(shell.project)),
+            names: ("fix", "fix"), agentRuntime: nil, resolvedPrompt: nil)
+        guard case .createWorktree(let options) = shellRequest else {
+            Issue.record("Expected local worktree creation"); return
+        }
+        #expect(options.callerWorktree == "/projects/two")
+        #expect(options.command == "echo task")
+
+        for (selector, reason) in [("other project", "Unknown"), ("Duplicate", "Ambiguous")] {
+            do {
+                _ = try resolve(selector)
+                Issue.record("Expected project selection to fail for \(selector)")
+            } catch let error as ValidationError {
+                #expect(error.description.contains("\(reason) destination project '\(selector)'"))
+                #expect(error.description.contains("Duplicate: /projects/one, Duplicate: /projects/two"))
+            }
+        }
+        #expect(throws: ValidationError.self) { try resolve("Notes") }
+        for args in [["fix", "--project", " "], ["fix", "--project", "other", "--worktree", "existing"]] {
+            #expect(throws: (any Error).self) { _ = try AgentAdd.parse(args) }
+        }
+        #expect(throws: (any Error).self) { _ = try WorktreeAdd.parse(["fix", "--project", " "]) }
     }
 
     @Test("Remote transport retries retain the exact request and obey the CLI deadline")
@@ -293,7 +350,7 @@ struct CLIWorktreeCreationTests {
     }
 
     @Test("""
-    @spec AGENT-5.1: When `graftty worktree add <name> --wait` is invoked, the application shall create a linked worktree under the caller's tracked repository, open its first terminal pane, and wait for that pane's backend to start its shell and accept any optional launch command before reporting success, even when the worktree is not selected in the Mac UI. A zmx-backed explicit launch using zsh or bash shall run from shell startup after initialization and first-prompt environment hooks, independently of the Mac renderer. Other shells with integration readiness shall wait for the first shell-ready signal; remaining shells shall use bounded spawn-time injection. Each path shall deliver exactly once and keep the creation operation pending until the backend accepts it. `--existing` shall verify and reuse an exact local branch ref. Before mutating an agent worktree, the CLI shall verify that the running app supports app-owned prompt staging, and the app shall reject obsolete file-owning prompt loaders. `--agent codex|claude|antigravity` shall accept an initial prompt of at most 131072 UTF-8 bytes, send the prompt to the app, and queue that runtime as the pane's explicit initial command after the app stages the prompt outside the PTY; the loader shall run in a known POSIX shell even when the interactive shell is not POSIX. `--command` shall accept a generic initial command; `--agent` and `--command` are mutually exclusive.
+    @spec AGENT-5.1: When `graftty worktree add <name> --wait` is invoked, the application shall create a linked worktree under the destination repository, open its first terminal pane, and wait for that pane's backend to start its shell and accept any optional launch command before reporting success, even when the worktree is not selected in the Mac UI. A zmx-backed explicit launch using zsh or bash shall run from shell startup after initialization and first-prompt environment hooks, independently of the Mac renderer. Other shells with integration readiness shall wait for the first shell-ready signal; remaining shells shall use bounded spawn-time injection. Each path shall deliver exactly once and keep the creation operation pending until the backend accepts it. `--existing` shall verify and reuse an exact local branch ref. Before mutating an agent worktree, the CLI shall verify that the running app supports app-owned prompt staging, and the app shall reject obsolete file-owning prompt loaders. `--agent codex|claude|antigravity` shall accept an initial prompt of at most 131072 UTF-8 bytes, send the prompt to the app, and queue that runtime as the pane's explicit initial command after the app stages the prompt outside the PTY; the loader shall run in a known POSIX shell even when the interactive shell is not POSIX. `--command` shall accept a generic initial command; `--agent` and `--command` are mutually exclusive.
     """)
     func helpDocumentsCreateAndLaunchWorkflow() throws {
         let help = WorktreeAdd.helpMessage()

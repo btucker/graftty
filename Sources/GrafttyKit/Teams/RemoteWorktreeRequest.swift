@@ -79,25 +79,15 @@ public struct RemoteWorktreeCreation: Codable, Sendable, Equatable {
         in repos: [RepoEntry],
         readOrigin: GitRepositoryOrigin.Loader? = nil
     ) async throws -> RepoEntry {
-        let matches: [RepoEntry]
-        let selector: String
         if let project {
             guard !project.isEmpty else { throw RemoteWorktreeError("Destination project must not be empty") }
-            selector = "project '\(project)'"
-            matches = repos.filter {
-                project.hasPrefix("/") ? $0.path == project : $0.displayName == project
-            }
-        } else if let origin {
-            selector = "Git origin"
-            matches = try await origin.matchingCheckouts(in: repos, using: readOrigin ?? { try await GitRepositoryOrigin.detect(repoPath: $0) })
-        } else {
+            return try TrackedProjectLookup.resolve(project, in: repos)
+        }
+        guard let origin else {
             throw RemoteWorktreeError("Remote worktree creation requires the caller's Git origin or an explicit --project")
         }
-        guard matches.count == 1 else {
-            let choices = repos.map { "\($0.displayName): \($0.path)" }.sorted().joined(separator: ", ")
-            throw RemoteWorktreeError("\(matches.isEmpty ? "Unknown" : "Ambiguous") destination \(selector). Use --project with an exact name or absolute path. Available projects: \(choices.isEmpty ? "none" : choices)")
-        }
-        return matches[0]
+        let matches = try await origin.matchingCheckouts(in: repos, using: readOrigin ?? { try await GitRepositoryOrigin.detect(repoPath: $0) })
+        return try TrackedProjectLookup.requireUnique(matches, selector: "Git origin", in: repos)
     }
 }
 

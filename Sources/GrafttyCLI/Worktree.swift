@@ -17,6 +17,7 @@ struct WorktreeAdd: ParsableCommand {
         discussion: """
         Examples:
           graftty worktree add fix-auth
+          graftty worktree add fix-auth --project "Other Project"
           graftty worktree add fix-auth --remote "Studio Mac" --agent codex
           graftty worktree add fix-auth --remote "Laptop" --project /Users/me/other
           graftty worktree add fix-auth --agent codex
@@ -26,6 +27,12 @@ struct WorktreeAdd: ParsableCommand {
           GRAFTTY_PROMPT
           graftty worktree add review-pr --base origin/main --agent codex
           graftty worktree add review-pr --branch existing-branch --existing --agent codex
+
+        Select a local Git project by exact name or repository path with --project.
+        If multiple projects share a name, use an absolute path. Start a
+        relative path with ./ or ../, or include a directory separator.
+        With --project, Git revisions such as --base HEAD resolve in the
+        destination project's main checkout.
 
         --remote works in either direction over an existing Mac connection.
         The destination must track the project in Graftty. The default matches
@@ -57,7 +64,7 @@ struct WorktreeAdd: ParsableCommand {
     @Option(name: .long, help: "Connected Mac name or device ID on which to create the worktree")
     var remote: String?
 
-    @Option(name: .long, help: "Destination project name or absolute path; requires --remote (default: caller's Git origin)")
+    @Option(name: .long, help: "Tracked destination project name or path (absolute path for --remote)")
     var project: String?
 
     @Option(name: .long, help: "Branch name (default: normalized worktree name)")
@@ -94,9 +101,6 @@ struct WorktreeAdd: ParsableCommand {
         if wait && async {
             throw ValidationError("--wait and --async are mutually exclusive")
         }
-        if project != nil && remote == nil {
-            throw ValidationError("--project requires --remote")
-        }
         for (flag, value) in [("--remote", remote), ("--project", project)] {
             if let value, value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 throw ValidationError("\(flag) must not be empty")
@@ -126,19 +130,14 @@ struct WorktreeAdd: ParsableCommand {
             throw ValidationError(error)
         }
 
+        let projectWorktree = remote == nil ? try project.map { try LocalProjectLookup.resolve($0) } : nil
         let resolvedPrompt = try promptStdin ? Self.readPromptFromStdin() : prompt
         if let error = WorktreeAgentLaunchCommand.validationError(prompt: resolvedPrompt) {
             throw ValidationError(error)
         }
         let deadline = Date().addingTimeInterval(TimeInterval(timeout))
         if remote == nil, command == nil {
-            var operation = try AgentCLI.request(.add)
-            operation.name = name
-            operation.provider = agent.flatMap(TeamHookRuntime.init(rawValue:))
-            operation.prompt = resolvedPrompt
-            operation.base = base
-            operation.branch = branch
-            operation.existing = existing
+            let operation = try managedCreationRequest(projectWorktree: projectWorktree, resolvedPrompt: resolvedPrompt)
             let records = try AgentCLI.exchange(operation, deadline: deadline)
             try AgentCLI.printRecords(records, json: false)
             if wait, let id = records.first?.operationID {
@@ -155,7 +154,7 @@ struct WorktreeAdd: ParsableCommand {
         )
         try CapabilityProbe.require(requiredCapabilities, retryTransportFailuresUntil: capabilityDeadline)
         let agentRuntime = agent.flatMap { TeamHookRuntime(rawValue: $0) }
-        let callerWorktree = project == nil ? try CLIEnv.resolveWorktree() : ""
+        let callerWorktree = try projectWorktree ?? (project == nil ? CLIEnv.resolveWorktree() : "")
         let operationID = UUID().uuidString.lowercased()
         let response = try Self.sendRequestRetryingTimeout(
             creationRequest(
@@ -170,6 +169,17 @@ struct WorktreeAdd: ParsableCommand {
         )
 
         try waitForCreation(response: response, deadline: deadline)
+    }
+
+    func managedCreationRequest(projectWorktree: String?, resolvedPrompt: String?) throws -> AgentControlRequest {
+        var operation = try AgentCLI.request(.add, projectWorktree: projectWorktree)
+        operation.name = name
+        operation.provider = agent.flatMap(TeamHookRuntime.init(rawValue:))
+        operation.prompt = resolvedPrompt
+        operation.base = base
+        operation.branch = branch
+        operation.existing = existing
+        return operation
     }
 
     func waitForCreation(

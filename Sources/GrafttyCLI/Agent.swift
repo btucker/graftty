@@ -24,6 +24,8 @@ struct AgentAdd: ParsableCommand {
         abstract: "Launch an agent in a new worktree or an existing worktree",
         discussion: """
         Omit --worktree to create a worktree. Use --worktree <name> to share an existing one.
+        Use --project <name-or-path> to create a worktree in a tracked Git project from any directory.
+        With --project, --base resolves in the project's main checkout.
         --provider overrides the host's Default agent setting. The result includes stable agent,
         assignment, and operation IDs. Creation is accepted asynchronously; use --wait to wait
         for the new worktree's launch. Existing-worktree agents share files with its implementer.
@@ -34,6 +36,7 @@ struct AgentAdd: ParsableCommand {
         """)
     @Argument(help: "Agent name; also the worktree name when creating a worktree") var name: String
     @Option(name: .long, help: "Existing worktree name or path") var worktree: String?
+    @Option(name: .long, help: "Local project name or repository path for a new worktree") var project: String?
     @Option(name: .long, help: "codex, claude, or antigravity; defaults to the host's preference") var provider: String?
     @Option(name: .long, help: "Initial task") var prompt: String?
     @Flag(name: .long, help: "Read the initial task from stdin") var promptStdin = false
@@ -48,6 +51,12 @@ struct AgentAdd: ParsableCommand {
         if let provider, TeamHookRuntime(rawValue: provider) == nil { throw ValidationError("--provider must be one of: codex, claude, antigravity") }
         if prompt != nil && promptStdin { throw ValidationError("Use --prompt or --prompt-stdin, not both") }
         if worktree != nil && base != nil { throw ValidationError("--base applies only to a new worktree") }
+        if let project {
+            guard worktree == nil else { throw ValidationError("--project applies only to a new worktree") }
+            guard !project.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ValidationError("--project must not be empty")
+            }
+        }
         if operationID != nil, worktree == nil { throw ValidationError("--operation-id requires --worktree") }
         try AgentCLI.validateLaunchOperationID(operationID)
         guard timeout > 0 else { throw ValidationError("--timeout must be positive") }
@@ -55,6 +64,7 @@ struct AgentAdd: ParsableCommand {
     }
 
     func run() throws {
+        let projectWorktree = try project.map { try LocalProjectLookup.resolve($0) }
         let target = try worktree.map { address -> String in
             let (path, pane) = try CLIEnv.resolveAddress(address)
             guard pane == nil else { throw ValidationError("--worktree takes a worktree, not a pane") }
@@ -62,22 +72,23 @@ struct AgentAdd: ParsableCommand {
         }
         let initialTask = try promptStdin ? WorktreeAdd.readPromptFromStdin() : prompt
         if let error = WorktreeAgentLaunchCommand.validationError(prompt: initialTask) { throw ValidationError(error) }
-        let request = try launchRequest(target: target, initialTask: initialTask)
+        let request = try launchRequest(target: target, initialTask: initialTask, projectWorktree: projectWorktree)
         let deadline = Date().addingTimeInterval(TimeInterval(timeout))
         var records = try AgentCLI.exchange(request, deadline: deadline)
         if wait, target == nil, let operation = records.first?.operationID {
             let waiter = try WorktreeAdd.parse(["agent-launch", "--wait"])
             try waiter.waitForCreation(response: CLIEnv.sendRequest(.worktreeCreateStatus(operationID: operation)),
                                        deadline: deadline, writeLine: { _ in })
-            var refresh = try AgentCLI.request(.list)
-            refresh.agentID = records.first?.agent.id
+            let refresh = AgentControlRequest(action: .list, callerWorktree: request.callerWorktree,
+                                              agentID: records.first?.agent.id)
             records = try AgentCLI.exchange(refresh, deadline: deadline)
         }
         try AgentCLI.printRecords(records, json: json)
     }
 
-    func launchRequest(target: String?, initialTask: String?) throws -> AgentControlRequest {
-        var request = try AgentCLI.request(.add, targetFallback: target, launchOperationID: operationID)
+    func launchRequest(target: String?, initialTask: String?, projectWorktree: String? = nil) throws -> AgentControlRequest {
+        var request = try AgentCLI.request(.add, targetFallback: target, projectWorktree: projectWorktree,
+                                           launchOperationID: operationID)
         request.name = name
         request.worktree = target
         request.selectTab = selectTab
@@ -240,12 +251,12 @@ enum AgentCLI {
         if let id, UUID(uuidString: id) == nil { throw ValidationError("--operation-id must be a UUID") }
     }
 
-    static func request(_ action: AgentControlRequest.Action, targetFallback: String? = nil,
+    static func request(_ action: AgentControlRequest.Action, targetFallback: String? = nil, projectWorktree: String? = nil,
                         launchOperationID: String? = nil) throws -> AgentControlRequest {
-        let caller = try callerWorktree(targetFallback: targetFallback)
+        let caller = try projectWorktree ?? callerWorktree(targetFallback: targetFallback)
         let operation = action == .add ? (launchOperationID ?? UUID().uuidString).lowercased() : nil
         return .init(action: action, callerWorktree: caller,
-            callerAgentID: TeamMessageInput.currentAgentID(worktreePath: caller),
+            callerAgentID: projectWorktree == nil ? TeamMessageInput.currentAgentID(worktreePath: caller) : nil,
             paneSessionName: TeamRegisterPaneResolver.paneSessionName(env: ProcessInfo.processInfo.environment),
             operationID: operation, launchOrigin: action == .add ? .cliAgentAdd : nil)
     }

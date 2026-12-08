@@ -5,7 +5,7 @@ description: Inspect another Graftty agent's work, delegate when asked, route ne
 
 # Graftty team
 
-Run commands from your tracked worktree. Use `graftty team` across providers and worktrees; provider-native messaging uses a different roster. Consult subcommand `--help` for version mismatches. Wrappers and hooks own registration.
+Run team commands from your tracked worktree. Use `graftty team` across providers and worktrees; provider-native messaging uses a different roster. Consult subcommand `--help` for version mismatches. Wrappers and hooks own registration.
 
 ## Decide whether coordination is needed
 
@@ -120,6 +120,8 @@ GRAFTTY_DELEGATE_7F3A91C2
 ```
 
 Agent creation runs in the background and preserves the current worktree and tab. Add `--select-tab` only when the user wants to open the new agent on the host. Observer devices keep their own selection.
+
+To create a worktree in another local project, pass `--project '<project-name-or-path>'` to `graftty agent add`. Use the [cross-project example](references/worktrees.md#another-local-project) to launch the agent and check its destination roster.
 
 The first agent in a worktree is its primary agent and stays open for ongoing work, including when another agent created that worktree. Finishing a task or opening a PR does not finish the primary session. Only finish it when the user explicitly asks. Only additional agents added by CLI agent-launch commands to an existing worktree finish bounded assignments through the lifecycle below. UI-launched, observed, resumed, and unknown-origin sessions remain open for ongoing work. Session context identifies which behavior applies.
 

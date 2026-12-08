@@ -31,6 +31,34 @@ struct ProjectAdd: ParsableCommand {
     }
 }
 
+enum LocalProjectLookup {
+    static func resolve(
+        _ project: String,
+        workingDirectory: String = FileManager.default.currentDirectoryPath,
+        stateDirectory: URL = AppState.defaultDirectory
+    ) throws -> String {
+        let selector: String
+        if project.contains("/") || project == "." || project == ".." {
+            let directory = URL(fileURLWithPath: workingDirectory, isDirectory: true)
+            let path = URL(fileURLWithPath: project, relativeTo: directory).standardizedFileURL.path
+            selector = CanonicalPath.canonicalize(path)
+        } else {
+            selector = project
+        }
+        let state = try AppState.loadForLookup(from: stateDirectory)
+        let repo: RepoEntry
+        do {
+            repo = try TrackedProjectLookup.resolve(selector, in: state.repos)
+        } catch {
+            throw ValidationError(String(describing: error))
+        }
+        guard repo.isGitTracked else {
+            throw ValidationError("Project '\(repo.displayName)' needs a Git repository before you can create a worktree")
+        }
+        return repo.path
+    }
+}
+
 enum ProjectAddCommand {
     static func run(
         path: String,
