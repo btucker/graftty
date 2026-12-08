@@ -51,7 +51,7 @@ struct GitWorktreeAddArgsTests {
     }
 
     @Test("""
-    @spec AGENT-5.6: When `graftty worktree add <name> --base <ref>` is invoked for a new branch, the application shall create that branch from the exact locally available Git-resolvable revision without fetching, reject `--base` with `--existing`, and document the option in CLI help and the built-in team session template. Before mutation, the application shall resolve the ref to an immutable commit ID in the worktree that invoked the CLI, so worktree-local revisions such as `HEAD`, `@`, `HEAD~1`, and reflog selectors do not accidentally resolve against the repository's main checkout.
+    @spec AGENT-5.6: When `graftty worktree add <name> --base <ref>` is invoked for a new branch, the application shall create that branch from the exact locally available Git-resolvable revision without fetching, reject `--base` with `--existing`, and document the option in CLI help and the built-in team session template. Before mutation, the application shall resolve the ref to an immutable commit ID. For local creation without `--project`, the application shall resolve worktree-local revisions such as `HEAD`, `@`, `HEAD~1`, and reflog selectors in the caller's worktree.
     """)
     func createNewFromExplicitBase() async throws {
         let root = try makeTempDir(prefix: "graftty-explicit-base")

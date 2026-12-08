@@ -15,6 +15,22 @@ The initial task is retained in the managed record for recovery. Confirm native-
 
 The lower-level `graftty worktree add` remains available for explicit branch selection with `--branch` and `--existing`. `graftty pane add --command` creates an ordinary terminal running a specified shell line. These commands are not the preferred agent-creation path.
 
+## Another local project
+
+Pass `--project` with the exact name of a Git project tracked in Graftty or the path to its main checkout. Use an absolute path if multiple projects share a name. Start a relative path with `./` or `../`, or include a directory separator.
+
+To register a project first, run `graftty project add '<repository-path>'`.
+
+```sh
+graftty agent add fix-api --project '/Users/me/src/api' --provider codex --prompt-stdin --json <<'GRAFTTY_API_TASK'
+Fix the API pagination tests.
+GRAFTTY_API_TASK
+```
+
+The command works from any directory. With `--project`, `--base HEAD` refers to the destination project's main checkout. Use `--project` with `graftty worktree add` when you need `--branch`, `--existing`, or `--command`.
+
+To confirm the agent is reachable, pass the returned absolute worktree path to `graftty team members --worktree '<worktree-path>' --json`. Copy the exact address from that roster for follow-up messages.
+
 ## Another Mac
 
 The compatibility command `graftty worktree add <name> --agent <codex|claude|antigravity>` accepts `--remote '<Mac-name-or-device-ID>'` over an active control connection. Both Macs must support remote creation and track the project. The destination defaults to the caller's Git origin; equivalent GitHub/GitLab SSH and HTTPS URLs match. Use `--project '<destination-name-or-absolute-repository-path>'` for another project, missing origin, or ambiguous matches, including calls outside a worktree.

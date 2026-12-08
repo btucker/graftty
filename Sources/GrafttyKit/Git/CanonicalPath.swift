@@ -22,7 +22,7 @@ public enum CanonicalPath {
     /// resolve a `.git` sibling that doesn't exist on an unopened
     /// worktree path). Returns the input unchanged on any other failure.
     public static func canonicalize(_ path: String) -> String {
-        if let resolved = realpath(path) {
+        if let resolved = canonicalizeExisting(path) {
             return resolved
         }
         // Missing leaf: resolve parent, reappend leaf. Matches the
@@ -31,13 +31,14 @@ public enum CanonicalPath {
         let url = URL(fileURLWithPath: path)
         let parent = url.deletingLastPathComponent().path
         let leaf = url.lastPathComponent
-        if parent != path, let resolvedParent = realpath(parent), !leaf.isEmpty {
+        if parent != path, let resolvedParent = canonicalizeExisting(parent), !leaf.isEmpty {
             return (resolvedParent as NSString).appendingPathComponent(leaf)
         }
         return path
     }
 
-    private static func realpath(_ path: String) -> String? {
+    /// Resolve a filesystem path without guessing when any component is missing.
+    package static func canonicalizeExisting(_ path: String) -> String? {
         var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
         return path.withCString { cstr -> String? in
             guard GrafttyPOSIX.realpath(cstr, &buf) != nil else { return nil }
