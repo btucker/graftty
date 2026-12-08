@@ -6,6 +6,36 @@
         <description>Updates for Graftty.</description>
         <language>en</language>
         <item>
+            <title>Version 0.9.1</title>
+            <sparkle:version>100.93.00</sparkle:version>
+            <sparkle:shortVersionString>0.9.1</sparkle:shortVersionString>
+            <pubDate>Mon, 07 Dec 2026 23:10:22 +0000</pubDate>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[<h2 dir="auto">What's new</h2>
+<ul dir="auto">
+<li>
+<p dir="auto">Open Agent Chat for supported Claude Code and Antigravity sessions. Read the conversation, send messages, and answer supported permission requests. The redesigned composer can send without taking control of the terminal display. <a href="https://github.com/btucker/graftty/pull/971" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/971/hovercard">#971</a>, <a href="https://github.com/btucker/graftty/pull/979" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/979/hovercard">#979</a></p>
+</li>
+<li>
+<p dir="auto">On iPhone and iPad, paste or drop a file into a supported remote terminal to upload it to the host and paste the host-side path. <a href="https://github.com/btucker/graftty/pull/967" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/967/hovercard">#967</a></p>
+</li>
+<li>
+<p dir="auto">Paired agent alerts can reach iPhone and iPad through push notifications. <a href="https://github.com/btucker/graftty/pull/965" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/965/hovercard">#965</a>, <a href="https://github.com/btucker/graftty/pull/974" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/974/hovercard">#974</a></p>
+</li>
+<li>
+<p dir="auto">The sidebar can group matching pinned worktrees across hosts. Expand a group to select a host. <a href="https://github.com/btucker/graftty/pull/973" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/973/hovercard">#973</a></p>
+</li>
+<li>
+<p dir="auto">Linux runner setup can install Antigravity and gives clearer errors when an agent CLI is missing. Launch retries are deduplicated, and new Antigravity launches trust only the new checkout. <a href="https://github.com/btucker/graftty/pull/970" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/970/hovercard">#970</a>, <a href="https://github.com/btucker/graftty/pull/972" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/972/hovercard">#972</a>, <a href="https://github.com/btucker/graftty/pull/976" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/976/hovercard">#976</a>, <a href="https://github.com/btucker/graftty/pull/977" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/977/hovercard">#977</a></p>
+</li>
+<li>
+<p dir="auto">GitHub CI badges update when a replacement run supersedes an earlier result. <a href="https://github.com/btucker/graftty/pull/981" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/981/hovercard">#981</a></p>
+</li>
+</ul>
+<p dir="auto"><a href="https://github.com/btucker/graftty/compare/v0.9.0...v0.9.1">Full changelog</a></p>]]></description>
+            <enclosure url="https://github.com/btucker/graftty/releases/download/v0.9.1/Graftty-0.9.1.zip" length="57741613" type="application/octet-stream" sparkle:edSignature="RtzzJyAUab8jgwMHwhrIJiPnEuik+TZVwZiPA6FHLe+uJLRTZNNMdciTaA45wLMjMQbHacA30KE/fJCypJEMCA=="/>
+        </item>
+        <item>
             <title>Version 0.9.0</title>
             <sparkle:version>100.92.00</sparkle:version>
             <sparkle:shortVersionString>0.9.0</sparkle:shortVersionString>
