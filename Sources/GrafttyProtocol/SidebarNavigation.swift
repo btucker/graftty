@@ -334,6 +334,8 @@ public struct SidebarWorktreeMetadata: Codable, Sendable, Hashable {
     public var activityTime: Double?
     /// Fractional order among pinned rows on every device. Nil on older hosts.
     public var pinnedRank: String?
+    /// The default label of a renamed worktree, used to preserve cross-host grouping.
+    public var originalDisplayName: String?
     public init(id: String, projectID: String, folders: [String] = [], folderIDs: [String]? = nil, paneIDs: [String: String]? = nil, paneSlotIDs: [String]? = nil, attentionTimestamps: [String: Double]? = nil, unseenAgentStop: SidebarAgentStop? = nil, lastAgentStop: SidebarAgentStop? = nil, brief: WorktreeBrief? = nil, history: WorktreeHistory? = nil, agentProgressTimes: [String: Double]? = nil, emoji: String? = nil, isPinned: Bool? = nil, activityTime: Double? = nil, pinnedRank: String? = nil) {
         self.activityTime = activityTime; self.pinnedRank = pinnedRank
         self.id = id; self.projectID = projectID; self.folders = folders; self.folderIDs = folderIDs; self.paneIDs = paneIDs; self.paneSlotIDs = paneSlotIDs; self.attentionTimestamps = attentionTimestamps; self.unseenAgentStop = unseenAgentStop; self.lastAgentStop = lastAgentStop; self.brief = brief; self.history = history; self.agentProgressTimes = agentProgressTimes; self.emoji = emoji

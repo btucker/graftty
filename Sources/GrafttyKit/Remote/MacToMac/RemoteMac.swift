@@ -9,7 +9,7 @@ public struct RemoteMac: Codable, Sendable, Hashable, Identifiable {
     public var maintenanceDestination: LinuxHostDestination?
     var discoveredLabel: String
     /// The saved name takes precedence over later host advertisements.
-    var customLabel: String?
+    package internal(set) var customLabel: String?
     public var label: String {
         get { customLabel ?? discoveredLabel }
         set { discoveredLabel = newValue }

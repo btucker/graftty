@@ -650,7 +650,7 @@ struct RemoteMacsSection: View {
             ?? (tile.remoteMac.label.isEmpty ? nil : tile.remoteMac.label)
         let face = PinnedTileFace(identity: worktree.iconIdentity, project: project,
                                   imageData: worktree.isMainCheckout ? projectIcons[.init(worktree)] : drawingData(for: worktree),
-                                  word: tile.tileWord ?? PinnedTile.word(name: tile.displayName, isMainCheckout: worktree.isMainCheckout, branch: worktree.displayBranch),
+                                  word: tile.tileWord ?? PinnedTile.word(for: worktree, displayName: tile.displayName),
                                   hostBadge: badge, state: state, isSelected: isActive)
         return Button(action: tile.onOpen) { face }
             .buttonStyle(.plain)

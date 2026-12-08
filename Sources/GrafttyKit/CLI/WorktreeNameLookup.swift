@@ -18,6 +18,10 @@ public enum WorktreeNameLookup {
     }
 
     public static func resolve(name: String, in repos: [RepoEntry]) -> Resolution {
+        resolve(name: name, in: repos, includeCustomNames: true)
+    }
+
+    static func resolve(name: String, in repos: [RepoEntry], includeCustomNames: Bool) -> Resolution {
         let allWorktrees = repos.flatMap(\.worktrees)
         let candidates: [WorktreeEntry]
         if NSString(string: name).isAbsolutePath {
@@ -31,7 +35,8 @@ public enum WorktreeNameLookup {
             candidates = repos.flatMap { repo in
                 let worktreesRoot = repo.path + "/.worktrees/"
                 return repo.worktrees.filter { worktree in
-                    if worktree.customName == name || WorktreeNameSanitizer.sanitize(worktree.branch) == name {
+                    if (includeCustomNames && worktree.customName == name)
+                        || WorktreeNameSanitizer.sanitize(worktree.branch) == name {
                         return true
                     }
                     guard worktree.path.hasPrefix(worktreesRoot) else {

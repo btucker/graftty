@@ -556,7 +556,7 @@ public struct RootView: View {
     private func adoptHost(_ host: Host) {
         guard iPadAppState.selectedHostId != host.id else { return }
         iPadAppState.selectedHostId = host.id
-        iPadAppState.latestWorktrees = feed.state.rawRows(of: host.id)
+        iPadAppState.latestWorktrees = feed.state.presentedRows(of: host.id)
     }
 
     private func compactPicker(project: SidebarProject? = nil) -> some View {

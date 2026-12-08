@@ -41,13 +41,17 @@ struct PinnedTileTests {
         return PinnedTileState.resolve(context: SidebarWorktreeContext(worktree: row), isCached: isCached)
     }
 
-    @Test("@spec LAYOUT-2.226: While a pinned agent is shown as a tile, the application shall caption it with its whole worktree name, or the branch name for the default checkout, on one line, ending in an ellipsis only when the name is wider than the tile.", arguments: [
+    @Test("@spec LAYOUT-2.226: While a pinned agent is shown as a tile, the application shall caption it with its whole worktree name, or the branch name for an unrenamed default checkout, on one line, ending in an ellipsis only when the name is wider than the tile.", arguments: [
         ("crash-report", false, "x", "crash-report"), ("ci_watch", false, "x", "ci_watch"), ("research/notes", false, "x", "research/notes"),
         ("release loop", false, "x", "release loop"), ("triage", false, "x", "triage"),
         ("graftty", true, "main", "main"),
     ] as [(String, Bool, String, String)])
     func tileWord(name: String, isMainCheckout: Bool, branch: String, expected: String) {
         #expect(PinnedTile.word(name: name, isMainCheckout: isMainCheckout, branch: branch) == expected)
+    }
+
+    @Test func customNameTakesPrecedenceOnDefaultCheckout() {
+        #expect(PinnedTile.word(name: "Integration Mac", isMainCheckout: true, branch: "main", hasCustomName: true) == "Integration Mac")
     }
 
     @Test("@spec LAYOUT-2.228: When the pointer rests on a pinned tile on Mac, the application shall show the worktree's full name, its host when it has one, and the status line its row would show, including an agent's question.")

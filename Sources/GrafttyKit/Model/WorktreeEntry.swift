@@ -783,7 +783,10 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     /// `siblingPaths` must include this worktree's own path; everything
     /// else is compared against the self candidate of the same depth.
     public func displayName(amongSiblingPaths siblingPaths: [String]) -> String {
-        if let customName { return customName }
+        customName ?? defaultDisplayName(amongSiblingPaths: siblingPaths)
+    }
+
+    func defaultDisplayName(amongSiblingPaths siblingPaths: [String]) -> String {
         let selfComponents = WorktreeEntry.significantComponents(path)
         let fallback: String = selfComponents.last ?? branch
 

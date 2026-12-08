@@ -241,7 +241,7 @@ public struct IPadRootLayout: View {
         guard appState.selectedHostId != host.id else { return }
         resetPaneMutations(for: appState.selectedHostId)
         appState.selectedHostId = host.id
-        appState.latestWorktrees = feed?.state.rawRows(of: host.id) ?? []
+        appState.latestWorktrees = feed?.state.presentedRows(of: host.id) ?? []
     }
 
     static func onWorktreeListChanged(appState: MobileAppModel, list: [WorktreePanes]) {

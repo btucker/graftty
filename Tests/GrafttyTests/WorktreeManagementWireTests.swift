@@ -13,6 +13,12 @@ import GrafttyProtocol
 struct WorktreeManagementWireTests {
     private let created = AddWorktreeFlow.Result(sessionName: "graftty-1", worktreePath: "/r/.worktrees/a")
 
+    @Test func renameRoutesOnlyOpaqueWorktreeIDsThroughRelay() {
+        let target = "relay-worktree-review"
+        #expect(WorktreeManagementRequest.rename(worktreeID: target, name: "Review").targetsRelayedResource)
+        #expect(!WorktreeManagementRequest.renameByAddress(address: target, name: "Review").targetsRelayedResource)
+    }
+
     @Test func createMapsToRestOutcomes() {
         let cases: [(Result<AddWorktreeFlow.Result, WorktreeCreationError>, WebServer.CreateWorktreeOutcome)] = [
             (.success(created), .success(.init(sessionName: "graftty-1", worktreePath: "/r/.worktrees/a"))),

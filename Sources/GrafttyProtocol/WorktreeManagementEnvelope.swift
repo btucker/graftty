@@ -198,6 +198,7 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
     case pullDefaultBranch(repositoryID: String)
     case open(worktreeID: String)
     case rename(worktreeID: String, name: String)
+    case renameByAddress(address: String, name: String)
     case delete(worktreeID: String, force: Bool)
     case acknowledge(worktreeID: String, paneID: String?)
     case moveProject(id: String, relativeTo: String, after: Bool)
@@ -221,7 +222,7 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
 extension WorktreeManagementRequest: Codable {
     private enum CodingKeys: String, CodingKey {
         case projectSetup, setupProject, openResource, placement, agentSkills, agentID, action, conversation, provider, operationID, launchDefaultAgent, agent
-        case type, repositoryID, worktreeID, worktreeName, branchName, name,
+        case type, repositoryID, worktreeID, worktreeName, branchName, name, address,
              existingSource, force, paneID, deviceID, fingerprint, id, relativeTo, after, revision, occurrence, mode, rank, changedAt, text, lines
     }
 
@@ -356,6 +357,10 @@ extension WorktreeManagementRequest: Codable {
             try c.encode("rename", forKey: .type)
             try c.encode(worktreeID, forKey: .worktreeID)
             try c.encode(name, forKey: .name)
+        case let .renameByAddress(address, name):
+            try c.encode("rename_by_address", forKey: .type)
+            try c.encode(address, forKey: .address)
+            try c.encode(name, forKey: .name)
         case let .delete(worktreeID, force):
             try c.encode("delete", forKey: .type)
             try c.encode(worktreeID, forKey: .worktreeID)
@@ -459,6 +464,9 @@ extension WorktreeManagementRequest: Codable {
         case "rename":
             self = .rename(worktreeID: try c.decode(String.self, forKey: .worktreeID),
                            name: try c.decode(String.self, forKey: .name))
+        case "rename_by_address":
+            self = .renameByAddress(address: try c.decode(String.self, forKey: .address),
+                                    name: try c.decode(String.self, forKey: .name))
         case "delete":
             self = .delete(
                 worktreeID: try c.decode(String.self, forKey: .worktreeID),

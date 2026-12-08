@@ -58,6 +58,7 @@ struct WorktreeManagementEnvelopeTests {
             .pullDefaultBranch(repositoryID: "repo-token"),
             .open(worktreeID: "worktree-token"),
             .rename(worktreeID: "worktree-token", name: "Feature review"),
+            .renameByAddress(address: "relay-worktree-review", name: "Review"),
             .delete(worktreeID: "worktree-token", force: true),
             .acknowledge(
                 worktreeID: "worktree-token",

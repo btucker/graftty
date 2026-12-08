@@ -181,7 +181,6 @@ final class RemoteMacConnectionRegistry {
     private let paneEnvironmentBuilder: PaneEnvironmentBuilder
     var onPaneSnapshot: PaneSnapshotHandler
     var onPaneFeedFailure: @MainActor (RemoteMacIdentity, String) -> Void = { _, _ in }
-    var savedHostLabel: ((RemoteMacIdentity) -> String?)?
     var onConnectionStateChange: ConnectionStateHandler
     /// A direct-SSH runner reported a Tailcat endpoint, now saved; the owner
     /// switches the saved runner to Tailcat for later connections.
@@ -800,11 +799,6 @@ final class RemoteMacConnectionRegistry {
         return await teamRouter?.receive(from: entry.identity.id, data: data) ?? Data()
     }
 
-    func updateTeamLabel(for identity: RemoteMacIdentity, label: String) {
-        guard let entry = entries[identity] else { return }
-        teamRouter?.updateLabel(deviceID: identity.id, connectionID: entry.id, label: label)
-    }
-
     private func openTeamChannel(for entry: Entry) async {
         guard let router = teamRouter else { return }
         do {
@@ -828,8 +822,7 @@ final class RemoteMacConnectionRegistry {
                 client.close()
                 return
             }
-            let label = savedHostLabel?(entry.identity) ?? entry.remoteMac.label
-            router.register(deviceID: entry.identity.id, connectionID: entry.id, label: label) { data in
+            router.register(deviceID: entry.identity.id, connectionID: entry.id, label: entry.remoteMac.label) { data in
                 try await client.send(data)
             }
         } catch {

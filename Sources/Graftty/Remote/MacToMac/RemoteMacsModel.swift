@@ -150,9 +150,6 @@ final class RemoteMacsModel: ObservableObject {
                   let remoteMac = self.savedRemoteMacs.first(where: { RemoteMacIdentity($0) == identity }) else { return }
             _ = self.beginReconnect(to: remoteMac)
         }
-        registry.savedHostLabel = { [weak self] identity in
-            self?.savedRemoteMacs.first { RemoteMacIdentity($0) == identity }?.label
-        }
         registry.onTailcatEndpointLearned = { [weak self] identity in
             self?.useTailcat(for: identity)
         }
@@ -198,6 +195,10 @@ final class RemoteMacsModel: ObservableObject {
 
     func setTeamRouter(_ router: RemoteTeamRouter) {
         connectionRegistry.teamRouter = router
+        router.savedHostName = { [weak self] device in
+            let matches = self?.savedRemoteMacs.filter { $0.id == device } ?? []
+            return matches.count == 1 ? matches[0].customLabel : nil
+        }
     }
 
     func loadSavedRemotes() async {
@@ -356,9 +357,6 @@ final class RemoteMacsModel: ObservableObject {
     private func applyRemoteHostName(_ identity: RemoteMacIdentity, name: String) throws {
         try store.rename(id: identity.id, fingerprint: identity.fingerprint, name: name)
         savedRemoteMacs = store.remoteMacs
-        if let label = savedRemoteMacs.first(where: { RemoteMacIdentity($0) == identity })?.label {
-            connectionRegistry.updateTeamLabel(for: identity, label: label)
-        }
     }
 
     func reconnectRemoteMac(target: String) async -> ResponseMessage {
@@ -953,7 +951,7 @@ final class RemoteMacsModel: ObservableObject {
         await loadSavedRemotes()
         let remoteMac = try savedRemote(matching: host)
         try expectOK(await sendWorktreeManagement(identity: RemoteMacIdentity(remoteMac),
-            request: .rename(worktreeID: target, name: name)))
+            request: .renameByAddress(address: target, name: name)))
     }
 
     func renameWorktree(_ worktree: WorktreePanes, name: String, on remoteMac: RemoteMac) async throws {
@@ -1286,7 +1284,7 @@ final class RemoteMacsModel: ObservableObject {
         _ request: WorktreeManagementRequest
     ) async -> WorktreeManagementResponse? {
         switch request {
-        case .projectSetup, .setupProject, .agentSkills, .placement, .renameRemoteMac: return nil // Admission belongs to the directly authenticated parent.
+        case .projectSetup, .setupProject, .agentSkills, .placement, .renameRemoteMac, .renameByAddress: return nil // Admission belongs to the directly authenticated parent.
         case let .addAgent(worktreeID, provider, operationID):
             guard let route = relayRouter.resolveWorktree(worktreeID) else { return nil }
             let response = await forwardManagement(identity: route.identity,

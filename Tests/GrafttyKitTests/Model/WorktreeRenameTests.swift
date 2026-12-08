@@ -36,13 +36,15 @@ struct WorktreeRenameTests {
             return false
         })
 
-        for invalid in [" ", "Auth\nInvestigation"] {
+        for invalid in [" ", "Auth\nInvestigation", "Auth\u{202E}review"] {
             #expect(throws: DisplayNameValidationError.self) {
                 try state.renameWorktree(target: path, name: invalid)
             }
         }
-        #expect(throws: WorktreeRenameError.self) {
-            try state.renameWorktree(target: path, name: "/repo/other")
+        for reserved in ["/repo/other", "~review", "."] {
+            #expect(throws: WorktreeRenameError.self) {
+                try state.renameWorktree(target: path, name: reserved)
+            }
         }
         #expect(state.worktree(forPath: path)?.customName == "Auth investigation")
     }
@@ -53,6 +55,12 @@ struct WorktreeRenameTests {
         var state = AppState(repos: [
             RepoEntry(path: "/repo", displayName: "Repo", worktrees: [first, second, creating])
         ])
+        #expect(throws: WorktreeRenameError.self) {
+            try state.renameWorktree(target: first.path, name: second.branch)
+        }
+        #expect(throws: WorktreeRenameError.self) {
+            try state.renameWorktree(target: first.path, name: "Old selection", expectedID: UUID())
+        }
         try state.renameWorktree(target: first.path, name: "Review")
         try state.renameWorktree(target: second.path, name: "Review")
 

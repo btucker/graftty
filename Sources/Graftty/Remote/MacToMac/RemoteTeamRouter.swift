@@ -11,7 +11,7 @@ final class RemoteTeamRouter {
 
     private struct Route: Sendable {
         let id: UUID
-        var label: String
+        let label: String
         let order: UInt64
         let send: Sender
         let closeForReconnect: (@Sendable () async -> Void)?
@@ -21,6 +21,7 @@ final class RemoteTeamRouter {
     private var worktreeTargets: [String: (device: RemoteDeviceID, lastUsed: Date)] = [:]
     private var sequence: UInt64 = 0
     private var reconnectsInFlight: Set<UUID> = []
+    var savedHostName: (RemoteDeviceID) -> String? = { _ in nil }
     var handler: Handler = { _, _ in
         (try? JSONEncoder().encode(RemoteTeamResponse.error("Team messaging is not ready"))) ?? Data()
     }
@@ -35,10 +36,6 @@ final class RemoteTeamRouter {
             id: connectionID, label: label, order: sequence, send: send,
             closeForReconnect: closeForReconnect
         )
-    }
-
-    func updateLabel(deviceID: RemoteDeviceID, connectionID: UUID, label: String) {
-        routes[deviceID]?[connectionID]?.label = label
     }
 
     func reconnectClient(target: String) async -> ResponseMessage {
@@ -124,7 +121,7 @@ final class RemoteTeamRouter {
     func members() async -> [TeamListMember] {
         let selected = routes.keys.compactMap { device in
             preferredRoute(for: device).map { route in
-                RemoteTeamRoster.Peer(deviceID: device, connectionID: route.id, label: route.label, send: route.send)
+                RemoteTeamRoster.Peer(deviceID: device, connectionID: route.id, label: savedHostName(device) ?? route.label, send: route.send)
             }
         }
         return await RemoteTeamRoster.members(from: selected) { peer in
@@ -143,12 +140,12 @@ final class RemoteTeamRouter {
             device = pinned.device
         } else {
             let selected = routes.keys.compactMap { device in
-                preferredRoute(for: device).map { (device, $0) }
+                preferredRoute(for: device).map { (device, savedHostName(device) ?? $0.label) }
             }
             let ids = selected.filter { $0.0.value == target }
-            let matches = ids.isEmpty ? selected.filter { $0.1.label == target } : ids
+            let matches = ids.isEmpty ? selected.filter { $0.1 == target } : ids
             guard matches.count == 1 else {
-                let choices = selected.map { "\($0.1.label): \($0.0.value)" }.sorted().joined(separator: ", ")
+                let choices = selected.map { "\($0.1): \($0.0.value)" }.sorted().joined(separator: ", ")
                 return .error("\(matches.isEmpty ? "Unknown or disconnected" : "Ambiguous") Mac '\(target)'. Connected Macs: \(choices.isEmpty ? "none" : choices)")
             }
             device = matches[0].0

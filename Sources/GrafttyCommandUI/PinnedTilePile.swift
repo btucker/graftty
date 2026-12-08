@@ -87,7 +87,7 @@ public struct PinnedTilePile: Identifiable, Equatable, Sendable {
             switch item {
             case .single(let row):
                 singleRows.append(row)
-                allWords.append(PinnedTile.word(name: row.relativeName, isMainCheckout: row.row.isMainCheckout, branch: row.row.displayBranch))
+                allWords.append(PinnedTile.word(for: row.row))
                 allHosts.append(row.hostLabel.isEmpty ? nil : row.hostLabel)
             case .pile(let pile):
                 allWords.append(pile.word(selectedRowID: selectedRowID))
@@ -190,13 +190,13 @@ public struct PinnedTilePile: Identifiable, Equatable, Sendable {
     /// Caption shown on the collapsed pile tile.
     public func word(selectedRowID: String?) -> String {
         let rep = representative(selectedRowID: selectedRowID)
-        return PinnedTile.word(name: rep.relativeName, isMainCheckout: rep.row.isMainCheckout, branch: rep.row.displayBranch)
+        return PinnedTile.word(for: rep.row)
     }
 
     /// Base caption for the pile header when fanned out (the default top host's word).
     public var baseWord: String {
         let first = rows[0]
-        return PinnedTile.word(name: first.relativeName, isMainCheckout: first.row.isMainCheckout, branch: first.row.displayBranch)
+        return PinnedTile.word(for: first.row)
     }
 
     /// Host subtitle shown beneath the collapsed pile's caption only while one
@@ -214,16 +214,13 @@ public struct PinnedTilePile: Identifiable, Equatable, Sendable {
         if !row.hostLabel.isEmpty {
             return row.hostLabel
         }
-        return PinnedTile.word(name: row.relativeName, isMainCheckout: row.row.isMainCheckout, branch: row.row.displayBranch)
+        return PinnedTile.word(for: row.row)
     }
 
-    /// Secondary subtitle for a fanned-out host tile: shows a differing non-empty
-    /// branch name when a host's default checkout is on another branch.
+    /// Shows the host's worktree caption if it differs from the pile caption.
     public func fannedSubtitle(for row: MergedWorktreeRow) -> String? {
-        guard isMainCheckout else { return nil }
-        let branch = row.row.displayBranch
-        guard !branch.isEmpty, branch != baseWord else { return nil }
-        return branch
+        let caption = PinnedTile.word(for: row.row)
+        return !caption.isEmpty && caption != baseWord ? caption : nil
     }
 
     /// Highest-priority status across all hosts in the pile:
@@ -282,7 +279,7 @@ public struct PinnedTilePile: Identifiable, Equatable, Sendable {
     }
 
     private static func groupKey(for row: MergedWorktreeRow) -> String {
-        row.row.isMainCheckout ? "main" : "name:\(row.relativeName)"
+        row.row.isMainCheckout ? "main" : "name:\(row.row.sidebar?.originalDisplayName ?? row.relativeName)"
     }
 
     private static func hostIdentityKey(_ row: MergedWorktreeRow) -> String {

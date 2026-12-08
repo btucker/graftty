@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 import SwiftUI
 
 /// @spec LAYOUT-2.225
@@ -54,12 +55,14 @@ public enum PinnedTile {
     }
 
     /// @spec LAYOUT-2.226
-    /// The word on a tile's caption band: the first part of the worktree's
-    /// name, or the branch for the default checkout.
-    /// The whole worktree name, or the branch for the default checkout; the tile
-    /// truncates it with an ellipsis only when it is wider than the tile (LAYOUT-2.226).
-    public static func word(name: String, isMainCheckout: Bool, branch: String) -> String {
-        isMainCheckout ? branch : name
+    /// The whole worktree name, or the branch for an unrenamed default checkout.
+    public static func word(name: String, isMainCheckout: Bool, branch: String, hasCustomName: Bool = false) -> String {
+        isMainCheckout && !hasCustomName ? branch : name
+    }
+
+    public static func word(for worktree: WorktreePanes, displayName: String? = nil) -> String {
+        word(name: displayName ?? worktree.displayName, isMainCheckout: worktree.isMainCheckout,
+             branch: worktree.displayBranch, hasCustomName: worktree.sidebar?.originalDisplayName != nil)
     }
 
     public struct Name: Equatable, Sendable {

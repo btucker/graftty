@@ -17,8 +17,12 @@ struct PinnedTilePileTests {
         branch: String? = nil,
         availability: HostAvailability = .reachable,
         rank: String? = nil,
-        layout: PaneLayoutNode? = nil
+        layout: PaneLayoutNode? = nil,
+        originalDisplayName: String? = nil
     ) -> MergedWorktreeRow {
+        var metadata = SidebarWorktreeMetadata(id: "\(hostID):\(name)", projectID: "\(hostID):graftty",
+                                               isPinned: true, pinnedRank: rank)
+        metadata.originalDisplayName = originalDisplayName
         let panes = WorktreePanes(
             path: "/repo/\(name)",
             displayName: name,
@@ -31,13 +35,31 @@ struct PinnedTilePileTests {
             attentionText: nil,
             layout: layout,
             origin: WorktreeOrigin(deviceID: RemoteDeviceID(value: hostID), deviceLabel: hostLabel, relayDepth: 0),
-            sidebar: .init(id: "\(hostID):\(name)", projectID: "\(hostID):graftty", isPinned: true, pinnedRank: rank)
+            sidebar: metadata
         )
         return MergedWorktreeList.build(
             rows: [panes],
             availability: { _ in availability },
             projectIsOnSeveralHosts: true
         ).pinned[0]
+    }
+
+    @Test func renamedTilesKeepTheirOriginalPile() {
+        let studio = RemoteDeviceID(value: "studio")
+        let rows = [
+            mergedRow(name: "QA", hostID: studio.value, hostLabel: "Studio", originalDisplayName: "release"),
+            mergedRow(name: "release", hostID: "mini", hostLabel: "Mini"),
+            mergedRow(name: "QA", hostID: "laptop", hostLabel: "Laptop", originalDisplayName: "other"),
+        ]
+        let items = PinnedTilePile.items(from: rows, localDeviceID: studio)
+        #expect(items.count == 2)
+        guard let item = items.first, case .pile(let pile) = item else {
+            Issue.record("Expected both release worktrees to share a pile")
+            return
+        }
+        #expect(pile.rows.map(\.hostLabel) == ["Studio", "Mini"])
+        #expect(pile.word(selectedRowID: nil) == "QA")
+        #expect(pile.fannedSubtitle(for: pile.rows[1]) == "release")
     }
 
     @Test func groupsMatchingPinnedWorktreesAcrossHosts() {

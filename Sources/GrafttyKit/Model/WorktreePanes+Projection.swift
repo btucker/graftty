@@ -68,7 +68,7 @@ public struct WorktreeRowInputs {
 
 extension WorktreePanes {
     /// The single `WorktreeEntry → WorktreePanes` projection shared by every host.
-    public init(entry: WorktreeEntry, repo: RepoEntry, inputs: WorktreeRowInputs) {
+    public init(entry: WorktreeEntry, repo: RepoEntry, inputs: WorktreeRowInputs, originalDisplayName: String? = nil) {
         let layoutRoot = entry.state == .running || inputs.includeLayoutWhenStopped ? entry.splitTree.root : nil
         var resultBudget = 32 * 1024
         let agentSummaries = entry.agents.map { agent in
@@ -108,6 +108,18 @@ extension WorktreePanes {
                 ?? agent.parent.flatMap { $0.worktree == entry.path ? nil : $0.member }
             return info
         }
+        var sidebar = SidebarHostNavigation.metadata(
+            for: entry, projectID: inputs.projectID, folders: inputs.folders?.map(\.name) ?? [],
+            repositoryPath: repo.path, folderIDs: inputs.folders?.map(\.id))
+        if entry.customName != nil {
+            if entry.path == repo.path {
+                sidebar.originalDisplayName = entry.displayBranch
+            } else {
+                sidebar.originalDisplayName = originalDisplayName
+                    ?? SidebarWorktreeLabel.managedRelativeName(forPath: entry.path, inRepoAtPath: repo.path)
+                    ?? entry.defaultDisplayName(amongSiblingPaths: repo.worktrees.map(\.path))
+            }
+        }
         self.init(
             path: entry.path,
             displayName: inputs.displayName,
@@ -124,9 +136,7 @@ extension WorktreePanes {
             layout: layoutRoot?.wireLayout(sessions: entry.paneSessions, titles: inputs.paneTitles,
                                            attention: entry.paneAttention, liveness: inputs.liveness),
             origin: inputs.origin,
-            sidebar: SidebarHostNavigation.metadata(
-                for: entry, projectID: inputs.projectID, folders: inputs.folders?.map(\.name) ?? [],
-                repositoryPath: repo.path, folderIDs: inputs.folders?.map(\.id)),
+            sidebar: sidebar,
             ports: inputs.ports,
             portBindings: inputs.portBindings,
             creationProgress: entry.creationProgress,

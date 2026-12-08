@@ -70,7 +70,7 @@ extension WorktreeManagementResponse {
     }
 }
 
-private struct MobileRenameError: LocalizedError {
+struct MobileRenameError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
 }

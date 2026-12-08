@@ -777,7 +777,7 @@ struct SingleSessionView: View {
                 isFollowing: isFullScreen && parentPaneFocused
                     && LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked),
                 read: { [hostID = step.host.id] in
-                    HostRowsReading(isLive: $0.state.isLive(hostID), rows: $0.state.rawRows(of: hostID))
+                    HostRowsReading(isLive: $0.state.isLive(hostID), rows: $0.state.presentedRows(of: hostID))
                 },
                 apply: applyHostRows))
             .task(id: notificationRecoveryKey) {

@@ -44,6 +44,7 @@ struct MultiHostFeedStateTests {
         #expect(state.projects.map(\.owner?.deviceLabel) == ["Build Mac", "b"])
         #expect(state.hostID(for: direct) == hostA)
         #expect(state.hostID(for: relayed) == hostA)
+        #expect(state.presentedRows(of: hostA).map(\.origin?.deviceLabel) == ["Build Mac", "b"])
         #expect(state.rawRows(of: hostA) == [direct, relayed])
     }
 

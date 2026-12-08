@@ -117,7 +117,7 @@ public extension HeadlessHostRuntime {
                     return .creationFailure(message: WorktreeCreationError(gitAddFailure: error).userMessage)
                 } catch { return .creationFailure(message: String(describing: error)) }
             case .open(let path): _ = try await openWorktree(path)
-            case .rename(let target, let name):
+            case let .rename(target, name), let .renameByAddress(target, name):
                 do { try renameWorktree(target: target, name: name) }
                 catch { return .renameFailure(error) }
             case .delete(let path, let force):

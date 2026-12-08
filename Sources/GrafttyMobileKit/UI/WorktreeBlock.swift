@@ -76,10 +76,7 @@ struct WorktreeBlock: View {
         )
         .contextMenu {
             if !worktree.state.isInFlight {
-                MobileWorktreeRowMenu(context: context, onReport: onReport, onDismiss: onDismissRequest)
-                if let onRename {
-                    Button("Rename Worktree…", systemImage: "pencil", action: onRename)
-                }
+                MobileWorktreeRowMenu(context: context, onReport: onReport, onDismiss: onDismissRequest, onRename: onRename)
             }
         }
         .listRowInsets(EdgeInsets(

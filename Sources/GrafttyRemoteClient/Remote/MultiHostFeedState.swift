@@ -113,6 +113,15 @@ public struct MultiHostFeedState: Sendable, Equatable {
         return record.rows
     }
 
+    public func presentedRows(of hostID: UUID) -> [WorktreePanes] {
+        presentedRows(rawRows(of: hostID), from: hostID)
+    }
+
+    public func presentedRows(_ rows: [WorktreePanes], from hostID: UUID) -> [WorktreePanes] {
+        guard let host = records[hostID]?.info, host.customLabel != nil else { return rows }
+        return rows.map(host.presentedRow)
+    }
+
     public func snapshot(of hostID: UUID) -> HostSnapshotCache.Snapshot? {
         records[hostID].map { .init(projects: $0.projects, rows: $0.rows) }
     }
@@ -132,14 +141,7 @@ public struct MultiHostFeedState: Sendable, Equatable {
         for id in order {
             guard let record = records[id] else { continue }
             for row in visibleRows(of: record) {
-                let origin = row.origin ?? WorktreeOrigin(
-                    deviceID: record.info.deviceID ?? RemoteDeviceID(value: id.uuidString),
-                    deviceLabel: record.info.label,
-                    relayDepth: 0
-                )
-                let namedOrigin = record.info.displayOrigin(origin)
-                let namedRow = row.origin == namedOrigin ? row : row.with(origin: namedOrigin)
-                all.append(Delivery(row: namedRow, host: id, isLive: record.isLive))
+                all.append(Delivery(row: record.info.presentedRow(row), host: id, isLive: record.isLive))
             }
         }
         // De-duplication keeps the first: a live route over a saved report, then
@@ -198,8 +200,15 @@ public struct MultiHostFeedState: Sendable, Equatable {
 }
 
 private extension MultiHostFeedState.HostInfo {
+    func presentedRow(_ row: WorktreePanes) -> WorktreePanes {
+        let origin = row.origin ?? WorktreeOrigin(
+            deviceID: deviceID ?? RemoteDeviceID(value: id.uuidString), deviceLabel: label, relayDepth: 0)
+        let namedOrigin = displayOrigin(origin)
+        return row.origin == namedOrigin ? row : row.with(origin: namedOrigin)
+    }
+
     func displayOrigin(_ origin: WorktreeOrigin) -> WorktreeOrigin {
-        guard let customLabel, origin.relayDepth == 0, origin.deviceID == deviceID else { return origin }
+        guard let customLabel, origin.relayDepth == 0, deviceID == nil || origin.deviceID == deviceID else { return origin }
         return WorktreeOrigin(deviceID: origin.deviceID, deviceLabel: customLabel, relayDepth: 0,
                               pushDelivery: origin.pushDelivery)
     }

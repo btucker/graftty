@@ -21,11 +21,10 @@ import GrafttyRemoteClient
 }
 
  extension WorktreeManagementRequest {
-    fileprivate
     var targetsRelayedResource: Bool {
         switch self {
         case .projectSetup, .setupProject, .agentSkills, .placement, .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRepositories, .moveProject,
-             .listRemoteMacConnections, .connectRemoteMac, .renameRemoteMac:
+             .listRemoteMacConnections, .connectRemoteMac, .renameRemoteMac, .renameByAddress:
             return false
         case .create(let repositoryID, _, _, _, _, _),
              .pullDefaultBranch(let repositoryID), .projectIcon(let repositoryID, _),
@@ -582,7 +581,7 @@ extension GrafttyApp {
                     }
                 }.value
 
-            case let .rename(worktreeID, name):
+            case let .rename(worktreeID, name), let .renameByAddress(worktreeID, name):
                 do {
                     try await GrafttyApp.renameWorktree(target: worktreeID, name: name, appState: appStateBinding)
                     return .ok
