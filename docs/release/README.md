@@ -9,6 +9,13 @@ notarizes it via `xcrun notarytool`, staples the ticket, zips the
 result, attaches the zip to a GitHub release, and pushes a
 version and SHA-256 bump to the tap for stable releases.
 
+The release workflow opens a `release/appcast-v*` PR for Sparkle. When the
+release bump changes only `appcast.xml`, CI checks that it prepends one
+entry and preserves the published feed history byte for byte. The required
+`verify-web` check downloads the GitHub release ZIP and verifies its digest,
+Sparkle signature, and bundle metadata. Other PRs run the full CI suite.
+GitHub may require a maintainer to approve the bot-created PR's workflow run.
+
 ## One-time setup
 
 These steps need to happen once, by hand, before the first tagged
@@ -72,6 +79,8 @@ and variables → Actions → New repository secret. Name it
 `scripts/bundle.sh` requires this value for release builds. Local debug
 builds omit both `SUPublicEDKey` and the production `SUFeedURL` unless
 those values are explicitly set in the environment.
+If the production signing key changes, update the trusted public key in
+`scripts/ci/release_appcast.py` as part of the rotation.
 
 **Wire the private key into CI.** On GitHub, add another Actions secret
 and variables → Actions → New repository secret. Name it
