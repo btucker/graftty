@@ -106,20 +106,23 @@ struct MobileWorktreeReportTarget<Content: View>: View {
 
 /// What touching and holding a worktree row offers (LAYOUT-2.141).
 struct MobileWorktreeRowMenu: View {
-    enum Action: Equatable { case dismissRequest, showReport }
+    enum Action: Equatable { case dismissRequest, showReport, rename }
 
     let context: SidebarWorktreeContext
     let onReport: () -> Void
     let onDismiss: () -> Void
+    var onRename: (() -> Void)? = nil
 
     var actions: [Action] {
-        (SidebarAttentionDismissal.isAvailable(context) ? [.dismissRequest] : []) + [.showReport]
+        (SidebarAttentionDismissal.isAvailable(context) ? [.dismissRequest] : [])
+            + [.showReport] + (onRename == nil ? [] : [.rename])
     }
 
     func perform(_ action: Action) {
         switch action {
         case .dismissRequest: onDismiss()
         case .showReport: onReport()
+        case .rename: onRename?()
         }
     }
 
@@ -130,6 +133,8 @@ struct MobileWorktreeRowMenu: View {
                 Button(SidebarAttentionDismissal.title, systemImage: "bell.slash") { perform(action) }
             case .showReport:
                 Button("Show Report", systemImage: "doc.text") { perform(action) }
+            case .rename:
+                Button("Rename Worktree…", systemImage: "pencil") { perform(action) }
             }
         }
     }

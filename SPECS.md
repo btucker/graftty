@@ -418,7 +418,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.225** While a pinned agent is shown as a tile, the application shall show an orange dot before its name only while it asks for user input, a pulsing blue dot while it works even if a notification is pending, fade it while its host sleeps, and draw no dot otherwise, including after a turn stops.
 
-**LAYOUT-2.226** While a pinned agent is shown as a tile, the application shall caption it with its whole worktree name, or the branch name for the default checkout, on one line, ending in an ellipsis only when the name is wider than the tile.
+**LAYOUT-2.226** While a pinned agent is shown as a tile, the application shall caption it with its whole worktree name, or the branch name for an unrenamed default checkout, on one line, ending in an ellipsis only when the name is wider than the tile.
 
 **LAYOUT-2.227** While the sidebar shows a project that can add worktrees, the application shall offer New worktree as a line directly below the pinned tiles and above Needs you, Working, and Recent, in both macOS sidebar modes.
 
@@ -1125,6 +1125,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **GIT-3.23** When a stale worktree with retained terminal panes is explicitly removed, the application shall release its terminal runtime registrations before removing its model entry, including vanished-directory recovery.
 
 **GIT-3.24** When an FSEvents subscription is cancelled, the application shall keep its callback context alive until the native stream finishes all callbacks and releases the context, and shall release the subscription's stream at most once.
+
+**GIT-3.25** When a user renames a tracked worktree, the application shall persist its display name and resolve it by that name while preserving its Git path, branch, and terminal identity.
 
 ### GIT-4.x — Deleting a Worktree
 
@@ -4118,7 +4120,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.2** When GrafttyMobile connects to a Mac that has a live direct Remote Mac connection, the application shall expose that Remote Mac's repositories and worktrees as depth-one rows whose repository aliases match across listing and creation routes.
 
-**REMOTE-13.3** When a paired Mac or GrafttyMobile client manages a remote worktree or downstream Mac connection, the application shall round-trip host presentation, repository, connection status, reconnect, create, pull, open, delete, and acknowledgement requests over the authenticated worktree-management channel using opaque resource identifiers.
+**REMOTE-13.3** When a paired Mac or GrafttyMobile client manages a remote worktree or downstream Mac connection, the application shall round-trip host presentation, repository, connection status, reconnect, create, pull, open, rename, delete, and acknowledgement requests over the authenticated worktree-management channel using opaque resource identifiers.
 
 **REMOTE-13.5** While a Remote Mac is connected, when a remote worktree receives a new user-notify or agent-stop attention transition, the application shall deliver a macOS notification targeting that exact worktree or pane, but shall not replay attention already present in the first snapshot after connection.
 
@@ -4301,6 +4303,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-20.22** If SSH stream admission rejects an invalid input handle, then the application shall retain the caller's handles and accept a subsequent valid stream.
 
 **REMOTE-20.23** When the host closes an SSH stream server, the application shall close its active streams and accept fresh authenticated streams after restarting.
+
+**REMOTE-20.24** When a user renames a saved remote host, the application shall retain the chosen name across relaunch and rediscovery while preserving connection settings and trust identity.
 
 ### REMOTE-21.x
 

@@ -11,6 +11,7 @@ public struct HostPickerView: View {
     @AppStorage(WatchCompanionSettings.enabledKey) private var watchEnabled = false
     @Bindable var store: HostStore
     @State private var showingAdd = false
+    @State private var pendingRename: MobileRenameRequest?
     @State private var forgetError: String?
     @Environment(\.remoteConnectionCoordinator) private var coordinator
     @Environment(\.multiHostFeed) private var feed
@@ -49,6 +50,13 @@ public struct HostPickerView: View {
                 }
                 ForEach(store.hosts) { host in
                     savedHostRow(host)
+                        .contextMenu {
+                            Button("Rename Host…", systemImage: "pencil") {
+                                pendingRename = .init(title: "Rename Host", name: host.label) {
+                                    try store.rename(host.id, name: $0)
+                                }
+                            }
+                        }
                         .swipeActions {
                             Button(role: .destructive) { forget(host) } label: {
                                 Label("Forget", systemImage: "trash")
@@ -56,12 +64,12 @@ public struct HostPickerView: View {
                             .accessibilityLabel("Forget \(host.label)")
                         }
                     if let feed {
-                        DownstreamHostRows(feed: feed, hostID: host.id) { route in
+                        DownstreamHostRows(feed: feed, hostID: host.id, onReconnect: { route in
                             Task {
                                 await feed.downstreamConnections.connect(route, send: sendDownstream)
                                 await refreshDownstreamHosts()
                             }
-                        }
+                        }, onRename: renameDownstreamHost)
                     }
                 }
             }
@@ -96,6 +104,7 @@ public struct HostPickerView: View {
                 .accessibilityLabel("Pair a Host")
             }
         }
+        .sheet(item: $pendingRename) { MobileRenameSheet(request: $0) }
         .sheet(isPresented: $showingAdd) {
             AddHostView(savedDeviceIDs: Set(store.hosts.compactMap { $0.remoteDeviceID?.value })) { host in
                 try store.add(host)
@@ -147,6 +156,15 @@ public struct HostPickerView: View {
         } else {
             // Managing hosts doesn't change what the app shows.
             row
+        }
+    }
+
+    private func renameDownstreamHost(_ route: Connections.Route) {
+        pendingRename = .init(title: "Rename Remote Host", name: route.target.label) { name in
+            let response = try await sendDownstream(route.host.id, .renameRemoteMac(
+                deviceID: route.target.deviceID, fingerprint: route.target.fingerprint, name: name))
+            try response.checkRenameResult()
+            await refreshDownstreamHosts()
         }
     }
 

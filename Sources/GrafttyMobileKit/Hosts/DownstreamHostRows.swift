@@ -9,6 +9,7 @@ struct DownstreamHostRows: View {
     let feed: MultiHostFeed
     let hostID: UUID
     let onReconnect: (Connections.Route) -> Void
+    let onRename: (Connections.Route) -> Void
     private var connections: Connections { feed.downstreamConnections }
 
     var body: some View {
@@ -19,6 +20,10 @@ struct DownstreamHostRows: View {
                 onReconnect(route)
             }
             .padding(.leading, 24)
+            .contextMenu {
+                Button("Rename Remote Host…", systemImage: "pencil") { onRename(route) }
+                    .disabled(!route.host.isConnected)
+            }
         }
     }
 }

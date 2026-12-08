@@ -155,7 +155,7 @@ public enum ControlRequestCore {
             return .worktreeRemove(status)
         case .addProject, .listPanes, .addPane, .closePane, .showPane, .sendPane,
              .previewFiles, .previewImage, .offerResource, .setWorktreePinned,
-             .remoteWorktree, .reconnectRemoteMac, .reconnectRemoteClient,
+             .remoteWorktree, .renameWorktree, .renameRemoteMac, .reconnectRemoteMac, .reconnectRemoteClient,
              .mcpConnection, .mcpBridge, .remoteSkills, .remotePlacement, .listRemoteHosts,
              .linuxSetupIdentity, .completeLinuxSetup, .addInvitedRunner:
             return await platform.handlePlatformRequest(message)

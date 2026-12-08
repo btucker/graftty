@@ -7,7 +7,13 @@ public struct RemoteMac: Codable, Sendable, Hashable, Identifiable {
     public var directEndpoint: DirectSSHEndpoint?
     /// System OpenSSH destination, never the Graftty direct listener.
     public var maintenanceDestination: LinuxHostDestination?
-    public var label: String
+    var discoveredLabel: String
+    /// The saved name takes precedence over later host advertisements.
+    package internal(set) var customLabel: String?
+    public var label: String {
+        get { customLabel ?? discoveredLabel }
+        set { discoveredLabel = newValue }
+    }
     public var fingerprint: RemoteIdentityFingerprint
     public var lastKnownBaseURL: URL?
     public var routes: [RemoteConnectionRoute]
@@ -35,7 +41,7 @@ public struct RemoteMac: Codable, Sendable, Hashable, Identifiable {
         self.directEndpoint = directEndpoint
         self.maintenanceDestination = maintenanceDestination
         self.id = id
-        self.label = label
+        self.discoveredLabel = label
         self.fingerprint = fingerprint
         self.lastKnownBaseURL = lastKnownBaseURL
         self.routes =
@@ -56,7 +62,8 @@ public struct RemoteMac: Codable, Sendable, Hashable, Identifiable {
         case directEndpoint
         case maintenanceDestination
         case id
-        case label
+        case discoveredLabel = "label"
+        case customLabel
         case fingerprint
         case lastKnownBaseURL
         case routes
@@ -73,7 +80,8 @@ public struct RemoteMac: Codable, Sendable, Hashable, Identifiable {
         directEndpoint = try container.decodeIfPresent(DirectSSHEndpoint.self, forKey: .directEndpoint)
         maintenanceDestination = try container.decodeIfPresent(LinuxHostDestination.self, forKey: .maintenanceDestination)
         id = try container.decode(RemoteDeviceID.self, forKey: .id)
-        label = try container.decode(String.self, forKey: .label)
+        discoveredLabel = try container.decode(String.self, forKey: .discoveredLabel)
+        customLabel = try container.decodeIfPresent(String.self, forKey: .customLabel)
         fingerprint = try container.decode(
             RemoteIdentityFingerprint.self,
             forKey: .fingerprint

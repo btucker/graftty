@@ -25,6 +25,37 @@ struct RemoteTeamRouterTests {
         #expect(member.name.contains("Studio"))
     }
 
+    @Test func savedHostNameAppliesToAnIncomingPreferredRoute() async throws {
+        let router = RemoteTeamRouter()
+        let device = RemoteDeviceID(value: "studio")
+        router.register(deviceID: device, connectionID: UUID(), label: "Original") { _ in
+            throw URLError(.cannotConnectToHost)
+        }
+        router.savedHostName = { $0 == device ? "Build Mac" : nil }
+        router.register(deviceID: device, connectionID: UUID(), label: "Original", closeForReconnect: {}) { data in
+            switch try JSONDecoder().decode(RemoteTeamRequest.self, from: data) {
+            case .list:
+                return try JSONEncoder().encode(RemoteTeamResponse.members([
+                    TeamListMember(name: "main", branch: "main", worktreePath: "/repo",
+                                   isMainWorktree: true, isRunning: true)
+                ]))
+            case .worktree(.status(let id)):
+                return try JSONEncoder().encode(RemoteTeamResponse.worktreeCreate(
+                    .init(operationID: id, state: .ready, worktreePath: "/repo/worktree", messageAddress: "")))
+            default:
+                throw URLError(.badServerResponse)
+            }
+        }
+        let member = try #require(await router.members().first)
+        #expect(member.name.contains("Build Mac"))
+        let response = await router.worktree(target: "Build Mac", request: .status(operationID: "op"), repos: [])
+        guard case .worktreeCreate(let status) = response else {
+            Issue.record("Expected status over the incoming route")
+            return
+        }
+        #expect(status.worktreePath == "/repo/worktree")
+    }
+
     @Test("@spec TEAM-14.11: When an agent sends to a remote address, the application shall route only to that connected device and return its inbox acknowledgement.")
     func routesExactDevice() async throws {
         let router = RemoteTeamRouter()

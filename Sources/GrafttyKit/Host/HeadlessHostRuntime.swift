@@ -605,7 +605,8 @@ public final class HeadlessHostRuntime {
                     prBadge: worktree.state.hasOnDiskWorktree ? prStatusStore.infos[worktree.path].map(PRBadge.init(from:)) : nil,
                     stats: worktreeStats[worktree.path],
                     paneTitles: worktree.paneTitleMetadata.compactMapValues(\.title), liveness: liveness,
-                    portBindings: wirePortBindings(for: worktree)))
+                    portBindings: wirePortBindings(for: worktree)),
+                    originalDisplayName: worktree.customName.map { _ in worktree.defaultDisplayName(amongSiblingPaths: siblingPaths) })
             }
         }
     }

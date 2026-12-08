@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import GrafttyKit
 import GrafttyProtocol
@@ -101,6 +102,17 @@ struct RemoteMacConnectionsPopover: View {
             }
         }
         .padding(.horizontal, 12).frame(height: 64)
+        .contextMenu {
+            Button("Rename Remote Host…") {
+                DisplayNamePrompt.present(title: "Rename Remote Host", name: route.target.label, in: SheetAlert.readyHostWindow()) { name in
+                    let response = try await send(route.host.id, .renameRemoteMac(
+                        deviceID: route.target.deviceID, fingerprint: route.target.fingerprint, name: name))
+                    try model.expectOK(response)
+                    await downstream.refresh(hosts: hosts, send: send)
+                }
+            }
+            .disabled(!route.host.isConnected)
+        }
     }
 
     private func machineRow(_ mac: RemoteMac) -> some View {
@@ -142,6 +154,13 @@ struct RemoteMacConnectionsPopover: View {
         }
         .padding(.horizontal, 12).frame(height: 64)
         .help(feedFailure ?? mac.lastKnownBaseURL?.host ?? mac.label)
+        .contextMenu {
+            Button("Rename Remote Host…") {
+                DisplayNamePrompt.present(title: "Rename Remote Host", name: mac.label, in: SheetAlert.readyHostWindow()) { name in
+                    try await model.renameSavedRemote(identity: identity, name: name)
+                }
+            }
+        }
     }
 }
 

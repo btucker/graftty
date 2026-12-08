@@ -5,7 +5,13 @@ import GrafttyProtocol
 /// A paired Mac plus its last-known routing hint.
 public struct Host: Codable, Sendable, Hashable, Identifiable {
     public let id: UUID
-    public var label: String
+    var discoveredLabel: String
+    /// The saved name takes precedence over later host advertisements.
+    var customLabel: String?
+    public var label: String {
+        get { customLabel ?? discoveredLabel }
+        set { discoveredLabel = newValue }
+    }
     public var baseURL: URL
     public var routes: [RemoteConnectionRoute]
     public var addedAt: Date
@@ -28,7 +34,7 @@ public struct Host: Codable, Sendable, Hashable, Identifiable {
         remoteDeviceID: RemoteDeviceID? = nil
     ) {
         self.id = id
-        self.label = label
+        self.discoveredLabel = label
         self.baseURL = baseURL
         self.routes = routes
         self.addedAt = addedAt
@@ -42,7 +48,8 @@ public struct Host: Codable, Sendable, Hashable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id
-        case label
+        case discoveredLabel = "label"
+        case customLabel
         case baseURL
         case routes
         case addedAt
@@ -54,7 +61,8 @@ public struct Host: Codable, Sendable, Hashable, Identifiable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
-        label = try container.decode(String.self, forKey: .label)
+        discoveredLabel = try container.decode(String.self, forKey: .discoveredLabel)
+        customLabel = try container.decodeIfPresent(String.self, forKey: .customLabel)
         baseURL = try container.decode(URL.self, forKey: .baseURL)
         routes =
             try container.decodeIfPresent(

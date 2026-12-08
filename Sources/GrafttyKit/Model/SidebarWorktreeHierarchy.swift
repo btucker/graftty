@@ -135,7 +135,7 @@ public enum SidebarWorktreeHierarchy {
                   components.count > 1,
                   let first = components.first,
                   groupedComponents.contains(first.idPath) else {
-                let label = item.remainingComponents?.map(\.name).joined(separator: "/")
+                let label = item.worktree.customName ?? item.remainingComponents?.map(\.name).joined(separator: "/")
                     ?? item.fallbackLabel
                 result.append(.worktree(item.worktree, displayName: label))
                 continue

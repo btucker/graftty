@@ -1,3 +1,4 @@
+import AppKit
 import GrafttyKit
 import GrafttyProtocol
 import GrafttyRemoteClient
@@ -143,6 +144,9 @@ struct SavedHostsSection: View {
                     .controlSize(.small)
                     .accessibilityIdentifier("updateHost-\(remote.id.value)")
             }
+            Button("Rename…") { rename(remote) }
+                .controlSize(.small)
+                .disabled(isRemoving)
             Button("Remove") { pendingRemoval = remote }
                 .controlSize(.small)
                 .disabled(isRemoving)
@@ -150,11 +154,18 @@ struct SavedHostsSection: View {
         .padding(.vertical, 3)
         .help(feedFailure ?? remote.lastKnownBaseURL?.host ?? remote.label)
         .contextMenu {
+            Button("Rename…") { rename(remote) }.disabled(isRemoving)
             if canMaintain {
                 Button("Update Runner…") { hostSheets.presentMaintenance(for: remote) }
             }
             Button("Remove…", role: .destructive) { pendingRemoval = remote }
                 .disabled(isRemoving)
+        }
+    }
+
+    private func rename(_ remote: RemoteMac) {
+        DisplayNamePrompt.present(title: "Rename Remote Host", name: remote.label, in: NSApp.keyWindow) { name in
+            try await model.renameSavedRemote(identity: RemoteMacIdentity(remote), name: name)
         }
     }
 

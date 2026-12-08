@@ -19,6 +19,28 @@ struct HostStoreTests {
     }
 
     @Test
+    func keepsCustomHostNameAcrossDiscoveryAndStaleUpdates() async throws {
+        let (store, url) = makeStore()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let deviceID = RemoteDeviceID(value: "paired-host")
+        let original = Host(label: "Mac", baseURL: URL(string: "http://mac.local:8800")!, remoteDeviceID: deviceID)
+        try store.add(original)
+        try store.rename(original.id, name: "  Build Mac  ")
+        try store.update(original)
+
+        let updatedURL = URL(string: "http://new-mac.local:8800")!
+        try store.refreshDiscoveredDevice(id: deviceID, label: "Renamed on network", baseURL: updatedURL)
+
+        let reloaded = HostStore(storeURL: url)
+        await reloaded.loadIfNeeded()
+        let host = try #require(reloaded.hosts.first)
+        #expect(host.label == "Build Mac")
+        #expect(host.id == original.id)
+        #expect(host.remoteDeviceID == deviceID)
+        #expect(host.baseURL == updatedURL)
+    }
+
+    @Test
     func startsEmpty() throws {
         let (store, _) = makeStore()
         #expect(store.hosts.isEmpty)

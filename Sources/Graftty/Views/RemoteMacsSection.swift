@@ -424,6 +424,15 @@ struct RemoteMacsSection: View {
                 }
             }
             .buttonStyle(.plain)
+            .rightClickMenu(anchored: { anchor in
+                let menu = NSMenu()
+                menu.addItem(ClosureMenuItem(title: "Rename Remote Host…") { [weak window = anchor.window] in
+                    DisplayNamePrompt.present(title: "Rename Remote Host", name: remoteMac.label, in: window) { name in
+                        try await model.renameSavedRemote(identity: identity, name: name)
+                    }
+                })
+                return menu
+            })
         }
     }
 
@@ -641,7 +650,7 @@ struct RemoteMacsSection: View {
             ?? (tile.remoteMac.label.isEmpty ? nil : tile.remoteMac.label)
         let face = PinnedTileFace(identity: worktree.iconIdentity, project: project,
                                   imageData: worktree.isMainCheckout ? projectIcons[.init(worktree)] : drawingData(for: worktree),
-                                  word: tile.tileWord ?? PinnedTile.word(name: tile.displayName, isMainCheckout: worktree.isMainCheckout, branch: worktree.displayBranch),
+                                  word: tile.tileWord ?? PinnedTile.word(for: worktree, displayName: tile.displayName),
                                   hostBadge: badge, state: state, isSelected: isActive)
         return Button(action: tile.onOpen) { face }
             .buttonStyle(.plain)
@@ -754,7 +763,15 @@ struct RemoteMacsSection: View {
             onDismissRequest(context)
             dismissOnOwningMac(context, worktree: worktree, remoteMac: remoteMac)
         }
-        guard !worktree.isMainCheckout, !worktree.state.isInFlight else {
+        guard !worktree.state.isInFlight else { return menu.droppingTrailingSeparator() }
+        if model.connectionState(for: RemoteMacIdentity(remoteMac)) == .connected {
+            menu.addItem(ClosureMenuItem(title: "Rename Worktree…") {
+                DisplayNamePrompt.present(title: "Rename Worktree", name: worktree.displayName, in: NSApp.keyWindow) { name in
+                    try await model.renameWorktree(worktree, name: name, on: remoteMac)
+                }
+            })
+        }
+        guard !worktree.isMainCheckout else {
             return menu.droppingTrailingSeparator()
         }
         menu.addItem(ClosureMenuItem(

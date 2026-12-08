@@ -5,8 +5,8 @@ import GrafttyProtocol
 
 struct Worktree: ParsableCommand {
     static let configuration = CommandConfiguration(
-        abstract: "Create, remove, pin, and unpin worktrees",
-        subcommands: [WorktreeAdd.self, WorktreeStatus.self, WorktreeRemove.self, WorktreePin.self, WorktreeUnpin.self, WorktreeKeepAwake.self]
+        abstract: "Create, rename, remove, pin, and unpin worktrees",
+        subcommands: [WorktreeAdd.self, WorktreeRename.self, WorktreeStatus.self, WorktreeRemove.self, WorktreePin.self, WorktreeUnpin.self, WorktreeKeepAwake.self]
     )
 }
 

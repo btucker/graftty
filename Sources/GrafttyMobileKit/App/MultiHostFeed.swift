@@ -78,7 +78,7 @@ public final class MultiHostFeed {
         self.hosts = paired
         state.setHosts(paired.map { host in
             .init(id: host.id, label: host.label, deviceID: host.remoteDeviceID,
-                  isWakeable: coordinator?.hasWakeAddresses(host) ?? false)
+                  isWakeable: coordinator?.hasWakeAddresses(host) ?? false, customLabel: host.customLabel)
         })
         state.loadCaches { cache.load(hostID: $0) }
         settledHosts.formIntersection(paired.map(\.id))
@@ -178,7 +178,7 @@ public final class MultiHostFeed {
         guard let hostID, state.isLive(hostID) else { return nil }
         let seed = activationSeed?.hostID == hostID ? activationSeed : nil
         guard seed?.awaitsFrame != true else { return nil }
-        return SelectionFrame(hostID: hostID, rows: state.rawRows(of: hostID), afterSeed: seed?.id)
+        return SelectionFrame(hostID: hostID, rows: state.presentedRows(of: hostID), afterSeed: seed?.id)
     }
 
     /// Use live rows when they already contain the resolved target. Otherwise
@@ -191,10 +191,10 @@ public final class MultiHostFeed {
            live.state == worktree.state, live.showsCreationProgress == worktree.showsCreationProgress,
            live.layout == worktree.layout || live.layout?.leaves.contains(where: { $0.sessionName == paneID }) == true {
             if activationSeed?.awaitsFrame == true { activationSeed = nil }
-            return rows
+            return state.presentedRows(rows, from: hostID)
         }
         activationSeed = ActivationSeed(hostID: hostID)
-        return fetched
+        return state.presentedRows(fetched, from: hostID)
     }
 
     public func host(for row: WorktreePanes) -> Host? { host(id: state.hostID(for: row)) }
@@ -225,12 +225,12 @@ public final class MultiHostFeed {
     public func ensureWorktree(_ worktree: WorktreePanes, on host: Host) async throws -> WorktreePanes {
         if coordinator == nil, updates != nil { return worktree }
         if state.isLive(host.id) {
-            return state.rawRows(of: host.id).first { $0.path == worktree.path } ?? worktree
+            return state.presentedRows(of: host.id).first { $0.path == worktree.path } ?? worktree
         }
         let rows = try await fetchRows(on: host)
         let frame = await coordinator?.navigationSnapshot(for: host, matching: rows) ?? .snapshot(rows)
         receive(.frame(frame), from: host)
-        return state.rawRows(of: host.id).first { $0.path == worktree.path } ?? worktree
+        return state.presentedRows(of: host.id).first { $0.path == worktree.path } ?? worktree
     }
 
     /// An interaction needs this host. True once its live rows have arrived.

@@ -21,11 +21,10 @@ import GrafttyRemoteClient
 }
 
  extension WorktreeManagementRequest {
-    fileprivate
     var targetsRelayedResource: Bool {
         switch self {
         case .projectSetup, .setupProject, .agentSkills, .placement, .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRepositories, .moveProject,
-             .listRemoteMacConnections, .connectRemoteMac:
+             .listRemoteMacConnections, .connectRemoteMac, .renameRemoteMac, .renameByAddress:
             return false
         case .create(let repositoryID, _, _, _, _, _),
              .pullDefaultBranch(let repositoryID), .projectIcon(let repositoryID, _),
@@ -33,7 +32,7 @@ import GrafttyRemoteClient
              .setPinnedRank(let repositoryID, _, _), .setProjectRank(let repositoryID, _, _):
             return repositoryID.hasPrefix("relay-repository-")
         case .addAgent(let worktreeID, _, _), .agentConversation(let worktreeID, _, _), .worktreeAgentCompletions(let worktreeID), .openResource(let worktreeID, _), .open(let worktreeID),
-             .delete(let worktreeID, _),
+             .delete(let worktreeID, _), .rename(let worktreeID, _),
              .acknowledge(let worktreeID, _), .acknowledgeOccurrence(let worktreeID, _, _), .worktreeIcon(let worktreeID, _),
              .explainRequest(let worktreeID, _), .answerRequest(let worktreeID, _, _, _), .terminalText(let worktreeID, _, _):
             return worktreeID.hasPrefix("relay-worktree-")
@@ -458,6 +457,13 @@ extension GrafttyApp {
                     fingerprint: fingerprint
                 )
 
+            case let .renameRemoteMac(deviceID, fingerprint, name):
+                do {
+                    try await services.remoteMacsModel.renameSavedRemote(
+                        identity: .init(id: deviceID, fingerprint: fingerprint), name: name)
+                    return .ok
+                } catch { return .renameFailure(error) }
+
             case let .create(
                 repositoryID,
                 worktreeName,
@@ -574,6 +580,12 @@ extension GrafttyApp {
                         )
                     }
                 }.value
+
+            case let .rename(worktreeID, name), let .renameByAddress(worktreeID, name):
+                do {
+                    try await GrafttyApp.renameWorktree(target: worktreeID, name: name, appState: appStateBinding)
+                    return .ok
+                } catch { return .renameFailure(error) }
 
             case let .delete(worktreeID, force):
                 return await WorktreeManagementResponse(removal: worktreeManagement.delete(

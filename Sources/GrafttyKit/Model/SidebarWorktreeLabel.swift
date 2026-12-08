@@ -43,6 +43,7 @@ public enum SidebarWorktreeLabel {
         siblingPaths: [String],
         defaultBranch: String?
     ) -> String {
+        if let customName = worktree.customName { return customName }
         if worktree.path == repoPath {
             return defaultBranch ?? "main"
         }

@@ -88,7 +88,7 @@ public struct WorktreeDetailView: View {
         // early, while the screen is active and unlocked.
         .modifier(FollowsFeed(
             isFollowing: LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked),
-            read: { [hostID = host.id, path = worktree.path] in $0.state.rawRows(of: hostID).first { $0.path == path } },
+            read: { [hostID = host.id, path = worktree.path] in $0.state.presentedRows(of: hostID).first { $0.path == path } },
             apply: { applyObservedRow($0 ?? nil) }))
         .task(id: ConfigurationKey(
             hostID: host.id,

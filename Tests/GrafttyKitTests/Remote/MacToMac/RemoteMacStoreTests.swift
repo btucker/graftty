@@ -37,6 +37,29 @@ struct RemoteMacStoreTests {
     }
 
     @MainActor
+    @Test("@spec REMOTE-20.24: When a user renames a saved remote host, the application shall retain the chosen name across relaunch and rediscovery while preserving connection settings and trust identity.")
+    func retainsCustomNameAcrossPairingRefresh() throws {
+        let url = makeTempURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let original = try makeRemoteMac()
+        let store = RemoteMacStore(storeURL: url)
+        try store.add(original)
+        try store.rename(id: original.id, fingerprint: original.fingerprint, name: "  Build Mac  ")
+        let renamed = try #require(try store.get(id: original.id, fingerprint: original.fingerprint))
+        #expect(renamed.label == "Build Mac")
+        #expect(renamed.lastKnownBaseURL == original.lastKnownBaseURL)
+        #expect(throws: DisplayNameValidationError.self) {
+            try store.rename(id: original.id, fingerprint: original.fingerprint, name: " ")
+        }
+
+        try store.add(makeRemoteMac(label: "Discovered Name", baseURL: URL(string: "https://new.local:9443")))
+        let reloaded = RemoteMacStore(storeURL: url)
+        let refreshed = try #require(try reloaded.get(id: original.id, fingerprint: original.fingerprint))
+        #expect(refreshed.label == "Build Mac")
+        #expect(refreshed.lastKnownBaseURL?.host == "new.local")
+    }
+
+    @MainActor
     @Test("add inserts and reloads a saved remote Mac")
     func addInsertsAndReloadsSavedRemoteMac() async throws {
         let url = makeTempURL()

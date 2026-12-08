@@ -12,6 +12,7 @@ public struct WorktreeListContent: View {
 
     @State private var isAddSheetPresented: Bool = false
     @State private var pendingDelete: PendingDelete?
+    @State private var pendingRename: MobileRenameRequest?
     @State private var pendingForceDelete: PendingForceDelete?
     @State private var errorToast: String?
     @State private var errorToastTask: Task<Void, Never>?
@@ -434,6 +435,7 @@ public struct WorktreeListContent: View {
                 }
             }
         }
+        .sheet(item: $pendingRename) { MobileRenameSheet(request: $0) }
         .sheet(isPresented: $isAddSheetPresented) {
             AddWorktreeSheetView(targets: addWorktreeTargets,
                 initialProjectID: newWorktreeProjectID ?? destinationProjectID(in: merged) ?? (isSidebar ? selectedMergedID : nil),
@@ -1129,7 +1131,7 @@ public struct WorktreeListContent: View {
             PinnedTileState.resolve(context: projection.context(for: $0.row), isCached: $0.availability == .wakeable)
         }
         let isSelected = selectedRowID != nil && rep.id == selectedRowID
-        let word = PinnedTile.word(name: wt.displayName, isMainCheckout: wt.isMainCheckout, branch: wt.displayBranch)
+        let word = PinnedTile.word(for: wt)
         let hostBadge = isSelected ? pile.hostDisplayName(for: rep, localDeviceID: nil) : nil
         let opening = pile.rows.contains { isOpening($0.row) }
         let expand = { expandedPinnedPile = PinnedPileSelection(projectID: projectID, pileID: pile.id) }
@@ -1176,7 +1178,8 @@ public struct WorktreeListContent: View {
             .onTapGesture(perform: open)
             .contextMenu {
                 if !wt.state.isInFlight {
-                    MobileWorktreeRowMenu(context: context, onReport: { showReport(wt) }, onDismiss: { dismissRequest(wt) })
+                    MobileWorktreeRowMenu(context: context, onReport: { showReport(wt) }, onDismiss: { dismissRequest(wt) },
+                                          onRename: row.availability == .reachable ? { rename(wt) } : nil)
                 }
                 // A tile has no swipe, so the row's swipe action lives here.
                 if let action = WorktreePickerGrouping.swipeAction(for: wt) {
@@ -1257,6 +1260,7 @@ public struct WorktreeListContent: View {
                 : nil,
             onReport: { showReport(wt) },
             onRemove: { pendingDelete = PendingDelete(worktree: wt, action: .delete) },
+            onRename: row.availability == .reachable ? { rename(wt) } : nil,
             onDismissRequest: { dismissRequest(wt) },
             onSelectAgent: { logo in
                 // Opening an agent from the logo stack follows the same route as opening its report.
@@ -1502,6 +1506,19 @@ public struct WorktreeListContent: View {
             force: force,
             requestContext: DeleteRequestContext(host: route.host, remoteConnectionProvider: route.provider)
         )
+    }
+
+    private func rename(_ worktree: WorktreePanes) {
+        pendingRename = MobileRenameRequest(title: "Rename Worktree", name: worktree.displayName) { name in
+            guard let current = feed.state.liveRows.first(where: { MergedWorktreeList.isSameWorktree($0, worktree) }),
+                  let host = feed.host(for: current) else {
+                throw MobileRenameError(message: "This worktree is no longer reachable.")
+            }
+            let response = try await RelayedWorktreeManagementClient.send(
+                .rename(worktreeID: current.path, name: name), using: feed.provider(for: host, wake: .never))
+            try response.checkRenameResult()
+            await feed.refresh()
+        }
     }
 
     /// User confirmed Force Delete on a force-allowed error — re-issue

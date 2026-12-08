@@ -1,10 +1,9 @@
 import Foundation
 import GrafttyProtocol
 
-/// Resolve a worktree by any stable address the CLI exposes:
+/// Resolve a worktree by a path or name the CLI accepts:
 /// - its canonical absolute path (printed by `worktree add`);
-/// - the user-facing name printed by `graftty team list` (the sanitized
-///   branch name);
+/// - the custom display name or the sanitized branch name;
 /// - the relative directory name originally passed to `worktree add`.
 ///
 /// Scans every repo in `repos`. Pure function for testability; the CLI
@@ -19,6 +18,10 @@ public enum WorktreeNameLookup {
     }
 
     public static func resolve(name: String, in repos: [RepoEntry]) -> Resolution {
+        resolve(name: name, in: repos, includeCustomNames: true)
+    }
+
+    static func resolve(name: String, in repos: [RepoEntry], includeCustomNames: Bool) -> Resolution {
         let allWorktrees = repos.flatMap(\.worktrees)
         let candidates: [WorktreeEntry]
         if NSString(string: name).isAbsolutePath {
@@ -32,7 +35,8 @@ public enum WorktreeNameLookup {
             candidates = repos.flatMap { repo in
                 let worktreesRoot = repo.path + "/.worktrees/"
                 return repo.worktrees.filter { worktree in
-                    if WorktreeNameSanitizer.sanitize(worktree.branch) == name {
+                    if (includeCustomNames && worktree.customName == name)
+                        || WorktreeNameSanitizer.sanitize(worktree.branch) == name {
                         return true
                     }
                     guard worktree.path.hasPrefix(worktreesRoot) else {

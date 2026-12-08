@@ -10,8 +10,10 @@ public struct MultiHostFeedState: Sendable, Equatable {
         public var label: String
         public var deviceID: RemoteDeviceID?
         public var isWakeable: Bool
-        public init(id: UUID, label: String, deviceID: RemoteDeviceID?, isWakeable: Bool) {
+        public var customLabel: String?
+        public init(id: UUID, label: String, deviceID: RemoteDeviceID?, isWakeable: Bool, customLabel: String? = nil) {
             self.id = id; self.label = label; self.deviceID = deviceID; self.isWakeable = isWakeable
+            self.customLabel = customLabel
         }
     }
 
@@ -111,6 +113,15 @@ public struct MultiHostFeedState: Sendable, Equatable {
         return record.rows
     }
 
+    public func presentedRows(of hostID: UUID) -> [WorktreePanes] {
+        presentedRows(rawRows(of: hostID), from: hostID)
+    }
+
+    public func presentedRows(_ rows: [WorktreePanes], from hostID: UUID) -> [WorktreePanes] {
+        guard let host = records[hostID]?.info, host.customLabel != nil else { return rows }
+        return rows.map(host.presentedRow)
+    }
+
     public func snapshot(of hostID: UUID) -> HostSnapshotCache.Snapshot? {
         records[hostID].map { .init(projects: $0.projects, rows: $0.rows) }
     }
@@ -130,10 +141,7 @@ public struct MultiHostFeedState: Sendable, Equatable {
         for id in order {
             guard let record = records[id] else { continue }
             for row in visibleRows(of: record) {
-                let attributed = row.origin == nil
-                    ? row.with(origin: WorktreeOrigin(deviceID: record.info.deviceID ?? RemoteDeviceID(value: id.uuidString), deviceLabel: record.info.label, relayDepth: 0))
-                    : row
-                all.append(Delivery(row: attributed, host: id, isLive: record.isLive))
+                all.append(Delivery(row: record.info.presentedRow(row), host: id, isLive: record.isLive))
             }
         }
         // De-duplication keeps the first: a live route over a saved report, then
@@ -151,9 +159,15 @@ public struct MultiHostFeedState: Sendable, Equatable {
         })
         projects = order.flatMap { id -> [SidebarProject] in
             guard let record = records[id] else { return [] }
-            if record.isLive { return record.projects }
-            return record.projects.filter {
+            let visible = record.isLive ? record.projects : record.projects.filter {
                 !liveProjects.contains($0.id) && (($0.owner?.relayDepth ?? 0) == 0 || $0.owner?.deviceID == record.info.deviceID)
+            }
+            guard record.info.customLabel != nil else { return visible }
+            return visible.map { project in
+                guard let origin = project.owner else { return project }
+                var named = project
+                named.owner = record.info.displayOrigin(origin)
+                return named
             }
         }
     }
@@ -182,5 +196,20 @@ public struct MultiHostFeedState: Sendable, Equatable {
         let state = self
         return SidebarMergedRows.make(projects: projects, localRows: rows ?? self.rows, remoteRows: [], localDeviceID: localDeviceID,
                                       availability: { state.availability(of: $0) })
+    }
+}
+
+private extension MultiHostFeedState.HostInfo {
+    func presentedRow(_ row: WorktreePanes) -> WorktreePanes {
+        let origin = row.origin ?? WorktreeOrigin(
+            deviceID: deviceID ?? RemoteDeviceID(value: id.uuidString), deviceLabel: label, relayDepth: 0)
+        let namedOrigin = displayOrigin(origin)
+        return row.origin == namedOrigin ? row : row.with(origin: namedOrigin)
+    }
+
+    func displayOrigin(_ origin: WorktreeOrigin) -> WorktreeOrigin {
+        guard let customLabel, origin.relayDepth == 0, deviceID == nil || origin.deviceID == deviceID else { return origin }
+        return WorktreeOrigin(deviceID: origin.deviceID, deviceLabel: customLabel, relayDepth: 0,
+                              pushDelivery: origin.pushDelivery)
     }
 }

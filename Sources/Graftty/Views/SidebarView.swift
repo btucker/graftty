@@ -783,7 +783,7 @@ struct SidebarView: View {
                                 selectedRowID: String?, projection: Projection) -> some View {
         let rep = pile.representative(selectedRowID: selectedRowID)
         let isSelected = selectedRowID != nil && rep.id == selectedRowID
-        let word = PinnedTile.word(name: rep.relativeName, isMainCheckout: rep.row.isMainCheckout, branch: rep.row.displayBranch)
+        let word = PinnedTile.word(for: rep.row)
         let hostBadge = isSelected ? pile.hostDisplayName(for: rep, localDeviceID: owner.deviceID) : nil
 
         // Resolve each host's delivery/context once for both aggregate state and hover summary.
@@ -1430,6 +1430,14 @@ struct SidebarView: View {
         if worktree.state.isInFlight {
             return menu.droppingTrailingSeparator()
         }
+        menu.addItem(ClosureMenuItem(title: "Rename Worktree…") {
+            let name = SidebarWorktreeLabel.text(for: worktree, inRepoAtPath: repo.path,
+                                                 siblingPaths: repo.worktrees.map(\.path),
+                                                 defaultBranch: remoteBranchStore.resolvedDefaultBranch(forRepoAt: repo.path, hint: repo.defaultBranchHint))
+            DisplayNamePrompt.present(title: "Rename Worktree", name: name, in: window) { name in
+                try GrafttyApp.renameWorktree(target: worktree.path, name: name, expectedID: worktree.id, appState: $appState)
+            }
+        })
         var hasPinnedActions = false
         if worktree.path != repo.path && (worktree.isPinned || worktree.state.hasOnDiskWorktree) {
             menu.addItem(ClosureMenuItem(title: worktree.isPinned ? "Unpin Agent" : "Pin Agent") {

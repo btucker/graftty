@@ -96,6 +96,7 @@ public enum NotificationMessage: Sendable, Equatable {
     case mcpConnection(MCPConnectionRequest)
     case remoteSkills(host: RemoteMacConnectionSummary.ID, request: RemoteSkillTransferRequest)
     case remotePlacement(host: RemoteMacConnectionSummary.ID, request: HostPlacementRequest)
+    case renameRemoteMac(target: String, name: String)
     case reconnectRemoteMac(target: String)
     case reconnectRemoteClient(target: String)
     case remoteWorktree(target: String, request: RemoteWorktreeRequest)
@@ -136,6 +137,7 @@ public enum NotificationMessage: Sendable, Equatable {
     case worktreeRemoveCapability
     case worktreePinnedRemovalCapability
     case worktreePinCapability
+    case renameWorktree(target: String, name: String, remote: String?)
     case setWorktreePinned(worktreePath: String, isPinned: Bool)
     case worktreeRemoveStatus(operationID: String)
     /// The Claude `PermissionRequest` hook offers a tool call to Chat.
@@ -216,7 +218,7 @@ extension NotificationMessage: Codable {
     private enum CodingKeys: String, CodingKey {
         case targets
         case type, path, text, clearAfter, index, lines
-        case target, request, result, host, identity, endpoint
+        case target, request, result, host, identity, endpoint, name, remote
         case hostKind = "host_kind"
         case callerWorktree = "caller_worktree"
         case callerAgentID = "caller_agent_id"
@@ -299,6 +301,10 @@ extension NotificationMessage: Codable {
             try container.encode(request, forKey: .request)
         case .listRemoteHosts:
             try container.encode("list_remote_hosts", forKey: .type)
+        case .renameRemoteMac(let target, let name):
+            try container.encode("rename_remote_mac", forKey: .type)
+            try container.encode(target, forKey: .target)
+            try container.encode(name, forKey: .name)
         case .reconnectRemoteMac(let target):
             try container.encode("reconnect_remote_mac", forKey: .type)
             try container.encode(target, forKey: .target)
@@ -406,6 +412,11 @@ extension NotificationMessage: Codable {
             try container.encode(pinned, forKey: .pinned)
         case .worktreePinCapability:
             try container.encode("worktree_pin_capability", forKey: .type)
+        case .renameWorktree(let target, let name, let remote):
+            try container.encode("rename_worktree", forKey: .type)
+            try container.encode(target, forKey: .target)
+            try container.encode(name, forKey: .name)
+            try container.encodeIfPresent(remote, forKey: .remote)
         case .setWorktreePinned(let worktreePath, let isPinned):
             try container.encode("set_worktree_pinned", forKey: .type)
             try container.encode(worktreePath, forKey: .worktreePath)
@@ -486,6 +497,9 @@ extension NotificationMessage: Codable {
             self = .remotePlacement(host: try container.decode(RemoteMacConnectionSummary.ID.self, forKey: .host), request: try container.decode(HostPlacementRequest.self, forKey: .request))
         case "list_remote_hosts":
             self = .listRemoteHosts
+        case "rename_remote_mac":
+            self = .renameRemoteMac(target: try container.decode(String.self, forKey: .target),
+                                    name: try container.decode(String.self, forKey: .name))
         case "reconnect_remote_mac":
             self = .reconnectRemoteMac(target: try container.decode(String.self, forKey: .target))
         case "remote_worktree":
@@ -614,6 +628,10 @@ extension NotificationMessage: Codable {
             )
         case "worktree_pin_capability":
             self = .worktreePinCapability
+        case "rename_worktree":
+            self = .renameWorktree(target: try container.decode(String.self, forKey: .target),
+                                   name: try container.decode(String.self, forKey: .name),
+                                   remote: try container.decodeIfPresent(String.self, forKey: .remote))
         case "set_worktree_pinned":
             self = .setWorktreePinned(
                 worktreePath: try container.decode(String.self, forKey: .worktreePath),

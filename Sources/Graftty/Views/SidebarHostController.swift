@@ -435,6 +435,7 @@ final class SidebarLocalWorktreeMetadataCache {
         let id: UUID
         let path: String
         let branch: String
+        let customName: String?
         let isPinned: Bool
     }
     private struct Key: Equatable {
@@ -456,7 +457,7 @@ final class SidebarLocalWorktreeMetadataCache {
 
     func metadata(for repo: RepoEntry, defaultBranch: String?) -> SidebarLocalWorktreeMetadata {
         let key = Key(path: repo.path, defaultBranch: defaultBranch, worktrees: repo.worktrees.map {
-            WorktreeKey(id: $0.id, path: $0.path, branch: $0.branch, isPinned: $0.isPinned)
+            WorktreeKey(id: $0.id, path: $0.path, branch: $0.branch, customName: $0.customName, isPinned: $0.isPinned)
         })
         if let cached = entries[repo.id], cached.key == key { return cached.metadata }
         let metadata = build(repo, defaultBranch)
