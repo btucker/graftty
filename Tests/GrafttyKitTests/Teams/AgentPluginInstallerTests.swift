@@ -432,6 +432,11 @@ struct AgentPluginInstallerTests {
             expected: [:]
         ),
         CodexPluginTOMLFixture(
+            name: "four-quote multiline close followed by comment",
+            config: "instructions = \"\"\"\r\nSay \"hi\"\"\"\"\" # \"keep \"\"\" balanced\"\r\n[plugins.\"graftty@graftty\"]\r\nenabled = false\r\n",
+            expected: ["graftty@graftty": false]
+        ),
+        CodexPluginTOMLFixture(
             name: "surrounding unrelated tables isolated CRLF",
             config: "# top comment\r\nmodel = \"o3\"\r\n[other]\r\nplugins.\"graftty-team@graftty\".enabled = true\r\n[plugins.\"graftty@graftty\"]\r\nenabled = false\r\n[desktop]\r\nenabled = true\r\n",
             expected: ["graftty@graftty": false]
@@ -461,8 +466,26 @@ struct AgentPluginInstallerTests {
         let prefix = "# user settings\r\nmodel = \"o3\"\r\ninstructions = \"\"\"\r\n[plugins.\"graftty-team@graftty\"]\r\nenabled = true\r\n\"\"\"\r\n"
         let suffix = "\r\n[desktop]\r\nnotifications = true\r\n"
 
-        // Disabled replacement switches block refresh and report `.disabled` across TOML spellings and CRLF.
+        // Explicit enabled replacement switches (both LF and CRLF) report `.installed`, refresh, and leave config.toml untouched.
+        for enabledCurrent in [
+            "# user settings\n[plugins.\"graftty@graftty\"]\nenabled = true\n[desktop]\nnotifications = true\n",
+            prefix + "[plugins.\"graftty@graftty\"] # active\r\nenabled = true\r\n" + suffix,
+        ] {
+            let content = Data(enabledCurrent.utf8)
+            try content.write(to: configuration)
+            let statusExecutor = ProviderStatusCLIExecutor(inventories: ["codex": .output(Self.currentCodexPlugin)])
+            #expect(await installer.providerStatus(for: .codex, executor: statusExecutor) == .installed)
+            let refreshExecutor = InventoryPluginCLIExecutor(codex: Self.currentCodexPlugin, claude: "[]")
+            #expect(await installer.refresh(plan, executor: refreshExecutor).succeeded)
+            #expect(await refreshExecutor.mutations().map(\.arguments) == plan.installSteps.filter {
+                $0.provider == .codex
+            }.map(\.arguments))
+            #expect(try Data(contentsOf: configuration) == content)
+        }
+
+        // Disabled replacement switches block refresh and report `.disabled` across TOML spellings and LF/CRLF.
         for switchBlock in [
+            "[plugins.\"graftty@graftty\"] # opted out\nenabled = false # comment\n",
             "[plugins.\"graftty@graftty\"] # opted out\r\nenabled = false # comment\r\n",
             "[ 'plugins' . 'graftty@graftty' ]\r\n'enabled' = false\r\n",
             "plugins.\"graftty@graftty\".enabled = false\r\n",
@@ -497,6 +520,9 @@ struct AgentPluginInstallerTests {
         ] {
             let content = Data((prefix + enabledBlock + suffix).utf8)
             try content.write(to: configuration)
+            let preStatus = ProviderStatusCLIExecutor(inventories: ["codex": .output(#"{"installed":[]}"#)])
+            #expect(await installer.providerStatus(for: .codex, executor: preStatus) == .notInstalled)
+            #expect(try Data(contentsOf: configuration) == content)
             let migrating = InventoryPluginCLIExecutor(
                 codexInventories: [#"{"installed":[]}"#, Self.currentCodexPlugin, Self.currentCodexPlugin],
                 claudeInventories: ["[]"],

@@ -126,6 +126,19 @@ struct CodexHookTrustPersistenceTests {
 
         #expect(try String(contentsOf: durableConfig, encoding: .utf8) == durableText)
         #expect(try String(contentsOf: managedConfig, encoding: .utf8) == unaffectedPrefix + managedHookTable)
+
+        // Relocating a non-last CRLF hook-state table on a table-first durable config must neither
+        // prepend a spurious leading newline nor leave a bare CR at EOF.
+        let tableFirstDurable = "[plugins.\"graftty@graftty\"]\r\nenabled = false\r\n\r\n[hooks.state.\"example\"]\r\nenabled = true\r\n"
+        try writeFile(durableConfig, tableFirstDurable)
+        try writeFile(managedConfig, "[hooks.state.\"example\"]\r\nenabled = false\r\n[desktop]\r\nnotifications = true\r\n")
+        try mirror.rebuild()
+
+        let rebuiltTableFirst = try String(contentsOf: managedConfig, encoding: .utf8)
+        #expect(rebuiltTableFirst == "[plugins.\"graftty@graftty\"]\r\nenabled = false\r\n\r\n[hooks.state.\"example\"]\r\nenabled = false\r\n")
+        #expect(!rebuiltTableFirst.hasPrefix("\n"))
+        #expect(rebuiltTableFirst.utf8.last == 10)
+        #expect(try String(contentsOf: durableConfig, encoding: .utf8) == tableFirstDurable)
     }
 
     private func makeMirrorSandbox() throws -> (URL, URL) {
