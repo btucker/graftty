@@ -782,6 +782,13 @@ public final class ScrollbackMapModel: ObservableObject {
         case sampledFirstRow(String?)
         case discardGeneration(UInt64)
     }
+    private struct RecoveryCache: Sendable {
+        let id: String
+        let usedSavedBase: Bool
+        let savedMessages: [ScrollbackMap.Message]
+        let confirmedInputs: [ScrollbackMap.Mark]
+        let renderedInputs: [(row: Int, text: String)]
+    }
     private struct ScanCache: Sendable {
         let totalRows: Int
         let viewportLength: Int
@@ -791,13 +798,27 @@ public final class ScrollbackMapModel: ObservableObject {
         let state: ScrollbackState?
         let firstRow: OldestRow
         let messages: [ScrollbackMap.Message]
-        let recoveryID: String?
         let baseMarks: [ScrollbackMap.Mark]
-        let usedSavedBase: Bool
-        let savedMessages: [ScrollbackMap.Message]
-        let confirmedInputs: [ScrollbackMap.Mark]
-        let renderedInputs: [(row: Int, text: String)]
-        let entries: [String: ScrollbackMapEntry]
+        let recovery: RecoveryCache?
+
+        init(
+            totalRows: Int,
+            viewportLength: Int,
+            state: ScrollbackState?,
+            firstRow: OldestRow,
+            messages: [ScrollbackMap.Message],
+            baseMarks: [ScrollbackMap.Mark],
+            recovery: RecoveryCache? = nil
+        ) {
+            self.totalRows = totalRows
+            self.viewportLength = viewportLength
+            self.stableHistoryEnd = viewportLength > 0 ? max(0, totalRows - viewportLength) : 0
+            self.state = state?.withTotalRows(totalRows)
+            self.firstRow = firstRow
+            self.messages = messages
+            self.baseMarks = baseMarks
+            self.recovery = recovery
+        }
     }
     private enum WorkerOutcome: Sendable {
         case completed(map: ScrollbackMap?, entries: [String: ScrollbackMapEntry], cache: ScanCache?)
@@ -905,7 +926,7 @@ public final class ScrollbackMapModel: ObservableObject {
             let currentViewportLength = currentState?.viewportLength ?? self.viewport.length
             let reusableCache: ScanCache? = {
                 guard !self.needsFullRescan, let cache = self.scanCache, self.map != nil,
-                      cache.recoveryID == self.recovery?.id,
+                      cache.recovery?.id == self.recovery?.id,
                       self.messages.starts(with: cache.messages) else { return nil }
                 if let currentState, let cachedState = cache.state {
                     guard currentState.isAppendOnlyContinuation(of: cachedState) else { return nil }
@@ -922,11 +943,13 @@ public final class ScrollbackMapModel: ObservableObject {
             }()
 
             let messages = self.messages, recovery = self.recovery, capturedEntries = self.capturedEntries
+            // `reusableCache` already verified `messages.starts(with: cache.messages)`.
+            let messagesUnchanged = reusableCache.map { messages.count == $0.messages.count } ?? false
 
             // Fast path 1: nothing changed since the last scan (e.g. tab visibility toggle).
             if let cache = reusableCache,
                currentTotal == cache.totalRows,
-               messages == cache.messages,
+               messagesUnchanged,
                recovery?.load == nil {
                 self.pending = nil
                 self.startEvictionCheck()
@@ -938,9 +961,9 @@ public final class ScrollbackMapModel: ObservableObject {
                 guard let cache = reusableCache else { return nil }
                 // When recovery is active and captured messages changed, run a full scan so
                 // captured timeline events can supersede earlier rendered/saved marks.
-                if recovery != nil && messages != cache.messages { return nil }
+                if recovery != nil && !messagesUnchanged { return nil }
                 let windowFirst = max(0, currentTotal - ScrollbackMap.readLimit)
-                if messages == cache.messages {
+                if messagesUnchanged {
                     let overlap = recovery == nil ? 8 : max(32, currentViewportLength)
                     let scanStart = max(windowFirst, max(0, cache.stableHistoryEnd - overlap))
                     guard scanStart > 0 else { return nil }
@@ -960,12 +983,13 @@ public final class ScrollbackMapModel: ObservableObject {
             // Fast path 2: pure output append where every message is already locked in immutable history.
             if let plan = incrementalPlan,
                recovery == nil,
-               messages == plan.cache.messages {
-                let lockedBase = plan.cache.baseMarks.filter { $0.row < plan.fromRow }
-                let lastLockedIndex = lockedBase.last.flatMap { mark in
-                    messages.firstIndex { $0.eventID == mark.eventID }
-                } ?? -1
-                if lastLockedIndex == messages.count - 1 {
+               messagesUnchanged {
+                let (lockedBase, tailMessages) = Self.splitLockedMarks(
+                    from: plan.cache.baseMarks,
+                    before: plan.fromRow,
+                    in: messages
+                )
+                if tailMessages.isEmpty {
                     let updatedMap = ScrollbackMap(totalRows: currentTotal, marks: lockedBase)
                     self.map = updatedMap
                     self.entries = capturedEntries
@@ -974,17 +998,10 @@ public final class ScrollbackMapModel: ObservableObject {
                     self.scanCache = ScanCache(
                         totalRows: currentTotal,
                         viewportLength: currentViewportLength,
-                        stableHistoryEnd: max(0, currentTotal - currentViewportLength),
                         state: currentState,
                         firstRow: firstRow,
                         messages: messages,
-                        recoveryID: nil,
-                        baseMarks: lockedBase,
-                        usedSavedBase: false,
-                        savedMessages: [],
-                        confirmedInputs: [],
-                        renderedInputs: [],
-                        entries: capturedEntries
+                        baseMarks: lockedBase
                     )
                     self.pending = nil
                     self.startEvictionCheck()
@@ -996,6 +1013,18 @@ public final class ScrollbackMapModel: ObservableObject {
             let decode = fromRow > 0
                 ? terminal.captureScrollback(fromRow: fromRow, limit: ScrollbackMap.readLimit)
                 : terminal.captureScrollback(limit: ScrollbackMap.readLimit)
+            let postCaptureState = terminal.scrollbackState()
+            if incrementalPlan != nil,
+               let preState = currentState,
+               let postCaptureState,
+               !postCaptureState.isAppendOnlyContinuation(of: preState) {
+                self.needsFullRescan = true
+                self.scanCache = nil
+                self.pending = nil
+                self.scheduleRebuild()
+                return
+            }
+            let capturedState = postCaptureState ?? currentState
             let worker = Task.detached(priority: .userInitiated) { () -> WorkerOutcome in
                 guard !Task.isCancelled, let snapshot = decode(), !Task.isCancelled else {
                     return .completed(map: nil, entries: [:], cache: nil)
@@ -1008,7 +1037,7 @@ public final class ScrollbackMapModel: ObservableObject {
                         recovery: recovery,
                         capturedEntries: capturedEntries,
                         viewportLength: currentViewportLength,
-                        state: currentState,
+                        state: capturedState,
                         firstRow: firstRow
                     )
                 }
@@ -1018,7 +1047,7 @@ public final class ScrollbackMapModel: ObservableObject {
                     recovery: recovery,
                     capturedEntries: capturedEntries,
                     viewportLength: currentViewportLength,
-                    state: currentState,
+                    state: capturedState,
                     firstRow: firstRow
                 )
             }
@@ -1053,6 +1082,37 @@ public final class ScrollbackMapModel: ObservableObject {
         }
     }
 
+    nonisolated private static func splitLockedMarks(
+        from marks: [ScrollbackMap.Mark],
+        before cut: Int,
+        in source: [ScrollbackMap.Message]
+    ) -> (locked: [ScrollbackMap.Mark], tailMessages: [ScrollbackMap.Message]) {
+        let locked = marks.filter { $0.row < cut }
+        let lastLockedIndex = locked.last.flatMap { mark in
+            source.lastIndex { $0.eventID == mark.eventID }
+        } ?? -1
+        let tailMessages = lastLockedIndex + 1 < source.count
+            ? Array(source[(lastLockedIndex + 1)...])
+            : []
+        return (locked, tailMessages)
+    }
+
+    nonisolated private static func mergeCodexInputs(
+        saved: [ScrollbackMap.Message],
+        captured: [ScrollbackMap.Message],
+        in scan: inout ScrollbackMap.Scan,
+        excluding lockedIDs: Set<String> = []
+    ) -> [ScrollbackMap.Mark] {
+        let savedCandidates = lockedIDs.isEmpty ? saved : saved.filter { !lockedIDs.contains($0.eventID) }
+        let capturedCandidates = lockedIDs.isEmpty ? captured : captured.filter { !lockedIDs.contains($0.eventID) }
+        let savedInputs = savedCandidates.isEmpty ? [] : scan.codexInputMarks(savedCandidates)
+        let capturedInputs = capturedCandidates.isEmpty ? [] : scan.codexInputMarks(capturedCandidates)
+        guard !savedInputs.isEmpty else { return capturedInputs }
+        guard !capturedInputs.isEmpty else { return savedInputs }
+        let savedIDs = Set(savedInputs.map(\.eventID))
+        return savedInputs + capturedInputs.filter { !savedIDs.contains($0.eventID) }
+    }
+
     nonisolated private static func buildFull(
         snapshot: ScrollbackRows,
         messages: [ScrollbackMap.Message],
@@ -1064,34 +1124,25 @@ public final class ScrollbackMapModel: ObservableObject {
     ) -> WorkerOutcome {
         var scan = ScrollbackMap.Scan(snapshot)
         let captured = scan.locate(messages)
-        let stableEnd = viewportLength > 0 ? max(0, snapshot.totalRows - viewportLength) : 0
         guard let recovery, !Task.isCancelled else {
             let cache = ScanCache(
                 totalRows: snapshot.totalRows,
                 viewportLength: viewportLength,
-                stableHistoryEnd: stableEnd,
                 state: state,
                 firstRow: firstRow,
                 messages: messages,
-                recoveryID: nil,
-                baseMarks: captured.marks,
-                usedSavedBase: false,
-                savedMessages: [],
-                confirmedInputs: [],
-                renderedInputs: [],
-                entries: capturedEntries
+                baseMarks: captured.marks
             )
             return .completed(map: captured, entries: capturedEntries, cache: cache)
         }
         let timeline = recovery.load?()
         let saved = timeline.map(ScrollbackMap.messages(in:)) ?? []
-        let mergedEntries = capturedEntries.merging(timeline.map(ScrollbackMapEntry.entries(in:)) ?? [:]) { captured, _ in captured }
+        let mergedEntries = timeline.map {
+            capturedEntries.merging(ScrollbackMapEntry.entries(in: $0)) { captured, _ in captured }
+        } ?? capturedEntries
         let usedSavedBase = captured.marks.isEmpty
         let base = usedSavedBase ? scan.locate(saved) : captured
-        let savedInputs = scan.codexInputMarks(saved)
-        let capturedInputs = scan.codexInputMarks(messages)
-        let savedIDs = Set(savedInputs.map(\.eventID))
-        let confirmed = savedInputs + capturedInputs.filter { !savedIDs.contains($0.eventID) }
+        let confirmed = mergeCodexInputs(saved: saved, captured: messages, in: &scan)
         let rendered = recovery.load == nil ? ScrollbackMap.renderedCodexInputs(in: snapshot) : []
         let (map, entries) = assembleRecoveredMap(
             totalRows: snapshot.totalRows,
@@ -1103,17 +1154,17 @@ public final class ScrollbackMapModel: ObservableObject {
         let cache = ScanCache(
             totalRows: snapshot.totalRows,
             viewportLength: viewportLength,
-            stableHistoryEnd: stableEnd,
             state: state,
             firstRow: firstRow,
             messages: messages,
-            recoveryID: recovery.id,
             baseMarks: base.marks,
-            usedSavedBase: usedSavedBase,
-            savedMessages: saved,
-            confirmedInputs: confirmed,
-            renderedInputs: rendered,
-            entries: mergedEntries
+            recovery: RecoveryCache(
+                id: recovery.id,
+                usedSavedBase: usedSavedBase,
+                savedMessages: saved,
+                confirmedInputs: confirmed,
+                renderedInputs: rendered
+            )
         )
         return .completed(map: map, entries: entries, cache: cache)
     }
@@ -1129,65 +1180,51 @@ public final class ScrollbackMapModel: ObservableObject {
         firstRow: OldestRow
     ) -> WorkerOutcome {
         let cut = snapshot.firstRow
-        let stableEnd = viewportLength > 0 ? max(0, snapshot.totalRows - viewportLength) : 0
         var scan = ScrollbackMap.Scan(snapshot)
 
-        guard let recovery else {
-            let lockedBase = cache.baseMarks.filter { $0.row < cut }
-            let lastLockedIndex = lockedBase.last.flatMap { mark in
-                messages.firstIndex { $0.eventID == mark.eventID }
-            } ?? -1
-            let tailMessages = lastLockedIndex + 1 < messages.count
-                ? Array(messages[(lastLockedIndex + 1)...])
-                : []
+        guard let recovery, let recoveryCache = cache.recovery else {
+            let (lockedBase, tailMessages) = splitLockedMarks(from: cache.baseMarks, before: cut, in: messages)
             let tailMarks = tailMessages.isEmpty ? [] : scan.locate(tailMessages).marks
             let combinedBase = lockedBase + tailMarks
             let map = ScrollbackMap(totalRows: snapshot.totalRows, marks: combinedBase)
             let newCache = ScanCache(
                 totalRows: snapshot.totalRows,
                 viewportLength: viewportLength,
-                stableHistoryEnd: stableEnd,
                 state: state,
                 firstRow: firstRow,
                 messages: messages,
-                recoveryID: nil,
-                baseMarks: combinedBase,
-                usedSavedBase: false,
-                savedMessages: [],
-                confirmedInputs: [],
-                renderedInputs: [],
-                entries: capturedEntries
+                baseMarks: combinedBase
             )
             return .completed(map: map, entries: capturedEntries, cache: newCache)
         }
 
         let timeline = recovery.load?()
         let saved = timeline.map(ScrollbackMap.messages(in:)) ?? []
-        if recovery.load != nil, saved != cache.savedMessages {
+        if recovery.load != nil, saved != recoveryCache.savedMessages {
             // A local Codex saved transcript gained or reordered messages; rescan full history.
             return .requiresFullRescan
         }
-        let mergedEntries = capturedEntries.merging(timeline.map(ScrollbackMapEntry.entries(in:)) ?? [:]) { captured, _ in captured }
+        let mergedEntries = timeline.map {
+            capturedEntries.merging(ScrollbackMapEntry.entries(in: $0)) { captured, _ in captured }
+        } ?? capturedEntries
 
-        let baseSource = cache.usedSavedBase ? saved : messages
-        let lockedBase = cache.baseMarks.filter { $0.row < cut }
-        let lastBaseIndex = lockedBase.last.flatMap { mark in
-            baseSource.firstIndex { $0.eventID == mark.eventID }
-        } ?? -1
-        let tailBaseMessages = lastBaseIndex + 1 < baseSource.count ? Array(baseSource[(lastBaseIndex + 1)...]) : []
+        let baseSource = recoveryCache.usedSavedBase ? saved : messages
+        let (lockedBase, tailBaseMessages) = splitLockedMarks(from: cache.baseMarks, before: cut, in: baseSource)
         let tailBaseMarks = tailBaseMessages.isEmpty ? [] : scan.locate(tailBaseMessages).marks
         let combinedBase = lockedBase + tailBaseMarks
 
-        let lockedConfirmed = cache.confirmedInputs.filter { $0.row < cut }
-        let lockedConfirmedIDs = Set(lockedConfirmed.map(\.eventID))
-        let tailSavedInputs = scan.codexInputMarks(saved.filter { !lockedConfirmedIDs.contains($0.eventID) })
-        let tailCapturedInputs = scan.codexInputMarks(messages.filter { !lockedConfirmedIDs.contains($0.eventID) })
-        let tailSavedIDs = Set(tailSavedInputs.map(\.eventID))
-        let tailConfirmed = tailSavedInputs + tailCapturedInputs.filter { !tailSavedIDs.contains($0.eventID) }
+        let lockedConfirmed = recoveryCache.confirmedInputs.filter { $0.row < cut }
+        let lockedConfirmedIDs = lockedConfirmed.isEmpty ? Set<String>() : Set(lockedConfirmed.map(\.eventID))
+        let tailConfirmed = mergeCodexInputs(
+            saved: saved,
+            captured: messages,
+            in: &scan,
+            excluding: lockedConfirmedIDs
+        )
         let combinedConfirmed = lockedConfirmed + tailConfirmed
 
         let combinedRendered: [(row: Int, text: String)] = if recovery.load == nil {
-            cache.renderedInputs.filter { $0.row < cut } + ScrollbackMap.renderedCodexInputs(in: snapshot)
+            recoveryCache.renderedInputs.filter { $0.row < cut } + ScrollbackMap.renderedCodexInputs(in: snapshot)
         } else {
             []
         }
@@ -1202,17 +1239,17 @@ public final class ScrollbackMapModel: ObservableObject {
         let newCache = ScanCache(
             totalRows: snapshot.totalRows,
             viewportLength: viewportLength,
-            stableHistoryEnd: stableEnd,
             state: state,
             firstRow: firstRow,
             messages: messages,
-            recoveryID: recovery.id,
             baseMarks: combinedBase,
-            usedSavedBase: cache.usedSavedBase,
-            savedMessages: saved,
-            confirmedInputs: combinedConfirmed,
-            renderedInputs: combinedRendered,
-            entries: mergedEntries
+            recovery: RecoveryCache(
+                id: recovery.id,
+                usedSavedBase: recoveryCache.usedSavedBase,
+                savedMessages: saved,
+                confirmedInputs: combinedConfirmed,
+                renderedInputs: combinedRendered
+            )
         )
         return .completed(map: map, entries: entries, cache: newCache)
     }

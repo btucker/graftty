@@ -1440,6 +1440,80 @@ struct ScrollbackMapRebuildTests {
         #expect(model.map?.marks.map(\.row) == [40, 300, 500])
         #expect(terminal.readRanges.last?.lowerBound == 0)
     }
+
+    @Test func activeAreaMessageAppendScreenGenerationAndFallbackIncremental() async throws {
+        // 1. When the last located mark is inside the mutable active area (>= stableHistoryEnd),
+        // appending a new message scans from stableHistoryEnd - overlap rather than locking the active mark.
+        var rows = sampleRows()
+        rows[580] = "> keep going, this is not security related" // inside active area [560..600)
+        rows[500] = "filler"
+        let terminal = FakeScrollback(rows: rows)
+        var screenGen: UInt64 = 1
+        terminal.stateProvider = { [weak terminal] in
+            guard let terminal else { return nil }
+            return ScrollbackState(
+                totalRows: terminal.rows.count,
+                viewportLength: 40,
+                columns: 80,
+                historyDiscardGeneration: 1,
+                historyReflowGeneration: 1,
+                historyPrependGeneration: 1,
+                screenGeneration: screenGen
+            )
+        }
+        var history = WorktreeHistory()
+        let firstInput = WorktreeHistory.UserInput(text: "open a pr for the sidebar fix", at: start)
+        let activeInput = WorktreeHistory.UserInput(text: "keep going, this is not security related", at: start.addingTimeInterval(600))
+        history.record(firstInput)
+        history.record(activeInput)
+        let model = ScrollbackMapModel(terminal: terminal, debounce: .milliseconds(10), evictionCheckInterval: .milliseconds(25))
+        defer { model.setVisible(false) }
+        model.update(timeline: WorktreeTimeline(history: history, brief: nil))
+        model.update(viewport: ScrollbackViewport(offset: 560, length: 40, total: terminal.rows.count))
+        model.setVisible(true)
+        await waitUntil { model.map?.marks.count == 2 }
+        #expect(model.map?.row(for: activeInput.id.uuidString) == 580)
+
+        // Move activeInput within the mutable active area and append a third message.
+        terminal.rows[580] = "rewritten active row"
+        terminal.rows[590] = "> keep going, this is not security related"
+        terminal.rows.append(contentsOf: Array(repeating: "stream", count: 50))
+        terminal.rows.append("> third message after active rewrite")
+        let thirdInput = WorktreeHistory.UserInput(text: "third message after active rewrite", at: start.addingTimeInterval(1200))
+        history.record(thirdInput)
+        model.update(timeline: WorktreeTimeline(history: history, brief: nil))
+        model.update(viewport: ScrollbackViewport(offset: terminal.rows.count - 40, length: 40, total: terminal.rows.count))
+        await waitUntil { model.map?.marks.count == 3 }
+        #expect(model.map?.row(for: firstInput.id.uuidString) == 40)
+        #expect(model.map?.row(for: activeInput.id.uuidString) == 590)
+        #expect(model.map?.row(for: thirdInput.id.uuidString) == 650)
+        let activeSlice = try #require(terminal.readRanges.last)
+        #expect(activeSlice.lowerBound == 552)
+
+        // 2. Switching screens (screenGeneration bump) invalidates cache and forces a full rescan.
+        screenGen += 1
+        terminal.rows.swapAt(40, 45)
+        await waitUntil { model.map?.row(for: firstInput.id.uuidString) == 45 }
+        #expect(terminal.readRanges.last?.lowerBound == 0)
+
+        // 3. Fallback backend (scrollbackState() == nil) still supports incremental appends
+        // when firstRowText() and viewportLength remain unchanged.
+        terminal.stateProvider = nil
+        model.terminalHistoryDidChange()
+        await waitUntil { terminal.firstRowReads > 0 }
+        let readsBeforeFallbackAppend = terminal.reads
+        terminal.rows.append(contentsOf: Array(repeating: "fallback output", count: 30))
+        terminal.rows.append("> fourth fallback message")
+        let fourthInput = WorktreeHistory.UserInput(text: "fourth fallback message", at: start.addingTimeInterval(1800))
+        history.record(fourthInput)
+        model.update(timeline: WorktreeTimeline(history: history, brief: nil))
+        model.update(viewport: ScrollbackViewport(offset: terminal.rows.count - 40, length: 40, total: terminal.rows.count))
+        await waitUntil { model.map?.row(for: fourthInput.id.uuidString) != nil }
+        #expect(terminal.reads == readsBeforeFallbackAppend + 1)
+        #expect((terminal.readRanges.last?.lowerBound ?? 0) > 500)
+        #expect(model.map?.row(for: firstInput.id.uuidString) == 45)
+        #expect(model.map?.row(for: fourthInput.id.uuidString) == terminal.rows.count - 1)
+    }
 }
 
 @Suite("@spec CONTEXT-39: The scrollback map shall be one adjustable accessibility element labeled Scrollback map, whose value names the current message and its position, and whose increment and decrement move to the next newer or older message and scroll the terminal there.")

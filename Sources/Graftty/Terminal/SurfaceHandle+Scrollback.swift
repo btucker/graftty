@@ -18,7 +18,11 @@ extension SurfaceHandle: TerminalScrollback {
     }
 
     func captureScrollback(fromRow: Int, limit: Int) -> ScrollbackRowDecoder {
-        Self.captureScrollback(surface, reader: readerForScrollback(), total: Int(clamping: liveScrollbackTotal), fromRow: fromRow, limit: limit)
+        #if GRAFTTY_PAGED_HISTORY
+        return Self.captureScrollback(surface, reader: readerForScrollback(), total: nil, fromRow: fromRow, limit: limit)
+        #else
+        return Self.captureScrollback(surface, reader: readerForScrollback(), total: Int(clamping: followerScrollbar.total), fromRow: fromRow, limit: limit)
+        #endif
     }
 
     func scrollbackState() -> ScrollbackState? {
@@ -32,18 +36,8 @@ extension SurfaceHandle: TerminalScrollback {
         return ScrollbackRows.splitPlainRows(chunk.bytes, count: chunk.rows).first
         #else
         let columns = ghostty_surface_size(surface).columns
-        guard liveScrollbackTotal > 0, columns > 0 else { return nil }
+        guard followerScrollbar.total > 0, columns > 0 else { return nil }
         return Self.screenRow(surface, y: 0, columns: UInt32(columns))
-        #endif
-    }
-
-    private var liveScrollbackTotal: UInt64 {
-        #if GRAFTTY_PAGED_HISTORY
-        var scrollbar = ghostty_action_scrollbar_s()
-        ghostty_surface_read_scrollbar(surface, &scrollbar)
-        return scrollbar.total
-        #else
-        return followerScrollbar.total
         #endif
     }
 
@@ -55,18 +49,7 @@ extension SurfaceHandle: TerminalScrollback {
 
     static func scrollbackState(_ surface: ghostty_surface_t, fallbackScrollbar: ghostty_action_scrollbar_s = .init()) -> ScrollbackState? {
         #if GRAFTTY_PAGED_HISTORY
-        var state = ghostty_history_state_s()
-        ghostty_surface_read_history_state(surface, &state)
-        guard state.total_rows > 0, state.columns > 0 else { return nil }
-        return ScrollbackState(
-            totalRows: Int(clamping: state.total_rows),
-            viewportLength: Int(clamping: state.viewport_length),
-            columns: Int(state.columns),
-            historyDiscardGeneration: state.history_discard_generation,
-            historyReflowGeneration: state.history_reflow_generation,
-            historyPrependGeneration: state.history_prepend_generation,
-            screenGeneration: state.screen_generation
-        )
+        return pagedScrollbackState(surface)
         #else
         let size = ghostty_surface_size(surface)
         guard size.columns > 0, fallbackScrollbar.total > 0 else { return nil }
@@ -78,30 +61,35 @@ extension SurfaceHandle: TerminalScrollback {
         #endif
     }
 
-    static func captureScrollback(_ surface: ghostty_surface_t, reader: MacPagedSurface, total: Int, fromRow: Int = 0, limit: Int) -> ScrollbackRowDecoder {
-        let size = ghostty_surface_size(surface)
-        let columns = UInt32(size.columns)
-        guard total > 0, columns > 0 else { return { nil } }
-        let windowFirst = max(0, total - max(0, limit))
-        let first = min(total, max(windowFirst, fromRow))
-        guard first < total else { return { ScrollbackRows(rows: [], firstRow: total, totalRows: total) } }
+    static func captureScrollback(_ surface: ghostty_surface_t, reader: MacPagedSurface, total: Int?, fromRow: Int = 0, limit: Int) -> ScrollbackRowDecoder {
         #if GRAFTTY_PAGED_HISTORY
-        let stamp = historyStamp(surface)
+        guard let stamp = pagedScrollbackState(surface) else { return { nil } }
+        let targetTotal = total ?? stamp.totalRows
+        guard targetTotal > 0, targetTotal <= stamp.totalRows else { return { nil } }
+        let first = ScrollbackRows.clampedFirstRow(fromRow: fromRow, limit: limit, totalRows: targetTotal)
+        guard first < targetTotal else { return { ScrollbackRows(rows: [], firstRow: targetTotal, totalRows: targetTotal) } }
+        let columns = stamp.columns
         return {
-            guard !Task.isCancelled, reader.withSurface({ historyStamp($0) }) == stamp,
-                  let history = captureHistory(reader, from: first, to: total, columns: Int(columns)) else { return nil }
-            var rows = Array(repeating: "", count: history.missing)
-            rows.reserveCapacity(total - first)
-            for chunk in history.chunks.reversed() {
-                guard !Task.isCancelled else { return nil }
-                rows.append(contentsOf: ScrollbackRows.splitPlainRows(chunk.bytes, count: chunk.rows))
-            }
-            guard reader.withSurface({ historyStamp($0) }) == stamp else { return nil }
-            return ScrollbackRows(rows: rows, firstRow: first, totalRows: total)
+            guard !Task.isCancelled, reader.withSurface({ pagedScrollbackState($0) }) == stamp,
+                  let history = captureHistory(reader, from: first, to: targetTotal, columns: columns),
+                  history.missing == 0,
+                  reader.withSurface({ pagedScrollbackState($0) }) == stamp else { return nil }
+            return ScrollbackRows.decodePlainChunks(
+                history.chunks,
+                missing: history.missing,
+                firstRow: first,
+                totalRows: targetTotal,
+                isCancelled: { Task.isCancelled }
+            )
         }
         #else
-        let rows = (first..<total).map { Self.screenRow(surface, y: UInt32(clamping: $0), columns: columns) }
-        return { ScrollbackRows(rows: rows, firstRow: first, totalRows: total) }
+        let size = ghostty_surface_size(surface)
+        let columns = UInt32(size.columns)
+        guard let targetTotal = total, targetTotal > 0, columns > 0 else { return { nil } }
+        let first = ScrollbackRows.clampedFirstRow(fromRow: fromRow, limit: limit, totalRows: targetTotal)
+        guard first < targetTotal else { return { ScrollbackRows(rows: [], firstRow: targetTotal, totalRows: targetTotal) } }
+        let rows = (first..<targetTotal).map { Self.screenRow(surface, y: UInt32(clamping: $0), columns: columns) }
+        return { ScrollbackRows(rows: rows, firstRow: first, totalRows: targetTotal) }
         #endif
     }
 
@@ -129,56 +117,43 @@ extension SurfaceHandle: TerminalScrollback {
     #endif
 
     #if GRAFTTY_PAGED_HISTORY
-    private struct HistoryChunk {
-        let bytes: Data
-        let rows: Int
-    }
-
-    private struct HistoryStamp: Equatable {
-        let total: UInt64
-        let length: UInt64
-        let columns: UInt32
-        let discardGeneration: UInt64
-        let reflowGeneration: UInt64
-        let prependGeneration: UInt64
-        let screenGeneration: UInt64
-    }
-
-    /// A checkpoint, reflow, or scrollback eviction can move row ordinals while
-    /// the worker is queued. Read O(1) structural state without touching page memory.
-    nonisolated private static func historyStamp(_ surface: ghostty_surface_t) -> HistoryStamp {
+    /// Reads O(1) structural state atomically under Ghostty's renderer mutex without touching page memory.
+    nonisolated private static func pagedScrollbackState(_ surface: ghostty_surface_t) -> ScrollbackState? {
         var state = ghostty_history_state_s()
         ghostty_surface_read_history_state(surface, &state)
-        return HistoryStamp(
-            total: state.total_rows,
-            length: state.viewport_length,
-            columns: state.columns,
-            discardGeneration: state.history_discard_generation,
-            reflowGeneration: state.history_reflow_generation,
-            prependGeneration: state.history_prepend_generation,
+        guard state.total_rows > 0, state.columns > 0 else { return nil }
+        return ScrollbackState(
+            totalRows: Int(clamping: state.total_rows),
+            viewportLength: Int(clamping: state.viewport_length),
+            columns: Int(state.columns),
+            historyDiscardGeneration: state.history_discard_generation,
+            historyReflowGeneration: state.history_reflow_generation,
+            historyPrependGeneration: state.history_prepend_generation,
             screenGeneration: state.screen_generation
         )
     }
 
-    nonisolated private static func readPlainChunk(_ surface: ghostty_surface_t, before: Int, requested: UInt32) -> HistoryChunk {
+    nonisolated private static func readPlainChunk(_ surface: ghostty_surface_t, before: Int, requested: UInt32) -> ScrollbackRows.PlainChunk {
         var text = ghostty_text_s()
-        guard ghostty_surface_read_history_plain(surface, UInt64(before), requested, &text) else { return HistoryChunk(bytes: Data(), rows: 0) }
+        guard ghostty_surface_read_history_plain(surface, UInt64(before), requested, &text) else {
+            return ScrollbackRows.PlainChunk(bytes: Data(), rows: 0)
+        }
         defer { ghostty_surface_free_text(surface, &text) }
         let count = Int(text.offset_len)
-        guard count > 0, count <= Int(requested) else { return HistoryChunk(bytes: Data(), rows: 0) }
+        guard count > 0, count <= Int(requested) else { return ScrollbackRows.PlainChunk(bytes: Data(), rows: 0) }
         let bytes = text.text.map { Data(bytes: $0, count: Int(text.text_len)) } ?? Data()
-        return HistoryChunk(bytes: bytes, rows: count)
+        return ScrollbackRows.PlainChunk(bytes: bytes, rows: count)
     }
 
     /// Owned plain-text UTF-8 bytes of rows `start..<end`, one per physical row, read in
     /// bounded chunks without restoring compressed pages in-place, newest chunk first.
     nonisolated private static func captureHistory(_ reader: MacPagedSurface, from start: Int, to end: Int, columns: Int)
-        -> (missing: Int, chunks: [HistoryChunk])? {
-        var chunks: [HistoryChunk] = []
+        -> (missing: Int, chunks: [ScrollbackRows.PlainChunk])? {
+        var chunks: [ScrollbackRows.PlainChunk] = []
         var before = end
         // Limit each renderer-mutex hold to 32K cells and release the lifetime
         // lease between chunks so closing a pane does not wait for the full map.
-        let rowsPerChunk = max(1, 32768 / columns)
+        let rowsPerChunk = ScrollbackRows.plainRowChunkSize(columns: columns)
         while before > start {
             guard !Task.isCancelled else { return nil }
             let requested = UInt32(clamping: min(rowsPerChunk, before - start))

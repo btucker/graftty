@@ -124,6 +124,19 @@ struct ScrollbackMapTests {
         #expect(ScrollbackRows.splitPlainRows(Data(), count: 3) == ["", "", ""])
         #expect(ScrollbackRows.splitPlainRows(Data("café 👩🏽‍💻\nnext".utf8), count: 2) == ["café 👩🏽‍💻", "next"])
         #expect(ScrollbackRows.splitPlainRows(Data("extra".utf8), count: 0) == [])
+        #expect(ScrollbackRows.clampedFirstRow(fromRow: 0, limit: 20, totalRows: 100) == 80)
+        #expect(ScrollbackRows.clampedFirstRow(fromRow: 90, limit: 20, totalRows: 100) == 90)
+        #expect(ScrollbackRows.clampedFirstRow(fromRow: 120, limit: 20, totalRows: 100) == 100)
+        let decoded = ScrollbackRows.decodePlainChunks(
+            [
+                .init(bytes: Data("r3\nr4".utf8), rows: 2),
+                .init(bytes: Data("r1\nr2".utf8), rows: 2),
+            ],
+            missing: 1,
+            firstRow: 10,
+            totalRows: 15
+        )
+        #expect(decoded == ScrollbackRows(rows: ["", "r1", "r2", "r3", "r4"], firstRow: 10, totalRows: 15))
     }
 }
 

@@ -82,6 +82,28 @@ struct SurfaceScrollbackTests {
         let topRow = text.text.map { String(decoding: Data(bytes: $0, count: Int(text.text_len)), as: UTF8.self) }
         #expect(topRow == "> Please fix the sidebar layout")
         #if GRAFTTY_PAGED_HISTORY
+        // Verify multi-chunk plain-history assembly (> 1 chunk) preserves ascending row order.
+        let chunkSize = ScrollbackRows.plainRowChunkSize(columns: columns)
+        let multiLines = (0..<(chunkSize + 120)).map { String(format: "multi-%04d", $0) }
+        let multiData = Data(("\r\n" + multiLines.joined(separator: "\r\n")).utf8)
+        multiData.withUnsafeBytes { ghostty_surface_write_buffer(surface, $0.baseAddress!.assumingMemoryBound(to: UInt8.self), UInt($0.count)) }
+        let expectedMinTotal = total + multiLines.count
+        var multiState = try #require(SurfaceHandle.scrollbackState(surface))
+        for _ in 0..<100 where multiState.totalRows < expectedMinTotal {
+            app.tick()
+            try await Task.sleep(for: .milliseconds(10))
+            if let current = SurfaceHandle.scrollbackState(surface) { multiState = current }
+        }
+        try #require(multiState.totalRows >= expectedMinTotal)
+        let multiDecode = SurfaceHandle.captureScrollback(surface, reader: reader, total: nil, fromRow: 0, limit: ScrollbackMap.readLimit)
+        let multiSnap = try #require(await Task.detached { multiDecode() }.value)
+        #expect(multiSnap.rows.count == multiState.totalRows)
+        #expect(multiSnap.rows[43] == "> Please fix the sidebar layout")
+        #expect(multiSnap.rows.contains("multi-0000"))
+        #expect(multiSnap.rows.contains(String(format: "multi-%04d", chunkSize + 119)))
+        // Verify explicit total > stamp.totalRows returns nil instead of blank rows.
+        let invalidDecode = SurfaceHandle.captureScrollback(surface, reader: reader, total: multiState.totalRows + 50, fromRow: 0, limit: 100)
+        #expect(invalidDecode() == nil)
         let extra = Data("\r\nnew output".utf8)
         extra.withUnsafeBytes { ghostty_surface_write_buffer(surface, $0.baseAddress!.assumingMemoryBound(to: UInt8.self), UInt($0.count)) }
         #expect(decode() == nil, "discard the old physical row map when output moves the grid")

@@ -114,6 +114,19 @@ public struct ScrollbackState: Sendable, Equatable {
             && historyPrependGeneration == previous.historyPrependGeneration
             && screenGeneration == previous.screenGeneration
     }
+
+    /// Returns a copy with an updated `totalRows` while preserving structural generations.
+    func withTotalRows(_ totalRows: Int) -> ScrollbackState {
+        ScrollbackState(
+            totalRows: totalRows,
+            viewportLength: viewportLength,
+            columns: columns,
+            historyDiscardGeneration: historyDiscardGeneration,
+            historyReflowGeneration: historyReflowGeneration,
+            historyPrependGeneration: historyPrependGeneration,
+            screenGeneration: screenGeneration
+        )
+    }
 }
 
 /// Decodes owned row data after the caller has finished accessing the native surface.

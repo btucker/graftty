@@ -57,22 +57,28 @@ extension TerminalSurface {
     /// Returns styled rows immediately before an absolute history row without scrolling
     /// or changing the source terminal's cursor, dimensions, or selection.
     public func readHistory(beforeRow: UInt64, rows: UInt32) -> TerminalHistorySlice? {
-        guard let surface = rawValue, rows > 0 else { return nil }
-        var result = ghostty_text_s()
-        guard ghostty_surface_read_history(surface, beforeRow, rows, &result) else { return nil }
-        defer { ghostty_surface_free_text(surface, &result) }
-        guard let text = result.text else { return nil }
-        return TerminalHistorySlice(rows: result.offset_len, bytes: Data(bytes: text, count: Int(result.text_len)))
+        readHistorySlice(rows: rows) { surface, result in
+            ghostty_surface_read_history(surface, beforeRow, rows, &result)
+        }
     }
 
     /// Returns plain-text rows immediately before `beforeRow` (covering both history and
     /// active rows) without scrolling or restoring compressed pages in-place.
     public func readPlainHistory(beforeRow: UInt64, rows: UInt32) -> TerminalHistorySlice? {
+        readHistorySlice(rows: rows) { surface, result in
+            ghostty_surface_read_history_plain(surface, beforeRow, rows, &result)
+        }
+    }
+
+    private func readHistorySlice(
+        rows: UInt32,
+        _ read: (ghostty_surface_t, inout ghostty_text_s) -> Bool
+    ) -> TerminalHistorySlice? {
         guard let surface = rawValue, rows > 0 else { return nil }
         var result = ghostty_text_s()
-        guard ghostty_surface_read_history_plain(surface, beforeRow, rows, &result) else { return nil }
+        guard read(surface, &result) else { return nil }
         defer { ghostty_surface_free_text(surface, &result) }
-        guard let text = result.text else { return nil }
+        guard result.offset_len > 0, result.offset_len <= rows, let text = result.text else { return nil }
         return TerminalHistorySlice(rows: result.offset_len, bytes: Data(bytes: text, count: Int(result.text_len)))
     }
 }
