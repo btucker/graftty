@@ -315,4 +315,45 @@ struct WorktreeHeaderWashTests {
         let opposing = rgba(hueA) + rgba(hueB)
         #expect(OKLCHColor.dominantHue(premultipliedRGBA: opposing, weightByChroma: true, minResultantChroma: 0.02) == nil)
     }
+
+    @Test("Top-row tab header extends the wash band without WorkspaceTabRowHeightKey preference, while lower split headers stay unwashed")
+    func topTabHeaderExtendsBandWithoutPreferenceKey() throws {
+        let wash = try #require(WorktreeHeaderWash(emoji: "🔥", background: Self.background, isDark: true))
+        let (_, plain) = try render(nil)
+        let base = plain(450, 200)
+
+        let view = MainWindowDetailLayout(headerWash: wash) {
+            Color.clear.frame(height: 40)
+                .background { Self.background.worktreeHeaderWash() }
+        } content: {
+            VStack(spacing: 0) {
+                Color.clear.frame(height: 24)
+                    .background { Self.background.worktreeHeaderWash() }
+                Self.background.frame(height: 100)
+                // A lower split pane header far below the top row must not receive wash or extend the band.
+                Color.clear.frame(height: 24)
+                    .background { Self.background.worktreeHeaderWash() }
+                Self.background
+            }
+        }
+        .frame(width: 900, height: 300)
+
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1
+        let rep = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        func pixel(_ x: Int, _ y: Int) -> Pixel {
+            let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
+            return Pixel(r: Double(color?.redComponent ?? 0), g: Double(color?.greenComponent ?? 0), b: Double(color?.blueComponent ?? 0))
+        }
+
+        // Breadcrumb (y=20) and top tab row (y=52) both carry the warm wash.
+        for (x, y) in [(60, 20), (60, 52), (850, 52)] {
+            let p = pixel(x, y)
+            #expect(p.r - base.r > 0.08, "wash missing at (\(x), \(y)): \(p)")
+        }
+        // Lower split header (y=176) stays untouched at the base background.
+        let lower = pixel(60, 176)
+        #expect(abs(lower.r - base.r) < 0.02 && abs(lower.g - base.g) < 0.02 && abs(lower.b - base.b) < 0.02,
+                "wash leaked into lower split header: \(lower)")
+    }
 }

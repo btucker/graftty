@@ -92,6 +92,7 @@ struct SidebarView: View {
     @State private var navigationError: String?
     @State private var remoteProjectOperationInProgress = false
     @State private var showsRemoteManagement = false
+    @State private var titleBarSpacerHeight: CGFloat = 40
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var owner: WorktreeOrigin { iconStore.owner }
@@ -417,10 +418,15 @@ struct SidebarView: View {
         let merged = projection.list.merged
         let selectedMergedID = merged.selectedProjectID(for: navigation.selectedProjectID)
         // Read native chrome height before expanding underneath it.
-        GeometryReader { titleBarGeometry in
+        Color.clear
+            .allowsHitTesting(false)
+            .onGeometryChange(for: CGFloat.self) {
+                max(WorktreeWashGeometry.quantize($0.safeAreaInsets.top), 40)
+            } action: { titleBarSpacerHeight = $0 }
+            .overlay(alignment: .topLeading) {
         VStack(spacing: 0) {
         Color.clear
-            .frame(height: max(titleBarGeometry.safeAreaInsets.top, 40))
+            .frame(height: titleBarSpacerHeight)
             .allowsHitTesting(false)
         searchRow
         HStack(spacing: 0) {
@@ -488,7 +494,6 @@ struct SidebarView: View {
         // Reserve the native toolbar hit region above the search field.
         // Its compact variant extends to 40 points even with a smaller inset.
         .ignoresSafeArea(.container, edges: .top)
-        .preference(key: SidebarWidthKey.self, value: titleBarGeometry.size.width)
         }
         // The app refreshes host data once per state change; this window's
         // part follows each refresh, so it sees other hosts' projects.
