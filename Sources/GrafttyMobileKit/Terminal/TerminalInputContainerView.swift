@@ -756,7 +756,9 @@ extension TerminalInputContainerView: TerminalSurfaceScrollbarDelegate {
 
 extension TerminalInputContainerView: TerminalSurfaceGridResizeDelegate {
     public func terminalDidResize(_ size: TerminalGridMetrics) {
+        let gridChanged = terminalGridMetrics?.columns != size.columns || terminalGridMetrics?.rows != size.rows
         terminalGridMetrics = size
+        if gridChanged { scrollbackMapModel.terminalHistoryDidChange() }
         setNeedsLayout()
         confirmPhysicalViewportIfReady()
     }
