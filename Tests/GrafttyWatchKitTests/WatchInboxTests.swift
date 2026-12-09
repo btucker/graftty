@@ -147,4 +147,33 @@ struct WatchInboxTests {
             try WatchRequest.answer(id: UUID(), card: question, text: "Ship").encodedForTransfer()
         }
     }
+
+    @Test("@spec WATCH-1.10: When only pane titles or the update time change, the iPhone shall not push a new watch snapshot, so animated agent titles cannot repeatedly wake Apple Watch.")
+    func paneTitleChurnDoesNotPush() {
+        let pane = WatchTerminalTarget(hostID: card().hostID, worktreeID: "/repo/watch", paneID: "pane",
+                                       project: "Graftty", worktree: "watch", host: "Mac", title: "⠂ Fixing tests")
+        var question = card()
+        question.terminal = pane
+        let previous = WatchAttentionSnapshot(cards: [question], updatedAt: Date(timeIntervalSinceReferenceDate: 10), terminals: [pane])
+        var spun = pane
+        spun.title = "⠐ Fixing tests"
+        var spunQuestion = question
+        spunQuestion.terminal = spun
+        let next = WatchAttentionSnapshot(cards: [spunQuestion], updatedAt: Date(timeIntervalSinceReferenceDate: 11), terminals: [spun])
+        #expect(!next.needsPush(after: previous))
+
+        var asked = next
+        asked.cards[0].question = "Merge it?"
+        #expect(asked.needsPush(after: previous))
+        var opened = next
+        opened.terminals = [spun, .init(hostID: pane.hostID, worktreeID: "/repo/docs", paneID: "docs",
+                                        project: "Graftty", worktree: "docs", host: "Mac", title: "zsh")]
+        #expect(opened.needsPush(after: previous))
+        var offline = next
+        offline.unavailableHosts = ["Mac"]
+        #expect(offline.needsPush(after: previous))
+        var disabled = next
+        disabled.isEnabled = false
+        #expect(disabled.needsPush(after: previous))
+    }
 }

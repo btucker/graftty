@@ -60,14 +60,21 @@ final class MobileWatchCompanion: NSObject, WCSessionDelegate {
         }
     }
 
-    /// Foreground feed updates are cheap. No watch timer keeps a host awake.
+    /// No watch timer keeps a host awake.
     func update(from feed: MultiHostFeed) {
         guard isEnabled else { return }
         // Another window can still retain a host removed from the shared pins.
         let hosts = feed.hosts.filter { coordinator.isPaired($0) }
-        let snapshot = WatchAttentionProjection.snapshot(from: feed.state, hosts: hosts, previous: cached)
-        guard snapshot.cards != cached.cards || snapshot.terminals != cached.terminals || snapshot.unavailableHosts != cached.unavailableHosts || !cached.isEnabled else { return }
-        publish(snapshot)
+        record(WatchAttentionProjection.snapshot(from: feed.state, hosts: hosts, previous: cached))
+    }
+
+    /// Each pushed context wakes the watch app, so title-only changes stay on
+    /// the phone (WATCH-1.10). Keeping them here still carries the latest titles
+    /// into the next push, such as for a host that goes offline (WATCH-2.9).
+    private func record(_ snapshot: WatchAttentionSnapshot) {
+        if snapshot.needsPush(after: cached) { return publish(snapshot) }
+        cacheRevision &+= 1
+        cached = snapshot
     }
 
     private func publish(_ snapshot: WatchAttentionSnapshot) {
@@ -160,7 +167,8 @@ final class MobileWatchCompanion: NSObject, WCSessionDelegate {
                 if revision != cacheRevision { snapshot = cached }
                 else {
                     snapshot = WatchAttentionProjection.snapshot(from: state, hosts: hosts, previous: cached)
-                    publish(snapshot)
+                    // The reply already carries it; push only a real change.
+                    record(snapshot)
                 }
                 // Bound interactive responses as well as application context.
                 return .snapshot(try JSONDecoder().decode(WatchAttentionSnapshot.self, from: snapshot.encodedForTransfer()))

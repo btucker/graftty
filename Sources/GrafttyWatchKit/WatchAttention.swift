@@ -64,6 +64,25 @@ public struct WatchAttentionSnapshot: Codable, Sendable, Equatable {
         self.terminals = terminals; self.omittedTerminalCount = omittedTerminalCount
     }
 
+    /// @spec WATCH-1.10
+    /// When only pane titles or the update time change, the iPhone shall not push a new watch snapshot, so animated agent titles cannot repeatedly wake Apple Watch.
+    public func needsPush(after previous: WatchAttentionSnapshot) -> Bool {
+        pushIdentity != previous.pushIdentity
+    }
+
+    private var pushIdentity: Self {
+        func untitled(_ target: WatchTerminalTarget) -> WatchTerminalTarget {
+            var target = target
+            target.title = ""
+            return target
+        }
+        var copy = self
+        copy.updatedAt = .distantPast
+        copy.terminals = terminals?.map(untitled)
+        for index in copy.cards.indices { copy.cards[index].terminal = copy.cards[index].terminal.map(untitled) }
+        return copy
+    }
+
     /// Leave headroom beneath WatchConnectivity's message/context limit.
     /// Keep the newest cards and explicitly report anything left on the phone.
     public func encodedForTransfer(maximumBytes: Int = 48_000) throws -> Data {

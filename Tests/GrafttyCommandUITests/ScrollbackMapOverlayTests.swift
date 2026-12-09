@@ -10,19 +10,33 @@ private final class FakeScrollback: TerminalScrollback {
     var rows: [String]
     var ready = true
     var reads = 0
+    var readRanges: [Range<Int>] = []
     var scrolled: [Int] = []
     var firstRowReads = 0
     var oldestRowOnRead: ((Int) -> String)?
+    var stateProvider: (() -> ScrollbackState?)?
     init(rows: [String]) { self.rows = rows }
+    func scrollbackState() -> ScrollbackState? { stateProvider?() }
     func firstRowText() -> String? {
         firstRowReads += 1
         if let oldestRowOnRead { return oldestRowOnRead(firstRowReads) }
         return ready ? rows.first : nil
     }
     func scrollbackRows(limit: Int) -> ScrollbackRows? {
+        scrollbackRows(fromRow: 0, limit: limit)
+    }
+    func captureScrollback(fromRow: Int, limit: Int) -> ScrollbackRowDecoder {
+        let snapshot = scrollbackRows(fromRow: fromRow, limit: limit)
+        return { snapshot }
+    }
+    private func scrollbackRows(fromRow: Int, limit: Int) -> ScrollbackRows? {
         reads += 1
         guard ready else { return nil }
-        return ScrollbackRows(rows: rows, firstRow: 0, totalRows: rows.count)
+        let total = rows.count
+        let windowFirst = max(0, total - max(0, limit))
+        let first = min(total, max(windowFirst, fromRow))
+        readRanges.append(first..<total)
+        return ScrollbackRows(rows: Array(rows[first..<total]), firstRow: first, totalRows: total)
     }
     func scroll(toRow row: Int) { scrolled.append(row) }
 }
@@ -1194,6 +1208,311 @@ struct ScrollbackMapRebuildTests {
         model.update(timeline: sampleTimeline())
         await waitUntil { model.map != nil }
         #expect(terminal.reads == 1)
+    }
+
+    @Test("@spec CONTEXT-38.2: While a visible agent pane appends output or new messages without reflow, eviction, or history replacement, the application shall preserve previously located scrollback map marks and avoid full reads of unchanged older scrollback, falling back to a full scan after reflow, eviction, or history recovery.")
+    func incrementalAppendAndFullRescanTriggers() async throws {
+        var rows = sampleRows()
+        rows[560] = "⏺ working…"
+        rows[500] = "> keep going, this is not security related"
+        let terminal = FakeScrollback(rows: rows)
+        var columns = 80
+        let viewportLength = 40
+        var discardGen: UInt64 = 1
+        var reflowGen: UInt64 = 1
+        var prependGen: UInt64 = 1
+        let screenGen: UInt64 = 1
+        terminal.stateProvider = { [weak terminal] in
+            guard let terminal, terminal.ready else { return nil }
+            return ScrollbackState(
+                totalRows: terminal.rows.count,
+                viewportLength: viewportLength,
+                columns: columns,
+                historyDiscardGeneration: discardGen,
+                historyReflowGeneration: reflowGen,
+                historyPrependGeneration: prependGen,
+                screenGeneration: screenGen
+            )
+        }
+        var history = WorktreeHistory()
+        let firstInput = WorktreeHistory.UserInput(text: "open a pr for the sidebar fix", at: start)
+        let peerMsg = WorktreeHistory.UserInput(
+            text: "<graftty-peer-message agent=\"/repo/layout#claude\">The layout agent finished checking every split view and found no regressions in the sidebar.</graftty-peer-message>",
+            at: start.addingTimeInterval(600))
+        let secondInput = WorktreeHistory.UserInput(text: "keep going, this is not security related", at: start.addingTimeInterval(1200))
+        history.record(firstInput)
+        history.record(peerMsg)
+        history.record(secondInput)
+
+        let model = ScrollbackMapModel(terminal: terminal, debounce: .milliseconds(10), evictionCheckInterval: .milliseconds(25))
+        defer { model.setVisible(false) }
+        model.update(timeline: WorktreeTimeline(history: history, brief: nil))
+        model.update(viewport: ScrollbackViewport(offset: 560, length: viewportLength, total: terminal.rows.count))
+        model.setVisible(true)
+        await waitUntil { model.map != nil }
+        #expect(terminal.reads == 1)
+        #expect(terminal.firstRowReads == 0, "O(1) discard generation avoids decompressing row 0")
+        #expect(model.map?.marks.map(\.row) == [40, 300, 500])
+
+        // 1. Pure output append: all messages are already locked in immutable history (< 560).
+        // Zero additional scrollback reads should occur while marks stay preserved and totalRows advances.
+        terminal.rows.append(contentsOf: (0..<500).map { "output line \($0)" })
+        model.update(viewport: ScrollbackViewport(offset: 1060, length: viewportLength, total: terminal.rows.count))
+        await waitUntil { model.map?.totalRows == 1100 }
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(terminal.reads == 1, "Pure append with all messages already locked must not re-read unchanged scrollback")
+        #expect(terminal.firstRowReads == 0)
+        #expect(model.map?.marks.map(\.row) == [40, 300, 500])
+
+        // 2. Visibility toggle with unchanged scrollback must not re-read scrollback.
+        model.setVisible(false)
+        model.setVisible(true)
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(terminal.reads == 1, "Re-showing unchanged scrollback must not trigger a full read")
+
+        // 3. Appending a new message reads only the tail slice (not from row 0) and keeps prior marks.
+        let thirdInput = WorktreeHistory.UserInput(text: "please verify the incremental scrollback reader", at: start.addingTimeInterval(1800))
+        history.record(thirdInput)
+        terminal.rows.append("> please verify the incremental scrollback reader")
+        terminal.rows.append(contentsOf: (0..<100).map { "after prompt \($0)" })
+        model.update(timeline: WorktreeTimeline(history: history, brief: nil))
+        model.update(viewport: ScrollbackViewport(offset: terminal.rows.count - viewportLength, length: viewportLength, total: terminal.rows.count))
+        await waitUntil { model.map?.row(for: thirdInput.id.uuidString) == 1100 }
+        #expect(terminal.reads == 2)
+        let incrementalRange = try #require(terminal.readRanges.last)
+        #expect(incrementalRange.lowerBound > 400, "Incremental read must skip older unchanged rows, got \(incrementalRange)")
+        #expect(model.map?.marks.map(\.row) == [40, 300, 500, 1100])
+
+        // 4. Reflow (width change / reflow generation) must perform a full rescan from row 0.
+        columns = 100
+        reflowGen += 1
+        terminal.rows.swapAt(40, 45)
+        model.update(viewport: ScrollbackViewport(offset: terminal.rows.count - viewportLength, length: viewportLength, total: terminal.rows.count + 1))
+        terminal.rows.append("reflow tail")
+        await waitUntil { model.map?.row(for: firstInput.id.uuidString) == 45 }
+        #expect(terminal.readRanges.last?.lowerBound == 0, "Reflow must trigger a full rescan")
+        #expect(model.map?.marks.map(\.row) == [45, 300, 500, 1100])
+
+        // 5. Eviction detected via O(1) historyDiscardGeneration without calling firstRowText().
+        terminal.rows = Array(terminal.rows.dropFirst(15)) + (0..<15).map { "evict tail \($0)" }
+        discardGen += 1
+        await waitUntil { model.map?.row(for: firstInput.id.uuidString) == 30 }
+        #expect(terminal.firstRowReads == 0, "Eviction check must use discard generation rather than firstRowText()")
+        #expect(terminal.readRanges.last?.lowerBound == 0, "Eviction must trigger a full rescan")
+        #expect(model.map?.marks.map(\.row) == [30, 285, 485, 1085])
+
+        // 6. History prepend / recovery shifts rows down and triggers a full rescan.
+        terminal.rows.insert(contentsOf: (0..<20).map { "prepended \($0)" }, at: 0)
+        prependGen += 1
+        model.update(viewport: ScrollbackViewport(offset: terminal.rows.count - viewportLength, length: viewportLength, total: terminal.rows.count))
+        await waitUntil { model.map?.row(for: firstInput.id.uuidString) == 50 }
+        #expect(terminal.readRanges.last?.lowerBound == 0, "History prepend must trigger a full rescan")
+        #expect(model.map?.marks.map(\.row) == [50, 305, 505, 1105])
+        #expect(terminal.firstRowReads == 0)
+    }
+
+    @Test func pairedCodexIncrementalAppendPreservesEarlierRenderedPromptsAndFindsNewOnes() async throws {
+        var rows = [
+            "› first codex question on iphone", "", "• First answer.",
+        ] + Array(repeating: "log line", count: 80) + [
+            "› still typing", "", "  GPT-6 · context",
+        ]
+        let terminal = FakeScrollback(rows: rows)
+        let discardGen: UInt64 = 1
+        terminal.stateProvider = { [weak terminal] in
+            guard let terminal else { return nil }
+            return ScrollbackState(totalRows: terminal.rows.count, viewportLength: 20, columns: 80,
+                                   historyDiscardGeneration: discardGen, historyReflowGeneration: 1,
+                                   historyPrependGeneration: 1, screenGeneration: 1)
+        }
+        let model = ScrollbackMapModel(terminal: terminal, debounce: .milliseconds(10), evictionCheckInterval: .milliseconds(25))
+        defer { model.setVisible(false) }
+        let agent = AgentSessionInfo(id: "agent", name: "agent", provider: "codex", status: "running", sessionName: "codex-pane")
+        let recovery = try #require(ScrollbackMapRecovery.pairedCodex(agent))
+        model.update(timeline: WorktreeTimeline(history: nil, brief: nil), recovery: recovery)
+        model.update(viewport: ScrollbackViewport(offset: rows.count - 20, length: 20, total: rows.count))
+        model.setVisible(true)
+        await waitUntil { model.map != nil }
+        #expect(model.map?.marks.map(\.row) == [0])
+        #expect(terminal.reads == 1)
+
+        // Submit the second prompt in the tail and append output.
+        rows[rows.count - 3] = "› second submitted codex prompt"
+        rows[rows.count - 1] = "• Working on second prompt."
+        rows.append(contentsOf: Array(repeating: "more output", count: 60))
+        terminal.rows = rows
+        model.update(viewport: ScrollbackViewport(offset: rows.count - 20, length: 20, total: rows.count))
+        await waitUntil { model.map?.marks.count == 2 }
+        #expect(model.map?.marks.map(\.row) == [0, 83])
+        #expect(model.entries["codex-rendered:0"]?.text == "first codex question on iphone")
+        #expect(model.entries["codex-rendered:83"]?.text == "second submitted codex prompt")
+        let tailRange = try #require(terminal.readRanges.last)
+        #expect(tailRange.lowerBound > 0, "Paired Codex append should read only the tail slice, got \(tailRange)")
+    }
+
+    @Test func streamingEvictionsWithDiscardGenerationDeferUntilSettled() async throws {
+        let terminal = FakeScrollback(rows: sampleRows())
+        var discardGen: UInt64 = 1
+        var streaming = false
+        var stateReads = 0
+        terminal.stateProvider = { [weak terminal] in
+            guard let terminal, terminal.ready else { return nil }
+            stateReads += 1
+            if streaming { discardGen += 1 }
+            return ScrollbackState(
+                totalRows: terminal.rows.count,
+                viewportLength: 40,
+                columns: 80,
+                historyDiscardGeneration: discardGen,
+                historyReflowGeneration: 1,
+                historyPrependGeneration: 1,
+                screenGeneration: 1
+            )
+        }
+        let model = ScrollbackMapModel(terminal: terminal, debounce: .milliseconds(15), evictionCheckInterval: .milliseconds(25))
+        defer { model.setVisible(false) }
+        model.update(timeline: sampleTimeline())
+        model.update(viewport: ScrollbackViewport(offset: 560, length: 40, total: terminal.rows.count))
+        model.setVisible(true)
+        await waitUntil { model.map != nil }
+        try #require(terminal.reads == 1)
+        #expect(terminal.firstRowReads == 0)
+
+        // While evictions keep incrementing discardGen during the debounce window,
+        // no capture should fire even across multiple eviction-check ticks.
+        streaming = true
+        let startChecks = stateReads
+        await waitUntil { stateReads >= startChecks + 6 }
+        #expect(terminal.reads == 1)
+        #expect(terminal.firstRowReads == 0)
+
+        // Once evictions settle, a full rescan fires and updates the shifted rows.
+        streaming = false
+        terminal.rows.swapAt(40, 50)
+        await waitUntil { model.map?.marks.first?.row == 50 }
+        #expect(model.map?.marks.first?.row == 50)
+        #expect(terminal.reads == 2)
+        #expect(terminal.firstRowReads == 0)
+    }
+
+    @Test func localCodexRecoveryRescansWhenSavedTranscriptAddsPrompt() async throws {
+        var rows = sampleRows()
+        rows[40] = "› open a pr for the sidebar fix"
+        rows[500] = "› keep going, this is not security related"
+        rows[560] = "⏺ working…"
+        let terminal = FakeScrollback(rows: rows)
+        terminal.stateProvider = { [weak terminal] in
+            guard let terminal else { return nil }
+            return ScrollbackState(totalRows: terminal.rows.count, viewportLength: 40, columns: 80,
+                                   historyDiscardGeneration: 1, historyReflowGeneration: 1,
+                                   historyPrependGeneration: 1, screenGeneration: 1)
+        }
+        final class SavedBox: @unchecked Sendable {
+            var history = WorktreeHistory()
+        }
+        let savedBox = SavedBox()
+        savedBox.history.record(.init(text: "open a pr for the sidebar fix", at: start))
+        var captured = WorktreeHistory()
+        captured.record(WorktreeHistory.AgentResponse(id: "reply", text: rows[300], at: start.addingTimeInterval(600), runtime: "codex"))
+        let model = ScrollbackMapModel(terminal: terminal, debounce: .milliseconds(10), evictionCheckInterval: .milliseconds(25))
+        defer { model.setVisible(false) }
+        model.update(timeline: WorktreeTimeline(history: captured, brief: nil),
+                     recovery: .init(id: "local-codex", load: { WorktreeTimeline(history: savedBox.history, brief: nil) }))
+        model.update(viewport: ScrollbackViewport(offset: 560, length: 40, total: terminal.rows.count))
+        model.setVisible(true)
+        await waitUntil { model.map != nil }
+        #expect(model.map?.marks.map(\.row) == [40, 300])
+        #expect(terminal.reads == 1)
+
+        // Output appends without a saved transcript change: incremental tail read keeps old marks.
+        terminal.rows.append(contentsOf: Array(repeating: "stream line", count: 80))
+        model.update(viewport: ScrollbackViewport(offset: terminal.rows.count - 40, length: 40, total: terminal.rows.count))
+        await waitUntil { model.map?.totalRows == 680 }
+        #expect(terminal.reads == 2)
+        #expect((terminal.readRanges.last?.lowerBound ?? 0) > 400)
+        #expect(model.map?.marks.map(\.row) == [40, 300])
+
+        // Saved transcript gains a prompt that appeared earlier in history: triggers full rescan.
+        savedBox.history.record(.init(text: "keep going, this is not security related", at: start.addingTimeInterval(1200)))
+        terminal.rows.append("trigger append")
+        model.update(viewport: ScrollbackViewport(offset: terminal.rows.count - 40, length: 40, total: terminal.rows.count))
+        await waitUntil { model.map?.marks.map(\.row) == [40, 300, 500] }
+        #expect(model.map?.marks.map(\.row) == [40, 300, 500])
+        #expect(terminal.readRanges.last?.lowerBound == 0)
+    }
+
+    @Test func activeAreaMessageAppendScreenGenerationAndFallbackIncremental() async throws {
+        // 1. When the last located mark is inside the mutable active area (>= stableHistoryEnd),
+        // appending a new message scans from stableHistoryEnd - overlap rather than locking the active mark.
+        var rows = sampleRows()
+        rows[580] = "> keep going, this is not security related" // inside active area [560..600)
+        rows[500] = "filler"
+        let terminal = FakeScrollback(rows: rows)
+        var screenGen: UInt64 = 1
+        terminal.stateProvider = { [weak terminal] in
+            guard let terminal else { return nil }
+            return ScrollbackState(
+                totalRows: terminal.rows.count,
+                viewportLength: 40,
+                columns: 80,
+                historyDiscardGeneration: 1,
+                historyReflowGeneration: 1,
+                historyPrependGeneration: 1,
+                screenGeneration: screenGen
+            )
+        }
+        var history = WorktreeHistory()
+        let firstInput = WorktreeHistory.UserInput(text: "open a pr for the sidebar fix", at: start)
+        let activeInput = WorktreeHistory.UserInput(text: "keep going, this is not security related", at: start.addingTimeInterval(600))
+        history.record(firstInput)
+        history.record(activeInput)
+        let model = ScrollbackMapModel(terminal: terminal, debounce: .milliseconds(10), evictionCheckInterval: .milliseconds(25))
+        defer { model.setVisible(false) }
+        model.update(timeline: WorktreeTimeline(history: history, brief: nil))
+        model.update(viewport: ScrollbackViewport(offset: 560, length: 40, total: terminal.rows.count))
+        model.setVisible(true)
+        await waitUntil { model.map?.marks.count == 2 }
+        #expect(model.map?.row(for: activeInput.id.uuidString) == 580)
+
+        // Move activeInput within the mutable active area and append a third message.
+        terminal.rows[580] = "rewritten active row"
+        terminal.rows[590] = "> keep going, this is not security related"
+        terminal.rows.append(contentsOf: Array(repeating: "stream", count: 50))
+        terminal.rows.append("> third message after active rewrite")
+        let thirdInput = WorktreeHistory.UserInput(text: "third message after active rewrite", at: start.addingTimeInterval(1200))
+        history.record(thirdInput)
+        model.update(timeline: WorktreeTimeline(history: history, brief: nil))
+        model.update(viewport: ScrollbackViewport(offset: terminal.rows.count - 40, length: 40, total: terminal.rows.count))
+        await waitUntil { model.map?.marks.count == 3 }
+        #expect(model.map?.row(for: firstInput.id.uuidString) == 40)
+        #expect(model.map?.row(for: activeInput.id.uuidString) == 590)
+        #expect(model.map?.row(for: thirdInput.id.uuidString) == 650)
+        let activeSlice = try #require(terminal.readRanges.last)
+        #expect(activeSlice.lowerBound == 552)
+
+        // 2. Switching screens (screenGeneration bump) invalidates cache and forces a full rescan.
+        screenGen += 1
+        terminal.rows.swapAt(40, 45)
+        await waitUntil { model.map?.row(for: firstInput.id.uuidString) == 45 }
+        #expect(terminal.readRanges.last?.lowerBound == 0)
+
+        // 3. Fallback backend (scrollbackState() == nil) still supports incremental appends
+        // when firstRowText() and viewportLength remain unchanged.
+        terminal.stateProvider = nil
+        model.terminalHistoryDidChange()
+        await waitUntil { terminal.firstRowReads > 0 }
+        let readsBeforeFallbackAppend = terminal.reads
+        terminal.rows.append(contentsOf: Array(repeating: "fallback output", count: 30))
+        terminal.rows.append("> fourth fallback message")
+        let fourthInput = WorktreeHistory.UserInput(text: "fourth fallback message", at: start.addingTimeInterval(1800))
+        history.record(fourthInput)
+        model.update(timeline: WorktreeTimeline(history: history, brief: nil))
+        model.update(viewport: ScrollbackViewport(offset: terminal.rows.count - 40, length: 40, total: terminal.rows.count))
+        await waitUntil { model.map?.row(for: fourthInput.id.uuidString) != nil }
+        #expect(terminal.reads == readsBeforeFallbackAppend + 1)
+        #expect((terminal.readRanges.last?.lowerBound ?? 0) > 500)
+        #expect(model.map?.row(for: firstInput.id.uuidString) == 45)
+        #expect(model.map?.row(for: fourthInput.id.uuidString) == terminal.rows.count - 1)
     }
 }
 

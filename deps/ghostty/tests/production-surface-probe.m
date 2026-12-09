@@ -815,13 +815,30 @@ static int run_probe(int argc, char **argv, NSData *snapshot, NSData *mode_snaps
                 assert(!strstr(text.text, "row-000000"));
             }
             ghostty_surface_free_text(surface, &text);
+            if (scenario == 0) {
+                ghostty_history_state_s hist_state = {0};
+                ghostty_surface_read_history_state(surface, &hist_state);
+                assert(hist_state.total_rows >= 100000);
+                assert(hist_state.columns == 80 && hist_state.rows == 24);
+                assert(hist_state.history_prepend_generation > 0);
+                ghostty_text_s plain = {0};
+                assert(ghostty_surface_read_history_plain(surface, 2, 2, &plain));
+                assert(plain.offset_len == 2);
+                assert(strcmp(plain.text, "row-000000\nrow-000001") == 0);
+                ghostty_surface_free_text(surface, &plain);
+            }
             wait_frame(app, surface, view);
             // Replace a retained, selected surface with another attachment.
             // Old page/selection pins must not leak into the new terminal.
             resize_probe(surface, view, width, height);
             wait_grid(app, surface, 80, 24);
             assert(ghostty_surface_binding_action(surface, "select_all", strlen("select_all")));
+            ghostty_history_state_s before_ready = {0};
+            ghostty_surface_read_history_state(surface, &before_ready);
             assert(ghostty_surface_snapshot_ready(surface, 2, fixture.bytes, ready_length(fixture.bytes, fixture.length)));
+            ghostty_history_state_s after_ready = {0};
+            ghostty_surface_read_history_state(surface, &after_ready);
+            assert(after_ready.history_prepend_generation > before_ready.history_prepend_generation);
             assert(!ghostty_surface_has_selection(surface));
             assert(ghostty_surface_snapshot_page(surface, 1, 0, fixture.bytes, 16, &applied) == 4);
             assert(!ghostty_surface_snapshot_ready(surface, 1, fixture.bytes, ready_length(fixture.bytes, fixture.length)));

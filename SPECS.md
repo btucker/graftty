@@ -676,7 +676,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-2.4** When the user clicks directly on a terminal pane's view (independent of the sidebar pane-row), the application shall persist that pane as the worktree's last-focused pane in the same model field that `TERM-2.3` reads on return. A visual-only focus change (libghostty / NSView side) without a matching model update would let focus snap back to the first leaf on the next return visit.
 
-**TERM-2.5** When the selected worktree changes, the application shall call `ghostty_surface_set_occlusion(surface, false)` for surfaces in the old selected worktree and `ghostty_surface_set_occlusion(surface, true)` followed by `ghostty_surface_refresh(surface)` for surfaces in the newly selected worktree. The boolean passed to `ghostty_surface_set_occlusion` is Ghostty's `visible` flag, not an `occluded` flag. When a terminal pane's `SurfaceViewWrapper` is mounted, focused, resized, or receives keyboard input, the application shall also mark the surface visible and refresh it so libghostty performs a full clean repaint of the current state. The application shall not derive hidden state directly from SwiftUI `.onDisappear`, because transient unmount/remount callbacks can race with focus and attach. If SwiftUI/AppKit reports a collapsed zero- or sub-pixel resize, then the application shall ignore that resize rather than forwarding a one-pixel size to libghostty, so background output does not accumulate scrollback wrapped at one column while the pane is hidden.
+**TERM-2.5** When the selected worktree changes, the application shall call `ghostty_surface_set_occlusion(surface, false)` for surfaces in the old selected worktree and `ghostty_surface_set_occlusion(surface, true)` without a redundant `ghostty_surface_refresh(surface)` for surfaces in the newly selected worktree. The boolean passed to `ghostty_surface_set_occlusion` is Ghostty's `visible` flag, not an `occluded` flag. When a terminal pane's `SurfaceViewWrapper` is mounted, focused, resized, or receives keyboard input while not yet visible, the application shall mark the surface visible so libghostty presents the current state. The application shall not derive hidden state directly from SwiftUI `.onDisappear`, because transient unmount/remount callbacks can race with focus and attach. If SwiftUI/AppKit reports a collapsed zero- or sub-pixel resize, then the application shall ignore that resize rather than forwarding a one-pixel size to libghostty, so background output does not accumulate scrollback wrapped at one column while the pane is hidden.
 
 **TERM-2.6** On application restart, persisted `.running` worktrees shall be marked as rehydrated but only the currently-selected worktree shall immediately recreate libghostty surfaces and run `zmx attach`. Other running worktrees shall attach lazily when selected. This keeps hidden panes from rendering or reattaching while they are not displayed, and prevents a large saved workspace from delaying input in the pane the user is actually returning to.
 
@@ -1282,6 +1282,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-6.8** When auto-tracking resolves an existing local default branch and its origin tracking ref, the application shall read both commit IDs with one Git command.
 
+**GIT-6.9** When Auto-Track Remote pulls a main checkout that has uncommitted or untracked changes, the application shall stash them under a unique message, pull with merge reconciliation, reapply that stash by commit ID, and drop it once it reapplies cleanly, leaving nested linked worktrees untouched.
+
+**GIT-6.10** If an automatic main-checkout pull fails or its stash does not reapply cleanly, then the application shall keep any unapplied stash, restore the changes itself under a fresh time budget when no merge is in progress, and hand off the stash commit ID and everything Git printed about the failure for the main checkout's agent and the user to resolve.
+
+**GIT-6.11** When an automatic main-checkout pull hands off unfinished work, the application shall append one auto_track_handoff inbox row to the main worktree naming the stash commit, the apply and drop-by-index commands for that commit, and Git's error, without suggesting git stash pop, and shall raise a sidebar notice on the main worktree.
+
+**GIT-6.12** When Auto-Track Remote reapplies stashed main-checkout changes whose staged part still applies to the pulled commit, the application shall restore those changes as staged.
+
+**GIT-6.13** While the main checkout has a merge, cherry-pick, or revert waiting to be committed, Auto-Track Remote shall neither stash nor pull it.
+
 ## ATTN — Attention Notification System
 
 ### ATTN-1.x — CLI Tool
@@ -1471,6 +1481,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERSIST-2.13** While a state write is in flight, the application shall replace queued snapshots with the latest submitted snapshot before starting the next write.
 
 **PERSIST-2.14** When a Mac window changes its shared application state binding, the application shall schedule the current state for saving without waiting for a scene update.
+
+**PERSIST-2.15** When a caller waits for the next coalesced `AppState` save, the application shall preserve the armed debounce timer, resume once that snapshot or a newer one is durably written, and propagate any write failure.
+
+**PERSIST-2.16** While referenced worktree history revisions are unchanged since the previous successful save, the application shall skip scanning and synchronizing `worktree-history` while still performing a full orphan sweep on the first save after launch or after a save failure.
 
 ### PERSIST-3.x — Restore on Launch
 
@@ -3398,6 +3412,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WATCH-1.9** When a watch question is answered, the application shall use the same 60000-byte encoded request budget on both devices and report an oversized reply before sending it.
 
+**WATCH-1.10** When only pane titles or the update time change, the iPhone shall not push a new watch snapshot, so animated agent titles cannot repeatedly wake Apple Watch.
+
 ### WATCH-2.x — iPhone relay
 
 **WATCH-2.1** When a paired iPhone projects a worktree's stopped question for Apple Watch, the application shall include its context and choices and preserve the host-validated occurrence and asking pane for replies.
@@ -3415,6 +3431,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WATCH-2.7** When a phone window reports a host whose pairing was removed, the phone shall exclude that host's cached questions and terminals from watch updates.
 
 **WATCH-2.8** When a worktree has an unread notice, the watch shall show the notice text without offering a reply.
+
+**WATCH-2.9** While pane title changes are withheld from Apple Watch, the iPhone shall keep the latest pane titles for its next watch snapshot, including the retained terminals of a host that becomes unavailable.
 
 ### WATCH-3.x — Terminal viewing
 
@@ -6206,7 +6224,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CLI-1.10** When a running subprocess closes an output pipe, the application shall deliver its buffered output to the streaming observer before the subprocess exits.
 
-**CLI-1.11** When env cannot find the requested command, the application shall report a typed command-not-found error on macOS and Linux.
+**CLI-1.11** When CLIRunner cannot find the requested command, the application shall report a typed command-not-found error on macOS and Linux.
 
 **CLI-1.12** When a command runs and exits 127, the application shall preserve its exit status and stderr.
 
@@ -6339,6 +6357,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CONTEXT-38** While the agent pane is visible, the application shall rebuild its scrollback map after about a second without timeline or scrollback size changes, ignore scroll-only viewport changes, rescan when a check every five seconds finds that the oldest scrollback row changed because output at the scrollback limit evicted rows, and not scan the scrollback while the pane is hidden.
 
 **CONTEXT-38.1** While output keeps evicting rows during the scrollback map's debounce interval, the application shall defer eviction-triggered captures until the oldest row settles.
+
+**CONTEXT-38.2** While a visible agent pane appends output or new messages without reflow, eviction, or history replacement, the application shall preserve previously located scrollback map marks and avoid full reads of unchanged older scrollback, falling back to a full scan after reflow, eviction, or history recovery.
 
 ### CONTEXT-39.x
 
@@ -6732,7 +6752,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.29** While a working agent's status pulses, the application shall animate the pulse without a SwiftUI update or layout pass per frame, so the main thread stays free for keyboard input.
 
-**PERF-1.30** When a key press reaches a pane that is already visible, the application shall neither resynchronize the pane's grid nor force a full repaint; it shall do both only when a key press reaches a pane not yet marked visible.
+**PERF-1.30** When a key press reaches a pane that is already visible, the application shall neither resynchronize the pane's grid nor un-occlude or repaint it; when a key press reaches a pane not yet marked visible, it shall un-occlude the surface and resynchronize the pane's grid without a redundant full repaint.
 
 **PERF-1.31** While the main thread is busy, the application shall still forward a paged terminal's typed input to its zmx stream, so keystrokes never wait for a main-thread turn.
 

@@ -360,6 +360,140 @@ struct MacFollowerTerminalViewTests {
         #expect(scroll.deliveries == 1)
     }
 
+    @Test("updateScrollbar short-circuits without reconciling or touching AppKit when followerGrid is nil")
+    func updateScrollbarShortCircuitsForLocalOwnerPane() throws {
+        _ = NSApplication.shared
+        let window = FollowerBackingWindow(size: CGSize(width: 800, height: 480), scale: 2)
+        defer { window.close() }
+        let scroll = CountingFollowerScrollView()
+        let clip = CountingFollowerClipView()
+        scroll.contentView = clip
+        let terminal = SurfaceNSView()
+        terminal.surfaceOperations = .init(setSize: { _, _, _ in }, size: { _ in .testSize132x43 }, refresh: { _ in }, setFocus: { _, _ in })
+        var readScrollbarCalls = 0
+        terminal.surfaceOperations.readScrollbar = { _ in
+            readScrollbarCalls += 1
+            return .init(total: 500, offset: 457, len: 43)
+        }
+        var metricCalls = 0
+        let view = MacFollowerTerminalView(terminalView: terminal, metrics: {
+            metricCalls += 1
+            return .testSize132x43
+        }, scrollView: scroll)
+        window.contentView = view
+        terminal.surface = UnsafeMutableRawPointer(bitPattern: 0x1234)!
+        defer { terminal.surface = nil }
+        view.layout()
+
+        scroll.writes = 0
+        clip.scrolls = 0
+        metricCalls = 0
+        readScrollbarCalls = 0
+
+        for total in UInt64(100)..<110 {
+            let updated = view.updateScrollbar(.init(total: total, offset: total - 43, len: 43))
+            #expect(!updated)
+        }
+        #expect(scroll.writes == 0)
+        #expect(clip.scrolls == 0)
+        #expect(metricCalls == 0)
+        #expect(readScrollbarCalls == 0)
+
+        // When the pane later becomes a follower, the stored scrollbar state is immediately reflected.
+        view.followerGrid = try DisplayGrid(cols: 45, rows: 43)
+        view.layout()
+        #expect(view.scrollView.documentView!.bounds.height > view.scrollView.contentSize.height)
+    }
+
+    @Test("Transient local checkpoint attach (showsFollowerChrome == false) never toggles NSScrollers or creates history surfaces")
+    func localCheckpointAttachAvoidsScrollersAndHistorySurface() throws {
+        _ = NSApplication.shared
+        let window = FollowerVisibilityWindow(contentRect: CGRect(x: 0, y: 0, width: 800, height: 480),
+                                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.exposed = true
+        defer { window.orderOut(nil) }
+        let scroll = CountingFollowerScrollView()
+        let terminal = SurfaceNSView()
+        terminal.surfaceOperations = .init(setSize: { _, _, _ in }, size: { _ in .testSize132x43 }, refresh: { _ in }, setFocus: { _, _ in })
+        var historySurfaceCreations = 0
+        let view = MacFollowerTerminalView(
+            terminalView: terminal,
+            metrics: { .testSize132x43 },
+            scrollView: scroll,
+            makeHistorySurface: { _, _ in
+                historySurfaceCreations += 1
+                return nil
+            }
+        )
+        view.showsFollowerChrome = false
+        window.contentView = view
+        terminal.surface = UnsafeMutableRawPointer(bitPattern: 0x1234)!
+        defer { terminal.surface = nil }
+        window.orderBack(nil)
+        view.layout()
+
+        // Populate scrollback (nativeRow > 0) before transient checkpoint attach
+        // to ensure scaledView stays visible inside the viewport (not pushed off-screen).
+        #expect(!view.updateScrollbar(.init(total: 500, offset: 457, len: 43)))
+        scroll.scrollerWrites = 0
+        view.followerGrid = try DisplayGrid(cols: 80, rows: 24)
+        view.layout()
+        #expect(!view.scrollView.hasVerticalScroller)
+        #expect(!view.scrollView.hasHorizontalScroller)
+        #expect(scroll.scrollerWrites == 0)
+        #expect(historySurfaceCreations == 0)
+        #expect(view.scrollView.contentView.bounds.intersects(view.scaledView.frame))
+        #expect(view.scaledView.frame.minY >= 0 && view.scaledView.frame.minY < view.scrollView.contentSize.height)
+        #expect(!view.reveal(row: 10))
+        #expect(!view.updateScrollbar(.init(total: 520, offset: 496, len: 24)))
+
+        view.followerGrid = nil
+        view.layout()
+        #expect(!view.scrollView.hasVerticalScroller)
+        #expect(!view.scrollView.hasHorizontalScroller)
+        #expect(scroll.scrollerWrites == 0)
+        #expect(historySurfaceCreations == 0)
+    }
+
+    @Test("SurfaceViewWrapper.applyUpdate skips needsLayout when theme, chrome, and followerGrid are unchanged")
+    func surfaceViewWrapperSkipsRedundantNeedsLayout() throws {
+        _ = NSApplication.shared
+        let window = FollowerBackingWindow(size: CGSize(width: 600, height: 400), scale: 2)
+        defer { window.close() }
+        let harness = SurfaceHandleTestHarness(surface: fakeSurface())
+        let handle = try #require(SurfaceHandle(
+            terminalID: PaneSlotID(), app: fakeApp(), worktreePath: "/tmp/wrapper",
+            socketPath: "/tmp/wrapper.sock", surfaceFactory: harness.factory
+        ))
+        let terminal = try #require(handle.view as? SurfaceNSView)
+        terminal.surfaceOperations = .init(
+            setSize: harness.factory.setSize,
+            size: harness.factory.size,
+            refresh: harness.factory.refresh,
+            setFocus: { _, _ in }
+        )
+        let view = MacFollowerTerminalView(terminalView: terminal, metrics: { .testSize132x43 })
+        view.showsFollowerChrome = handle.showsFollowerChrome
+        view.followerGrid = handle.presentationGrid
+        view.theme = .fallback
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        #expect(!view.needsLayout)
+
+        let wrapper = SurfaceViewWrapper(handle: handle, theme: .fallback, onFocusTerminal: {})
+        wrapper.applyUpdate(to: view)
+        #expect(!view.needsLayout)
+
+        // Changing the theme triggers layout.
+        let light = GhosttyTheme(core: GhosttyThemeColors(
+            backgroundRGB: .init(r: 0.95, g: 0.95, b: 0.95),
+            foregroundRGB: .init(r: 0.1, g: 0.1, b: 0.1)
+        ))
+        let updatedWrapper = SurfaceViewWrapper(handle: handle, theme: light, onFocusTerminal: {})
+        updatedWrapper.applyUpdate(to: view)
+        #expect(view.needsLayout)
+    }
+
     #if GRAFTTY_PAGED_HISTORY
     @Test("@spec OWN-2.10: When scrollback becomes available to a taller Mac follower, the application shall fill spare height with preceding history from the current native scrollbar without requiring input or a scrollbar callback.", arguments: [UInt16(200), 80])
     func mountedNativeFollowerDisplaysHistory(columns: UInt16) async throws {
@@ -514,8 +648,9 @@ struct MacFollowerTerminalViewTests {
 @MainActor
 private final class CountingFollowerScrollView: NSScrollView {
     var writes = 0
-    override var hasVerticalScroller: Bool { didSet { writes += 1 } }
-    override var hasHorizontalScroller: Bool { didSet { writes += 1 } }
+    var scrollerWrites = 0
+    override var hasVerticalScroller: Bool { didSet { writes += 1; scrollerWrites += 1 } }
+    override var hasHorizontalScroller: Bool { didSet { writes += 1; scrollerWrites += 1 } }
     override var frame: NSRect { didSet { writes += 1 } }
 }
 

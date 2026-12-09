@@ -1648,7 +1648,7 @@ struct HeadlessHostRuntimeTests {
         let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
         let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
         try handoff.publishContext(nil, worktree: root.path, emoji: nil)
-        let file = try #require(FileManager.default.contentsOfDirectory(at: handoff.rootDirectory, includingPropertiesForKeys: nil).first { $0.lastPathComponent.hasPrefix("context-") })
+        let file = handoff.contextURL(worktree: root.path)
         try FileManager.default.removeItem(at: file)
         try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
         try handoff.publish(.init(title: "Fix", completed: "Persisted.", next: "Review."), worktree: root.path, agentID: "one")

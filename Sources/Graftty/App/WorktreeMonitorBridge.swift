@@ -95,8 +95,8 @@ final class WorktreeMonitorBridge: WorktreeMonitorDelegate {
                 existing: previousWorktrees,
                 discovered: discovered
             )
-            binding.wrappedValue.repos[repoIdx].worktrees = result.merged
             if result.merged != previousWorktrees {
+                binding.wrappedValue.repos[repoIdx].worktrees = result.merged
                 // This delegate remains active with no visible window; the
                 // WindowGroup's `.onChange` observer may not exist then.
                 GrafttyApp.persistAppState(binding.wrappedValue)
@@ -310,8 +310,10 @@ final class WorktreeMonitorBridge: WorktreeMonitorDelegate {
             guard let repoIdx = binding.wrappedValue.repos.firstIndex(where: { $0.path == repoPath }),
                   let wtIdx = binding.wrappedValue.repos[repoIdx].worktrees.firstIndex(where: { $0.path == worktreePath }) else { return }
             // FSEvents delegate: runs with no window open (#604).
-            GrafttyApp.persistingChanges(to: binding) {
-                binding.wrappedValue.repos[repoIdx].worktrees[wtIdx].branch = match.branch
+            if binding.wrappedValue.repos[repoIdx].worktrees[wtIdx].branch != match.branch {
+                GrafttyApp.persistingChanges(to: binding) {
+                    binding.wrappedValue.repos[repoIdx].worktrees[wtIdx].branch = match.branch
+                }
             }
             store.refreshAutoTracking(repoPath: repoPath)
             if binding.wrappedValue.repos[repoIdx].worktrees[wtIdx].state.hasOnDiskWorktree {
