@@ -14,9 +14,13 @@ public final class AgentChatChannelClient: @unchecked Sendable {
 
     private enum ClientError: Error { case closed, rejected, timedOut }
 
-    private let channel: SubsystemChannel
+    private let parentChannel: Channel
+    private let parentHandler: NIOSSHHandler
+    private let subsystemReplyTimeout: Duration
     private let deadline: ReplyDeadline
     private let lock = NIOLock()
+    private var activeChannel: SubsystemChannel?
+    private var closed = false
     private var pending: [String: SSHReplyWaiter<AgentChatServerMessage>] = [:]
     private var updates: AsyncStream<AgentChatUpdate>.Continuation?
 
@@ -26,10 +30,18 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     }
 
     init(parentChannel: Channel, parentHandler: NIOSSHHandler, subsystemReplyTimeout: Duration, deadline: ReplyDeadline) {
-        channel = SubsystemChannel(
+        self.parentChannel = parentChannel
+        self.parentHandler = parentHandler
+        self.subsystemReplyTimeout = subsystemReplyTimeout
+        self.deadline = deadline
+    }
+
+    private func makeChannel(subsystem: String, compressed: Bool) -> SubsystemChannel {
+        SubsystemChannel(
             parentChannel: parentChannel,
             parentHandler: parentHandler,
-            subsystem: SSHChannelTypeNames.agentChat,
+            subsystem: subsystem,
+            compressed: compressed,
             // A failed open must not take the whole link down with it.
             closeParentOnOpenTimeout: false,
             reply: .acknowledged(timeout: subsystemReplyTimeout),
@@ -37,23 +49,32 @@ public final class AgentChatChannelClient: @unchecked Sendable {
                 closed: ClientError.closed, rejected: ClientError.rejected, timedOut: ClientError.timedOut
             )
         )
-        self.deadline = deadline
     }
 
-    /// Attaches to the tab's conversation. The channel closes when the
-    /// returned stream is no longer read.
+    /// Attaches to the tab's conversation. Negotiates `agent-chat-v2` (compressed)
+    /// and falls back transparently to `agent-chat-v1` on older hosts.
     public func open(worktreePath: String, agentID: String) async -> AgentChatFeed {
-        let (stream, continuation) = AsyncStream<AgentChatUpdate>.makeStream()
-        lock.withLock { updates = continuation }
         do {
-            try await channel.open(
-                onFrame: { [self] bytes in receive(bytes) },
-                onError: { [weak self] _ in self?.close() },
-                onClose: { [weak self] in self?.channelClosed() }
-            )
+            try await openChannel(subsystem: SSHChannelTypeNames.agentChatV2, compressed: true)
         } catch ClientError.rejected {
-            return .unavailable(Self.unsupported)
+            do {
+                try await openChannel(subsystem: SSHChannelTypeNames.agentChat, compressed: false)
+            } catch ClientError.rejected {
+                return .unavailable(Self.unsupported)
+            } catch {
+                return .unavailable(Self.unreachable)
+            }
         } catch {
+            return .unavailable(Self.unreachable)
+        }
+        let (stream, continuation) = AsyncStream<AgentChatUpdate>.makeStream()
+        let accepted = lock.withLock { () -> Bool in
+            guard !closed, activeChannel != nil else { return false }
+            updates = continuation
+            return true
+        }
+        guard accepted else {
+            continuation.finish()
             return .unavailable(Self.unreachable)
         }
         continuation.onTermination = { [weak self] _ in self?.close() }
@@ -69,6 +90,34 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         default:
             close()
             return .unavailable(Self.unreachable)
+        }
+    }
+
+    private func openChannel(subsystem: String, compressed: Bool) async throws {
+        let candidate = makeChannel(subsystem: subsystem, compressed: compressed)
+        guard lock.withLock({ guard !closed else { return false }; activeChannel = candidate; return true }) else {
+            throw ClientError.closed
+        }
+        do {
+            try await candidate.open(
+                onFrame: { [self] bytes in receive(bytes) },
+                onError: { [weak self] _ in
+                    guard let self else { return }
+                    if self.lock.withLock({ self.activeChannel === candidate }) { self.close() }
+                },
+                onClose: { [weak self] in
+                    guard let self else { return }
+                    if self.lock.withLock({ self.activeChannel === candidate }) { self.channelClosed() }
+                }
+            )
+        } catch {
+            // Clear activeChannel before closing so a rejected V2 candidate's
+            // onClose callback cannot tear down the subsequent V1 fallback.
+            lock.withLock {
+                if activeChannel === candidate { activeChannel = nil }
+            }
+            candidate.close()
+            throw error
         }
     }
 
@@ -92,7 +141,12 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     }
 
     public func close() {
-        channel.close()
+        let channel = lock.withLock { () -> SubsystemChannel? in
+            closed = true
+            defer { activeChannel = nil }
+            return activeChannel
+        }
+        channel?.close()
         channelClosed()
     }
 
@@ -101,7 +155,8 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         _ key: String, _ message: AgentChatClientMessage, onWritten: @escaping @Sendable () -> Void = {}
     ) async throws -> AgentChatServerMessage {
         let body = try JSONEncoder.shared.encode(message)
-        guard body.count <= AgentChatClientMessage.maximumEncodedBytes, let child = channel.channel else {
+        guard body.count <= AgentChatClientMessage.maximumEncodedBytes,
+              let child = lock.withLock({ activeChannel?.channel }) else {
             throw ClientError.closed
         }
         let waiter = SSHReplyWaiter<AgentChatServerMessage>()

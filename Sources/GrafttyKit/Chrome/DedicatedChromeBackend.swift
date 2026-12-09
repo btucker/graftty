@@ -97,10 +97,30 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
                 try await select(id, tabs: try await listTabs())
             }
         case .select(let id): try await select(id, tabs: tabs)
-        case .list: break
-        case .frame(let id):
+        case .list:
+            if let id = selectedTabID, !tabs.contains(where: { $0.id == id }) { await stopCapture() }
+            try await refreshNavigationAvailability()
+            return .init(tabs: tabs, selectedTabID: selectedTabID, frame: latestFrame,
+                         canGoBack: canGoBack, canGoForward: canGoForward,
+                         width: selectedTabID == nil ? nil : viewportWidth,
+                         height: selectedTabID == nil ? nil : viewportHeight,
+                         viewportID: selectedTabID == nil ? nil : viewportID)
+        case .frame(let id, let lastSequence):
             if !tabs.contains(where: { $0.id == id }) { await stopCapture() }
             else { try requireSelected(id, tabs: tabs) }
+            try await refreshNavigationAvailability()
+            if let lastSequence, let latest = latestFrame, latest.tabID == id, latest.sequence == lastSequence {
+                return .init(tabs: tabs, selectedTabID: selectedTabID, frame: nil, frameUnchanged: true,
+                             canGoBack: canGoBack, canGoForward: canGoForward,
+                             width: selectedTabID == nil ? nil : viewportWidth,
+                             height: selectedTabID == nil ? nil : viewportHeight,
+                             viewportID: selectedTabID == nil ? nil : viewportID)
+            }
+            return .init(tabs: tabs, selectedTabID: selectedTabID, frame: latestFrame,
+                         canGoBack: canGoBack, canGoForward: canGoForward,
+                         width: selectedTabID == nil ? nil : viewportWidth,
+                         height: selectedTabID == nil ? nil : viewportHeight,
+                         viewportID: selectedTabID == nil ? nil : viewportID)
         case .tap(let id, let x, let y):
             try requireInputReady(id, tabs: tabs)
             let point: [String: Any] = ["x": x * Double(viewportWidth), "y": y * Double(viewportHeight), "button": "left", "clickCount": 1]

@@ -194,11 +194,11 @@ public enum WebControlEnvelope: Equatable {
             if ypixel > 0 { object["ypixel"] = ypixel }
             return Self.encodeObject(object)
         case let .imagePaste(message):
-            let data = try! JSONEncoder().encode(message)
+            let data = try! JSONEncoder.shared.encode(message)
             let object = try! JSONSerialization.jsonObject(with: data)
             return Self.encodeObject(["type": "imagePaste", "message": object])
         case let .ownership(snapshot):
-            let snapshotData = try! JSONEncoder().encode(snapshot)
+            let snapshotData = try! JSONEncoder.shared.encode(snapshot)
             let snapshotObject = try! JSONSerialization.jsonObject(with: snapshotData)
             return Self.encodeObject(["snapshot": snapshotObject, "type": "ownership"])
         }
@@ -258,7 +258,7 @@ public enum WebControlEnvelope: Equatable {
     }
 
     private static func encodeObject(_ object: [String: Any]) -> String {
-        let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
         return String(data: data, encoding: .utf8)!
     }
 }

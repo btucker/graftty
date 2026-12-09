@@ -197,8 +197,12 @@ let package = Package(
             .product(name: "Crypto", package: "swift-crypto"),
         ], swiftSettings: strictWarnings),
         .target(
+            name: "CGrafttyZlib",
+            linkerSettings: [.linkedLibrary("z")]
+        ),
+        .target(
             name: "GrafttyProtocol",
-            dependencies: cryptoDependencies,
+            dependencies: ["CGrafttyZlib"] + cryptoDependencies,
             exclude: isLinux ? ["UI"] : [],
             swiftSettings: strictWarnings
         ),
@@ -242,6 +246,7 @@ let package = Package(
         .target(
             name: "GrafttyTunnel",
             dependencies: [
+                "GrafttyProtocol",
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOExtras", package: "swift-nio-extras"),

@@ -109,6 +109,30 @@ public actor WorktreePanesStore {
         await driver.shutdown()
     }
 
+    public var supportsKeepalive: Bool {
+        (driver as? PanesStateKeepaliveSupporting)?.supportsKeepalive ?? false
+    }
+
+    func ping(deadline: ReplyDeadline) async throws {
+        guard let keepalive = driver as? PanesStateKeepaliveSupporting else {
+            throw PanesStateChannelClient.ClientError.subsystemRejected
+        }
+        try await keepalive.ping(deadline: deadline)
+    }
+
+    /// Applies a lightweight resource-only sample without republishing `[WorktreePanes]`.
+    public func applyResources(_ sample: HostResourceSnapshot, receivedAt: Date = Date()) {
+        guard case .closed = connectionState else {
+            guard sample.isValid else { return }
+            sidebar?.hostResources = sample
+            if sample.sampledAt <= receivedAt.timeIntervalSince1970 + 5,
+               resourceObservation.map({ sample.sampledAt > $0.sample.sampledAt }) ?? true {
+                resourceObservation = HostResourceObservation(sample: sample, receivedAt: receivedAt.timeIntervalSince1970)
+            }
+            return
+        }
+    }
+
     /// Called by the channel driver's `onSnapshot` callback when a new
     /// snapshot arrives. Wired up by whoever constructs the driver +
     /// store (see Task 12 for production wiring; tests inject directly).
@@ -222,3 +246,14 @@ public protocol SidebarSnapshotProviding: Sendable {
     var sidebarSnapshot: SidebarSnapshot? { get }
 }
 extension PanesStateChannelClient: SidebarSnapshotProviding {}
+
+public protocol PanesStateResourcesConfigurable: Sendable {
+    func setOnResources(_ onResources: @escaping PanesStateChannelClient.OnResources)
+}
+extension PanesStateChannelClient: PanesStateResourcesConfigurable {}
+
+protocol PanesStateKeepaliveSupporting: Sendable {
+    var supportsKeepalive: Bool { get }
+    func ping(deadline: ReplyDeadline) async throws
+}
+extension PanesStateChannelClient: PanesStateKeepaliveSupporting {}

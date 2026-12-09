@@ -79,14 +79,21 @@ struct AgentChatChannelClientTests {
         }
 
         func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
-            guard event is SSHChannelRequestEvent.SubsystemRequest else {
+            guard let request = event as? SSHChannelRequestEvent.SubsystemRequest else {
                 context.fireUserInboundEventTriggered(event)
                 return
             }
-            if host.refusesSubsystem {
-                context.triggerUserOutboundEvent(ChannelFailureEvent(), promise: nil)
+            // This mock speaks uncompressed agent-chat v1; reject unknown/v2 subsystems
+            // just like a pre-v2 host so the client exercises its v2->v1 fallback.
+            if host.refusesSubsystem || request.subsystem != SSHChannelTypeNames.agentChat {
+                if request.wantReply {
+                    context.triggerUserOutboundEvent(ChannelFailureEvent(), promise: nil)
+                }
+                context.close(promise: nil)
             } else {
-                context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil)
+                if request.wantReply {
+                    context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil)
+                }
             }
         }
     }

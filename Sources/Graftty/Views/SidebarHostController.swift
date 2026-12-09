@@ -100,15 +100,32 @@ final class SidebarHostController: ObservableObject {
         remoteImageTask = Task { [weak self] in
             guard let self else { return }
             defer { remoteImageTask = nil }
-            for project in remote.projects where project.isAvailable {
-                guard !Task.isCancelled else { return }
-                guard let revision = project.iconRevision else { continue }
-                await remoteIconCache.load(for: project) {
-                    if case .icon(let data) = await remoteMacsModel.sendRelayedWorktreeManagement(
-                        .projectIcon(repositoryID: project.repositoryID, revision: revision)) { return data }
-                    return nil
+            let projectsToLoad = remote.projects.filter { $0.isAvailable && $0.iconRevision != nil }
+            await withTaskGroup(of: Void.self) { group in
+                var iterator = projectsToLoad.makeIterator()
+                for _ in 0..<4 {
+                    guard let project = iterator.next(), let revision = project.iconRevision else { break }
+                    group.addTask { @MainActor in
+                        await self.remoteIconCache.load(for: project) {
+                            if case .icon(let data) = await remoteMacsModel.sendRelayedWorktreeManagement(
+                                .projectIcon(repositoryID: project.repositoryID, revision: revision)) { return data }
+                            return nil
+                        }
+                    }
+                }
+                while await group.next() != nil {
+                    guard !Task.isCancelled else { group.cancelAll(); return }
+                    guard let project = iterator.next(), let revision = project.iconRevision else { continue }
+                    group.addTask { @MainActor in
+                        await self.remoteIconCache.load(for: project) {
+                            if case .icon(let data) = await remoteMacsModel.sendRelayedWorktreeManagement(
+                                .projectIcon(repositoryID: project.repositoryID, revision: revision)) { return data }
+                            return nil
+                        }
+                    }
                 }
             }
+            guard !Task.isCancelled else { return }
             let availableProjects = Set(remote.projects.filter(\.isAvailable).map(ProjectIconCache.Key.init))
             let worktrees = remote.worktrees.filter { availableProjects.contains(ProjectIconCache.Key($0)) }
             await loadRemoteDrawings(worktrees) {
@@ -179,9 +196,9 @@ final class SidebarHostController: ObservableObject {
         return nil
     }
 
-    let remoteIconCache = ProjectIconCache()
+    let remoteIconCache = ProjectIconCache(diskCacheDirectory: DiskRevisionCache.defaultIconsDirectory)
     var remoteIcons: [ProjectIconCache.Key: Data] { remoteIconCache.icons }
-    let remoteDrawingCache = WorktreeDrawingCache()
+    let remoteDrawingCache = WorktreeDrawingCache(diskCacheDirectory: DiskRevisionCache.defaultDrawingsDirectory)
 
     func remoteDrawingData(for worktree: WorktreePanes) -> Data? {
         guard case .drawing(let revision, _) = worktree.iconIdentity else { return nil }
@@ -190,15 +207,35 @@ final class SidebarHostController: ObservableObject {
 
     /// Call with live, relay-promoted rows so requests use the delivering host's route.
     func loadRemoteDrawings(_ worktrees: [WorktreePanes],
-                            send: (WorktreeManagementRequest) async -> WorktreeManagementResponse?) async {
-        for worktree in worktrees {
-            guard !Task.isCancelled else { return }
-            guard case .drawing(let revision, _) = worktree.iconIdentity else { continue }
-            await remoteDrawingCache.load(revision: revision) {
-                if case .icon(let data) = await send(.worktreeIcon(worktreeID: worktree.path, revision: revision)) {
-                    return data
+                            send: @escaping @MainActor (WorktreeManagementRequest) async -> WorktreeManagementResponse?) async {
+        let pending = worktrees.compactMap { worktree -> (WorktreePanes, String)? in
+            guard case .drawing(let revision, _) = worktree.iconIdentity else { return nil }
+            return (worktree, revision)
+        }
+        await withTaskGroup(of: Void.self) { group in
+            var iterator = pending.makeIterator()
+            for _ in 0..<4 {
+                guard let (worktree, revision) = iterator.next() else { break }
+                group.addTask { @MainActor in
+                    await self.remoteDrawingCache.load(revision: revision) {
+                        if case .icon(let data) = await send(.worktreeIcon(worktreeID: worktree.path, revision: revision)) {
+                            return data
+                        }
+                        return nil
+                    }
                 }
-                return nil
+            }
+            while await group.next() != nil {
+                guard !Task.isCancelled else { group.cancelAll(); return }
+                guard let (worktree, revision) = iterator.next() else { continue }
+                group.addTask { @MainActor in
+                    await self.remoteDrawingCache.load(revision: revision) {
+                        if case .icon(let data) = await send(.worktreeIcon(worktreeID: worktree.path, revision: revision)) {
+                            return data
+                        }
+                        return nil
+                    }
+                }
             }
         }
     }

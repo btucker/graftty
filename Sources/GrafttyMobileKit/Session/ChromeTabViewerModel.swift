@@ -135,7 +135,11 @@ final class ChromeTabViewerModel {
             while !Task.isCancelled, generation == epoch {
                 try await Task.sleep(for: .milliseconds(250))
                 if pendingCount == 0 {
-                    await send(state.selectedTabID.map { .frame(tabID: $0) } ?? .list, target: target, polling: true)
+                    let action: ChromeTabAction = state.selectedTabID.map { tabID in
+                        let seq = shownFrame?.tabID == tabID ? shownFrame?.sequence : nil
+                        return .frame(tabID: tabID, lastSequence: seq)
+                    } ?? .list
+                    await send(action, target: target, polling: true)
                 }
             }
         } catch {
@@ -180,7 +184,11 @@ final class ChromeTabViewerModel {
             lastAppliedOrdinal = ordinal
             error = reply.error
             if pendingSelectionOrdinal == ordinal { pendingSelectionOrdinal = nil }
-            guard let next = reply.state else { invalidateFrame(); return false }
+            guard var next = reply.state else { invalidateFrame(); return false }
+            if next.frame == nil, next.frameUnchanged == true,
+               let currentFrame = state.frame, currentFrame.tabID == next.selectedTabID {
+                next.frame = currentFrame
+            }
             state = next
             if reply.error == nil, let selected = next.selectedTabID { reconnectTabID = selected }
             updateImage(next)

@@ -1,10 +1,15 @@
 import Foundation
 
 extension JSONEncoder {
-    /// Encoder with Foundation's default configuration, shared so per-frame
-    /// wire paths don't allocate one each time. Encoding is thread-safe;
+    /// Encoder with `.withoutEscapingSlashes` enabled, shared so per-frame
+    /// wire paths don't allocate one each time and paths/URLs/Base64 payloads
+    /// are never inflated by escaping `/` as `\/`. Encoding is thread-safe;
     /// never change its configuration.
-    package static let shared = JSONEncoder()
+    package static let shared: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        return encoder
+    }()
 
     /// Encoder preconfigured with the iso8601 date strategy that every
     /// Graftty wire shape uses for `Date` fields.

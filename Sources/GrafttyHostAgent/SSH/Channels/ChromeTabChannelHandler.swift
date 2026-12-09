@@ -12,12 +12,19 @@ public final class ChromeTabChannelHandler: ChannelInboundHandler, @unchecked Se
     private let viewerID = UUID()
     private let mutator: Mutator
     private let onDisconnect: OnDisconnect
+    private let binaryResponses: Bool
     // These properties are confined to the channel event loop.
     private var task: Task<Void, Never>?
     private var inactive = false
 
-    public init(deviceID: RemoteDeviceID, mutator: @escaping Mutator, onDisconnect: @escaping OnDisconnect) {
-        self.deviceID = deviceID; self.mutator = mutator; self.onDisconnect = onDisconnect
+    public init(
+        deviceID: RemoteDeviceID,
+        mutator: @escaping Mutator,
+        onDisconnect: @escaping OnDisconnect,
+        binaryResponses: Bool = false
+    ) {
+        self.deviceID = deviceID; self.mutator = mutator
+        self.onDisconnect = onDisconnect; self.binaryResponses = binaryResponses
     }
 
     public func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -27,9 +34,10 @@ public final class ChromeTabChannelHandler: ChannelInboundHandler, @unchecked Se
             context.close(promise: nil); return
         }
         let channel = context.channel
-        task = Task { [mutator, deviceID, viewerID] in
+        task = Task { [mutator, deviceID, viewerID, binaryResponses] in
             let response = await mutator(request, deviceID, viewerID)
-            guard !Task.isCancelled, let body = try? response.encoded(), body.count <= ChromeTabRequest.maximumResponseBytes else {
+            let encoded = binaryResponses ? (try? response.encodedBinary()) : (try? response.encoded())
+            guard !Task.isCancelled, let body = encoded, body.count <= ChromeTabRequest.maximumResponseBytes else {
                 channel.close(promise: nil); return
             }
             channel.eventLoop.execute { [self] in

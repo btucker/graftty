@@ -53,6 +53,7 @@ public final class SSHTCPBridge: ChannelInboundHandler, @unchecked Sendable {
         }
         let tcp = NWProtocolTCP.Options()
         tcp.connectionTimeout = 10
+        tcp.noDelay = true
         let connection = NWConnection(host: NWEndpoint.Host(host), port: port,
                                       using: NWParameters(tls: nil, tcp: tcp))
         let ready = channel.eventLoop.makePromise(of: Void.self)
@@ -211,6 +212,7 @@ public enum SSHTCPBridge {
         return channel.setOption(ChannelOptions.autoRead, value: false).flatMap {
             ClientBootstrap(group: channel.eventLoop)
                 .connectTimeout(.seconds(10))
+                .channelOption(ChannelOptions.tcpOption(.tcp_nodelay), value: 1)
                 .channelOption(ChannelOptions.autoRead, value: false)
                 .channelOption(ChannelOptions.recvAllocator, value: FixedSizeRecvByteBufferAllocator(capacity: 48 * 1024))
                 .channelInitializer { tcp in

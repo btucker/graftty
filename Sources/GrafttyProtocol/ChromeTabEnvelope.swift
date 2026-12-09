@@ -6,7 +6,7 @@ public enum ChromeTabAction: Codable, Equatable, Sendable {
     case launch(url: String)
     case launchOffer(id: UUID, url: String)
     case select(tabID: String)
-    case frame(tabID: String)
+    case frame(tabID: String, lastSequence: UInt64? = nil)
     case tap(tabID: String, x: Double, y: Double)
     case scroll(tabID: String, x: Double, y: Double, deltaX: Double, deltaY: Double)
     case text(tabID: String, text: String)
@@ -19,7 +19,7 @@ public enum ChromeTabAction: Codable, Equatable, Sendable {
     public var tabID: String? {
         switch self {
         case .list, .launch, .launchOffer: return nil
-        case .select(let id), .frame(let id), .tap(let id, _, _), .scroll(let id, _, _, _, _), .text(let id, _), .key(let id, _), .back(let id), .forward(let id), .reload(let id), .viewport(let id, _, _): return id
+        case .select(let id), .frame(let id, _), .tap(let id, _, _), .scroll(let id, _, _, _, _), .text(let id, _), .key(let id, _), .back(let id), .forward(let id), .reload(let id), .viewport(let id, _, _): return id
         }
     }
 
@@ -83,6 +83,9 @@ public struct ChromeTabState: Codable, Equatable, Sendable {
     public var tabs: [ChromeTab]
     public var selectedTabID: String?
     public var frame: ChromeTabFrame?
+    /// True when the client supplied `lastSequence` matching the latest frame
+    /// and the host omitted the unchanged JPEG bytes to avoid redundant transfer.
+    public var frameUnchanged: Bool?
     /// Unspecified when no tab is selected or an older host omits history metadata.
     public var canGoBack: Bool?
     public var canGoForward: Bool?
@@ -90,9 +93,11 @@ public struct ChromeTabState: Codable, Equatable, Sendable {
     public var height: Int?
     public var viewportID: UInt64?
     public init(tabs: [ChromeTab] = [], selectedTabID: String? = nil, frame: ChromeTabFrame? = nil,
+                frameUnchanged: Bool? = nil,
                 canGoBack: Bool? = nil, canGoForward: Bool? = nil,
                 width: Int? = nil, height: Int? = nil, viewportID: UInt64? = nil) {
         self.tabs = tabs; self.selectedTabID = selectedTabID; self.frame = frame
+        self.frameUnchanged = frameUnchanged
         self.canGoBack = canGoBack; self.canGoForward = canGoForward
         self.width = width; self.height = height; self.viewportID = viewportID
     }
@@ -105,8 +110,59 @@ public struct ChromeTabResponse: Codable, Equatable, Sendable {
 
     /// Base64 JPEGs can contain many slashes. Escaping each slash doubles wire size.
     public func encoded() throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.withoutEscapingSlashes]
-        return try encoder.encode(self)
+        try JSONEncoder.shared.encode(self)
+    }
+
+    private static let binaryMagic: [UInt8] = [0x89, 0x47, 0x43, 0x54] // "\x89GCT"
+    private static let binaryVersion: UInt8 = 1
+    private static let metadataLimit = 256 * 1024
+
+    /// Binary wire form for `chrome-tabs-v2`: carries raw JPEG bytes without Base64
+    /// expansion (`[4B "\x89GCT"][1B ver][4B metaLen][JSON metadata][raw JPEG]`).
+    public func encodedBinary() throws -> Data {
+        guard let state, let frame = state.frame, !frame.jpeg.isEmpty else {
+            return try encoded()
+        }
+        var strippedState = state
+        strippedState.frame = ChromeTabFrame(
+            tabID: frame.tabID, jpeg: Data(), sequence: frame.sequence,
+            width: frame.width, height: frame.height, viewportID: frame.viewportID
+        )
+        let metadata = try JSONEncoder.shared.encode(ChromeTabResponse(state: strippedState, error: error))
+        guard metadata.count <= Self.metadataLimit else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Chrome metadata too large"))
+        }
+        let count = UInt32(metadata.count)
+        var wire = Data(Self.binaryMagic)
+        wire.reserveCapacity(9 + metadata.count + frame.jpeg.count)
+        wire.append(contentsOf: [
+            Self.binaryVersion,
+            UInt8(count >> 24), UInt8(truncatingIfNeeded: count >> 16),
+            UInt8(truncatingIfNeeded: count >> 8), UInt8(truncatingIfNeeded: count)
+        ])
+        wire.append(metadata)
+        wire.append(frame.jpeg)
+        return wire
+    }
+
+    public static func decodeAuto(_ wire: Data) throws -> ChromeTabResponse {
+        guard wire.starts(with: binaryMagic) else {
+            return try JSONDecoder.shared.decode(ChromeTabResponse.self, from: wire)
+        }
+        let header = Array(wire.prefix(9))
+        guard header.count == 9, header[4] == binaryVersion else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Invalid Chrome binary header"))
+        }
+        let metaLen = Int(UInt32(header[5]) << 24 | UInt32(header[6]) << 16 | UInt32(header[7]) << 8 | UInt32(header[8]))
+        guard metaLen > 0, metaLen <= metadataLimit, metaLen <= wire.count - 9 else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Invalid Chrome metadata length"))
+        }
+        var response = try JSONDecoder.shared.decode(ChromeTabResponse.self, from: Data(wire.dropFirst(9).prefix(metaLen)))
+        let jpeg = Data(wire.dropFirst(9 + metaLen))
+        guard jpeg.count <= ChromeTabFrame.maximumJPEGBytes, response.state?.frame != nil else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Invalid Chrome JPEG payload"))
+        }
+        response.state?.frame?.jpeg = jpeg
+        return response
     }
 }

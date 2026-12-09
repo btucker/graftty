@@ -45,6 +45,7 @@ public actor DirectSSHHostServer {
         pagedFactory: PagedTerminalStreamFactory? = nil,
         panesStateSubscribe: @escaping PanesStateChannelHandler.Subscribe,
         panesStateV2Subscribe: PanesStateChannelHandler.Subscribe? = nil,
+        panesStateV2CompressedSubscribe: PanesStateChannelHandler.Subscribe? = nil,
         paneControlMutator: @escaping PaneControlChannelHandler.Mutator,
         worktreeManagementMutator: WorktreeManagementChannelHandler.Mutator? = nil,
         projectSetupMutator: ProjectSetupMutator? = nil,
@@ -64,6 +65,7 @@ public actor DirectSSHHostServer {
             streamFactory: streamFactory, pagedFactory: pagedFactory,
             panesStateSubscribe: panesStateSubscribe,
             panesStateV2Subscribe: panesStateV2Subscribe ?? panesStateSubscribe,
+            panesStateV2CompressedSubscribe: panesStateV2CompressedSubscribe ?? panesStateV2Subscribe ?? panesStateSubscribe,
             paneControlMutator: paneControlMutator,
             worktreeManagementMutator: worktreeManagementMutator ?? { _ in
                 .error(code: "unavailable", message: "worktree management is unavailable", forceAllowed: false, shortStatus: nil)
@@ -117,6 +119,7 @@ public actor DirectSSHHostServer {
         do {
             let channel = try await ServerBootstrap(group: group)
                 .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+                .childChannelOption(ChannelOptions.socketOption(.so_keepalive), value: 1)
                 .childChannelOption(ChannelOptions.tcpOption(.tcp_nodelay), value: 1)
                 .childChannelInitializer(connectionInitializer(connections: connections))
                 .bind(numericOrResolvedHost: host, port: port).get()
@@ -178,7 +181,7 @@ public actor DirectSSHHostServer {
 
     private func prepareTransport() -> (MultiThreadedEventLoopGroup, DirectSSHConnections) {
         if let group, let connections { return (group, connections) }
-        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: max(2, min(System.coreCount, 4)))
         let connections = DirectSSHConnections()
         self.group = group
         self.connections = connections

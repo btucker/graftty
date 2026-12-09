@@ -76,6 +76,11 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     }
     private var takeover = Takeover.idle
     private var takeoverTimeout: Task<Void, Never>?
+    private var lastOwnerResizeSentAt: ContinuousClock.Instant?
+    private var pendingCoalescedResize: (epoch: UInt64, cols: UInt16, rows: UInt16)?
+    private var resizeCoalesceToken: UUID?
+    private var resizeCoalesceTask: Task<Void, Never>?
+    private static let resizeCoalesceInterval: Duration = .milliseconds(75)
     private var didReportUnexpectedClose = false
     private var surfaceAccess: MacPagedSurface?
     private var attachmentGrid: DisplayGrid?
@@ -322,21 +327,72 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         sendTask?.cancel()
         sendTask = nil
         sendQueue.removeAll()
+        resizeCoalesceTask?.cancel()
+        resizeCoalesceTask = nil
+        resizeCoalesceToken = nil
+        pendingCoalescedResize = nil
     }
 
     private func receiveResize(cols: UInt16, rows: UInt16) {
         lock.withLock {
             guard lifecycle != .closed, !isRestoringGridLocked, !applyingOwnerPresentation else { return }
             if client.supportsWebControlTextFrames {
-                if isOwnerLocked, let snapshot = ownershipSnapshot,
-                   snapshot.grid.cols != cols || snapshot.grid.rows != rows {
-                    enqueueOwnerResizeLocked(epoch: snapshot.epoch, cols: cols, rows: rows)
+                if isOwnerLocked, let snapshot = ownershipSnapshot {
+                    if snapshot.grid.cols == cols && snapshot.grid.rows == rows {
+                        resizeCoalesceTask?.cancel()
+                        resizeCoalesceTask = nil
+                        resizeCoalesceToken = nil
+                        pendingCoalescedResize = nil
+                        return
+                    }
+                    let now = ContinuousClock.now
+                    if let last = lastOwnerResizeSentAt, now - last < Self.resizeCoalesceInterval {
+                        pendingCoalescedResize = (snapshot.epoch, cols, rows)
+                        if resizeCoalesceTask == nil {
+                            let delay = Self.resizeCoalesceInterval - (now - last)
+                            let token = UUID()
+                            resizeCoalesceToken = token
+                            resizeCoalesceTask = Task { [weak self] in
+                                do {
+                                    try await Task.sleep(for: delay)
+                                } catch {
+                                    return
+                                }
+                                self?.flushCoalescedResize(token: token)
+                            }
+                        }
+                    } else {
+                        lastOwnerResizeSentAt = now
+                        pendingCoalescedResize = nil
+                        resizeCoalesceTask?.cancel()
+                        resizeCoalesceTask = nil
+                        resizeCoalesceToken = nil
+                        enqueueOwnerResizeLocked(epoch: snapshot.epoch, cols: cols, rows: rows)
+                    }
                 }
             } else {
                 enqueueOutboundLocked { client in
                     await client.resize(cols: Int(cols), rows: Int(rows))
                 }
             }
+        }
+    }
+
+    private func flushCoalescedResize(token: UUID) {
+        lock.withLock {
+            guard resizeCoalesceToken == token else { return }
+            resizeCoalesceTask = nil
+            resizeCoalesceToken = nil
+            guard lifecycle != .closed, !isRestoringGridLocked, !applyingOwnerPresentation,
+                  isOwnerLocked, let pending = pendingCoalescedResize,
+                  let snapshot = ownershipSnapshot, snapshot.epoch == pending.epoch else {
+                pendingCoalescedResize = nil
+                return
+            }
+            pendingCoalescedResize = nil
+            guard snapshot.grid.cols != pending.cols || snapshot.grid.rows != pending.rows else { return }
+            lastOwnerResizeSentAt = .now
+            enqueueOwnerResizeLocked(epoch: pending.epoch, cols: pending.cols, rows: pending.rows)
         }
     }
 

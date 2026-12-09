@@ -12,6 +12,10 @@ public protocol RemoteHostLink: PanesStateDriverMaking {
     ) async
     func makePaneControlDriver() async throws -> any PaneControlChannelDriver
     func makeWorktreeManagementDriver() async throws -> any WorktreeManagementChannelDriver
+    func sendWorktreeManagement(
+        _ request: WorktreeManagementRequest
+    ) async throws -> WorktreeManagementResponse
+    func openProjectSetupChannel() async throws -> ProjectSetupSend
     func makeTeamClient(
         handler: @escaping TeamRPCSession.Handler,
         onClose: @escaping @Sendable () async -> Void
