@@ -63,12 +63,17 @@ public final class PagedTerminalCoordinator {
     private let renderer: any PagedTerminalRenderer
     private let send: @MainActor (PagedTerminalRequest) async throws -> Void
     private let requestTimeout: Duration
+    @ObservationIgnored public private(set) var maxInFlightPages: Int
     private var checkpoint: PagedTerminalCheckpoint?
     private var generation: UInt64 = 0
     private var nextRequestID: UInt64 = 0
     private var nextOrdinal: [UInt64] = [0, 0]
+    private var issuedOrdinal: [UInt64] = [0, 0]
     private var remaining = [false, false]
-    private var pending: PagedTerminalHistoryRequest?
+    /// Ordered FIFO pipeline of outstanding history requests (`>= 2` in flight).
+    private var inFlight: [PagedTerminalHistoryRequest] = []
+    private var bufferedPages: [UInt64: PagedTerminalPage] = [:]
+    private var bufferedFailures: [UInt64: PagedTerminalHistoryFailure] = [:]
     private var retryRequest: PagedTerminalHistoryRequest?
     private var timeout: Task<Void, Never>?
     private struct RendererOperation {
@@ -91,12 +96,18 @@ public final class PagedTerminalCoordinator {
 #endif
 
     public init(renderer: any PagedTerminalRenderer, requestTimeout: Duration = .seconds(15),
+                maxInFlightPages: Int = 2,
                 diagnosticNow: @escaping @MainActor () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
                 send: @escaping @MainActor (PagedTerminalRequest) async throws -> Void) {
         self.renderer = renderer
         self.requestTimeout = requestTimeout
+        self.maxInFlightPages = max(1, maxInFlightPages)
         self.diagnosticNow = diagnosticNow
         self.send = send
+    }
+
+    public func setMaxInFlightPages(_ limit: Int) {
+        maxInFlightPages = max(1, limit)
     }
 
     /// Returns a grid only when this event committed source dimensions.
@@ -150,6 +161,7 @@ public final class PagedTerminalCoordinator {
                                hasPrimaryHistory: value.hasPrimaryHistory,
                                hasAlternateHistory: value.hasAlternateHistory)
             nextOrdinal = [0, 0]
+            issuedOrdinal = [0, 0]
             remaining = [value.hasPrimaryHistory, value.hasAlternateHistory]
             historyRevision &+= 1
             hasCurrentSnapshot = true
@@ -157,49 +169,76 @@ public final class PagedTerminalCoordinator {
             return try DisplayGrid(cols: value.cols, rows: value.rows)
 
         case .page(let page):
-            guard pending == page.request, page.data.count <= PagedTerminalLimits.pageBytes else { return nil }
-            // The network request has completed. Import can wait behind live
-            // output; timing it out now would lose the committed page ordinal.
-            timeout?.cancel()
-            timeout = nil
-            let applyingGeneration = generation
-            let result: PagedTerminalPageResult
-            if page.data.isEmpty {
-                result = page.complete ? .applied : .failed
-            } else {
-                result = await renderer.appendHistory(page.data, screen: page.screen, generation: generation)
+            guard page.data.count <= PagedTerminalLimits.pageBytes else { return nil }
+            guard inFlight.contains(page.request) else { return nil }
+            if inFlight.first != page.request {
+                bufferedPages[page.request.requestID] = page
+                return nil
             }
-            guard generation == applyingGeneration, pending == page.request else { return nil }
-            cancelPending()
-            switch result {
-            case .applied:
-                if !page.data.isEmpty { historyRevision &+= 1 }
-                nextOrdinal[Int(page.screen)] &+= 1
-                remaining[Int(page.screen)] = !page.complete
-                status = remaining.contains(true) ? .available : .complete
-            case .requiresRecovery:
-                status = .requiresRecovery
-            case .stale:
-                hasCurrentSnapshot = false
-                status = .requiresRecovery
-            case .limit:
-                status = .limit
-            case .failed:
-                retryRequest = page.request
-                status = .unavailable
+            var currentPage: PagedTerminalPage? = page
+            while let activePage = currentPage {
+                currentPage = nil
+                guard inFlight.first == activePage.request else { break }
+                // The network request has completed. Import can wait behind live
+                // output; timing it out now would lose the committed page ordinal.
+                timeout?.cancel()
+                timeout = nil
+                let applyingGeneration = generation
+                let result: PagedTerminalPageResult
+                if activePage.data.isEmpty {
+                    result = activePage.complete ? .applied : .failed
+                } else {
+                    result = await renderer.appendHistory(activePage.data, screen: activePage.screen, generation: generation)
+                }
+                guard generation == applyingGeneration, inFlight.first == activePage.request else { return nil }
+                inFlight.removeFirst()
+                let screenIndex = Int(activePage.screen)
+                switch result {
+                case .applied:
+                    if !activePage.data.isEmpty { historyRevision &+= 1 }
+                    nextOrdinal[screenIndex] &+= 1
+                    remaining[screenIndex] = !activePage.complete
+                    if activePage.complete {
+                        // Drop speculative trailing requests for this screen; their
+                        // empty complete replies will be ignored benignly.
+                        inFlight.removeAll { $0.screen == activePage.screen }
+                        issuedOrdinal[screenIndex] = nextOrdinal[screenIndex]
+                    }
+                    if let nextHead = inFlight.first {
+                        status = .loading
+                        startHeadTimeout(for: nextHead)
+                        if let buffered = bufferedPages.removeValue(forKey: nextHead.requestID) {
+                            currentPage = buffered
+                        } else if let bufferedFailure = bufferedFailures.removeValue(forKey: nextHead.requestID) {
+                            applyUnavailable(bufferedFailure)
+                        }
+                    } else {
+                        status = remaining.contains(true) ? .available : .complete
+                    }
+                case .requiresRecovery:
+                    cancelPending()
+                    status = .requiresRecovery
+                case .stale:
+                    cancelPending()
+                    hasCurrentSnapshot = false
+                    status = .requiresRecovery
+                case .limit:
+                    cancelPending()
+                    status = .limit
+                case .failed:
+                    cancelPending()
+                    retryRequest = activePage.request
+                    status = .unavailable
+                }
             }
 
         case .unavailable(let failure):
-            guard pending == failure.request else { return nil }
-            cancelPending()
-            switch failure.reason {
-            case .expired, .incompatible: status = .requiresRecovery
-            // The host's limit is an encoded PAGE budget. Native retention
-            // refusals arrive separately from renderer.appendHistory above.
-            case .limit: status = .pageTooLarge
-            case .unavailable:
-                retryRequest = failure.request
-                status = .unavailable
+            guard inFlight.contains(failure.request) else { return nil }
+            if inFlight.first == failure.request {
+                applyUnavailable(failure)
+            } else {
+                bufferedFailures[failure.request.requestID] = failure
+                return nil
             }
 
         case .output, .ended:
@@ -233,39 +272,80 @@ public final class PagedTerminalCoordinator {
         await loadIfNeeded()
     }
 
-    /// Called from scroll demand or a modest viewport poll. There is at most
-    /// one outstanding page, and live output never waits for this operation.
+    /// Called from scroll demand or a modest viewport poll. Pipelines up to
+    /// `maxInFlightPages` (`>= 2` by default) consecutive page requests in
+    /// flight so scrollback pagination avoids stop-and-wait stalls, while live
+    /// output never waits for this operation.
     public func loadIfNeeded(prefetch: Bool = false) async {
-        guard status == .available, pending == nil, let checkpoint else { return }
-        guard let screen = (0..<2).first(where: {
-            remaining[$0] && (prefetch || renderer.isNearHistoryTop(screen: UInt16($0), generation: generation))
-        }) else { return }
-        let request: PagedTerminalHistoryRequest
-        if let retryRequest, retryRequest.screen == UInt16(screen) {
-            request = retryRequest
-        } else {
-            nextRequestID &+= 1
-            request = PagedTerminalHistoryRequest(
-                incarnation: checkpoint.incarnation, checkpointID: checkpoint.id,
-                requestID: nextRequestID, ordinal: nextOrdinal[screen], screen: UInt16(screen)
-            )
+        // Interactive scrollback demand pipelines `>= 2` pages in flight to
+        // eliminate stop-and-wait latency; background idle prefetch stays 1-at-a-time.
+        let pipelineLimit = prefetch ? 1 : maxInFlightPages
+        guard (status == .available || status == .loading),
+              inFlight.count < pipelineLimit,
+              let checkpoint else { return }
+        let startGeneration = generation
+        while inFlight.count < pipelineLimit {
+            guard generation == startGeneration,
+                  (status == .available || status == .loading) else { return }
+            guard let screen = (0..<2).first(where: {
+                remaining[$0] && (prefetch || renderer.isNearHistoryTop(screen: UInt16($0), generation: generation))
+            }) else { return }
+            let request: PagedTerminalHistoryRequest
+            let isRetry: Bool
+            if let retry = retryRequest, retry.screen == UInt16(screen), inFlight.isEmpty {
+                request = retry
+                retryRequest = nil
+                isRetry = true
+            } else {
+                nextRequestID &+= 1
+                request = PagedTerminalHistoryRequest(
+                    incarnation: checkpoint.incarnation, checkpointID: checkpoint.id,
+                    requestID: nextRequestID, ordinal: issuedOrdinal[screen], screen: UInt16(screen)
+                )
+                isRetry = false
+            }
+            issuedOrdinal[screen] = max(issuedOrdinal[screen], request.ordinal &+ 1)
+            inFlight.append(request)
+            status = .loading
+            if inFlight.count == 1 {
+                startHeadTimeout(for: request)
+            }
+            do {
+                try await send(.history(request))
+            } catch {
+                guard generation == startGeneration, inFlight.contains(request) else { return }
+                let failedHead = inFlight.first ?? request
+                cancelPending()
+                retryRequest = failedHead
+                status = .unavailable
+                return
+            }
+            guard generation == startGeneration else { return }
+            if isRetry { break }
         }
-        retryRequest = nil
-        pending = request
-        status = .loading
+    }
+
+    private func applyUnavailable(_ failure: PagedTerminalHistoryFailure) {
+        cancelPending()
+        switch failure.reason {
+        case .expired, .incompatible: status = .requiresRecovery
+        // The host's limit is an encoded PAGE budget. Native retention
+        // refusals arrive separately from renderer.appendHistory above.
+        case .limit: status = .pageTooLarge
+        case .unavailable:
+            retryRequest = failure.request
+            status = .unavailable
+        }
+    }
+
+    private func startHeadTimeout(for request: PagedTerminalHistoryRequest) {
+        timeout?.cancel()
         timeout = Task { [weak self] in
             do { try await Task.sleep(for: self?.requestTimeout ?? .seconds(15)) } catch { return }
-            guard let self, self.pending == request else { return }
-            self.retryRequest = request
+            guard let self, self.inFlight.first == request else { return }
             self.cancelPending()
+            self.retryRequest = request
             self.status = .unavailable
-        }
-        do { try await send(.history(request)) }
-        catch {
-            guard pending == request else { return }
-            retryRequest = request
-            cancelPending()
-            status = .unavailable
         }
     }
 
@@ -307,6 +387,16 @@ public final class PagedTerminalCoordinator {
         updateHistoryBoundary()
     }
 
+    /// Cancels any in-flight history requests while preserving the installed
+    /// checkpoint identity and loaded page ordinals so a brief mobile fast-resume
+    /// (`resumeAck`) keeps scrollback intact without re-downloading history.
+    public func suspendForFastResume() {
+        cancelPending()
+        if status == .loading {
+            status = remaining.contains(true) ? .available : .complete
+        }
+    }
+
     public func disconnect() {
         hasViewportHistoryDemand = false
         isAtHistoryBoundary = false
@@ -319,13 +409,18 @@ public final class PagedTerminalCoordinator {
         checkpoint = nil
         retryRequest = nil
         remaining = [false, false]
+        nextOrdinal = [0, 0]
+        issuedOrdinal = [0, 0]
         status = .inactive
     }
 
     private func cancelPending() {
         timeout?.cancel()
         timeout = nil
-        pending = nil
+        inFlight.removeAll()
+        bufferedPages.removeAll()
+        bufferedFailures.removeAll()
+        issuedOrdinal = nextOrdinal
     }
 
     /// Native output queues may park in a continuation that ignores Swift

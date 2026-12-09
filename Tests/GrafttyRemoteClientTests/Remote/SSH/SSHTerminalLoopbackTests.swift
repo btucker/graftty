@@ -710,7 +710,7 @@ struct SSHTerminalLoopbackTests {
         let received: Data
         switch frame {
         case .binary(let d): received = d
-        case .paged: throw PagedTerminalEnvelope.Error.invalid
+        case .paged, .rawPaged: throw PagedTerminalEnvelope.Error.invalid
         case .text(let s): received = Data(s.utf8)
         }
 

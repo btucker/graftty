@@ -6,11 +6,19 @@ public enum WebSocketFrame: Equatable {
     case binary(Data)
     /// Decoded SSH paging control, distinct from raw terminal output.
     case paged(PagedTerminalEvent)
+    /// Pre-encoded `PagedTerminalBinary` frame for zero-copy relay forwarding.
+    case rawPaged(PagedTerminalBinary.RawFrame)
 }
 
 public protocol WebSocketClient: AnyObject {
     var supportsWebControlTextFrames: Bool { get }
     var supportsPagedHistory: Bool { get }
+    /// True when the host negotiated `terminal-paged-v3` and accepts pipelined
+    /// (`>= 2` in flight) history page requests without dropping concurrent ones.
+    var supportsPipelinedPaging: Bool { get }
+    /// True when the single-RTT attach request already delivered the initial
+    /// ownership `.hello` on the wire so callers do not need a second RTT.
+    var didBundleHello: Bool { get }
     func send(_ frame: WebSocketFrame) async throws
     /// Receives the next frame. Errors surface as thrown errors.
     func receive() async throws -> WebSocketFrame
@@ -39,11 +47,19 @@ public protocol WebSocketClient: AnyObject {
         rows: Int,
         pixels: TerminalPixelSize
     ) async
+    /// Reports pane visibility (`visible`, `preview`, or `hidden`) to the host.
+    func sendVisibility(_ visibility: TerminalVisibility) async
+    /// Pauses live PTY streaming on the host while keeping the attachment open.
+    func sendPause() async
+    /// Resumes live PTY streaming from a previously observed stream cursor.
+    func sendResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async
 }
 
 public extension WebSocketClient {
     var supportsWebControlTextFrames: Bool { false }
     var supportsPagedHistory: Bool { false }
+    var supportsPipelinedPaging: Bool { false }
+    var didBundleHello: Bool { false }
     func resize(cols: Int, rows: Int) async {}
     func sendHello(
         clientID: DisplayClientID,
@@ -64,4 +80,7 @@ public extension WebSocketClient {
     ) async {
         await ownerResize(clientID: clientID, epoch: epoch, cols: cols, rows: rows)
     }
+    func sendVisibility(_ visibility: TerminalVisibility) async {}
+    func sendPause() async {}
+    func sendResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async {}
 }

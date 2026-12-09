@@ -53,6 +53,7 @@ public actor DirectSSHHostServer {
         authenticatedSkillMutator: AuthenticatedSkillMutator? = nil,
         chromeTabMutator: ChromeTabChannelHandler.Mutator? = nil,
         chromeTabOnDisconnect: @escaping ChromeTabChannelHandler.OnDisconnect = { _ in },
+        chromeTabRegisterFrameSink: ChromeTabChannelHandler.RegisterFrameSink? = nil,
         agentChatOpener: AgentChatChannelHandler.Opener? = nil,
         displayOwnershipStore: SessionDisplayOwnershipStore,
         sshConnectionRegistry: SSHConnectionRegistry = SSHConnectionRegistry()
@@ -72,6 +73,7 @@ public actor DirectSSHHostServer {
             },
             projectSetupMutator: projectSetupMutator, authenticatedPlacementMutator: authenticatedPlacementMutator, authenticatedSkillMutator: authenticatedSkillMutator,
             chromeTabMutator: chromeTabMutator, chromeTabOnDisconnect: chromeTabOnDisconnect,
+            chromeTabRegisterFrameSink: chromeTabRegisterFrameSink,
             agentChatOpener: agentChatOpener,
             ownershipStore: displayOwnershipStore,
             ownershipBroadcaster: DisplayOwnershipBroadcaster(store: displayOwnershipStore),

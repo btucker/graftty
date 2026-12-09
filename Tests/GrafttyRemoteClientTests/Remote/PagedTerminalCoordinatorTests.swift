@@ -13,10 +13,14 @@ struct PagedTerminalCoordinatorTests {
         let coordinator = PagedTerminalCoordinator(renderer: surface) { requests.append($0) }
         try await coordinator.handle(.checkpoint(checkpoint(1)))
         await coordinator.viewportDidChange()
-        guard case .history(let first) = try #require(requests.last) else { return }
+        guard requests.count == 2,
+              case .history(let first) = requests[0],
+              case .history(let second) = requests[1] else {
+            Issue.record("expected 2 pipelined history requests"); return
+        }
         try await coordinator.handle(.page(page(first)))
-        guard case .history(let second) = try #require(requests.last) else { return }
         #expect(surface.pages == [0])
+        let requestCountAfterFirst = requests.count
 
         // A request can finish after the reader has scrolled away from the top.
         surface.nearTop = false
@@ -42,7 +46,7 @@ struct PagedTerminalCoordinatorTests {
         await coordinator.viewportDidChange(requestHistory: false)
         #expect(!coordinator.showsHistoryRecovery)
         #expect(coordinator.status == .requiresRecovery)
-        #expect(requests.count == 2, "Viewport changes must not retry or replace the snapshot")
+        #expect(requests.count == requestCountAfterFirst, "Viewport changes must not retry or replace the snapshot")
         #expect(surface.pages == [0])
         coordinator.disconnect()
         #expect(!coordinator.showsHistoryRecovery)
@@ -82,7 +86,7 @@ struct PagedTerminalCoordinatorTests {
         let coordinator = PagedTerminalCoordinator(renderer: surface) { requests.append($0) }
         try await coordinator.handle(.checkpoint(checkpoint(1)))
         await coordinator.viewportDidChange()
-        guard case .history(let request) = try #require(requests.last) else { return }
+        guard case .history(let request) = try #require(requests.first) else { return }
         try await coordinator.handle(.page(page(request)))
         #expect(coordinator.status == .requiresRecovery)
         #expect(coordinator.showsHistoryRecovery)
@@ -92,7 +96,7 @@ struct PagedTerminalCoordinatorTests {
         coordinator.disconnect()
     }
 
-    @Test("@spec TERM-12.60: When a remote viewer scrolls toward unloaded history, the application shall request one page at a time and continue only while the viewport needs history, without initial prefetch or recurring polling.")
+    @Test("@spec TERM-12.60: When a remote viewer scrolls toward unloaded history, the application shall pipeline a bounded window of at least two history pages in flight and continue only while the viewport needs history, without initial prefetch or recurring polling.")
     func viewportDemandStartsAndContinuesBoundedHistory() async throws {
         let surface = Surface()
         surface.nearTop = true
@@ -103,21 +107,28 @@ struct PagedTerminalCoordinatorTests {
         #expect(requests.isEmpty, "A checkpoint or native scrollbar update is not scroll demand")
         await coordinator.viewportDidChange()
         await coordinator.viewportDidChange()
-        #expect(requests.count == 1)
-        guard case .history(let first) = try #require(requests.first) else { return }
+        #expect(requests.count == 2, "Bounded pipelining keeps at least 2 requests in flight")
+        guard case .history(let first) = requests[0],
+              case .history(let second) = requests[1] else {
+            Issue.record("expected pipelined requests"); return
+        }
+        #expect(first.ordinal == 0)
+        #expect(second.ordinal == 1)
         try await coordinator.handle(.page(page(first)))
-        #expect(requests.count == 2, "A completed page advances existing viewport demand")
-        guard case .history(let second) = try #require(requests.last) else { return }
+        #expect(requests.count == 3, "A completed page advances the pipeline while viewport demand continues")
+        guard case .history(let third) = requests[2] else { return }
+        #expect(third.ordinal == 2)
         surface.nearTop = false
         try await coordinator.handle(.page(page(second)))
-        #expect(requests.count == 2, "Scrolling away stops further requests")
+        try await coordinator.handle(.page(page(third)))
+        #expect(requests.count == 3, "Scrolling away stops further requests")
         try await coordinator.handle(.checkpoint(checkpoint(2)))
         surface.nearTop = true
         await coordinator.viewportDidChange(requestHistory: false)
-        #expect(requests.count == 2, "A replacement checkpoint clears old scroll demand")
+        #expect(requests.count == 3, "A replacement checkpoint clears old scroll demand")
         coordinator.disconnect()
         await coordinator.viewportDidChange()
-        #expect(requests.count == 2)
+        #expect(requests.count == 3)
     }
 
     @Test("@spec TERM-12.55: When a checkpoint installation completes or fails in the current attachment, the application shall retain only its latest elapsed installation duration and outcome for diagnosis without retaining snapshot contents.")
@@ -229,7 +240,7 @@ struct PagedTerminalCoordinatorTests {
         surface.importContinuation?.resume()
         _ = try await importTask.value
         await coordinator.loadIfNeeded()
-        guard case .history(let next) = try #require(requests.last) else { return }
+        guard case .history(let next) = try #require(requests.dropFirst().first) else { return }
         #expect(next.ordinal == 1)
         #expect(surface.pages.count == 1)
         coordinator.disconnect()
@@ -245,9 +256,9 @@ struct PagedTerminalCoordinatorTests {
         #expect(coordinator.status == .available)
         surface.nearTop = true
         await coordinator.loadIfNeeded()
-        #expect(requests.count == 1)
+        #expect(requests.count == 2)
         await coordinator.loadIfNeeded()
-        #expect(requests.count == 1)
+        #expect(requests.count == 2)
     }
 
     @Test("@spec TERM-12.4: When a history page arrives, the application shall validate its session incarnation, checkpoint, screen, and page position before importing it, reject stale or duplicate pages, and preserve a contiguous history range without mixing content across checkpoints.")
@@ -264,13 +275,13 @@ struct PagedTerminalCoordinatorTests {
         try await coordinator.handle(.checkpoint(checkpoint(2)))
         try await coordinator.handle(.page(page(first)))
         #expect(surface.pages.isEmpty)
+        let beforeSecondLoad = requests.count
         await coordinator.loadIfNeeded()
-        guard case .history(let current) = try #require(requests.last) else { return }
+        guard case .history(let current) = requests[beforeSecondLoad] else { return }
         try await coordinator.handle(.page(page(current)))
         try await coordinator.handle(.page(page(current)))
         #expect(surface.pages == [0])
-        await coordinator.loadIfNeeded()
-        guard case .history(let next) = try #require(requests.last) else { return }
+        guard case .history(let next) = requests[beforeSecondLoad + 1] else { return }
         #expect(next.ordinal == 1)
     }
 
@@ -283,12 +294,13 @@ struct PagedTerminalCoordinatorTests {
         let coordinator = PagedTerminalCoordinator(renderer: surface) { requests.append($0) }
         try await coordinator.handle(.checkpoint(checkpoint(1)))
         await coordinator.loadIfNeeded()
-        guard case .history(let request) = try #require(requests.last) else { return }
+        guard case .history(let request) = try #require(requests.first) else { return }
+        let countBeforeFailure = requests.count
         try await coordinator.handle(.page(page(request)))
         #expect(coordinator.status == .requiresRecovery)
         #expect(surface.installed == [1])
         await coordinator.loadIfNeeded()
-        #expect(requests.count == 1)
+        #expect(requests.count == countBeforeFailure)
         await coordinator.recover()
         #expect(requests.last == .checkpoint)
         #expect(surface.installed == [1])
@@ -302,7 +314,7 @@ struct PagedTerminalCoordinatorTests {
         let coordinator = PagedTerminalCoordinator(renderer: surface) { requests.append($0) }
         try await coordinator.handle(.checkpoint(checkpoint(1)))
         await coordinator.loadIfNeeded()
-        guard case .history(let request) = try #require(requests.last) else { return }
+        guard case .history(let request) = try #require(requests.first) else { return }
         try await coordinator.handle(.unavailable(.init(request: request, reason: .expired)))
         #expect(coordinator.status == .requiresRecovery)
         coordinator.disconnect()
@@ -319,23 +331,25 @@ struct PagedTerminalCoordinatorTests {
         let coordinator = PagedTerminalCoordinator(renderer: surface) { requests.append($0) }
         try await coordinator.handle(.checkpoint(checkpoint(1)))
         await coordinator.loadIfNeeded()
-        guard case .history(let first) = try #require(requests.last) else { return }
+        guard requests.count >= 2,
+              case .history(let first) = requests[0],
+              case .history(let second) = requests[1] else { return }
         try await coordinator.handle(.page(page(first)))
-        await coordinator.loadIfNeeded()
-        guard case .history(let second) = try #require(requests.last) else { return }
+        let countBeforeLimit = requests.count
         try await coordinator.handle(.unavailable(.init(request: second, reason: .limit)))
         #expect(String(describing: coordinator.status) == "pageTooLarge")
         await coordinator.loadIfNeeded(prefetch: true)
         await coordinator.retry()
-        #expect(requests.count == 2)
+        #expect(requests.count == countBeforeLimit)
         #expect(surface.pages == [0])
         await coordinator.recover()
         #expect(requests.last == .checkpoint)
         #expect(surface.pages == [0])
         try await coordinator.handle(.checkpoint(checkpoint(2)))
         surface.result = .limit
+        let beforeSecondCheckpointLoad = requests.count
         await coordinator.loadIfNeeded()
-        guard case .history(let next) = try #require(requests.last) else { return }
+        guard case .history(let next) = requests[beforeSecondCheckpointLoad] else { return }
         try await coordinator.handle(.page(page(next)))
         #expect(coordinator.status == .limit)
         coordinator.disconnect()

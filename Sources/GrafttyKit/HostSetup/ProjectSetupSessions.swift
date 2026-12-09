@@ -378,7 +378,7 @@ extension ProjectSetupSessions {
             if containers[path] != nil { return [] }
             return (platform?.state.repos ?? repositories).flatMap(\.worktrees).map(\.path).filter { $0 != path }
         }
-        if case let .export(path, conversation, nil) = operation, let copy = savedSelection[conversation.lowercased()] {
+        if case let .export(path, conversation, nil, fromOffset, prefixSHA256) = operation, let copy = savedSelection[conversation.lowercased()] {
             let current = try tree(path)
             guard let selection, selection.tree == current.id,
                   current.conversationDestinations?[conversation.lowercased()] == copy.receipt.source.sourceWorktreeID,
@@ -386,16 +386,25 @@ extension ProjectSetupSessions {
             let (id, stage) = try start(in: FileManager.default.temporaryDirectory)
             do {
                 let url = stage.bundle
-                let snapshot = try await OffMainIO.run {
+                let (snapshot, matchedOffset) = try await OffMainIO.run { [store] in
                     let (snapshot, bytes) = try copy.capture()
                     try bytes.write(to: url)
-                    return snapshot
+                    let matched = Self.verifiedSuffixOffset(
+                        fromOffset: fromOffset,
+                        prefixSHA256: prefixSHA256,
+                        in: bytes,
+                        store: store
+                    )
+                    return (snapshot, matched)
                 }
                 stage.worktree = path
                 stage.worktreeID = current.id
                 stage.conversation = snapshot
                 stage.handle = try FileHandle(forReadingFrom: url)
                 touch(id, stage)
+                if let matchedOffset {
+                    return reply(.exportedSuffix(id, snapshot, fromOffset: matchedOffset))
+                }
                 return reply(.exported(id, snapshot))
             } catch { sessions[id] = nil; throw error }
         }
@@ -403,7 +412,13 @@ extension ProjectSetupSessions {
             guard let signingKey else { throw LinuxHostSetupError.invalidPlan("This host cannot authenticate a writer handoff. Check its pairing identity.") }
             return try RemoteIdentityPublicKey(rawRepresentation: signingKey.publicKey.rawRepresentation)
         }
-        func capture(_ path: String, conversation: String, target: (id: UUID, key: RemoteIdentityPublicKey)?) async throws -> WorktreeManagementResponse {
+        func capture(
+            _ path: String,
+            conversation: String,
+            target: (id: UUID, key: RemoteIdentityPublicKey)?,
+            fromOffset: Int? = nil,
+            prefixSHA256: String? = nil
+        ) async throws -> WorktreeManagementResponse {
             let worktree = try tree(path)
             guard let selection, selection.tree == worktree.id, selection.generation.map({ generations[path] == $0 || ($0 == worktree.id && worktree.conversationParents?[conversation.lowercased()] == peer?.fingerprint && peer != nil) }) ?? true, let row = selection.rows.first(where: { $0.id == conversation }) else {
                 throw LinuxHostSetupError.invalidPlan("Refresh the conversations for this worktree.")
@@ -465,13 +480,24 @@ extension ProjectSetupSessions {
                 }
                 if let signingKey { try snapshot.sign(using: signingKey) }
                 let bundle = stage.bundle
-                try await OffMainIO.run { try data.write(to: bundle) }
+                let matchedOffset = try await OffMainIO.run {
+                    try data.write(to: bundle)
+                    return Self.verifiedSuffixOffset(
+                        fromOffset: fromOffset,
+                        prefixSHA256: prefixSHA256,
+                        in: data,
+                        store: adapter
+                    )
+                }
                 stage.conversation = snapshot
                 stage.worktree = path
                 stage.worktreeID = worktree.id
                 stage.generation = selection.generation
                 stage.handle = try FileHandle(forReadingFrom: bundle)
                 touch(id, stage)
+                if let matchedOffset {
+                    return reply(.exportedSuffix(id, snapshot, fromOffset: matchedOffset))
+                }
                 return reply(.exported(id, snapshot))
             } catch { sessions[id] = nil; throw error }
         }
@@ -624,24 +650,43 @@ extension ProjectSetupSessions {
             }
             destination = (worktree.id, branch, commit)
             return reply(.target(worktree.id, try localPublicKey()))
-        case let .export(path, conversation, destinationID):
+        case let .export(path, conversation, destinationID, fromOffset, prefixSHA256):
             guard destinationID == nil else { throw LinuxHostSetupError.invalidPlan("Update the source and destination to use a signed writer handoff.") }
-            return try await capture(path, conversation: conversation, target: nil)
-        case let .handoff(path, conversation, destinationID, key):
-            return try await capture(path, conversation: conversation, target: (destinationID, key))
-        case let .receive(path, commit, snapshot):
+            return try await capture(path, conversation: conversation, target: nil, fromOffset: fromOffset, prefixSHA256: prefixSHA256)
+        case let .handoff(path, conversation, destinationID, key, fromOffset, prefixSHA256):
+            return try await capture(path, conversation: conversation, target: (destinationID, key), fromOffset: fromOffset, prefixSHA256: prefixSHA256)
+        case let .receive(path, commit, snapshot, fromOffset, prefixSHA256):
             let worktree = try tree(path)
             guard destination?.id == worktree.id, destination?.commit == commit, (1...2).contains(snapshot.version), snapshot.size > 0, snapshot.size <= NativeConversationStore.limit else { throw invalidTransfer }
             try await requireHead(path, commit)
+            let baseBytes: Data?
+            if let fromOffset, let prefixSHA256, fromOffset > 0, fromOffset <= snapshot.size {
+                baseBytes = try await OffMainIO.run { [store] in
+                    try store.archiveByPrefix(conversation: snapshot.conversation, at: path, offset: fromOffset, prefixSHA256: prefixSHA256)
+                }
+            } else {
+                baseBytes = nil
+            }
             let (id, stage) = try start(in: FileManager.default.temporaryDirectory)
             do {
-                try Data().write(to: stage.bundle)
-                stage.handle = try FileHandle(forWritingTo: stage.bundle)
+                if let baseBytes {
+                    try baseBytes.write(to: stage.bundle)
+                    let handle = try FileHandle(forUpdating: stage.bundle)
+                    try handle.seekToEnd()
+                    stage.handle = handle
+                    stage.received = baseBytes.count
+                } else {
+                    try Data().write(to: stage.bundle)
+                    stage.handle = try FileHandle(forWritingTo: stage.bundle)
+                }
                 stage.worktreeID = worktree.id
                 stage.expectedCommit = commit
                 stage.worktree = path
                 stage.conversation = snapshot
                 touch(id, stage)
+                if let baseBytes {
+                    return reply(.receivingSuffix(id, fromOffset: baseBytes.count))
+                }
                 return .projectSetup(.started(id))
             } catch { sessions[id] = nil; throw error }
         case .install(let id):
@@ -683,6 +728,26 @@ extension ProjectSetupSessions {
                 nativePath: containers[path]?.remoteWorkspaceFolder ?? path, destinationKey: try localPublicKey(), commit: commit)
             return reply(result)
         }
+    }
+
+    private nonisolated static func verifiedSuffixOffset(
+        fromOffset: Int?,
+        prefixSHA256: String?,
+        in data: Data,
+        store: NativeConversationStore
+    ) -> Int? {
+        guard let offset = fromOffset,
+              let expectedSHA = prefixSHA256,
+              offset > 0,
+              offset <= data.count else {
+            return nil
+        }
+        let prefix = data.prefix(offset)
+        guard NativeConversationStore.digest(prefix) == expectedSHA,
+              (try? store.suffix(after: prefix, in: data)) != nil else {
+            return nil
+        }
+        return offset
     }
 }
 

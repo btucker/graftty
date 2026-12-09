@@ -233,7 +233,7 @@ private func webEnvelopeToOp(_ env: WebControlEnvelope) -> Op {
     case let .ownerResize(id, epoch, cols, rows, _, _):
         let grid = (try? DisplayGrid(cols: cols, rows: rows)) ?? .daemonFallback
         return .ownerResize(id, believedEpoch: epoch, grid: grid)
-    case .resize, .grid, .ownership, .imagePaste:
+    case .resize, .grid, .ownership, .imagePaste, .visibility, .pause, .resume, .streamSync, .resumeAck:
         fatalError("unhandled envelope in webEnvelopeToOp: \(env)")
     }
 }
@@ -310,7 +310,7 @@ private func webEnvelopeSourceLiteral(_ env: WebControlEnvelope) -> String {
         return ".resize(cols: \(cols), rows: \(rows))"
     case let .grid(cols, rows):
         return ".grid(cols: \(cols), rows: \(rows))"
-    case .ownership, .imagePaste:
+    case .ownership, .imagePaste, .visibility, .pause, .resume, .streamSync, .resumeAck:
         return "/* server response cannot be emitted as a source literal */"
     }
 }

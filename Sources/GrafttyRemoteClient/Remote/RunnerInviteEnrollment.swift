@@ -41,7 +41,7 @@ public enum RunnerInviteEnrollment {
     ) async throws {
         try await enroll(hostPublicKey: hostPublicKey, enrollmentUsername: enrollmentUsername, clientKey: clientKey,
                          authenticationTimeout: authenticationTimeout) {
-            try await $0.connect(tailcat: endpoint)
+            try await $0.connect(tailcat: endpoint, reuseWarmPeer: false)
         }
     }
     #endif

@@ -52,8 +52,14 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     }
 
     /// Attaches to the tab's conversation. Negotiates `agent-chat-v2` (compressed)
-    /// and falls back transparently to `agent-chat-v1` on older hosts.
-    public func open(worktreePath: String, agentID: String) async -> AgentChatFeed {
+    /// and falls back transparently to `agent-chat-v1` on older hosts. When `resume`
+    /// is supplied, sends `sinceSequence` + `binding` so compatible hosts replay only
+    /// missed updates; older hosts ignore those fields and return a full snapshot.
+    public func open(
+        worktreePath: String,
+        agentID: String,
+        resume: AgentChatResumeCursor? = nil
+    ) async -> AgentChatFeed {
         do {
             try await openChannel(subsystem: SSHChannelTypeNames.agentChatV2, compressed: true)
         } catch ClientError.rejected {
@@ -79,11 +85,18 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         }
         continuation.onTermination = { [weak self] _ in self?.close() }
         let reply = try? await request("open", .open(
-            worktreePath: worktreePath, agentID: agentID, features: AgentChatFeatures.terminalDraft.names
+            worktreePath: worktreePath,
+            agentID: agentID,
+            features: AgentChatFeatures.terminalDraft.names,
+            sinceSequence: resume?.sinceSequence,
+            binding: resume?.binding,
+            sessionToken: resume?.sessionToken
         ))
         switch reply {
         case .snapshot(let snapshot):
             return .attached(snapshot, stream)
+        case .resumed(let binding, let sequence, let missed, let token):
+            return .resumed(binding, sequence: sequence, missed, stream, sessionToken: token)
         case .unavailable(let reason):
             close()
             return .unavailable(reason)
@@ -192,7 +205,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         case .update(let update):
             lock.withLock { updates }?.yield(update)
             return
-        case .snapshot, .unavailable: key = "open"
+        case .snapshot, .resumed, .unavailable: key = "open"
         case .submitted(let submissionID, _): key = "submit:\(submissionID)"
         case .answered(let requestID, _): key = "answer:\(requestID)"
         }
@@ -230,7 +243,7 @@ extension AgentChatConnection {
     ) -> AgentChatConnection {
         let current = NIOLockedValueBox<AgentChatChannelClient?>(nil)
         return AgentChatConnection(
-            open: {
+            openResuming: { resume in
                 guard let client = try? await makeClient() else {
                     return .unavailable(AgentChatChannelClient.unreachable)
                 }
@@ -238,7 +251,7 @@ extension AgentChatConnection {
                     defer { earlier = client }
                     return earlier
                 }?.close()
-                return await client.open(worktreePath: worktreePath, agentID: agentID)
+                return await client.open(worktreePath: worktreePath, agentID: agentID, resume: resume)
             },
             submit: { submission in
                 await current.withLockedValue { $0 }?.submit(submission) ?? .rejected(.unavailable)

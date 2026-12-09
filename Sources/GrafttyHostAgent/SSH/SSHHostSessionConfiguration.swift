@@ -26,6 +26,7 @@ struct SSHHostSessionConfiguration: Sendable {
     var gitControl: AuthenticatedGitControl? = nil
     var chromeTabMutator: ChromeTabChannelHandler.Mutator? = nil
     var chromeTabOnDisconnect: ChromeTabChannelHandler.OnDisconnect = { _ in }
+    var chromeTabRegisterFrameSink: ChromeTabChannelHandler.RegisterFrameSink? = nil
     var agentChatOpener: AgentChatChannelHandler.Opener? = nil
     var inviteEnrollment: InviteEnrollment? = nil
     let ownershipStore: SessionDisplayOwnershipStore
@@ -134,6 +135,21 @@ struct SSHHostSessionConfiguration: Sendable {
                             }
                         },
                         chromeTabOnDisconnect: chromeTabOnDisconnect,
+                        chromeTabRegisterFrameSink: chromeTabRegisterFrameSink.map { register -> ChromeTabChannelHandler.RegisterFrameSink in
+                            { @Sendable viewerID, sink in
+                                guard let sink else {
+                                    await register(viewerID, nil)
+                                    return
+                                }
+                                await register(viewerID) { frame in
+                                    guard peerBox.worktreeManagementAllowed else {
+                                        await chromeTabOnDisconnect(viewerID)
+                                        return
+                                    }
+                                    await sink(frame)
+                                }
+                            }
+                        },
                         agentChatOpener: agentChatOpener.map { opener -> AgentChatChannelHandler.Opener in
                             { @Sendable deviceID, worktreePath, agentID, features in
                                 let connection = await opener(deviceID, worktreePath, agentID, features)
@@ -142,7 +158,7 @@ struct SSHHostSessionConfiguration: Sendable {
                                     peerBox.deviceID == deviceID && peerBox.terminalControlAllowed
                                 }
                                 return AgentChatConnection(
-                                    open: connection.open,
+                                    openResuming: connection.openResuming,
                                     submit: { allowed() ? await connection.submit($0) : .rejected(.notController) },
                                     answer: { allowed() ? await connection.answer($0, $1, $2) : false }
                                 )

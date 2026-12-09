@@ -29,7 +29,7 @@ struct RemoteWorktreeDrawingTests {
     }
 
     @Test func fetchesPromotedPathAndRevisionOnce() async throws {
-        let controller = SidebarHostController()
+        let controller = SidebarHostController(iconCacheDirectory: nil, drawingCacheDirectory: nil)
         let row = row()
         let image = try png()
         var requests: [WorktreeManagementRequest] = []
@@ -39,7 +39,7 @@ struct RemoteWorktreeDrawingTests {
                 return .icon(image)
             }
         }
-        #expect(requests == [.worktreeIcon(worktreeID: row.path, revision: "drawing:25")])
+        #expect(requests == [.worktreeIcon(worktreeID: row.path, revision: "drawing:25", preferSVG: true)])
         #expect(controller.remoteDrawingData(for: row) != nil)
         #expect(controller.remoteDrawingData(for: self.row(revision: "new:25")) == nil)
         var userMetadata = try #require(row.sidebar)
@@ -51,7 +51,7 @@ struct RemoteWorktreeDrawingTests {
     }
 
     @Test func unavailableImageCanBeRetried() async throws {
-        let controller = SidebarHostController()
+        let controller = SidebarHostController(iconCacheDirectory: nil, drawingCacheDirectory: nil)
         let row = row()
         await controller.loadRemoteDrawings([row]) { _ in .icon(nil) }
         #expect(controller.remoteDrawingData(for: row) == nil)
