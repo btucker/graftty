@@ -4,21 +4,24 @@
 `deps/zig/VERSION` pins the compiler that must build it. `GRAFTTY_REVISION` is the
 `grafttyN` suffix of the vendored version on macOS and Linux; increment it
 whenever a patch change alters daemon or client behavior. The pin is the upstream
-v1.0.1 release. Its `build.zig.zon` uses Ghostty
+v1.0.2 release. Its `build.zig.zon` uses Ghostty
 `53e55147bbbb0157672dac0228aa7744e881f1fa`, the same engine as Graftty's
 libghostty-spm build.
 `graftty.patch` applies to that exact source revision, followed by
 `paging.patch`. `graftty.patch` carries these downstream changes:
 
 - keep zmx's legacy wire framing. Upstream 1.0 replaced the packed
-  `{tag, len}` header with an aligned header carrying a protocol version, and
-  assigned tag 22 to `Capture`. Running daemons from every earlier Graftty
-  release, down to the 0.5 floor, parse only the packed header, and Graftty
-  0.7+ daemons use tag 22 for `Snapshot`. App upgrades do not restart those
-  daemons, so Graftty keeps the packed header and tag 22 `Snapshot`, and moves
-  `Capture` to tag 33 (`zmx history --screen/--scrollback` against an older
-  daemon is unsupported). `Info` keeps upstream's `protocol_version` byte in
-  what was trailing padding, which older readers ignore;
+  `{tag, len}` header with an aligned header carrying a protocol version,
+  assigned tag 22 to `Capture`, and in 1.0.2 assigned tag 23 to `Tail`. Running
+  daemons from every earlier Graftty release, down to the 0.5 floor, parse only
+  the packed header, and Graftty 0.7+ daemons use tag 22 for `Snapshot`, tag 23
+  for `Capabilities`, tag 24 for `PixelSize`, and tag 25 for `Tail`. App
+  upgrades do not restart those daemons, so Graftty keeps the packed header,
+  tag 22 `Snapshot`, tag 23 `Capabilities`, tag 24 `PixelSize`, and tag 25
+  `Tail`, and moves `Capture` to tag 33 (`zmx history --screen/--scrollback`
+  against an older daemon is unsupported). `Info` keeps upstream's
+  `protocol_version` byte in what was trailing padding, which older readers
+  ignore;
 - carry the experimental snapshot transport (`snapshot.zig`) that upstream
   never merged, forward-ported from commit `ccf8e9f`. That commit's
   outer-terminal probe (`probe.zig`) is left out because Graftty never runs it
@@ -32,20 +35,20 @@ libghostty-spm build.
 - export the initial snapshot before the Init resize. Upstream 1.0 resizes to
   the leader's grid before serializing; Graftty keeps a single cut so the
   snapshot's grid is the source grid that `--replay-grid` reports;
-- restore the default SIGTERM/SIGHUP/SIGINT handlers when the client loop
-  exits, so a signal sent while a terminal-restore write blocks still kills
-  the client;
 - explicitly unblock `SIGWINCH` before installing the attach client's wake
-  handler;
+  handler (upstream 1.0.2 now restores prior `SIGWINCH`/`SIGTERM`/`SIGHUP`/
+  `SIGINT` handlers via `WakeHandler.restore()` when the client loop exits,
+  superseding Graftty's earlier `restoreDefaultHandlers()` patch);
 - negotiate the experimental Ghostty snapshot transport without breaking
   running daemons from older Graftty releases. Snapshot-capable clients
   advertise support before the frozen 4-byte `Init`; a new daemon sends a
   binary `Snapshot` only to those clients and serializes VT output for older
-  clients. An attach client does not receive live PTY broadcasts until its
-  initial replay is queued, so bytes already represented by the snapshot are
-  not sent twice. The daemon advertises snapshot support as soon as it accepts
-  a socket, so a delayed attach can ignore output emitted while it temporarily
-  resembles a legacy Tail client. Output for a Tail client is buffered during
+  clients. An attach client does not receive live PTY broadcasts (`.Output` or
+  `.TaskComplete`) until its initial replay is queued, so bytes already
+  represented by the snapshot are not sent twice. The daemon advertises
+  snapshot support as soon as it accepts a socket, so a delayed attach can
+  ignore output emitted while it temporarily resembles a legacy Tail client.
+  Output (and `.TaskComplete`) for a Tail client is buffered during
   classification and replayed once the client subscribes; the buffer is
   capped at 1 MiB and released after classification. Raw snapshot mode
   receives an initial snapshot even for a newly created session, suppresses
@@ -153,11 +156,17 @@ needs a new name here, in `PagedTerminalLimits.codec`, and in the
 libghostty-spm recipe, plus a negotiated capability so hosts can tell older
 daemons apart before they attach.
 
-Upstream fixes from zmx 0.8 through 1.0.1 are part of the base, including
+Upstream fixes from zmx 0.8 through 1.0.2 are part of the base, including
 query replies that no longer take leadership, unread input on hangup, cursor
 style replay, the SGR reset before the attach clear, the `printEnv` double
 free, the dangling-symlink loop, terminal restore on SIGHUP/SIGTERM/SIGINT
-(ZMX-9.9) and large `zmx write`. These ship in `graftty11`.
+(ZMX-9.9), streaming `zmx write` after leaving canonical mode (including empty
+files), stopping OSC 133;A `redraw=0` prompt-mark rewriting, output-subscription
+gating for `.Output`/`.TaskComplete`, restoring prior signal handlers and raw
+mode on session switch, clearing `--labels`/command across session switches,
+command-echo suppression across partial reads, preserving caller-owned
+`socket_path` on daemon shutdown, empty `TERM` fallback to `xterm-256color`,
+and `/dev/tty` `ENXIO` handling. These ship in `graftty12`.
 
 `LEGACY_GRAFTTY_COMMIT` and `LEGACY_ZMX_SHA256` identify the immutable 0.5
 binary that remains the rolling-upgrade compatibility floor.
