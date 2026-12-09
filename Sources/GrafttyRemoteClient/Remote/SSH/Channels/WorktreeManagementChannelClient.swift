@@ -1,5 +1,6 @@
 import Foundation
 import GrafttyProtocol
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOSSH
 
@@ -70,25 +71,124 @@ public final class WorktreeManagementChannelClient: @unchecked Sendable {
     public func send(
         _ request: WorktreeManagementRequest
     ) async throws -> WorktreeManagementResponse {
-        // The clone and selected native installers each have their own host-side timeout.
-        if case .setupProject(let setup) = request {
-            return try await rpc.send(request, deadline: .after(.seconds(660 + 450 * setup.agents.count)))
-        }
-        if case .projectSetup(let action) = request {
-            switch action {
-            case .export, .check, .clone, .finish, .claudeProfile, .exportEnvironment, .installEnvironment:
-                return try await rpc.send(request, deadline: .after(.seconds(660 + 450 * TeamHookRuntime.allCases.count)))
-            case .conversations:
-                // Git, native history validation and writer handoff can each outlast a normal RPC round trip.
-                return try await rpc.send(request, deadline: .after(.seconds(660)))
-            default: break
-            }
+        if let deadline = Self.customTimeout(for: request) {
+            return try await rpc.send(request, deadline: .after(deadline))
         }
         return try await rpc.send(request)
     }
 
     public func close() {
         rpc.close()
+    }
+
+    static func customTimeout(for request: WorktreeManagementRequest) -> Duration? {
+        // The clone and selected native installers each have their own host-side timeout.
+        if case .setupProject(let setup) = request {
+            return .seconds(660 + 450 * setup.agents.count)
+        }
+        if case .projectSetup(let action) = request {
+            switch action {
+            case .export, .check, .clone, .finish, .claudeProfile, .exportEnvironment, .installEnvironment:
+                return .seconds(660 + 450 * TeamHookRuntime.allCases.count)
+            case .conversations:
+                // Git, native history validation and writer handoff can each outlast a normal RPC round trip.
+                return .seconds(660)
+            default: break
+            }
+        }
+        return nil
+    }
+}
+
+/// Compressed, request-ID multiplexed client for `worktree-management-v2@graftty.dev`.
+/// Shares one long-lived SSH child channel across concurrent icon, preview, and
+/// management RPCs (1 RTT per call instead of 3 RTTs per call).
+public final class WorktreeManagementV2ChannelClient: @unchecked Sendable {
+    public typealias ClientError = WorktreeManagementChannelClient.ClientError
+    private static let maximumEnvelopeBytes = 64 * 1024 * 1024
+
+    private let channel: SubsystemChannel
+    private let defaultTimeout: Duration
+    private let lock = NIOLock()
+    private var session: TeamRPCSession?
+    var isClosed: Bool { channel.isClosed }
+
+    public init(
+        parentChannel: Channel,
+        parentHandler: NIOSSHHandler,
+        subsystemReplyTimeout: Duration = .seconds(30),
+        responseTimeout: Duration = .seconds(30)
+    ) {
+        self.defaultTimeout = responseTimeout
+        self.channel = SubsystemChannel(
+            parentChannel: parentChannel,
+            parentHandler: parentHandler,
+            subsystem: SSHChannelTypeNames.worktreeManagementV2,
+            compressed: true,
+            maxDecompressedBytes: Self.maximumEnvelopeBytes,
+            closeParentOnOpenTimeout: false,
+            reply: .acknowledged(timeout: subsystemReplyTimeout),
+            errors: SubsystemErrors(
+                closed: ClientError.channelClosed,
+                rejected: ClientError.subsystemRejected,
+                timedOut: ClientError.timedOut
+            )
+        )
+    }
+
+    public func open() async throws {
+        let session = TeamRPCSession(
+            handler: { _ in Data() },
+            writer: { [weak self] bytes in
+                guard let child = self?.channel.channel, child.isActive else { throw ClientError.channelClosed }
+                try await child.writeAndFlush(child.allocator.buffer(bytes: bytes)).get()
+            },
+            responseTimeout: defaultTimeout,
+            binaryEncoding: true,
+            maximumEnvelopeBytes: Self.maximumEnvelopeBytes,
+            onClose: { [weak self] in self?.channel.close() }
+        )
+        lock.withLock { self.session = session }
+        do {
+            try await channel.open(
+                onFrame: { [weak self] bytes in
+                    guard let session = self?.lock.withLock({ self?.session }) else { return }
+                    Task { await session.receive(bytes) }
+                },
+                onError: { [weak self] _ in self?.close() },
+                onClose: { [weak self] in self?.close() }
+            )
+        } catch {
+            close()
+            throw ClientError.openFailed(error)
+        }
+    }
+
+    public func send(_ request: WorktreeManagementRequest) async throws -> WorktreeManagementResponse {
+        guard let session = lock.withLock({ self.session }), !channel.isClosed else {
+            throw ClientError.channelClosed
+        }
+        let body = try JSONEncoder.shared.encode(request)
+        let timeout = WorktreeManagementChannelClient.customTimeout(for: request) ?? defaultTimeout
+        do {
+            let reply = try await session.send(body, timeout: timeout)
+            return try JSONDecoder.shared.decode(WorktreeManagementResponse.self, from: reply)
+        } catch TeamRPCSession.SessionError.timedOut {
+            throw ClientError.timedOut
+        } catch TeamRPCSession.SessionError.channelClosed {
+            throw ClientError.channelClosed
+        } catch TeamRPCSession.SessionError.overloaded {
+            throw ClientError.busy
+        }
+    }
+
+    public func close() {
+        channel.close()
+        let session = lock.withLock { () -> TeamRPCSession? in
+            defer { self.session = nil }
+            return self.session
+        }
+        if let session { Task { await session.close() } }
     }
 }
 
@@ -101,3 +201,4 @@ public protocol WorktreeManagementChannelDriver: Sendable {
 }
 
 extension WorktreeManagementChannelClient: WorktreeManagementChannelDriver {}
+extension WorktreeManagementV2ChannelClient: WorktreeManagementChannelDriver {}

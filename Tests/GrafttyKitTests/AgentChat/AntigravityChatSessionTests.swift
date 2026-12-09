@@ -217,4 +217,47 @@ struct AntigravityChatSessionTests {
         let session = AntigravityChatSession(binding: binding, conversationID: binding.conversationID, rpc: rpc)
         await #expect(throws: AntigravityAgentClientError.self) { try await session.start() }
     }
+
+    @Test("@spec AGENT-6.240: While an Antigravity response streams monotonically growing text, AntigravityChatSession shall emit incremental textDelta updates rather than resending the full accumulated item on every chunk.")
+    func streamingResponseEmitsTextDeltas() async throws {
+        let rpc = FakeAntigravityRPC(history: Data(#"{"steps":[]}"#.utf8))
+        let session = try await started(rpc)
+        let (_, updates) = await session.subscribe(features: [])
+
+        func stepJSON(_ text: String, status: String) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "update": [
+                    "trajectoryId": binding.conversationID,
+                    "mainTrajectoryUpdate": [
+                        "stepsUpdate": [
+                            "indices": [0],
+                            "steps": [[
+                                "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+                                "status": status,
+                                "plannerResponse": ["response": text]
+                            ]]
+                        ]
+                    ]
+                ]
+            ])
+        }
+
+        rpc.push(try stepJSON("Hello", status: "CORTEX_STEP_STATUS_RUNNING"))
+        rpc.push(try stepJSON("Hello, world", status: "CORTEX_STEP_STATUS_RUNNING"))
+        rpc.push(try stepJSON("Hello, world!", status: "CORTEX_STEP_STATUS_RUNNING"))
+        rpc.push(try stepJSON("Hello, world!", status: "CORTEX_STEP_STATUS_DONE"))
+        rpc.endStream()
+
+        var events: [AgentChatEvent] = []
+        for await update in updates { events.append(update.event) }
+
+        let deltas = events.compactMap { event -> String? in
+            if case .textDelta(_, _, _, let delta) = event { return delta }
+            return nil
+        }
+        #expect(deltas == [", world", "!"])
+        let finalSnapshot = await session.snapshot
+        #expect(finalSnapshot.items.first?.text == "Hello, world!")
+        #expect(finalSnapshot.items.first?.isComplete == true)
+    }
 }

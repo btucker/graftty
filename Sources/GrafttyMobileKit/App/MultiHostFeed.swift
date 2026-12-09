@@ -134,6 +134,8 @@ public final class MultiHostFeed {
         case let .frame(.snapshot(rows, metadata)):
             apply(rows, projects: metadata?.projects ?? SidebarProjection.projects(rows), from: host.id)
             saveSnapshot(of: host)
+        case .frame(.resources), .frame(.ping), .frame(.pong):
+            break
         }
     }
 

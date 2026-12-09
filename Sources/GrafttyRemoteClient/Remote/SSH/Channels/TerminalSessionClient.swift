@@ -106,10 +106,10 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
     /// Resolves only after the server acknowledges the shell request
     /// (ChannelSuccessEvent), ensuring the server-side stream is attached
     /// before the caller sends any terminal bytes.
-    public func connect(paged: Bool = false, initialGrid: DisplayGrid? = nil) async throws {
+    public func connect(paged: Bool = false, compressedOutput: Bool = false, initialGrid: DisplayGrid? = nil) async throws {
         try await withTaskCancellationHandler {
             do {
-                try await connectChild(paged: paged, initialGrid: initialGrid)
+                try await connectChild(paged: paged, compressedOutput: compressedOutput, initialGrid: initialGrid)
                 try Task.checkCancellation()
             } catch {
                 if Task.isCancelled { throw CancellationError() }
@@ -120,7 +120,7 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
         }
     }
 
-    private func connectChild(paged: Bool, initialGrid: DisplayGrid?) async throws {
+    private func connectChild(paged: Bool, compressedOutput: Bool, initialGrid: DisplayGrid?) async throws {
         let waiter = SSHReplyWaiter<Channel>()
         let shouldOpen = lock.withLock {
             guard !closed else { return false }
@@ -148,7 +148,7 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
                 }
                 guard accepted else { return child.eventLoop.makeFailedFuture(ClientError.channelClosed) }
                 child.closeFuture.whenComplete { [weak self] _ in self?.handleChildClose() }
-                return InboundRelay.install(on: child, owner: self)
+                return InboundRelay.install(on: child, owner: self, compressedOutput: paged && compressedOutput)
             }
         } catch {
             throw ClientError.openFailed(error)
@@ -167,8 +167,12 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
         }
 
         if paged {
-            do { try await requestPagedSubsystem(on: child) }
-            catch {
+            do {
+                try await requestPagedSubsystem(
+                    compressedOutput ? SSHChannelTypeNames.terminalPagedV2 : SSHChannelTypeNames.terminalPaged,
+                    on: child
+                )
+            } catch {
                 child.close(promise: nil)
                 throw error
             }
@@ -183,7 +187,8 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
                 try await Self.sendEnv(channel: child, name: TerminalOutputCredit.environmentName, value: String(outputWindowBytes))
             }
             if paged && useBinaryPaging {
-                try await Self.sendEnv(channel: child, name: PagedTerminalBinary.environmentName, value: PagedTerminalBinary.encodingName)
+                let encoding = compressedOutput ? PagedTerminalBinary.encodingNameV2 : PagedTerminalBinary.encodingName
+                try await Self.sendEnv(channel: child, name: PagedTerminalBinary.environmentName, value: encoding)
             }
             try await Self.sendEnv(channel: child, name: "GRAFTTY_SESSION", value: sessionName)
             let grid = initialGrid ?? .daemonFallback
@@ -232,13 +237,13 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
         guard accepted else { child.close(promise: nil); throw ClientError.channelClosed }
     }
 
-    private func requestPagedSubsystem(on child: Channel) async throws {
+    private func requestPagedSubsystem(_ subsystem: String, on child: Channel) async throws {
         let waiter = SSHSubsystemReplyWaiter()
         try await child.pipeline.addHandler(SubsystemAckRelay(
             waiter: waiter, rejected: ClientError.pagingUnsupported, closed: ClientError.channelClosed
         ))
         try await requestSubsystem(
-            SSHChannelTypeNames.terminalPaged, on: child, waiter: waiter,
+            subsystem, on: child, waiter: waiter,
             timeout: RemoteLinkDeadlines.childChannelOpen, timeoutError: ClientError.channelClosed
         )
     }
@@ -622,15 +627,24 @@ private final class InboundRelay: ChannelInboundHandler, @unchecked Sendable {
     /// `SessionClient`'s existing reconnect/backoff and self-heals
     /// instead of hanging silently forever.
     private var stdErrPoisoned = false
+    private let inflateStream: WireInflateStream?
+    private var inflatePoisoned = false
 
-    init(owner: TerminalSessionClient) {
+    init(owner: TerminalSessionClient, compressedOutput: Bool = false) throws {
         self.owner = owner
+        self.inflateStream = compressedOutput ? try WireInflateStream() : nil
     }
 
     /// Every read is explicit, so an unconsumed backlog closes the SSH window.
-    static func install(on child: Channel, owner: TerminalSessionClient) -> EventLoopFuture<Void> {
-        child.setOption(ChannelOptions.autoRead, value: false).flatMap {
-            child.pipeline.addHandler(InboundRelay(owner: owner))
+    static func install(on child: Channel, owner: TerminalSessionClient, compressedOutput: Bool = false) -> EventLoopFuture<Void> {
+        let handler: InboundRelay
+        do {
+            handler = try InboundRelay(owner: owner, compressedOutput: compressedOutput)
+        } catch {
+            return child.eventLoop.makeFailedFuture(error)
+        }
+        return child.setOption(ChannelOptions.autoRead, value: false).flatMap {
+            child.pipeline.addHandler(handler)
         }
     }
 
@@ -653,7 +667,18 @@ private final class InboundRelay: ChannelInboundHandler, @unchecked Sendable {
         case .stdErr:
             ingestControlBytes(bytes, context: context)
         default:
-            owner.deliverInboundBinary(bytes)
+            if let inflateStream {
+                guard !inflatePoisoned else { return }
+                do {
+                    let inflated = try inflateStream.decompress(bytes, maxOutputBytes: 4 * 1024 * 1024)
+                    if !inflated.isEmpty { owner.deliverInboundBinary(inflated) }
+                } catch {
+                    inflatePoisoned = true
+                    context.close(promise: nil)
+                }
+            } else {
+                owner.deliverInboundBinary(bytes)
+            }
         }
     }
 

@@ -34,6 +34,8 @@ public final class PanesStateChannelHandler: ChannelInboundHandler, @unchecked S
     }
 
     private let subscribe: Subscribe
+    private let supportsKeepalive: Bool
+    private static let encodedPong: Data = (try? JSONEncoder.shared.encode(PanesStateMessage.pong)) ?? Data(#"{"type":"pong"}"#.utf8)
     private let lock = NIOLock()
     private var isInactive = false
     /// Idempotency flag for `startSubscription`. `handlerAdded` and
@@ -44,8 +46,9 @@ public final class PanesStateChannelHandler: ChannelInboundHandler, @unchecked S
     private var started = false
     private var cancellable: Cancellable?
 
-    public init(subscribe: @escaping Subscribe) {
+    public init(subscribe: @escaping Subscribe, supportsKeepalive: Bool = false) {
         self.subscribe = subscribe
+        self.supportsKeepalive = supportsKeepalive
     }
 
     public func handlerAdded(context: ChannelHandlerContext) {
@@ -98,9 +101,20 @@ public final class PanesStateChannelHandler: ChannelInboundHandler, @unchecked S
     }
 
     public func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        // `panes-state@graftty.dev` is server-pushed; clients should not write
-        // payload frames. Silently drop — parent design §8.1 ("Server pushes
-        // length-prefixed JSON ... envelopes").
+        guard supportsKeepalive else {
+            // Legacy `panes-state` channels are strictly server-pushed; drop inbound frames.
+            return
+        }
+        let buffer = unwrapInboundIn(data)
+        guard buffer.readableBytes <= 256,
+              let message = try? JSONDecoder.shared.decode(PanesStateMessage.self, from: Data(buffer.readableBytesView)),
+              case .ping = message else { return }
+        let reply = context.channel.allocator.buffer(bytes: Self.encodedPong)
+        context.writeAndFlush(wrapOutboundOut(reply), promise: nil)
+    }
+
+    public func errorCaught(context: ChannelHandlerContext, error: any Error) {
+        context.close(promise: nil)
     }
 
     public func channelInactive(context: ChannelHandlerContext) {

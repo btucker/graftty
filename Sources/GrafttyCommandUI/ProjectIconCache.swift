@@ -26,8 +26,11 @@ public final class ProjectIconCache {
     private var expectedRevisions: [Key: String] = [:]
     private var resolvedRevisions: [Key: String] = [:]
     private var requests: [Key: UUID] = [:]
+    private let diskCache: DiskRevisionCache?
 
-    public init() {}
+    public init(diskCacheDirectory: URL? = nil) {
+        self.diskCache = diskCacheDirectory.map { DiskRevisionCache(directory: $0, maxEntryBytes: 128 * 1024) }
+    }
 
     public func icon(for project: SidebarProject) -> Data? { icons[Key(project)] }
 
@@ -70,11 +73,23 @@ public final class ProjectIconCache {
         let token = UUID()
         requests[key] = token
         defer { if requests[key] == token { requests[key] = nil } }
+        if let diskCache {
+            let cached = await Task.detached(priority: .utility) { diskCache.read(revision: revision) }.value
+            if let cached, !Task.isCancelled, requests[key] == token, expectedRevisions[key] == revision {
+                icons[key] = cached
+                resolvedRevisions[key] = revision
+                return
+            }
+            guard !Task.isCancelled, requests[key] == token, expectedRevisions[key] == revision else { return }
+        }
         let data = await fetch()
         guard !Task.isCancelled, requests[key] == token,
               expectedRevisions[key] == revision, let data,
               let thumbnail = PNGThumbnail.projectIcon(data, revision: revision) else { return }
         icons[key] = thumbnail
         resolvedRevisions[key] = revision
+        if let diskCache {
+            Task.detached(priority: .utility) { diskCache.write(thumbnail, revision: revision) }
+        }
     }
 }

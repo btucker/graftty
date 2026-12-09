@@ -34,8 +34,8 @@ public struct RootView: View {
     @State private var feed: MultiHostFeed
     @State private var foregroundConnectionConsumer = UUID()
     @State private var showsHosts = false
-    @State private var projectIconCache = ProjectIconCache()
-    @State private var worktreeDrawingCache = WorktreeDrawingCache()
+    @State private var projectIconCache = ProjectIconCache(diskCacheDirectory: DiskRevisionCache.defaultIconsDirectory)
+    @State private var worktreeDrawingCache = WorktreeDrawingCache(diskCacheDirectory: DiskRevisionCache.defaultDrawingsDirectory)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     struct NotificationIO {
         let fetch: @MainActor (Host) async throws -> [WorktreePanes]

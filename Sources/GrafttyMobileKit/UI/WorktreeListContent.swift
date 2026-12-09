@@ -43,8 +43,8 @@ public struct WorktreeListContent: View {
     /// the same images; a local cache stands in when none is provided.
     @Environment(\.projectIconCache) private var sharedProjectIconCache
     @Environment(\.worktreeDrawingCache) private var sharedWorktreeDrawingCache
-    @State private var localProjectIconCache = ProjectIconCache()
-    @State private var localWorktreeDrawingCache = WorktreeDrawingCache()
+    @State private var localProjectIconCache = ProjectIconCache(diskCacheDirectory: DiskRevisionCache.defaultIconsDirectory)
+    @State private var localWorktreeDrawingCache = WorktreeDrawingCache(diskCacheDirectory: DiskRevisionCache.defaultDrawingsDirectory)
     private var projectIconCache: ProjectIconCache { sharedProjectIconCache ?? localProjectIconCache }
     private var worktreeDrawingCache: WorktreeDrawingCache { sharedWorktreeDrawingCache ?? localWorktreeDrawingCache }
     private var projectIcons: [ProjectIconCache.Key: Data] { projectIconCache.icons }

@@ -53,7 +53,7 @@ jobs:
             echo "Ubuntu package index update failed; retrying in 5 seconds"
             sleep 5
           done
-          packages=(python3 curl ca-certificates xz-utils git file librsvg2-bin netcat-openbsd)
+          packages=(python3 curl ca-certificates xz-utils git file librsvg2-bin netcat-openbsd zlib1g-dev)
           download_packages() {
             timeout -k 10 300 apt-get "${apt_options[@]}" install -y --no-install-recommends --download-only "${packages[@]}"
           }

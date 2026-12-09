@@ -104,19 +104,12 @@ final class HostService {
         let ownership = SessionDisplayOwnershipStore()
         runtime.displayOwnershipStore = ownership
         let attachment = RemoteAttachmentRegistry()
-        let subscribe: PanesStateChannelHandler.Subscribe = { onChange in
-            let initial = await runtime.panesMessage()
-            await onChange(PanesStatePublication(initial))
-            let task = Task {
-                var last = initial
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(1))
-                    guard !Task.isCancelled else { return }
-                    let next = await runtime.panesMessage()
-                    if next != last { last = next; await onChange(PanesStatePublication(next)) }
-                }
-            }
-            return .init { task.cancel() }
+        let panesFeed = HeadlessPanesStateFeed { runtime.panesMessage() }
+        let subscribeLegacy: PanesStateChannelHandler.Subscribe = { onChange in
+            await panesFeed.subscribe(supportsResourceFrames: false, onChange)
+        }
+        let subscribeCompressed: PanesStateChannelHandler.Subscribe = { onChange in
+            await panesFeed.subscribe(supportsResourceFrames: true, onChange)
         }
         ssh = DirectSSHHostServer(hostKey: try identityStore.loadOrGenerateAndPersist(), trustedPeerStore: trusted,
             streamFactory: { target, initialGrid in
@@ -134,7 +127,8 @@ final class HostService {
                 engine.attachmentRegistry = attachment
                 try await engine.start()
                 return engine
-            }, panesStateSubscribe: subscribe, panesStateV2Subscribe: subscribe,
+            }, panesStateSubscribe: subscribeLegacy, panesStateV2Subscribe: subscribeLegacy,
+            panesStateV2CompressedSubscribe: subscribeCompressed,
             paneControlMutator: { await runtime.control($0) }, worktreeManagementMutator: { await runtime.manage($0) },
             projectSetupMutator: { await runtime.handleProjectSetup($0, sessions: $1) },
             authenticatedPlacementMutator: { await runtime.place($0, owner: $1) },

@@ -1014,6 +1014,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-12.81** When a remote Mac becomes the display owner of a paged terminal whose source grid differs from the viewport, the application shall send the viewport size after installing the initial checkpoint, even if the ownership snapshot matches the viewport.
 
+**TERM-12.82** When peers negotiate binary-v2 terminal paging, PagedTerminalBinary shall compress checkpoint and page payloads, decode both v1 and v2 frames losslessly, and reject decompressed payloads exceeding paging limits.
+
 ### TERM-13.x — Native Windows terminal backend
 
 **TERM-13.1** When a native Windows terminal launches a process, the application shall preserve empty arguments, quotes, whitespace, and trailing backslashes in the Windows command line.
@@ -2302,6 +2304,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-9.11** When a pane slot changes sessions, the web client shall mount fresh tile state for the new session.
 
+**WEB-9.12** When a client sends Accept-Encoding: gzip, writeHTTPResponse shall compress eligible text and JSON responses with Content-Encoding: gzip and preserve ETag and 304 Not Modified semantics.
+
 ## OWN — Display Ownership
 
 ### OWN-1.x — Follower Convergence
@@ -2753,6 +2757,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-4.75** When answering hosts stop reporting a project or a worktree drawing, the application shall drop its cached image, so images do not accumulate over a long session.
 
 **IOS-4.76** While the feed has not yet reported a terminal's host live, the application shall keep the rows the terminal opened with, and once it has, show no rows while the host is unreachable.
+
+**IOS-4.77** When ProjectIconCache or WorktreeDrawingCache has a disk cache directory, decoded icons and drawings shall persist across cold starts by SHA-256 revision and avoid redundant remote fetches.
 
 ### IOS-5.x — Multi-pane layout
 
@@ -5104,6 +5110,24 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-35.24** When a nearby host accepts this device, the application shall redeem its invite and save that host only after a person confirms on this device that the host shows the same code.
 
+### REMOTE-36.x
+
+**REMOTE-36.1** When wire compression encodes JSON, terminal, or snapshot payloads, it shall round-trip losslessly, avoid expanding incompressible payloads, and reject decompressed outputs exceeding the caller's maximum byte limit.
+
+**REMOTE-36.2** When streaming terminal output uses persistent deflate compression, each flushed chunk shall decompress immediately in order while retaining the sliding dictionary across chunks.
+
+**REMOTE-36.3** When TeamRPCEnvelope encodes in binary mode, the wire frame shall avoid base64 JSON expansion while decodeAuto accepts both binary and legacy JSON envelopes, and shared JSON encoding shall omit slash escaping.
+
+**REMOTE-36.4** When panes-state carries lightweight host resource telemetry or keepalive probes on v2z channels, PanesStateMessage shall round-trip resources, ping, and pong frames independently of full snapshots.
+
+**REMOTE-36.5** While a headless runner samples hostResources periodically without worktree changes, HeadlessPanesStateFeed shall emit compact resource frames to v2z viewers and throttle full snapshots to legacy viewers rather than rebroadcasting the entire worktree list every tick.
+
+**REMOTE-36.6** When a remote skill snapshot revision is already staged for the authenticated owner and repository, RemoteSkillTransferReceiver shall immediately acknowledge it as staged on begin so the sender skips chunk uploads.
+
+**REMOTE-36.7** When updated peers connect over SSH, they shall negotiate compressed panes-state-v2z with ping/pong keepalives and lightweight resource updates, multiplex concurrent worktree-management-v2 RPCs over one persistent compressed channel, and exchange compressed binary frames on chrome-tabs-v2, agent-chat-v2, and team-v2.
+
+**REMOTE-36.8** When peers negotiate terminal-paged-v2, live terminal output shall stream through persistent deflate compression and checkpoints and pages shall transfer in binary-v2 compressed form.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership
@@ -5221,6 +5245,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CHROME-3.7** When a host tab URL exceeds its metadata budget, the application shall preserve an optional truncation flag across the Chrome channel and decode legacy tabs without that flag.
 
 **CHROME-3.8** When a Chrome response contains a selected-tab URL bounded to 8192 bytes, 31 other URLs bounded to 2048 bytes, and a maximum-size JPEG, the application shall encode JSON-escaped metadata within the one-megabyte response limit.
+
+**CHROME-3.9** When Chrome frames cross chrome-tabs-v2, binary encoding shall transmit raw JPEG bytes without base64 expansion, decodeAuto shall accept both binary and legacy JSON responses, and frame polls with matching lastSequence shall preserve frameUnchanged compatibility.
 
 ### CHROME-4.x
 
@@ -6137,6 +6163,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.238** If the terminal's input box holds anything but the pasted Chat text, ignoring whitespace, then the application shall not press Return and shall report the send as uncertain.
 
 **AGENT-6.239** When a pending request names the decisions it accepts, Chat shall offer only those approval buttons.
+
+**AGENT-6.240** While an Antigravity response streams monotonically growing text, AntigravityChatSession shall emit incremental textDelta updates rather than resending the full accumulated item on every chunk.
 
 ## CLI — CLI
 

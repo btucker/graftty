@@ -9,7 +9,7 @@ public final class PanesStatePublication: Sendable {
 
     public init(_ message: PanesStateMessage) {
         self.message = message
-        encoded = try? JSONEncoder().encode(message)
+        encoded = try? JSONEncoder.shared.encode(message)
     }
 
     public static func snapshot(_ worktrees: [WorktreePanes], sidebar: SidebarSnapshot? = nil) -> PanesStatePublication {

@@ -15,8 +15,11 @@ public final class WorktreeDrawingCache {
     public private(set) var images: [String: Data] = [:]
     private var loading = Set<String>()
     private var retainedRevisions: Set<String>?
+    private let diskCache: DiskRevisionCache?
 
-    public init() {}
+    public init(diskCacheDirectory: URL? = nil) {
+        self.diskCache = diskCacheDirectory.map { DiskRevisionCache(directory: $0, maxEntryBytes: Self.maxBytes) }
+    }
 
     /// Drops drawings none of `worktrees`, every row the hosts report, shows.
     public func retain(_ worktrees: [WorktreePanes]) {
@@ -29,12 +32,23 @@ public final class WorktreeDrawingCache {
     public func load(revision: String, fetch: () async -> Data?) async {
         guard retainedRevisions?.contains(revision) != false, images[revision] == nil, loading.insert(revision).inserted else { return }
         defer { loading.remove(revision) }
+        if let diskCache {
+            let cached = await Task.detached(priority: .utility) { diskCache.read(revision: revision) }.value
+            if let cached, !Task.isCancelled, retainedRevisions?.contains(revision) != false {
+                images[revision] = cached
+                return
+            }
+            guard !Task.isCancelled, retainedRevisions?.contains(revision) != false else { return }
+        }
         // Re-encoding bounds the decoded bitmap, not just the wire payload.
         guard let data = await fetch(), !Task.isCancelled, retainedRevisions?.contains(revision) != false,
               data.count <= Self.maxBytes,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = PNGThumbnail.encode(source: source, maxPixelSize: Self.maxPixelSize) else { return }
         images[revision] = image
+        if let diskCache {
+            Task.detached(priority: .utility) { diskCache.write(image, revision: revision) }
+        }
     }
 
     public func retain(revisions: Set<String>) {

@@ -1,26 +1,53 @@
 import Foundation
 
 /// Optional checkpoint/page encoding inside the existing length-prefixed control
-/// carrier: magic + version, u32 metadata length, JSON metadata, raw payload.
-/// Metadata uses the existing envelope with an empty Data field. Only the bulk
-/// bytes change encoding; identities, validation and stream order stay shared.
+/// carrier: magic + version, u32 metadata length, JSON metadata, payload.
+/// `binary-v1` carries raw Ghostty snapshot bytes; `binary-v2` adds a 1-byte
+/// compression flag (`0x00` raw, `0x01` raw-deflate) cutting snapshot bytes ~85-92%.
 public enum PagedTerminalBinary {
     public static let environmentName = "GRAFTTY_TERMINAL_PAGING_ENCODING"
     public static let encodingName = "binary-v1"
+    public static let encodingNameV2 = "binary-v2"
     private static let magic: [UInt8] = [0x89, 0x47, 0x50, 0x47]
     private static let version: UInt8 = 1
+    private static let versionV2: UInt8 = 2
     private static let metadataLimit = 4096
 
     /// Version-independent detection lets callers reject an unsupported binary
     /// version instead of silently dropping it as malformed UTF-8 control text.
     public static func isBinary(_ data: Data) -> Bool { data.starts(with: magic) }
 
-    public static func encode(_ event: PagedTerminalEvent) throws -> Data {
+    public static func encode(_ event: PagedTerminalEvent, compressed: Bool = false) throws -> Data {
         try PagedTerminalEnvelope(event: event).validate()
         let bytes = try payload(of: event)
-        let metadata = try JSONEncoder().encode(PagedTerminalEnvelope(event: replacingPayload(of: event, with: Data())))
+        let metadata = try JSONEncoder.shared.encode(PagedTerminalEnvelope(event: replacingPayload(of: event, with: Data())))
         guard metadata.count <= metadataLimit else { throw PagedTerminalEnvelope.Error.tooLarge }
         let count = UInt32(metadata.count)
+
+        if compressed {
+            let wirePayload: Data
+            let flag: UInt8
+            if bytes.count >= WireCompressedFrame.defaultMinimumBytes,
+               let deflated = try? WireCompression.deflate(bytes),
+               deflated.count < bytes.count {
+                wirePayload = deflated
+                flag = WireCompressedFrame.deflateFlag
+            } else {
+                wirePayload = bytes
+                flag = WireCompressedFrame.rawFlag
+            }
+            var wire = Data(magic)
+            wire.reserveCapacity(10 + metadata.count + wirePayload.count)
+            wire.append(contentsOf: [
+                versionV2, flag,
+                UInt8(count >> 24), UInt8(truncatingIfNeeded: count >> 16),
+                UInt8(truncatingIfNeeded: count >> 8), UInt8(truncatingIfNeeded: count)
+            ])
+            wire.append(metadata)
+            wire.append(wirePayload)
+            return wire
+        }
+
         var wire = Data(magic)
         wire.reserveCapacity(9 + metadata.count + bytes.count)
         wire.append(contentsOf: [version, UInt8(count >> 24), UInt8(truncatingIfNeeded: count >> 16),
@@ -32,18 +59,56 @@ public enum PagedTerminalBinary {
 
     public static func decode(_ wire: Data) throws -> PagedTerminalEvent {
         guard wire.count <= StdErrControlFraming.maxFrameLength else { throw PagedTerminalEnvelope.Error.tooLarge }
-        let header = Array(wire.prefix(9))
-        guard header.count == 9, header.starts(with: magic), header[4] == version else {
+        let prefix = Array(wire.prefix(10))
+        guard prefix.count >= 9, prefix.starts(with: magic) else {
             throw PagedTerminalEnvelope.Error.invalid
         }
-        let size = Int(UInt32(header[5]) << 24 | UInt32(header[6]) << 16 | UInt32(header[7]) << 8 | UInt32(header[8]))
-        guard size > 0, size <= metadataLimit, size <= wire.count - 9 else {
+        let ver = prefix[4]
+        let headerSize: Int
+        let compressionFlag: UInt8
+        let size: Int
+        switch ver {
+        case version:
+            headerSize = 9
+            compressionFlag = WireCompressedFrame.rawFlag
+            size = Int(UInt32(prefix[5]) << 24 | UInt32(prefix[6]) << 16 | UInt32(prefix[7]) << 8 | UInt32(prefix[8]))
+        case versionV2:
+            guard prefix.count == 10 else { throw PagedTerminalEnvelope.Error.invalid }
+            headerSize = 10
+            compressionFlag = prefix[5]
+            size = Int(UInt32(prefix[6]) << 24 | UInt32(prefix[7]) << 16 | UInt32(prefix[8]) << 8 | UInt32(prefix[9]))
+        default:
             throw PagedTerminalEnvelope.Error.invalid
         }
-        let metadata = try JSONDecoder().decode(PagedTerminalEnvelope.self, from: Data(wire.dropFirst(9).prefix(size)))
+        guard size > 0, size <= metadataLimit, size <= wire.count - headerSize else {
+            throw PagedTerminalEnvelope.Error.invalid
+        }
+        let metadata = try JSONDecoder.shared.decode(PagedTerminalEnvelope.self, from: Data(wire.dropFirst(headerSize).prefix(size)))
         guard metadata.terminalPaging == 1, metadata.request == nil, let event = metadata.event,
               try payload(of: event).isEmpty else { throw PagedTerminalEnvelope.Error.invalid }
-        let decoded = try replacingPayload(of: event, with: Data(wire.dropFirst(9 + size)))
+
+        let rawBody = Data(wire.dropFirst(headerSize + size))
+        let maxPayloadBytes: Int = switch event {
+        case .checkpoint: PagedTerminalLimits.readyBytes
+        case .page: PagedTerminalLimits.pageBytes
+        default: throw PagedTerminalEnvelope.Error.invalid
+        }
+        let body: Data
+        switch compressionFlag {
+        case WireCompressedFrame.rawFlag:
+            body = rawBody
+        case WireCompressedFrame.deflateFlag:
+            do {
+                body = try WireCompression.inflate(rawBody, maxOutputBytes: maxPayloadBytes)
+            } catch WireCompressionError.outputLimitExceeded {
+                throw PagedTerminalEnvelope.Error.tooLarge
+            } catch {
+                throw PagedTerminalEnvelope.Error.invalid
+            }
+        default:
+            throw PagedTerminalEnvelope.Error.invalid
+        }
+        let decoded = try replacingPayload(of: event, with: body)
         try PagedTerminalEnvelope(event: decoded).validate()
         return decoded
     }

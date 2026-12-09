@@ -1,3 +1,8 @@
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+@preconcurrency import Crypto
+#endif
 import Foundation
 import NIO
 import NIOHTTP1
@@ -680,14 +685,14 @@ public final class WebServer {
             }
             do {
                 let asset = try WebStaticResources.asset(for: path)
-                Self.respond(context: context, status: .ok, body: asset.data, contentType: asset.contentType)
+                Self.respondStatic(context: context, head: head, body: asset.data, contentType: asset.contentType)
             } catch WebStaticResources.Error.missingResource {
                 // SPA fallback: any non-asset path returns index.html so
                 // TanStack Router can resolve client-side routes like
                 // /session/<name> when loaded directly by the browser.
                 do {
                     let index = try WebStaticResources.indexHTML()
-                    Self.respond(context: context, status: .ok, body: index.data, contentType: index.contentType)
+                    Self.respondStatic(context: context, head: head, body: index.data, contentType: index.contentType)
                 } catch {
                     Self.respond(context: context, .text("not found\n", status: .notFound))
                 }
@@ -699,13 +704,13 @@ public final class WebServer {
         /// WEB-5.4: session list for the client's minimal picker.
         private func serveSessions(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
             let provider = config.sessionsProvider
-            answer(context) { .json(await provider()) }
+            answer(context, head: head) { .json(await provider()) }
         }
 
         private func serveAgentCompletions(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
             let provider = config.agentCompletionsProvider
             let worktreeID = URLComponents(string: head.uri)?.queryItems?.first { $0.name == "worktree" }?.value
-            answer(context) { .json(await provider(worktreeID)) }
+            answer(context, head: head) { .json(await provider(worktreeID)) }
         }
 
         /// WEB-7.1: repo list for the "Add Worktree" picker.
@@ -730,7 +735,7 @@ public final class WebServer {
             relayed: @escaping @Sendable () async -> [Item]
         ) {
             let includeRelayed = Self.requestsRemoteWorktrees(head)
-            answer(context) {
+            answer(context, head: head) {
                 // Local first, then the one-hop relay, as before #483.
                 let localItems = await local()
                 let relayedItems = includeRelayed ? await relayed() : []
@@ -742,7 +747,7 @@ public final class WebServer {
         /// can render terminals identically to the desktop.
         private func serveGhosttyConfig(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
             let provider = config.ghosttyConfigProvider
-            answer(context) { .text(await provider()) }
+            answer(context, head: head) { .text(await provider()) }
         }
 
         private func serveGhosttyKeybindings(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
@@ -753,7 +758,7 @@ public final class WebServer {
                 Self.respond(context: context, .error(.serviceUnavailable, "keybindings provider not ready"))
                 return
             }
-            answer(context) { .json(GhosttyKeybindingsResponse(chords: await provider())) }
+            answer(context, head: head) { .json(GhosttyKeybindingsResponse(chords: await provider())) }
         }
 
         /// WEB-7.2: create a new worktree.
@@ -822,7 +827,7 @@ public final class WebServer {
                 Self.respond(context: context, .error(.badRequest, message))
                 return
             }
-            answer(context) { response(await handler(request)) }
+            answer(context, head: head) { response(await handler(request)) }
         }
 
         /// Produces the answer off the event loop and writes it back on the
@@ -830,13 +835,68 @@ public final class WebServer {
         /// promise is only ever succeeded, so there is no failure branch.
         private func answer(
             _ context: ChannelHandlerContext,
+            head: HTTPRequestHead? = nil,
             _ produce: @escaping @Sendable () async -> RESTResponse
         ) {
+            let acceptsGzip = head.map(Self.acceptsGzip) ?? false
             let promise = context.eventLoop.makePromise(of: RESTResponse.self)
             promise.futureResult.whenSuccess { response in
-                Self.respond(context: context, response)
+                Self.respond(context: context, response, acceptsGzip: acceptsGzip)
             }
             Task { promise.succeed(await produce()) }
+        }
+
+        private static func acceptsGzip(_ head: HTTPRequestHead) -> Bool {
+            head.headers["Accept-Encoding"].contains { value in
+                value.split(separator: ",").contains { token in
+                    let parts = token.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+                    guard parts.first == "gzip" else { return false }
+                    if let q = parts.dropFirst().first(where: { $0.hasPrefix("q=") }),
+                       let weight = Double(q.dropFirst(2)), weight <= 0 {
+                        return false
+                    }
+                    return true
+                }
+            }
+        }
+
+        private static func etag(for data: Data) -> String {
+            let digest = SHA256.hash(data: data)
+            let hex = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+            // Weak ETag because representation bytes vary with Content-Encoding: gzip (RFC 9110 §8.8.3).
+            return "W/\"\(hex)\""
+        }
+
+        private static func normalizeWeakETag(_ value: String) -> String {
+            value.hasPrefix("W/") ? String(value.dropFirst(2)) : value
+        }
+
+        private static func respondStatic(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data, contentType: String) {
+            let tag = etag(for: body)
+            let normalizedTag = normalizeWeakETag(tag)
+            let ifNoneMatch = head.headers.first(name: "If-None-Match")?
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) } ?? []
+            if ifNoneMatch.contains("*") || ifNoneMatch.contains(where: { normalizeWeakETag($0) == normalizedTag }) {
+                writeHTTPResponse(
+                    context: context,
+                    status: .notModified,
+                    body: Data(),
+                    contentType: contentType,
+                    etag: tag,
+                    cacheControl: "no-cache"
+                )
+                return
+            }
+            writeHTTPResponse(
+                context: context,
+                status: .ok,
+                body: body,
+                contentType: contentType,
+                acceptsGzip: acceptsGzip(head),
+                etag: tag,
+                cacheControl: "no-cache"
+            )
         }
 
         private static func requestsRemoteWorktrees(
@@ -855,12 +915,18 @@ public final class WebServer {
                 }
         }
 
-        static func respond(context: ChannelHandlerContext, status: HTTPResponseStatus, body: Data, contentType: String) {
-            writeHTTPResponse(context: context, status: status, body: body, contentType: contentType)
+        static func respond(
+            context: ChannelHandlerContext,
+            status: HTTPResponseStatus,
+            body: Data,
+            contentType: String,
+            acceptsGzip: Bool = false
+        ) {
+            writeHTTPResponse(context: context, status: status, body: body, contentType: contentType, acceptsGzip: acceptsGzip)
         }
 
-        static func respond(context: ChannelHandlerContext, _ response: RESTResponse) {
-            respond(context: context, status: response.status, body: response.body, contentType: response.contentType)
+        static func respond(context: ChannelHandlerContext, _ response: RESTResponse, acceptsGzip: Bool = false) {
+            respond(context: context, status: response.status, body: response.body, contentType: response.contentType, acceptsGzip: acceptsGzip)
         }
     }
 

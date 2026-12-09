@@ -17,9 +17,13 @@ public final class PanesStateChannelClient: @unchecked Sendable {
     }
 
     public typealias OnSnapshot = @Sendable ([WorktreePanes]) async -> Void
+    public typealias OnResources = @Sendable (HostResourceSnapshot) async -> Void
     public typealias OnClosed = @Sendable (String) async -> Void
 
+    private static let encodedPing: Data = (try? JSONEncoder.shared.encode(PanesStateMessage.ping)) ?? Data(#"{"type":"ping"}"#.utf8)
     private let channel: SubsystemChannel
+    private let compressed: Bool
+    public var supportsKeepalive: Bool { compressed }
 
     private let lock = NIOLock()
     /// Callbacks are mutable so the construction site can build the
@@ -30,7 +34,9 @@ public final class PanesStateChannelClient: @unchecked Sendable {
     private var navigationSnapshot: SidebarSnapshot?
     public var sidebarSnapshot: SidebarSnapshot? { lock.withLock { navigationSnapshot } }
     private var onSnapshot: OnSnapshot
+    private var onResources: OnResources
     private var onClosed: OnClosed
+    private var pendingPing: SSHReplyWaiter<Void>?
     private var didNotifyClosed = false
     private static let closedReason = "channel-closed"
     public var observedCloseReason: String? { channel.isClosed ? Self.closedReason : nil }
@@ -50,19 +56,23 @@ public final class PanesStateChannelClient: @unchecked Sendable {
         parentChannel: Channel,
         parentHandler: NIOSSHHandler,
         subsystemName: String = SSHChannelTypeNames.panesState,
+        compressed: Bool = false,
         requestReply: Bool = false,
         subsystemReplyTimeout: TimeAmount = .seconds(30),
         childOpenTimeout: Duration = RemoteLinkDeadlines.childChannelOpen,
         onSnapshot: @escaping OnSnapshot,
         onClosed: @escaping OnClosed,
-        onSidebarSnapshot: @escaping @Sendable (SidebarSnapshot?) async -> Void = { _ in }
+        onSidebarSnapshot: @escaping @Sendable (SidebarSnapshot?) async -> Void = { _ in },
+        onResources: @escaping OnResources = { _ in }
     ) {
         // `PanesStateSubscription` sets `requestReply` so a peer that
-        // predates panes-state-v2 can reject it and the caller can retry V1.
+        // predates panes-state-v2z/v2 can reject it and the caller can retry.
+        self.compressed = compressed
         self.channel = SubsystemChannel(
             parentChannel: parentChannel,
             parentHandler: parentHandler,
             subsystem: subsystemName,
+            compressed: compressed,
             childOpenTimeout: childOpenTimeout,
             closeParentOnOpenTimeout: false,
             reply: requestReply
@@ -75,6 +85,7 @@ public final class PanesStateChannelClient: @unchecked Sendable {
             )
         )
         self.onSnapshot = onSnapshot
+        self.onResources = onResources
         self.onClosed = onClosed
         self.onSidebarSnapshot = onSidebarSnapshot
         var cont: AsyncStream<Data>.Continuation!
@@ -95,6 +106,34 @@ public final class PanesStateChannelClient: @unchecked Sendable {
             self.onSnapshot = onSnapshot
             self.onClosed = onClosed
         }
+    }
+
+    public func setOnResources(_ onResources: @escaping OnResources) {
+        lock.withLock { self.onResources = onResources }
+    }
+
+    /// Sends a lightweight `.ping` on compressed channels and waits for `.pong`.
+    func ping(deadline: ReplyDeadline) async throws {
+        guard compressed, let child = channel.channel else { throw ClientError.channelClosed }
+        let waiter = SSHReplyWaiter<Void>()
+        let registered = lock.withLock { () -> Bool in
+            guard !didNotifyClosed, pendingPing == nil else { return false }
+            pendingPing = waiter
+            return true
+        }
+        guard registered else { throw ClientError.channelClosed }
+        defer { lock.withLock { if pendingPing === waiter { pendingPing = nil } } }
+        let buffer = child.allocator.buffer(bytes: Self.encodedPing)
+        try await waiter.wait(
+            scheduleTimeout: deadline.schedule,
+            timeoutError: ClientError.timedOut,
+            onAbort: { [weak self] in self?.failFeed() },
+            start: {
+                child.writeAndFlush(buffer).whenFailure { error in
+                    waiter.finish(.failure(error))
+                }
+            }
+        )
     }
 
     /// Opens the SSH child channel. When `requestReply` is true, resolves
@@ -144,6 +183,22 @@ public final class PanesStateChannelClient: @unchecked Sendable {
                     self.lock.withLock { self.navigationSnapshot = sidebar }
                     await self.onSidebarSnapshot(sidebar)
                     await onSnapshot(worktrees)
+                case .resources(let sample):
+                    let onResources = self.lock.withLock { () -> OnResources in
+                        if var current = self.navigationSnapshot {
+                            current.hostResources = sample.isValid ? sample : nil
+                            self.navigationSnapshot = current
+                        }
+                        return self.onResources
+                    }
+                    await onResources(sample)
+                case .pong:
+                    self.lock.withLock { () -> SSHReplyWaiter<Void>? in
+                        defer { self.pendingPing = nil }
+                        return self.pendingPing
+                    }?.finish(.success(()))
+                case .ping:
+                    break
                 }
             }
         }
@@ -164,11 +219,14 @@ public final class PanesStateChannelClient: @unchecked Sendable {
     }
 
     private func handleChildClose() {
-        let onClosed: OnClosed? = lock.withLock {
-            guard !didNotifyClosed else { return nil }
+        let (onClosed, pingWaiter): (OnClosed?, SSHReplyWaiter<Void>?) = lock.withLock {
+            let ping = self.pendingPing
+            self.pendingPing = nil
+            guard !didNotifyClosed else { return (nil, ping) }
             didNotifyClosed = true
-            return self.onClosed
+            return (self.onClosed, ping)
         }
+        pingWaiter?.finish(.failure(ClientError.channelClosed))
         guard let onClosed else { return }
         // Finish the inbound stream so the drain task exits cleanly.
         inboundContinuation.finish()

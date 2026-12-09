@@ -11,10 +11,26 @@ extension WorktreeListContent {
     /// draw from the same caches, and a push cancels this view's tasks (IOS-4.64).
     static func loadProjectIcons(_ projects: [SidebarProject], into cache: ProjectIconCache,
                                  fetch: @escaping @MainActor (SidebarProject, String) async -> Data?) {
+        let pending = projects.compactMap { project -> (SidebarProject, String)? in
+            guard project.isAvailable, let revision = project.iconRevision else { return nil }
+            return (project, revision)
+        }
+        guard !pending.isEmpty else { return }
         Task {
-            for project in projects where project.isAvailable {
-                guard let revision = project.iconRevision else { continue }
-                await cache.load(for: project) { await fetch(project, revision) }
+            await withTaskGroup(of: Void.self) { group in
+                var iterator = pending.makeIterator()
+                for _ in 0..<4 {
+                    guard let (project, revision) = iterator.next() else { break }
+                    group.addTask { @MainActor in
+                        await cache.load(for: project) { await fetch(project, revision) }
+                    }
+                }
+                while await group.next() != nil {
+                    guard let (project, revision) = iterator.next() else { continue }
+                    group.addTask { @MainActor in
+                        await cache.load(for: project) { await fetch(project, revision) }
+                    }
+                }
             }
         }
     }
@@ -28,8 +44,20 @@ extension WorktreeListContent {
         }
         guard !pending.isEmpty else { return }
         Task {
-            for (worktree, revision) in pending {
-                await cache.load(revision: revision) { await fetch(worktree, revision) }
+            await withTaskGroup(of: Void.self) { group in
+                var iterator = pending.makeIterator()
+                for _ in 0..<4 {
+                    guard let (worktree, revision) = iterator.next() else { break }
+                    group.addTask { @MainActor in
+                        await cache.load(revision: revision) { await fetch(worktree, revision) }
+                    }
+                }
+                while await group.next() != nil {
+                    guard let (worktree, revision) = iterator.next() else { continue }
+                    group.addTask { @MainActor in
+                        await cache.load(revision: revision) { await fetch(worktree, revision) }
+                    }
+                }
             }
         }
     }

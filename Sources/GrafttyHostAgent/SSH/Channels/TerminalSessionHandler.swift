@@ -65,6 +65,8 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
     /// Nil unless the client negotiated an output window before `shell`.
     private var outputCredit: TerminalOutputCreditGate?
     private var usesBinaryPaging = false
+    private var usesCompressedPaging = false
+    private let compressedOutput: Bool
     /// The one paging request the stream has yet to answer. A history page
     /// and a checkpoint are never outstanding together.
     private enum PagingReply {
@@ -162,7 +164,8 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         ownershipStore: SessionDisplayOwnershipStore,
         ownershipBroadcaster: DisplayOwnershipBroadcaster,
         deviceID: RemoteDeviceID,
-        defaultKind: DisplayClientKind = .ios
+        defaultKind: DisplayClientKind = .ios,
+        compressedOutput: Bool = false
     ) {
         self.streamFactory = streamFactory
         self.pagedFactory = pagedFactory
@@ -170,6 +173,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         self.ownershipBroadcaster = ownershipBroadcaster
         self.deviceID = deviceID
         self.defaultKind = defaultKind
+        self.compressedOutput = compressedOutput
     }
 
     public func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -220,7 +224,16 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                 envSessionName = envEvent.value
             }
             if envEvent.name == PagedTerminalBinary.environmentName, isCollecting, pagedFactory != nil {
-                usesBinaryPaging = envEvent.value == PagedTerminalBinary.encodingName
+                if envEvent.value == PagedTerminalBinary.encodingNameV2 {
+                    usesBinaryPaging = true
+                    usesCompressedPaging = true
+                } else if envEvent.value == PagedTerminalBinary.encodingName {
+                    usesBinaryPaging = true
+                    usesCompressedPaging = false
+                } else {
+                    usesBinaryPaging = false
+                    usesCompressedPaging = false
+                }
             }
             // Acknowledge the env request if a reply was requested.
             // (Other env names are accepted silently — no-op.)
@@ -582,10 +595,36 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         inboundForwardingTask = task
     }
 
-    private static func writeOutput(_ bytes: Data, to channel: Channel, credit: TerminalOutputCreditGate?) async throws {
+    private static func writeOutput(
+        _ bytes: Data,
+        to channel: Channel,
+        credit: TerminalOutputCreditGate?,
+        deflate: WireDeflateStream? = nil
+    ) async throws {
         // Limit how much one terminal hands to SSH at once. Awaiting each
         // slice lets sibling channels send keystroke echoes between writes
         // instead of queuing behind a complete redraw or replay.
+        // Credit tracks uncompressed bytes to match client receive buffer budgets.
+        if let deflate {
+            var remaining = bytes[...]
+            while !remaining.isEmpty {
+                try Task.checkCancellation()
+                let chunkLen = min(remaining.count, 16 * 1024)
+                let slice = Data(remaining.prefix(chunkLen))
+                remaining = remaining.dropFirst(chunkLen)
+                try await credit?.reserve(slice.count)
+                let compressed = try deflate.compress(slice)
+                guard !compressed.isEmpty else { continue }
+                var wire = channel.allocator.buffer(bytes: compressed)
+                while wire.readableBytes > 0 {
+                    try Task.checkCancellation()
+                    let packet = wire.readSlice(length: min(wire.readableBytes, 16 * 1024))!
+                    let data = SSHChannelData(type: .channel, data: .byteBuffer(packet))
+                    try await channel.writeAndFlush(data).get()
+                }
+            }
+            return
+        }
         var buffer = channel.allocator.buffer(bytes: bytes)
         while buffer.readableBytes > 0 {
             try Task.checkCancellation()
@@ -599,19 +638,31 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
     private func startPagedForwarding(stream: any PagedTerminalStream, channel: Channel, loop: EventLoop) {
         let credit = outputCredit
         let binaryPaging = usesBinaryPaging
+        let compressedPaging = usesCompressedPaging
+        let deflate: WireDeflateStream?
+        if compressedOutput {
+            do {
+                deflate = try WireDeflateStream()
+            } catch {
+                channel.close(promise: nil)
+                return
+            }
+        } else {
+            deflate = nil
+        }
         inboundForwardingTask = Task { [weak self] in
             do {
                 for await event in stream.events {
                     guard !Task.isCancelled else { return }
                     switch event {
                     case .output(let bytes):
-                        try await Self.writeOutput(bytes, to: channel, credit: credit)
+                        try await Self.writeOutput(bytes, to: channel, credit: credit, deflate: deflate)
                     case .checkpoint, .page, .unavailable, .grid:
                         let payload: Data
                         switch event {
                         case .checkpoint where binaryPaging, .page where binaryPaging:
-                            // Checkpoint and page bytes avoid JSON base64 expansion.
-                            payload = try PagedTerminalBinary.encode(event)
+                            // Checkpoint and page bytes avoid JSON base64 expansion (and deflate in binary-v2).
+                            payload = try PagedTerminalBinary.encode(event, compressed: compressedPaging)
                         default:
                             payload = Data(try PagedTerminalEnvelope(event: event).encoded().utf8)
                         }

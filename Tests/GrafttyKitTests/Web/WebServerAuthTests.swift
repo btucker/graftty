@@ -285,14 +285,25 @@ struct WebServerAuthTests {
             Issue.record("server not listening"); return
         }
         let expected = try WebStaticResources.asset(for: "/app.js").data.count
-        let (data, response) = try await trustAllData(
-            from: URL(string: "https://localhost:\(port)/app.js")!
-        )
+        var identityRequest = URLRequest(url: URL(string: "https://localhost:\(port)/app.js")!)
+        identityRequest.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        let (data, response) = try await trustAllData(for: identityRequest)
         let http = response as! HTTPURLResponse
         #expect(http.statusCode == 200)
         #expect(http.value(forHTTPHeaderField: "Content-Length") == "\(expected)")
         #expect(data.count == expected,
                 "expected full \(expected) bytes, got \(data.count) — content-length mismatch")
+
+        // Default URLSession advertises gzip; verify compressed wire length + full decoded body.
+        let (gzipDecoded, gzipResponse) = try await trustAllData(
+            from: URL(string: "https://localhost:\(port)/app.js")!
+        )
+        let gzipHTTP = gzipResponse as! HTTPURLResponse
+        #expect(gzipHTTP.statusCode == 200)
+        #expect(gzipHTTP.value(forHTTPHeaderField: "Content-Encoding") == "gzip")
+        let wireLength = try #require(gzipHTTP.value(forHTTPHeaderField: "Content-Length").flatMap(Int.init))
+        #expect(wireLength < expected)
+        #expect(gzipDecoded.count == expected)
     }
 
     @Test func certHotSwap_newConnectionsUseNewContext() async throws {

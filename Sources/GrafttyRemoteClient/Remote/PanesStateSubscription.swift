@@ -14,6 +14,21 @@ public protocol PanesStateDriverMaking: Sendable {
     func makePanesStateDriver(
         originAware: Bool
     ) async throws -> any PanesStateSubscriptionDriver
+
+    func makePanesStateDriver(
+        originAware: Bool,
+        compressed: Bool
+    ) async throws -> any PanesStateSubscriptionDriver
+}
+
+extension PanesStateDriverMaking {
+    public func makePanesStateDriver(
+        originAware: Bool,
+        compressed: Bool
+    ) async throws -> any PanesStateSubscriptionDriver {
+        if compressed { throw PanesStateChannelClient.ClientError.subsystemRejected }
+        return try await makePanesStateDriver(originAware: originAware)
+    }
 }
 
 /// The one panes-state subscription path shared by the Mac-to-Mac registry
@@ -55,22 +70,28 @@ public enum PanesStateSubscription {
     ) async throws -> WorktreePanesStore {
         try Task.checkCancellation()
         do {
-            return try await subscribe(host, originAware: true, onSnapshot, onClosed, onFrame)
+            return try await subscribe(host, originAware: true, compressed: true, onSnapshot, onClosed, onFrame)
         } catch let error where isSubsystemRejection(error) {
-            // A superseded or torn-down attempt must not open a second channel.
             try Task.checkCancellation()
-            return try await subscribe(host, originAware: false, onSnapshot, onClosed, onFrame)
+            do {
+                return try await subscribe(host, originAware: true, compressed: false, onSnapshot, onClosed, onFrame)
+            } catch let error where isSubsystemRejection(error) {
+                // A superseded or torn-down attempt must not open a second channel.
+                try Task.checkCancellation()
+                return try await subscribe(host, originAware: false, compressed: false, onSnapshot, onClosed, onFrame)
+            }
         }
     }
 
     private static func subscribe(
         _ host: some PanesStateDriverMaking,
         originAware: Bool,
+        compressed: Bool,
         _ onSnapshot: @escaping PanesStateChannelClient.OnSnapshot,
         _ onClosed: @escaping PanesStateChannelClient.OnClosed,
         _ onFrame: @escaping @Sendable (PanesStateMessage) async -> Void
     ) async throws -> WorktreePanesStore {
-        let driver = try await host.makePanesStateDriver(originAware: originAware)
+        let driver = try await host.makePanesStateDriver(originAware: originAware, compressed: compressed)
         return try await subscribe(driver: driver, onSnapshot, onClosed, onFrame)
     }
 
@@ -84,6 +105,13 @@ public enum PanesStateSubscription {
         // Exactly one side decides each close: before the open completes it
         // fails the subscription; afterwards it reaches the owner.
         let gate = NIOLockedValueBox(OpenGate.opening)
+        (driver as? PanesStateResourcesConfigurable)?.setOnResources { [weak store] sample in
+            guard let store else { return }
+            await store.applyResources(sample)
+            if gate.withLockedValue({ $0.closeDuringOpen(of: store) }) == nil {
+                await onFrame(.resources(sample))
+            }
+        }
         driver.setCallbacks(
             onSnapshot: { [weak store] snapshot in
                 guard let store, await store.applySnapshotIfOpen(snapshot) else { return }
@@ -157,13 +185,27 @@ extension DirectSSHHostConnection: PanesStateDriverMaking {
     ) throws -> any PanesStateSubscriptionDriver {
         try makePanesStateClient(
             onSnapshot: { _ in }, onClosed: { _ in },
-            originAware: originAware, requestReply: true
+            originAware: originAware, compressed: false, requestReply: true
+        )
+    }
+
+    public func makePanesStateDriver(
+        originAware: Bool,
+        compressed: Bool
+    ) throws -> any PanesStateSubscriptionDriver {
+        try makePanesStateClient(
+            onSnapshot: { _ in }, onClosed: { _ in },
+            originAware: originAware, compressed: compressed, requestReply: true
         )
     }
 }
 
 /// Renewal does not infer health from incremental traffic: idle hosts deduplicate it.
+/// Compressed `panes-state-v2z` channels use lightweight 15-byte ping/pong probes every
+/// `keepalive` interval instead of tearing down and re-downloading full snapshots every 60s.
 struct PanesStateHealthPolicy: Sendable {
     var renewal: ReplyDeadline = .after(.seconds(60))
+    var keepalive: ReplyDeadline = .after(.seconds(20))
+    var keepaliveReply: ReplyDeadline = .after(.seconds(15))
     var initialSnapshot: ReplyDeadline = .after(RemoteLinkDeadlines.firstSnapshot)
 }

@@ -137,8 +137,20 @@ actor AntigravityChatSession: AgentChatBackend {
         for (index, step) in changed {
             steps[index] = step
             if let row = Decoder.row(step: step, index: index, trajectoryID: trajectory), row != rows[index] {
+                let previous = rows[index]
                 rows[index] = row
-                feed.emit(.item(row))
+                if let previous,
+                   !previous.isComplete, !row.isComplete,
+                   row.id == previous.id, row.turnID == previous.turnID, row.kind == previous.kind,
+                   row.detail == previous.detail, row.submissionID == previous.submissionID,
+                   row.text.hasPrefix(previous.text), row.text.count > previous.text.count {
+                    feed.emit(.textDelta(
+                        itemID: row.id, turnID: row.turnID, kind: row.kind,
+                        delta: String(row.text.dropFirst(previous.text.count))
+                    ))
+                } else {
+                    feed.emit(.item(row))
+                }
             }
             let id = Decoder.itemID(trajectoryID: trajectory, index: index)
             if let request = Decoder.request(step: step, index: index, trajectoryID: trajectory) {

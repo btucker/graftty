@@ -88,6 +88,82 @@ public typealias PaneControlChannelHandler = TypedRequestHandler<PaneControlRequ
 public typealias WorktreeManagementChannelHandler =
     TypedRequestHandler<WorktreeManagementRequest, WorktreeManagementResponse>
 
+/// Multiplexed request/response handler for `worktree-management-v2@graftty.dev`.
+/// Correlates concurrent RPCs on a single persistent channel using `TeamRPCEnvelope`
+/// binary headers (`[4B magic][1B kind][16B UUID][JSON payload]`).
+public final class MultiplexedRequestHandler<Request: Decodable & Sendable, Response: MalformedRequestResponse>:
+    ChannelInboundHandler, @unchecked Sendable
+{
+    public typealias InboundIn = ByteBuffer
+    public typealias OutboundOut = ByteBuffer
+    public typealias Mutator = @Sendable (Request) async -> Response
+
+    private let mutator: Mutator
+    private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var inactive = false
+    private static var maximumPending: Int { 256 }
+
+    public init(mutator: @escaping Mutator) {
+        self.mutator = mutator
+    }
+
+    public func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !inactive else { return }
+        let raw = Data(unwrapInboundIn(data).readableBytesView)
+        guard let envelope = try? TeamRPCEnvelope.decodeAuto(raw),
+              envelope.kind == .request,
+              tasks.count < Self.maximumPending,
+              tasks[envelope.requestID] == nil else {
+            context.close(promise: nil)
+            return
+        }
+        let channel = context.channel
+        let loop = context.eventLoop
+        let mutator = self.mutator
+        let requestID = envelope.requestID
+        let payload = envelope.payload
+        tasks[requestID] = Task { [weak self] in
+            var framedReply: Data?
+            do {
+                let request = try JSONDecoder.shared.decode(Request.self, from: payload)
+                if !Task.isCancelled {
+                    let response = await mutator(request)
+                    if !Task.isCancelled, let body = try? JSONEncoder.shared.encode(response) {
+                        framedReply = TeamRPCEnvelope(kind: .response, requestID: requestID, payload: body).encodeBinary()
+                    }
+                }
+            } catch {
+                if !Task.isCancelled,
+                   let body = try? JSONEncoder.shared.encode(Response.malformedRequest(error)) {
+                    framedReply = TeamRPCEnvelope(kind: .response, requestID: requestID, payload: body).encodeBinary()
+                }
+            }
+            let reply = framedReply
+            loop.execute {
+                self?.tasks[requestID] = nil
+                if let reply, self?.inactive == false {
+                    channel.writeAndFlush(channel.allocator.buffer(bytes: reply), promise: nil)
+                }
+            }
+        }
+    }
+
+    public func errorCaught(context: ChannelHandlerContext, error: any Error) {
+        context.close(promise: nil)
+    }
+
+    public func channelInactive(context: ChannelHandlerContext) {
+        inactive = true
+        tasks.values.forEach { $0.cancel() }
+        tasks.removeAll()
+        context.fireChannelInactive()
+    }
+}
+
+/// `worktree-management-v2@graftty.dev`.
+public typealias WorktreeManagementV2ChannelHandler =
+    MultiplexedRequestHandler<WorktreeManagementRequest, WorktreeManagementResponse>
+
 extension PaneControlResponse: MalformedRequestResponse {
     public static func malformedRequest(_ error: any Error) -> PaneControlResponse {
         .error(code: "malformed-request", message: String(describing: error))

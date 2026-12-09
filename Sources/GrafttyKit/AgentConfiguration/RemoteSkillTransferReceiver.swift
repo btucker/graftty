@@ -41,6 +41,19 @@ public actor RemoteSkillTransferReceiver {
                 guard existing.descriptor == descriptor else { throw RemoteSkillError("Skill transfer operation was reused with different arguments") }
                 return existing.status
             }
+            // Skip redundant re-upload if this exact revision is already staged for this owner+repo.
+            if let runtime = TeamHookRuntime(rawValue: descriptor.runtime),
+               (try? store.load(runtime: runtime, revision: descriptor.revision,
+                                parentID: Self.namespace(owner), projectID: descriptor.repositoryID)) != nil {
+                var staged = Upload(descriptor: descriptor, expiresAt: now.addingTimeInterval(300))
+                staged.receivedBytes = descriptor.byteCount
+                staged.phase = .staged
+                if uploads.count < Self.maximumRetained {
+                    uploads[key] = staged
+                    scheduleExpiry()
+                }
+                return staged.status
+            }
             let active = uploads.values.filter { $0.phase == .receiving }
             let reserved = active.reduce(0) { $0 + $1.descriptor.byteCount }
             guard active.count < maximumActive, uploads.count < Self.maximumRetained,

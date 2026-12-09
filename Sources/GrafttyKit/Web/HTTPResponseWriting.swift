@@ -1,8 +1,21 @@
 import Foundation
+import GrafttyProtocol
 import NIO
 import NIOHTTP1
 
 // MARK: - writeHTTPResponse
+
+private func isCompressibleHTTPContentType(_ contentType: String) -> Bool {
+    let mime = contentType.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+    if mime.hasPrefix("text/") { return true }
+    switch mime {
+    case "application/json", "application/javascript", "text/javascript",
+         "application/xml", "image/svg+xml", "application/wasm":
+        return true
+    default:
+        return false
+    }
+}
 
 /// Writes a complete HTTP/1.1 response (head + body + end) on `context`
 /// and closes the connection once the response has actually flushed.
@@ -29,17 +42,46 @@ func writeHTTPResponse(
     context: ChannelHandlerContext,
     status: HTTPResponseStatus,
     body: Data,
-    contentType: String
+    contentType: String,
+    acceptsGzip: Bool = false,
+    etag: String? = nil,
+    cacheControl: String? = nil
 ) {
+    var payload = status == .notModified ? Data() : body
     var headers = HTTPHeaders()
-    headers.add(name: "Content-Type", value: contentType)
-    headers.add(name: "Content-Length", value: "\(body.count)")
+    let compressible = isCompressibleHTTPContentType(contentType)
+    if status != .notModified, !contentType.isEmpty {
+        headers.add(name: "Content-Type", value: contentType)
+    }
+    if compressible {
+        headers.add(name: "Vary", value: "Accept-Encoding")
+    }
+    if acceptsGzip,
+       status != .notModified,
+       body.count >= WireCompressedFrame.defaultMinimumBytes,
+       compressible,
+       let gzipped = try? WireCompression.gzip(body),
+       gzipped.count < body.count {
+        payload = gzipped
+        headers.add(name: "Content-Encoding", value: "gzip")
+    }
+    if let etag {
+        headers.add(name: "ETag", value: etag)
+    }
+    if let cacheControl {
+        headers.add(name: "Cache-Control", value: cacheControl)
+    }
+    if status != .notModified {
+        headers.add(name: "Content-Length", value: "\(payload.count)")
+    }
     headers.add(name: "Connection", value: "close")
     let head = HTTPResponseHead(version: .init(major: 1, minor: 1), status: status, headers: headers)
     context.write(NIOAny(HTTPServerResponsePart.head(head)), promise: nil)
-    var buf = context.channel.allocator.buffer(capacity: body.count)
-    buf.writeBytes(body)
-    context.write(NIOAny(HTTPServerResponsePart.body(.byteBuffer(buf))), promise: nil)
+    if !payload.isEmpty {
+        var buf = context.channel.allocator.buffer(capacity: payload.count)
+        buf.writeBytes(payload)
+        context.write(NIOAny(HTTPServerResponsePart.body(.byteBuffer(buf))), promise: nil)
+    }
     let loopBoundContext = context.loopBound
     let donePromise = context.eventLoop.makePromise(of: Void.self)
     context.writeAndFlush(NIOAny(HTTPServerResponsePart.end(nil)), promise: donePromise)
