@@ -89,6 +89,77 @@ struct SubprocessTerminationTests {
         #expect(throws: CLIError.timedOut(command: "sh", seconds: 30)) { _ = try timeout.get() }
     }
 
+    @Test("Completed subprocess cancels its armed timeout timer")
+    func timeoutTimerIsCancelledWhenSubprocessExitsBeforeDeadline() async throws {
+        let child = try SubprocessTestChild()
+        defer { child.finish() }
+        let scheduler = ManualSubprocessScheduler()
+        defer { scheduler.finish() }
+        var launch = SubprocessLaunch(
+            executable: "/bin/sh",
+            arguments: child.arguments(),
+            directory: child.root.path,
+            timeout: .seconds(30),
+            timeoutLabel: "sh"
+        )
+        launch.scheduler = scheduler.scheduler
+        let run = Task { try await Subprocess.run(launch) }
+        try #require(await child.readyPID() != nil)
+        let timeout = try #require(await scheduler.nextAction())
+        #expect(timeout.seconds == 30)
+        // Release the child cleanly before its timeout fires.
+        child.finish()
+        let output = try await subprocessResult(run).get()
+        #expect(output.status == 0)
+        #expect(scheduler.isCancelled(timeout))
+        #expect(scheduler.cancelledCount == 1)
+
+        // Production dispatch scheduler also suppresses cancelled actions.
+        let fired = FlagBox()
+        let cancel = SubprocessScheduler.dispatch.schedule(0.05) { fired.set() }
+        cancel()
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(!fired.isSet)
+    }
+
+    @Test("SubprocessTermination.start releases lock across process.run and catches concurrent stop")
+    func terminationLockIsReleasedAcrossProcessRunAndCatchesConcurrentStop() throws {
+        // 1. Fast exit during process.run() must not block on termination.lock.
+        let fastExitReached = FlagBox()
+        var fastTermination: SubprocessTermination?
+        let fastProcess = HookedSubprocess {
+            let done = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                fastTermination?.finish()
+                fastExitReached.set()
+                done.signal()
+            }
+            #expect(done.wait(timeout: .now() + 2) == .success)
+        }
+        fastTermination = SubprocessTermination(process: fastProcess)
+        try fastTermination?.start()
+        #expect(fastExitReached.isSet)
+
+        // 2. Concurrent stop() during process.run() before isRunning flips true
+        //    must not deadlock and must still deliver SIGTERM + schedule SIGKILL.
+        let scheduler = ManualSubprocessScheduler()
+        defer { scheduler.finish() }
+        var stopTermination: SubprocessTermination?
+        let stoppingProcess = HookedSubprocess {
+            let done = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                stopTermination?.stop(timedOut: false)
+                done.signal()
+            }
+            #expect(done.wait(timeout: .now() + 2) == .success)
+        }
+        stopTermination = SubprocessTermination(process: stoppingProcess, scheduler: scheduler.scheduler)
+        try stopTermination?.start()
+        #expect(stoppingProcess.terminateCount == 1)
+        let escalation = try #require(scheduler.pendingAction())
+        #expect(escalation.seconds == 2)
+    }
+
     /// Another waiter collects the status first.
     private static let lostStatus: @Sendable (pid_t, UnsafeMutablePointer<Int32>, Int32) -> pid_t = { pid, status, options in
         _ = waitpid(pid, status, options)
@@ -140,4 +211,35 @@ private final class ReapedDuringRunningCheck: TerminableSubprocess, @unchecked S
             if !reaped { _ = kill(childPID, SIGKILL) }
         }
     }
+}
+
+private final class FlagBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
+}
+
+/// Calls a test hook during `run()` before marking itself running, so tests can
+/// verify `SubprocessTermination.start()` does not hold its lock across `run()`.
+private final class HookedSubprocess: TerminableSubprocess, @unchecked Sendable {
+    private let lock = NSLock()
+    private var running = false
+    private var terminated = 0
+    private let onRun: () -> Void
+
+    init(onRun: @escaping () -> Void) {
+        self.onRun = onRun
+    }
+
+    var isRunning: Bool { lock.withLock { running } }
+    var terminateCount: Int { lock.withLock { terminated } }
+
+    func run() {
+        onRun()
+        lock.withLock { running = true }
+    }
+
+    func terminate() { lock.withLock { terminated += 1 } }
+    func killIfRunning() {}
 }
