@@ -5,23 +5,45 @@ import Foundation
 /// three-second bound only reports a missing action as a test failure.
 final class ManualSubprocessScheduler: @unchecked Sendable {
     struct Action: Sendable {
+        let id: Int
         let seconds: TimeInterval
         let run: @Sendable () -> Void
     }
 
     private let condition = NSCondition()
+    private var nextID = 0
     private var pending: [Action] = []
+    private var cancelledIDs: Set<Int> = []
     private var finishing = false
 
     var scheduler: SubprocessScheduler {
         SubprocessScheduler { [self] seconds, action in
             condition.lock()
+            let id = nextID
+            nextID += 1
             let runNow = finishing
-            if !runNow { pending.append(Action(seconds: seconds, run: action)) }
+            if !runNow { pending.append(Action(id: id, seconds: seconds, run: action)) }
             condition.signal()
             condition.unlock()
             if runNow { action() }
+            return { [self] in
+                condition.lock()
+                cancelledIDs.insert(id)
+                condition.unlock()
+            }
         }
+    }
+
+    var cancelledCount: Int {
+        condition.lock()
+        defer { condition.unlock() }
+        return cancelledIDs.count
+    }
+
+    func isCancelled(_ action: Action) -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return cancelledIDs.contains(action.id)
     }
 
     /// Clean up owned children even if readiness fails or launch happens late.

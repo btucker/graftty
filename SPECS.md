@@ -6190,7 +6190,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CLI-1.10** When a running subprocess closes an output pipe, the application shall deliver its buffered output to the streaming observer before the subprocess exits.
 
-**CLI-1.11** When env cannot find the requested command, the application shall report a typed command-not-found error on macOS and Linux.
+**CLI-1.11** When CLIRunner cannot find the requested command, the application shall report a typed command-not-found error on macOS and Linux.
 
 **CLI-1.12** When a command runs and exits 127, the application shall preserve its exit status and stderr.
 
