@@ -675,11 +675,14 @@ final class TerminalManager: ObservableObject {
         self.splitPreserveZoomOnNavigation = present
     }
 
-    /// Create surfaces for every leaf in the given split tree that does not yet
-    /// have a surface. Fresh panes and confirmed launch snapshots can be used immediately.
-    /// A rehydrated pane waits for its daemon check before any launch input is configured.
+    /// Create surfaces for leaves in the given split tree that do not yet have
+    /// a surface, optionally restricted to `slots` (while still recording pane
+    /// sessions for the full tree). Fresh panes and confirmed launch snapshots
+    /// can be used immediately. A rehydrated pane waits for its daemon check
+    /// before any launch input is configured.
     func createSurfaces(
         for splitTree: SplitTree,
+        slots: Set<PaneSlotID>? = nil,
         paneSessions: [PaneSlotID: PaneSessionID],
         worktreePath: String,
         extraInitialInput: String? = nil,
@@ -690,8 +693,10 @@ final class TerminalManager: ObservableObject {
         recordPaneSessions(for: splitTree, paneSessions: paneSessions, worktreePath: worktreePath)
         guard ghosttyApp?.app != nil else { return }
         let leaves = splitTree.allLeaves.filter {
-            surfaces[$0] == nil && surfaceRestores[$0] == nil && paneSessions[$0] != nil
+            (slots?.contains($0) ?? true)
+                && surfaces[$0] == nil && surfaceRestores[$0] == nil && paneSessions[$0] != nil
         }
+        guard !leaves.isEmpty else { return }
 
         func create(_ slots: [PaneSlotID], liveSessions: Set<String>?) {
             var input = extraInitialInput
@@ -708,6 +713,9 @@ final class TerminalManager: ObservableObject {
         guard confirmedLiveSessions == nil, let launcher = zmxLauncher,
               leaves.contains(where: rehydratedSurfaces.contains) else {
             create(leaves, liveSessions: confirmedLiveSessions)
+            if let focusedTerminalID, leaves.contains(focusedTerminalID) {
+                surfaces[focusedTerminalID]?.setFocus(true)
+            }
             return
         }
 
@@ -1161,27 +1169,28 @@ final class TerminalManager: ObservableObject {
         evictedGridSizes.removeValue(forKey: terminalID)
     }
 
-    /// Tell libghostty whether a surface is currently visible. On visible,
-    /// reconcile the zmx PTY to the live grid (TERM-11.13 / TERM-11.17: a
-    /// size can drift while a pane is occluded or starts in the background
-    /// with no viewport callback to forward it, leaving the session's TUI
-    /// rendering off-anchor) and force a repaint so a shown pane presents a
-    /// clean full frame.
+    /// Tell libghostty whether a surface is currently visible. When entering
+    /// the visible set, reconcile the zmx PTY to the live grid (TERM-11.13 /
+    /// TERM-11.17: a size can drift while a pane is occluded or starts in the
+    /// background with no viewport callback to forward it, leaving the
+    /// session's TUI rendering off-anchor). `ghostty_surface_set_occlusion(true)`
+    /// already schedules a clean redraw, so no redundant `handle.refresh()` is
+    /// issued on `false -> true` transitions.
     func setVisible(_ visible: Bool, for terminalID: PaneSlotID) {
         if visible && !wakePane(terminalID) { return }
         guard let handle = surfaces[terminalID] else {
             surfaceRestores[terminalID]?.visible = visible
             return
         }
+        let wasVisible = handle.isVisible
         handle.setVisible(visible)
-        if handle.isVisible == true {
+        if handle.isVisible == true, wasVisible != true {
             handle.resyncVisibleGrid()
-            handle.refresh()
         }
     }
 
     /// PERF-1.30: input reaches a pane on every key press. A pane already
-    /// marked visible only needs waking; the grid reconcile and full repaint
+    /// marked visible only needs waking; un-occluding and grid reconciliation
     /// in `setVisible` are for a pane becoming visible.
     func markVisibleForInput(_ terminalID: PaneSlotID) {
         if surfaces[terminalID]?.isVisible == true {

@@ -262,6 +262,7 @@ struct MainWindow: View {
                                 // STATE-2.4: viewing a pane clears notifications;
                                 // agent requests remain until provider progress.
                                 appState.viewPaneAttention(terminalID, forWorktreePath: wtPath)
+                                ensureVisibleSurfaces(for: wtPath)
                             }
                             terminalManager.setFocus(terminalID)
                         },
@@ -391,6 +392,7 @@ struct MainWindow: View {
             guard isActiveWorkspaceWindow, path != selectedLocalWorktreePath else { return }
             if let path {
                 guard let worktree = appState.worktree(forPath: path), showLocalWorktree(worktree) else { return }
+                ensureVisibleSurfaces(for: path)
                 setWorktreeSurfacesVisible(true, worktreePath: path)
             } else {
                 showLocalWorktree(nil)
@@ -398,13 +400,19 @@ struct MainWindow: View {
         }
         .onChange(of: selectedLocalWorktreePath, initial: true) { _, newPath in
             guard let newPath else {
-                terminalManager.surfaceBudget.trim(using: appState.runningSplitTreesByPath())
+                terminalManager.surfaceBudget.scheduleDeferredTrim(using: appState.runningSplitTreesByPath())
                 return
             }
             terminalManager.surfaceBudget.noteSelected(
                 worktreePath: newPath,
-                splitTreesByPath: appState.runningSplitTreesByPath()
+                splitTreesByPath: appState.runningSplitTreesByPath(),
+                deferEviction: true
             )
+        }
+        .onChange(of: selectedWorktree?.visiblePaneSlots) { _, _ in
+            guard let path = selectedLocalWorktreePath else { return }
+            ensureVisibleSurfaces(for: path)
+            setWorktreeSurfacesVisible(!NSApp.isHidden, worktreePath: path)
         }
         .onChange(of: remoteMacsModel.worktreePanesByRemote) { _, snapshots in
             remoteViewer.reconcile(worktreePanesByRemote: snapshots)
@@ -975,6 +983,8 @@ struct MainWindow: View {
     private func selectPane(_ worktreePath: String, _ terminalID: PaneSlotID, acknowledging: Bool) -> Bool {
         guard selectWorktree(worktreePath, acknowledging: acknowledging) else { return false }
         appState.mutateWorktrees(atPath: worktreePath) { $0.focusedPaneSlotID = terminalID }
+        ensureVisibleSurfaces(for: worktreePath)
+        setWorktreeSurfacesVisible(!NSApp.isHidden, worktreePath: worktreePath)
         terminalManager.setFocus(terminalID)
         makePaneFirstResponder(
             terminalID,
@@ -1097,18 +1107,7 @@ struct MainWindow: View {
                         terminalManager: terminalManager
                     )
                 } else if appState.repos[repoIdx].worktrees[wtIdx].state == .running {
-                    let splitTree = appState.repos[repoIdx].worktrees[wtIdx].splitTree
-                    let missingSurface = splitTree.allLeaves.contains { terminalManager.handle(for: $0) == nil }
-                    if missingSurface {
-                        for leafID in splitTree.allLeaves {
-                            appState.repos[repoIdx].worktrees[wtIdx].ensurePaneSession(for: leafID)
-                        }
-                        terminalManager.createSurfaces(
-                            for: splitTree,
-                            paneSessions: appState.repos[repoIdx].worktrees[wtIdx].paneSessions,
-                            worktreePath: path
-                        )
-                    }
+                    ensureVisibleSurfaces(repoIdx: repoIdx, wtIdx: wtIdx)
                 }
             }
         }
@@ -1383,6 +1382,35 @@ struct MainWindow: View {
 
     private var selectedVoicePaneID: PaneSlotID? {
         selectedRemoteIdentity == nil ? selectedWorktree?.focusedPaneSlotID : focusedRemoteTerminalID
+    }
+
+    private func ensureVisibleSurfaces(for worktreePath: String) {
+        for repoIdx in appState.repos.indices {
+            for wtIdx in appState.repos[repoIdx].worktrees.indices {
+                guard appState.repos[repoIdx].worktrees[wtIdx].path == worktreePath,
+                      appState.repos[repoIdx].worktrees[wtIdx].state == .running else { continue }
+                ensureVisibleSurfaces(repoIdx: repoIdx, wtIdx: wtIdx)
+            }
+        }
+    }
+
+    private func ensureVisibleSurfaces(repoIdx: Int, wtIdx: Int) {
+        let wt = appState.repos[repoIdx].worktrees[wtIdx]
+        let visibleSlots = wt.visiblePaneSlots
+        let targetLeaves = wt.splitTree.allLeaves.filter { visibleSlots.contains($0) }
+        let missingSurface = targetLeaves.contains {
+            terminalManager.handle(for: $0) == nil && terminalManager.pendingSurfaceRestore(for: $0) == nil
+        }
+        guard missingSurface else { return }
+        for leafID in targetLeaves {
+            appState.repos[repoIdx].worktrees[wtIdx].ensurePaneSession(for: leafID)
+        }
+        terminalManager.createSurfaces(
+            for: wt.splitTree,
+            slots: visibleSlots,
+            paneSessions: appState.repos[repoIdx].worktrees[wtIdx].paneSessions,
+            worktreePath: wt.path
+        )
     }
 
     private func setWorktreeSurfacesVisible(_ visible: Bool, worktreePath: String) {
