@@ -217,13 +217,16 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
     case answerRequest(worktreeID: String, paneID: String, occurrence: SidebarAttentionOccurrence, text: String)
     /// Read the current rendered terminal and recent history without attaching or resizing it.
     case terminalText(worktreeID: String, paneID: String, lines: Int)
+    /// Fetch cold worktree detail (history, brief checkpoints, full agent
+    /// milestones/results/launchSource, creation output) on demand for `panes-state-v3`.
+    case worktreeDetail(worktreeID: String, knownRevision: String? = nil)
 }
 
 extension WorktreeManagementRequest: Codable {
     private enum CodingKeys: String, CodingKey {
         case projectSetup, setupProject, openResource, placement, agentSkills, agentID, action, conversation, provider, operationID, launchDefaultAgent, agent
         case type, repositoryID, worktreeID, worktreeName, branchName, name, address,
-             existingSource, force, paneID, deviceID, fingerprint, id, relativeTo, after, revision, occurrence, mode, rank, changedAt, text, lines
+             existingSource, force, paneID, deviceID, fingerprint, id, relativeTo, after, revision, knownRevision, occurrence, mode, rank, changedAt, text, lines
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -234,6 +237,10 @@ extension WorktreeManagementRequest: Codable {
             try c.encode(worktreeID, forKey: .worktreeID)
             try c.encode(paneID, forKey: .paneID)
             try c.encode(lines, forKey: .lines)
+        case let .worktreeDetail(worktreeID, knownRevision):
+            try c.encode("worktree_detail", forKey: .type)
+            try c.encode(worktreeID, forKey: .worktreeID)
+            try c.encodeIfPresent(knownRevision, forKey: .knownRevision)
         case let .addAgent(worktreeID, provider, operationID):
             try c.encode("add_agent", forKey: .type)
             try c.encode(worktreeID, forKey: .worktreeID)
@@ -414,6 +421,9 @@ extension WorktreeManagementRequest: Codable {
             self = .terminalText(worktreeID: try c.decode(String.self, forKey: .worktreeID),
                                  paneID: try c.decode(String.self, forKey: .paneID),
                                  lines: try c.decode(Int.self, forKey: .lines))
+        case "worktree_detail":
+            self = .worktreeDetail(worktreeID: try c.decode(String.self, forKey: .worktreeID),
+                                   knownRevision: try c.decodeIfPresent(String.self, forKey: .knownRevision))
         case "answer_request":
             self = .answerRequest(worktreeID: try c.decode(String.self, forKey: .worktreeID),
                                   paneID: try c.decode(String.self, forKey: .paneID),
@@ -503,6 +513,7 @@ public enum WorktreeManagementResponse: Sendable, Equatable {
     case created(worktreeID: String, paneID: String)
     case deleted(dismissed: Bool)
     case icon(Data?)
+    case worktreeDetail(WorktreeDetailResult)
     case ok
     case error(code: String, message: String, forceAllowed: Bool, shortStatus: String?)
 }
@@ -513,7 +524,7 @@ extension WorktreeManagementResponse: Codable {
         case openResource, placement, agentSkills, agentID, action, conversation
         case type, endpoint, wakeOnLAN, presentation, repositories, remoteMacConnections,
              worktreeID, paneID, dismissed, code, message, forceAllowed,
-             shortStatus, imageData, text
+             shortStatus, imageData, text, detailResult
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -565,6 +576,9 @@ extension WorktreeManagementResponse: Codable {
         case .icon(let data):
             try c.encode("icon", forKey: .type)
             try c.encodeIfPresent(data, forKey: .imageData)
+        case .worktreeDetail(let result):
+            try c.encode("worktree_detail", forKey: .type)
+            try c.encode(result, forKey: .detailResult)
         case .ok:
             try c.encode("ok", forKey: .type)
         case let .error(code, message, forceAllowed, shortStatus):
@@ -622,6 +636,8 @@ extension WorktreeManagementResponse: Codable {
             )
         case "icon":
             self = .icon(try c.decodeIfPresent(Data.self, forKey: .imageData))
+        case "worktree_detail":
+            self = .worktreeDetail(try c.decode(WorktreeDetailResult.self, forKey: .detailResult))
         case "ok":
             self = .ok
         case "error":

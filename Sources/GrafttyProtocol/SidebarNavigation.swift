@@ -336,6 +336,10 @@ public struct SidebarWorktreeMetadata: Codable, Sendable, Hashable {
     public var pinnedRank: String?
     /// The default label of a renamed worktree, used to preserve cross-host grouping.
     public var originalDisplayName: String?
+    /// Revision of cold worktree detail (history, brief checkpoints, full agent
+    /// milestones/results/launchSource, creation output) omitted from hot
+    /// `panes-state-v3` frames. Nil on v1/v2/v2z frames or when no cold detail exists.
+    public var detailRevision: String?
     public init(id: String, projectID: String, folders: [String] = [], folderIDs: [String]? = nil, paneIDs: [String: String]? = nil, paneSlotIDs: [String]? = nil, attentionTimestamps: [String: Double]? = nil, unseenAgentStop: SidebarAgentStop? = nil, lastAgentStop: SidebarAgentStop? = nil, brief: WorktreeBrief? = nil, history: WorktreeHistory? = nil, agentProgressTimes: [String: Double]? = nil, emoji: String? = nil, isPinned: Bool? = nil, activityTime: Double? = nil, pinnedRank: String? = nil) {
         self.activityTime = activityTime; self.pinnedRank = pinnedRank
         self.id = id; self.projectID = projectID; self.folders = folders; self.folderIDs = folderIDs; self.paneIDs = paneIDs; self.paneSlotIDs = paneSlotIDs; self.attentionTimestamps = attentionTimestamps; self.unseenAgentStop = unseenAgentStop; self.lastAgentStop = lastAgentStop; self.brief = brief; self.history = history; self.agentProgressTimes = agentProgressTimes; self.emoji = emoji

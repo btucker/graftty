@@ -39,6 +39,11 @@ public enum SSHChannelTypeNames {
     /// ping/pong liveness checks (avoiding 60s full-snapshot channel renewals).
     public static let panesStateV2Compressed: String = "panes-state-v2z@graftty.dev"
 
+    /// Compressed hot-projected delta snapshots with revision-based reconnect
+    /// resume, direct-peer relay exclusion, lightweight resource updates, and
+    /// ping/pong keepalives.
+    public static let panesStateV3: String = "panes-state-v3@graftty.dev"
+
     /// Client→server RPC for splittree mutations (`split`, `close`,
     /// `swap`). One channel per connection; RPCs serialised by the client.
     public static let paneControl: String = "pane-control@graftty.dev"

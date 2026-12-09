@@ -185,6 +185,18 @@ public extension HeadlessHostRuntime {
                 #else
                 return .icon(nil)
                 #endif
+            case .worktreeDetail(let worktreeID, let knownRevision):
+                guard let (repoIndex, worktreeIndex) = state.indices(forWorktreePath: worktreeID) else {
+                    return .error(code: "not-found", message: "unknown worktree", forceAllowed: false, shortStatus: nil)
+                }
+                let repo = state.repos[repoIndex]
+                let entry = repo.worktrees[worktreeIndex]
+                let row = WorktreePanes(entry: entry, repo: repo, inputs: WorktreeRowInputs(
+                    origin: nil,
+                    projectID: repo.path,
+                    displayName: entry.branch
+                ))
+                return .worktreeDetail(row.worktreeDetailResult(knownRevision: knownRevision))
             default: return .error(code: "unsupported", message: "operation is unavailable on this host", forceAllowed: false, shortStatus: nil)
             }
             return .ok

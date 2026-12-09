@@ -178,6 +178,26 @@ public actor DirectSSHHostConnection {
             subsystemName: subsystem, compressed: originAware && compressed,
             requestReply: requestReply, onSnapshot: onSnapshot, onClosed: onClosed, onSidebarSnapshot: onSidebarSnapshot)
     }
+
+    public func makePanesStateV3Client(
+        options: PanesStateV3Options = .init(),
+        onSnapshot: @escaping @Sendable ([WorktreePanes]) async -> Void,
+        onClosed: @escaping @Sendable (String) async -> Void,
+        onSidebarSnapshot: @escaping @Sendable (SidebarSnapshot?) async -> Void = { _ in }
+    ) throws -> PanesStateChannelClient {
+        let (channel, handler) = try connectedTransport()
+        return PanesStateChannelClient(
+            parentChannel: channel,
+            parentHandler: handler.handler,
+            subsystemName: SSHChannelTypeNames.panesStateV3,
+            compressed: true,
+            v3Options: options,
+            requestReply: true,
+            onSnapshot: onSnapshot,
+            onClosed: onClosed,
+            onSidebarSnapshot: onSidebarSnapshot
+        )
+    }
     public func makeAgentChatClient() throws -> AgentChatChannelClient {
         let (channel, handler) = try connectedTransport()
         return AgentChatChannelClient(parentChannel: channel, parentHandler: handler.handler)
@@ -238,7 +258,7 @@ public actor DirectSSHHostConnection {
         switch request {
         case .listRepositories, .hostPresentation, .wakeOnLAN, .tailcatEndpoint,
              .agentCompletions, .worktreeAgentCompletions, .listRemoteMacConnections,
-             .projectIcon, .worktreeIcon, .terminalText:
+             .projectIcon, .worktreeIcon, .worktreeDetail, .terminalText:
             return true
         case .openResource(_, let resource):
             switch resource {

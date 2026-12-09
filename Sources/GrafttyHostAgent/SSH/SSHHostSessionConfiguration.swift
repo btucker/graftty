@@ -17,6 +17,7 @@ struct SSHHostSessionConfiguration: Sendable {
     let panesStateSubscribe: PanesStateChannelHandler.Subscribe
     let panesStateV2Subscribe: PanesStateChannelHandler.Subscribe
     let panesStateV2CompressedSubscribe: PanesStateChannelHandler.Subscribe
+    var panesStateV3Subscribe: PanesStateChannelHandler.V3Subscribe? = nil
     let paneControlMutator: PaneControlChannelHandler.Mutator
     let worktreeManagementMutator: WorktreeManagementChannelHandler.Mutator
     var projectSetupMutator: ProjectSetupMutator? = nil
@@ -82,6 +83,7 @@ struct SSHHostSessionConfiguration: Sendable {
                         panesStateSubscribe: panesStateSubscribe,
                         panesStateV2Subscribe: panesStateV2Subscribe,
                         panesStateV2CompressedSubscribe: panesStateV2CompressedSubscribe,
+                        panesStateV3Subscribe: panesStateV3Subscribe,
                         paneControlMutator: paneControlMutator,
                         worktreeManagementMutator: { request in
                             if case .agentSkills(let transfer) = request {

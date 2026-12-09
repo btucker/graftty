@@ -14,6 +14,7 @@ import SwiftUI
 public final class MultiHostFeed {
     public private(set) var state = MultiHostFeedState()
     public private(set) var hosts: [Host] = []
+    public let worktreeDetails = WorktreeDetailCache()
     let downstreamConnections = DownstreamHostConnections<UUID>()
     /// True once every host has either answered or failed at least once.
     public private(set) var hasSettled = false
@@ -75,7 +76,12 @@ public final class MultiHostFeed {
     public func setHosts(_ hosts: [Host]) {
         let paired = hosts.filter { isPaired?($0) ?? coordinator?.isPaired($0) ?? true }
         guard paired != self.hosts else { return }
+        let previousHostIDs = Set(self.hosts.map(\.id))
+        let pairedHostIDs = Set(paired.map(\.id))
         self.hosts = paired
+        for removedID in previousHostIDs.subtracting(pairedHostIDs) {
+            worktreeDetails.removeEntries(matchingPrefix: "\(removedID.uuidString)\u{0}")
+        }
         state.setHosts(paired.map { host in
             .init(id: host.id, label: host.label, deviceID: host.remoteDeviceID,
                   isWakeable: coordinator?.hasWakeAddresses(host) ?? false, customLabel: host.customLabel)
@@ -131,10 +137,10 @@ public final class MultiHostFeed {
         switch update {
         case .unavailable:
             updateState { $0.markUnavailable(host.id) }
-        case let .frame(.snapshot(rows, metadata)):
+        case let .frame(.snapshot(rows, metadata, revision)):
             apply(rows, projects: metadata?.projects ?? SidebarProjection.projects(rows), from: host.id)
-            saveSnapshot(of: host)
-        case .frame(.resources), .frame(.ping), .frame(.pong):
+            saveSnapshot(of: host, wireRows: rows, wireSidebar: metadata, revision: revision)
+        case .frame(.resources), .frame(.ping), .frame(.pong), .frame(.hello), .frame(.delta), .frame(.resyncRequired):
             break
         }
     }
@@ -152,22 +158,66 @@ public final class MultiHostFeed {
         hasSettled = settledHosts.count == hosts.count
     }
 
-    /// Sleeping rows only need to be roughly current.
-    private func saveSnapshot(of host: Host) {
+    /// Sleeping rows only need to be roughly current; v3 resume seeds are also
+    /// persisted so cold launches and foreground resumes skip full re-downloads.
+    private func saveSnapshot(
+        of host: Host,
+        wireRows: [WorktreePanes] = [],
+        wireSidebar: SidebarSnapshot? = nil,
+        revision: String? = nil
+    ) {
+        let resumeSeed: PanesStateResumeSeed? = revision.map {
+            PanesStateResumeSeed(
+                revision: $0,
+                rows: wireRows,
+                sidebar: PanesStateV3Snapshot.strippingResources(from: wireSidebar)
+            )
+        }
+        if let resumeSeed, let device = host.remoteDeviceID {
+            coordinator?.recordResumeSeed(resumeSeed, for: device)
+        }
         guard Date().timeIntervalSince(savedAt[host.id] ?? .distantPast) > 30 else { return }
         savedAt[host.id] = Date()
         // A host signs its wake details when dialed, so check them again here.
         let isWakeable = coordinator?.hasWakeAddresses(host) ?? false
         updateState { $0.setWakeable(isWakeable, for: host.id) }
-        guard isWakeable, let device = host.remoteDeviceID, let snapshot = state.snapshot(of: host.id) else { return }
+        guard let device = host.remoteDeviceID else { return }
         let cache = cache
-        Task.detached(priority: .utility) {
-            try? cache.save(hostID: device, projects: snapshot.projects,
-                            rows: snapshot.rows.filter { ($0.origin?.relayDepth ?? 0) == 0 })
+        if isWakeable, let snapshot = state.snapshot(of: host.id) {
+            let localRows = snapshot.rows.filter { ($0.origin?.relayDepth ?? 0) == 0 }
+            let projects = snapshot.projects
+            Task.detached(priority: .utility) {
+                try? cache.save(hostID: device, projects: projects, rows: localRows, resumeState: resumeSeed)
+            }
+        } else if let resumeSeed {
+            Task.detached(priority: .utility) {
+                try? cache.saveResumeState(resumeSeed, for: device)
+            }
         }
     }
 
     public func host(id: UUID?) -> Host? { hosts.first { $0.id == id } }
+
+    public static func detailCacheKey(hostID: UUID, worktreePath: String) -> String {
+        "\(hostID.uuidString)\u{0}\(worktreePath)"
+    }
+
+    public func hydrated(_ row: WorktreePanes, on hostID: UUID) -> WorktreePanes {
+        worktreeDetails.hydrated(row, key: Self.detailCacheKey(hostID: hostID, worktreePath: row.path))
+    }
+
+    public func ensureDetailLoaded(for row: WorktreePanes, on host: Host) async {
+        guard let coordinator else { return }
+        let key = Self.detailCacheKey(hostID: host.id, worktreePath: row.path)
+        await worktreeDetails.ensureLoaded(for: row, key: key) { worktreeID, knownRevision in
+            guard let response = try? await coordinator.sendWorktreeManagement(
+                .worktreeDetail(worktreeID: worktreeID, knownRevision: knownRevision),
+                to: host,
+                wake: .never
+            ), case .worktreeDetail(let result) = response else { return nil }
+            return result
+        }
+    }
 
     private func apply(_ rows: [WorktreePanes], projects: [SidebarProject], from hostID: UUID) {
         updateState { $0.apply(rows: rows, projects: projects, from: hostID) }
