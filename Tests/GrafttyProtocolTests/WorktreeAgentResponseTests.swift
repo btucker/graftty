@@ -84,6 +84,35 @@ struct WorktreeAgentResponseTests {
         #expect(long.wasTruncated)
         #expect(long.text.count <= 4000 && long.text.utf8.count <= 16_000)
     }
+
+    @Test func chronologicalAndOutOfOrderResponseUpdatesPreserveTimestampOrder() {
+        let base = Date(timeIntervalSince1970: 1_000)
+        var history = WorktreeHistory()
+        let recorded1 = history.record(.init(id: "r1", text: "first", at: base, runtime: "codex"))
+        #expect(recorded1)
+        let recorded3 = history.record(.init(id: "r3", text: "third", at: base.addingTimeInterval(20), runtime: "codex"))
+        #expect(recorded3)
+        // Out-of-order insertion lands in the middle.
+        let recorded2 = history.record(.init(id: "r2", text: "second", at: base.addingTimeInterval(10), runtime: "codex"))
+        #expect(recorded2)
+        #expect(history.responses.map(\.id) == ["r1", "r2", "r3"])
+
+        // Streaming update to the same timestamp updates in place without reordering.
+        let updated3 = history.record(.init(id: "r3", text: "third updated", at: base.addingTimeInterval(20), runtime: "codex", isFinal: false))
+        #expect(updated3)
+        #expect(history.responses.map(\.id) == ["r1", "r2", "r3"])
+        #expect(history.responses.last?.text == "third updated")
+
+        // Equal timestamp chronological append preserves insertion order.
+        let recorded4 = history.record(.init(id: "r4", text: "fourth", at: base.addingTimeInterval(20), runtime: "codex"))
+        #expect(recorded4)
+        #expect(history.responses.map(\.id) == ["r1", "r2", "r3", "r4"])
+
+        // Updating timestamp of an existing response re-sorts it into place.
+        let moved3 = history.record(.init(id: "r3", text: "moved earlier", at: base.addingTimeInterval(5), runtime: "codex", isFinal: true))
+        #expect(moved3)
+        #expect(history.responses.map(\.id) == ["r1", "r3", "r2", "r4"])
+    }
 }
 
 @Suite("@spec CONTEXT-88: When saved worktree history holds the startup prompt Graftty generates for an agent launched without a task, with or without the agent identity appended to it, the application shall leave it out of the timeline and the scrollback map.")

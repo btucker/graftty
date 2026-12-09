@@ -58,3 +58,13 @@ func makeClonedRepo(defaultBranch: String = "main") throws -> (root: URL, clone:
     try shellInRepo("git clone \(upstream.path) \(clone.path)", at: root)
     return (root, clone, upstream)
 }
+
+/// Off-main variants for `@MainActor` suites: running Git synchronously on
+/// the main actor starves other suites' main-actor work under parallel runs.
+func shellInRepoOffMain(_ command: String, at dir: URL) async throws -> Int32 {
+    try await Task.detached { try shellInRepo(command, at: dir) }.value
+}
+
+func makeClonedRepoOffMain(defaultBranch: String = "main") async throws -> (root: URL, clone: URL, upstream: URL) {
+    try await Task.detached { try makeClonedRepo(defaultBranch: defaultBranch) }.value
+}

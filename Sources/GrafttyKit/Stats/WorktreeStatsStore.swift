@@ -88,6 +88,7 @@ public final class WorktreeStatsStore {
 
     @ObservationIgnored
     private var recordAutoTrackingAttempt: @MainActor (String, GitAutoTracking.Target) -> Void = { _, _ in }
+    private var handOffAutoTrackingPull: @MainActor (GitAutoTracking.PullHandoff) -> Void = { _ in }
 
     private struct PollCandidate {
         let worktreePath: String
@@ -376,11 +377,13 @@ public final class WorktreeStatsStore {
     public func start(
         ticker: PollingTickerLike,
         getRepos: @escaping @MainActor () -> [RepoEntry],
-        recordAutoTrackingAttempt: @escaping @MainActor (String, GitAutoTracking.Target) -> Void = { _, _ in }
+        recordAutoTrackingAttempt: @escaping @MainActor (String, GitAutoTracking.Target) -> Void = { _, _ in },
+        handOffAutoTrackingPull: @escaping @MainActor (GitAutoTracking.PullHandoff) -> Void = { _ in }
     ) {
         stop()
         self.getRepos = getRepos
         self.recordAutoTrackingAttempt = recordAutoTrackingAttempt
+        self.handOffAutoTrackingPull = handOffAutoTrackingPull
         self.ticker = ticker
         let repos = getRepos
         ticker.start { [weak self] in
@@ -408,7 +411,7 @@ public final class WorktreeStatsStore {
                     && (worktree.path == path || (path == repoPath && (worktree.state == .running || worktree.autoTrackEnabled))) {
                     self.refresh(worktreePath: worktree.path, repoPath: repoPath, branch: worktree.branch)
                 }
-            })
+            }, onHandoff: handOffAutoTrackingPull)
         }
     }
 

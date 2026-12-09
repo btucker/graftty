@@ -9,21 +9,56 @@ final class WorktreeSurfaceBudget {
     let capacity: Int
     private let paneCapacity: Int
     private let byteCapacity: Int
+    private let evictionGracePeriod: Duration
+    private let evictionStaggerDelay: Duration
     private let retainedBytes: (PaneSlotID) -> Int?
     private let onEvict: @MainActor (PaneSlotID) -> Void
     var isPresented: (String) -> Bool = { _ in false }
 
     private var currentTrees: (@MainActor () -> [String: SplitTree])?
-    private var trimScheduled = false
+    private var fallbackTrees: [String: SplitTree] = [:]
+    private var deferredTrimTask: Task<Void, Never>?
+    private var deferredTrimGeneration: UInt64 = 0
 
     func scheduleTrim() {
-        guard let currentTrees, !trimScheduled else { return }
-        trimScheduled = true
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            trimScheduled = false
-            trim(using: currentTrees())
+        guard currentTrees != nil, deferredTrimTask == nil else { return }
+        scheduleDeferredTrim(delay: .zero)
+    }
+
+    func scheduleDeferredTrim(using splitTreesByPath: [String: SplitTree]? = nil) {
+        if currentTrees == nil, let splitTreesByPath {
+            fallbackTrees = splitTreesByPath
         }
+        scheduleDeferredTrim(delay: evictionGracePeriod)
+    }
+
+    private func scheduleDeferredTrim(delay: Duration) {
+        let savedFallback = fallbackTrees
+        cancelDeferredTrim()
+        if currentTrees == nil {
+            fallbackTrees = savedFallback
+        }
+        let generation = deferredTrimGeneration
+        deferredTrimTask = Task { @MainActor [weak self] in
+            if delay > .zero {
+                do { try await Task.sleep(for: delay) } catch { return }
+            } else {
+                await Task.yield()
+            }
+            guard let self, !Task.isCancelled, self.deferredTrimGeneration == generation else { return }
+            await self.runStaggeredEviction(generation: generation)
+            if self.deferredTrimGeneration == generation {
+                self.deferredTrimTask = nil
+                self.fallbackTrees.removeAll()
+            }
+        }
+    }
+
+    private func cancelDeferredTrim() {
+        deferredTrimGeneration &+= 1
+        deferredTrimTask?.cancel()
+        deferredTrimTask = nil
+        fallbackTrees.removeAll()
     }
 
     private var pressureObserver: AnyCancellable?
@@ -40,6 +75,7 @@ final class WorktreeSurfaceBudget {
     }
 
     func trimForMemoryPressure(using splitTrees: [String: SplitTree]) {
+        cancelDeferredTrim()
         prune(using: splitTrees)
         evictBackgroundSurfaces(using: splitTrees, underPressure: true)
     }
@@ -47,23 +83,42 @@ final class WorktreeSurfaceBudget {
     /// Most-recently-used first.
     private(set) var lru: [String] = []
 
-    init(capacity: Int = 4, paneCapacity: Int = 8, byteCapacity: Int = 96 * 1024 * 1024,
-         retainedBytes: @escaping (PaneSlotID) -> Int? = { _ in 0 }, onEvict: @escaping @MainActor (PaneSlotID) -> Void) {
+    init(
+        capacity: Int = 4,
+        paneCapacity: Int = 8,
+        byteCapacity: Int = 96 * 1024 * 1024,
+        evictionGracePeriod: Duration = .milliseconds(1500),
+        evictionStaggerDelay: Duration = .milliseconds(50),
+        retainedBytes: @escaping (PaneSlotID) -> Int? = { _ in 0 },
+        onEvict: @escaping @MainActor (PaneSlotID) -> Void
+    ) {
         self.capacity = capacity
         self.paneCapacity = paneCapacity
         self.byteCapacity = byteCapacity
+        self.evictionGracePeriod = evictionGracePeriod
+        self.evictionStaggerDelay = evictionStaggerDelay
         self.retainedBytes = retainedBytes
         self.onEvict = onEvict
     }
 
+    deinit {
+        deferredTrimTask?.cancel()
+    }
+
     func noteSelected(
         worktreePath: String,
-        splitTreesByPath: [String: SplitTree]
+        splitTreesByPath: [String: SplitTree],
+        deferEviction: Bool = false
     ) {
         prune(using: splitTreesByPath)
         lru.removeAll { $0 == worktreePath }
         lru.insert(worktreePath, at: 0)
-        evictBackgroundSurfaces(using: splitTreesByPath)
+        if deferEviction {
+            scheduleDeferredTrim(using: splitTreesByPath)
+        } else {
+            cancelDeferredTrim()
+            evictBackgroundSurfaces(using: splitTreesByPath)
+        }
     }
 
     /// Counts a surface created without a Mac-window selection (for example,
@@ -75,6 +130,7 @@ final class WorktreeSurfaceBudget {
         worktreePath: String,
         splitTreesByPath: [String: SplitTree]
     ) {
+        cancelDeferredTrim()
         prune(using: splitTreesByPath)
         if !lru.contains(worktreePath) {
             lru.append(worktreePath)
@@ -83,6 +139,7 @@ final class WorktreeSurfaceBudget {
     }
 
     func trim(using splitTreesByPath: [String: SplitTree]) {
+        cancelDeferredTrim()
         prune(using: splitTreesByPath)
         evictBackgroundSurfaces(using: splitTreesByPath)
     }
@@ -91,10 +148,21 @@ final class WorktreeSurfaceBudget {
         lru.removeAll { !splitTreesByPath.keys.contains($0) }
     }
 
-    private func evictBackgroundSurfaces(using splitTreesByPath: [String: SplitTree], underPressure: Bool = false) {
+    private struct BackgroundCandidate {
+        let path: String
+        let leaves: [PaneSlotID]
+        let residentPanes: Int
+        let bytes: Int
+    }
+
+    private func budgetAccounting(using splitTreesByPath: [String: SplitTree]) -> (
+        panes: Int,
+        backgroundBytes: Int,
+        background: [BackgroundCandidate]
+    ) {
         var panes = 0
         var backgroundBytes = 0
-        var background: [(path: String, leaves: [PaneSlotID], residentPanes: Int, bytes: Int)] = []
+        var background: [BackgroundCandidate] = []
         for path in lru {
             guard let tree = splitTreesByPath[path] else { continue }
             let leaves = tree.allLeaves
@@ -108,9 +176,14 @@ final class WorktreeSurfaceBudget {
             panes += residentPanes
             if !isPresented(path) {
                 backgroundBytes += bytes
-                background.append((path, leaves, residentPanes, bytes))
+                background.append(BackgroundCandidate(path: path, leaves: leaves, residentPanes: residentPanes, bytes: bytes))
             }
         }
+        return (panes, backgroundBytes, background)
+    }
+
+    private func evictBackgroundSurfaces(using splitTreesByPath: [String: SplitTree], underPressure: Bool = false) {
+        var (panes, backgroundBytes, background) = budgetAccounting(using: splitTreesByPath)
         for item in background.reversed() {
             guard underPressure || lru.count > capacity || panes > paneCapacity || backgroundBytes > byteCapacity else { break }
             lru.removeAll { $0 == item.path }
@@ -120,5 +193,68 @@ final class WorktreeSurfaceBudget {
             // including panes with no native surface at the time of eviction.
             for leaf in item.leaves { onEvict(leaf) }
         }
+    }
+
+    private func nextBackgroundEvictionCandidate(using splitTreesByPath: [String: SplitTree]) -> BackgroundCandidate? {
+        let (panes, backgroundBytes, background) = budgetAccounting(using: splitTreesByPath)
+        guard lru.count > capacity || panes > paneCapacity || backgroundBytes > byteCapacity else { return nil }
+        return background.last
+    }
+
+    private func runStaggeredEviction(generation: UInt64) async {
+        var inProgress: (path: String, evicted: Set<PaneSlotID>)?
+        while !Task.isCancelled, deferredTrimGeneration == generation {
+            let trees = currentTrees?() ?? fallbackTrees
+            prune(using: trees)
+
+            if var current = inProgress {
+                guard !isPresented(current.path), lru.contains(current.path),
+                      let liveLeaves = trees[current.path]?.allLeaves else {
+                    inProgress = nil
+                    continue
+                }
+                let remaining = liveLeaves.filter { !current.evicted.contains($0) }
+                guard let leaf = remaining.first else {
+                    lru.removeAll { $0 == current.path }
+                    inProgress = nil
+                    continue
+                }
+                current.evicted.insert(leaf)
+                let isLastLeaf = remaining.count == 1
+                inProgress = isLastLeaf ? nil : current
+                let wasResident = retainedBytes(leaf) != nil
+                onEvict(leaf)
+                if isLastLeaf, deferredTrimGeneration == generation {
+                    let latestLeaves = (currentTrees?() ?? fallbackTrees)[current.path]?.allLeaves ?? []
+                    if latestLeaves.allSatisfy({ current.evicted.contains($0) }) {
+                        lru.removeAll { $0 == current.path }
+                    } else {
+                        inProgress = current
+                    }
+                }
+                if wasResident {
+                    guard await pauseBetweenEvictions(generation: generation) else { return }
+                }
+                continue
+            }
+
+            guard let victim = nextBackgroundEvictionCandidate(using: trees) else {
+                return
+            }
+            if victim.leaves.isEmpty {
+                lru.removeAll { $0 == victim.path }
+                continue
+            }
+            inProgress = (victim.path, [])
+        }
+    }
+
+    private func pauseBetweenEvictions(generation: UInt64) async -> Bool {
+        if evictionStaggerDelay > .zero {
+            do { try await Task.sleep(for: evictionStaggerDelay) } catch { return false }
+        } else {
+            await Task.yield()
+        }
+        return !Task.isCancelled && deferredTrimGeneration == generation
     }
 }
