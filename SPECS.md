@@ -676,7 +676,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-2.4** When the user clicks directly on a terminal pane's view (independent of the sidebar pane-row), the application shall persist that pane as the worktree's last-focused pane in the same model field that `TERM-2.3` reads on return. A visual-only focus change (libghostty / NSView side) without a matching model update would let focus snap back to the first leaf on the next return visit.
 
-**TERM-2.5** When the selected worktree changes, the application shall call `ghostty_surface_set_occlusion(surface, false)` for surfaces in the old selected worktree and `ghostty_surface_set_occlusion(surface, true)` followed by `ghostty_surface_refresh(surface)` for surfaces in the newly selected worktree. The boolean passed to `ghostty_surface_set_occlusion` is Ghostty's `visible` flag, not an `occluded` flag. When a terminal pane's `SurfaceViewWrapper` is mounted, focused, resized, or receives keyboard input, the application shall also mark the surface visible and refresh it so libghostty performs a full clean repaint of the current state. The application shall not derive hidden state directly from SwiftUI `.onDisappear`, because transient unmount/remount callbacks can race with focus and attach. If SwiftUI/AppKit reports a collapsed zero- or sub-pixel resize, then the application shall ignore that resize rather than forwarding a one-pixel size to libghostty, so background output does not accumulate scrollback wrapped at one column while the pane is hidden.
+**TERM-2.5** When the selected worktree changes, the application shall call `ghostty_surface_set_occlusion(surface, false)` for surfaces in the old selected worktree and `ghostty_surface_set_occlusion(surface, true)` without a redundant `ghostty_surface_refresh(surface)` for surfaces in the newly selected worktree. The boolean passed to `ghostty_surface_set_occlusion` is Ghostty's `visible` flag, not an `occluded` flag. When a terminal pane's `SurfaceViewWrapper` is mounted, focused, resized, or receives keyboard input while not yet visible, the application shall mark the surface visible so libghostty presents the current state. The application shall not derive hidden state directly from SwiftUI `.onDisappear`, because transient unmount/remount callbacks can race with focus and attach. If SwiftUI/AppKit reports a collapsed zero- or sub-pixel resize, then the application shall ignore that resize rather than forwarding a one-pixel size to libghostty, so background output does not accumulate scrollback wrapped at one column while the pane is hidden.
 
 **TERM-2.6** On application restart, persisted `.running` worktrees shall be marked as rehydrated but only the currently-selected worktree shall immediately recreate libghostty surfaces and run `zmx attach`. Other running worktrees shall attach lazily when selected. This keeps hidden panes from rendering or reattaching while they are not displayed, and prevents a large saved workspace from delaying input in the pane the user is actually returning to.
 
@@ -3422,6 +3422,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WATCH-1.9** When a watch question is answered, the application shall use the same 60000-byte encoded request budget on both devices and report an oversized reply before sending it.
 
+**WATCH-1.10** When only pane titles or the update time change, the iPhone shall not push a new watch snapshot, so animated agent titles cannot repeatedly wake Apple Watch.
+
 ### WATCH-2.x — iPhone relay
 
 **WATCH-2.1** When a paired iPhone projects a worktree's stopped question for Apple Watch, the application shall include its context and choices and preserve the host-validated occurrence and asking pane for replies.
@@ -3439,6 +3441,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WATCH-2.7** When a phone window reports a host whose pairing was removed, the phone shall exclude that host's cached questions and terminals from watch updates.
 
 **WATCH-2.8** When a worktree has an unread notice, the watch shall show the notice text without offering a reply.
+
+**WATCH-2.9** While pane title changes are withheld from Apple Watch, the iPhone shall keep the latest pane titles for its next watch snapshot, including the retained terminals of a host that becomes unavailable.
 
 ### WATCH-3.x — Terminal viewing
 
@@ -6364,6 +6368,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-38.1** While output keeps evicting rows during the scrollback map's debounce interval, the application shall defer eviction-triggered captures until the oldest row settles.
 
+**CONTEXT-38.2** While a visible agent pane appends output or new messages without reflow, eviction, or history replacement, the application shall preserve previously located scrollback map marks and avoid full reads of unchanged older scrollback, falling back to a full scan after reflow, eviction, or history recovery.
+
 ### CONTEXT-39.x
 
 **CONTEXT-39** The scrollback map shall be one adjustable accessibility element labeled Scrollback map, whose value names the current message and its position, and whose increment and decrement move to the next newer or older message and scroll the terminal there.
@@ -6756,7 +6762,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.29** While a working agent's status pulses, the application shall animate the pulse without a SwiftUI update or layout pass per frame, so the main thread stays free for keyboard input.
 
-**PERF-1.30** When a key press reaches a pane that is already visible, the application shall neither resynchronize the pane's grid nor force a full repaint; it shall do both only when a key press reaches a pane not yet marked visible.
+**PERF-1.30** When a key press reaches a pane that is already visible, the application shall neither resynchronize the pane's grid nor un-occlude or repaint it; when a key press reaches a pane not yet marked visible, it shall un-occlude the surface and resynchronize the pane's grid without a redundant full repaint.
 
 **PERF-1.31** While the main thread is busy, the application shall still forward a paged terminal's typed input to its zmx stream, so keystrokes never wait for a main-thread turn.
 

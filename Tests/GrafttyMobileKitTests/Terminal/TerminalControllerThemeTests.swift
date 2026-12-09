@@ -116,6 +116,12 @@ struct TerminalControllerThemeTests {
         #expect(text.contains("\u{1b}[38;2;204;36;29m"))
         #expect(text.contains("\u{1b}[38;2;152;151;26m"))
         #expect(text.contains("\u{1b}[38;2;1;2;3m"))
+        let plain = try #require(surface.readPlainHistory(beforeRow: 1, rows: 1))
+        #expect(plain.rows == 1)
+        #expect(String(decoding: plain.bytes, as: UTF8.self) == "RED GREEN RGB")
+        let state = try #require(surface.currentHistoryState)
+        #expect(state.totalRows > 40)
+        #expect(state.columns > 0 && state.rows > 0)
     }
     #endif
 
