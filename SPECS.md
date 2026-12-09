@@ -1482,6 +1482,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERSIST-2.14** When a Mac window changes its shared application state binding, the application shall schedule the current state for saving without waiting for a scene update.
 
+**PERSIST-2.15** When a caller waits for the next coalesced `AppState` save, the application shall preserve the armed debounce timer, resume once that snapshot or a newer one is durably written, and propagate any write failure.
+
+**PERSIST-2.16** While referenced worktree history revisions are unchanged since the previous successful save, the application shall skip scanning and synchronizing `worktree-history` while still performing a full orphan sweep on the first save after launch or after a save failure.
+
 ### PERSIST-3.x — Restore on Launch
 
 **PERSIST-3.1** When the application launches with an existing `state.json`, it shall restore the sidebar with all saved repositories and worktrees.

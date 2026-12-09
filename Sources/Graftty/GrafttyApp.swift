@@ -925,60 +925,98 @@ struct GrafttyApp: App {
 
         let attentionHandoff = AttentionFileHandoff()
         let attentionObserver = AttentionFileHandoffObserver(handoff: attentionHandoff)
-        var contextPaths = Set<String>()
         let attentionDrain = AttentionHandoffDrain(
             handoff: attentionHandoff,
-            apply: { activity in
-                services.claudeSessionRegistry.recordFileActivity(activity, in: binding.wrappedValue)
-                switch activity {
-                case .recap(let event):
-                    let churn = services.statsStore.stats[event.worktree]?.toWire().measuredCodeChurn
-                    binding.wrappedValue.recordAgentRecap(event.recap, callerPath: event.worktree, reportedAt: event.reportedAt,
-                                                          callerAgentID: event.agentID, codeChurn: churn)
-                case .response(let event):
-                    guard let index = binding.wrappedValue.indices(forWorktreePath: event.worktree) else { return }
-                    binding.wrappedValue.repos[index.repo].worktrees[index.worktree].recordAgentResponse(event.response)
-                case .progress(let event):
-                    guard let index = binding.wrappedValue.indices(forWorktreePath: event.worktree) else { return }
-                    let userPrompted = binding.wrappedValue.repos[index.repo].worktrees[index.worktree].recordTurnProgress(
-                        input: event.userInput, agentID: event.agentID, sessionID: event.sessionID,
-                        hookEvent: event.hookEvent, paneSessionName: event.paneSessionName ?? event.inputPaneSessionName)
-                    if event.clearsAttention {
-                        Self.clearAgentAttention(
-                            callerPath: event.worktree,
-                            callerAgentID: event.agentID,
-                            runtime: event.runtime,
-                            sessionID: event.sessionID,
-                            userPrompted: userPrompted,
-                            progressedAt: event.progressedAt,
-                            appState: binding
-                        )
+            applyBatch: { events in
+                var state = binding.wrappedValue
+                let revisionBefore = state.persistenceRevision
+                var contextPaths = Set<String>()
+                var pendingNotifications: [(AgentStopNotificationContent, String)] = []
+                for activity in events {
+                    services.claudeSessionRegistry.recordFileActivity(activity, in: state)
+                    switch activity {
+                    case .recap(let event):
+                        let churn = services.statsStore.stats[event.worktree]?.toWire().measuredCodeChurn
+                        state.recordAgentRecap(event.recap, callerPath: event.worktree, reportedAt: event.reportedAt,
+                                               callerAgentID: event.agentID, codeChurn: churn)
+                    case .response(let event):
+                        guard state.indices(forWorktreePath: event.worktree) != nil else { continue }
+                        state.updateWorktree(atPath: event.worktree) { $0.recordAgentResponse(event.response) }
+                    case .progress(let event):
+                        guard state.indices(forWorktreePath: event.worktree) != nil else { continue }
+                        state.updateWorktree(atPath: event.worktree) { worktree in
+                            var worktreeMutated = false
+                            let userPrompted = worktree.recordTurnProgress(
+                                input: event.userInput, agentID: event.agentID, sessionID: event.sessionID,
+                                hookEvent: event.hookEvent,
+                                paneSessionName: event.paneSessionName ?? event.inputPaneSessionName,
+                                didMutate: &worktreeMutated
+                            )
+                            if event.clearsAttention {
+                                let key = AgentHookAttentionIdentity.key(
+                                    runtime: event.runtime, sessionID: event.sessionID, callerAgentID: event.agentID
+                                )
+                                if worktree.clearAgentStopAttention(providerSessionKey: key, progressedAt: event.progressedAt) {
+                                    worktreeMutated = true
+                                }
+                                if userPrompted, worktree.dismissNotices(promptedSessionKey: key, at: event.progressedAt) {
+                                    worktreeMutated = true
+                                }
+                            }
+                            return worktreeMutated
+                        }
+                    case .stop(let event):
+                        guard state.indices(forWorktreePath: event.worktree) != nil else { continue }
+                        state.updateWorktree(atPath: event.worktree) { $0.recordTurnStop(agentID: event.agentID) }
+                        if let notification = state.recordStoppedTurn(
+                            callerPath: event.worktree, runtime: event.runtime,
+                            callerAgentID: event.agentID, sessionID: event.sessionID,
+                            paneSessionName: event.paneSessionName, recap: event.recap,
+                            stoppedAt: event.stoppedAt, recapReportedAt: event.recapReportedAt,
+                            turnID: event.turnID,
+                            paneTitle: { slot, _ in Self.paneTitle(for: slot, terminalManager: tm) }
+                        ) {
+                            pendingNotifications.append((notification, event.worktree))
+                        }
                     }
-                case .stop(let event):
-                    guard let index = binding.wrappedValue.indices(forWorktreePath: event.worktree) else { return }
-                    binding.wrappedValue.repos[index.repo].worktrees[index.worktree].recordTurnStop(agentID: event.agentID)
-                    Self.recordStoppedTurn(
-                        callerPath: event.worktree, runtime: event.runtime,
-                        callerAgentID: event.agentID, sessionID: event.sessionID,
-                        paneSessionName: event.paneSessionName, recap: event.recap,
-                        stoppedAt: event.stoppedAt, recapReportedAt: event.recapReportedAt, turnID: event.turnID, appState: binding,
-                        terminalManager: tm
-                    )
+                    if activity.publishesContextSnapshot { contextPaths.insert(activity.worktreePath) }
                 }
-                if activity.publishesContextSnapshot { contextPaths.insert(activity.worktreePath) }
+                let didMutate = state.persistenceRevision != revisionBefore
+                if didMutate {
+                    binding.wrappedValue = state
+                }
+                for (notification, worktreePath) in pendingNotifications {
+                    Self.postAgentNotification(notification, worktreePath: worktreePath, appState: binding)
+                }
+                var enqueuedContext = false
+                for path in contextPaths where state.worktree(forPath: path) != nil {
+                    state.enqueueContextSnapshot(worktree: path, handoff: attentionHandoff)
+                    enqueuedContext = true
+                }
+                return AttentionHandoffDrain.BatchOutcome(
+                    didMutateState: didMutate,
+                    enqueuedContextWrites: enqueuedContext
+                )
             },
-            // One off-main write per batch; files are deleted only after it
-            // lands (REMOTE-23.10).
-            persist: {
-                let state = binding.wrappedValue
-                for path in contextPaths {
-                    guard let wt = state.worktree(forPath: path) else { continue }
-                    attentionHandoff.enqueueContext(wt.brief, worktree: path, emoji: wt.emoji,
-                                                    iconDescription: wt.drawing?.description)
+            // Wait for the next coalesced save on background drains rather than
+            // cancelling the debounce timer; flush promptly for explicit
+            // `drainAndWait()` callers (CONTEXT-107). Files are deleted only
+            // after the save lands on disk (REMOTE-23.10, PERSIST-2.15).
+            persist: { urgent in
+                let persister = Self.appStatePersister
+                persister.markDirty(binding.wrappedValue)
+                if urgent {
+                    try await persister.flushNow()
+                } else {
+                    try await persister.waitForNextSave()
                 }
-                contextPaths.removeAll(keepingCapacity: true)
-                try await Self.persistAppStateNow(state)
-                await attentionHandoff.finishContextWrites()
+            },
+            flushInFlightPersist: {
+                let persister = Self.appStatePersister
+                Task { @MainActor in try? await persister.flushNow() }
+            },
+            finishContextWrites: {
+                await AttentionFileHandoff.finishContextWrites()
             }
         )
         services.attentionDrain = attentionDrain
@@ -1067,6 +1105,7 @@ struct GrafttyApp: App {
             getRepos: { binding.wrappedValue.repos },
             recordAutoTrackingAttempt: { path, target in
                 guard let indices = binding.wrappedValue.indices(forWorktreePath: path) else { return }
+                guard binding.wrappedValue.repos[indices.repo].worktrees[indices.worktree].autoTrackLastAttempt != target else { return }
                 binding.wrappedValue.repos[indices.repo].worktrees[indices.worktree].autoTrackLastAttempt = target
                 Self.persistAppState(binding.wrappedValue)
             },

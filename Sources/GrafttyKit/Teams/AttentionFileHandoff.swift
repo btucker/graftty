@@ -138,6 +138,11 @@ public struct AttentionFileHandoff: Sendable {
     }
 
     private static let contextWrites = DispatchQueue(label: "com.graftty.context-publication", qos: .userInitiated)
+    private static let hostIdentity: (pid: Int32, start: Int64)? = {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        return ProcessIdentityReader.startTimeMicroseconds(ofPID: pid).map { (pid, $0) }
+    }()
+    private static let contextCache = ContextSnapshotCache()
 
     /// Atomic and unchanged-content aware so the observer does not trigger itself forever.
     public func publishContext(_ brief: WorktreeBrief?, worktree: String, emoji: String?, iconDescription: String? = nil,
@@ -157,45 +162,79 @@ public struct AttentionFileHandoff: Sendable {
         }
     }
 
-    public func finishContextWrites() async {
+    public static func finishContextWrites() async {
         await withCheckedContinuation { continuation in
-            Self.contextWrites.async { continuation.resume() }
+            contextWrites.async { continuation.resume() }
         }
+    }
+
+    public func finishContextWrites() async {
+        await Self.finishContextWrites()
     }
 
     private func writeContext(_ brief: WorktreeBrief?, worktree: String, emoji: String?, iconDescription: String?,
                               initializing: Bool) throws {
-        try ensureDirectory()
-        let pid = ProcessInfo.processInfo.processIdentifier
-        guard let start = ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) else {
+        guard let identity = Self.hostIdentity else {
             throw AttentionFileHandoffError.contextUnavailable
         }
         let snapshot = WorktreeContextSnapshot(version: 1, worktree: worktree, brief: brief, emoji: emoji,
-                                               iconDescription: iconDescription, hostPID: pid, hostStart: start)
+                                               iconDescription: iconDescription, hostPID: identity.pid, hostStart: identity.start)
         let url = contextURL(worktree: worktree)
-        if let data = try? Data(contentsOf: url),
-           let previous = try? JSONDecoder().decode(WorktreeContextSnapshot.self, from: data) {
+        try ensureDirectory()
+        try ensureDirectory(contextsDirectory)
+        let fileIdentity = ContextSnapshotCache.fileIdentity(at: url)
+        var previous: WorktreeContextSnapshot?
+        if let fileIdentity, let cached = Self.contextCache.snapshot(for: url, matching: fileIdentity) {
+            previous = cached
+        } else if fileIdentity != nil,
+                  let data = try? Data(contentsOf: url),
+                  let decoded = try? JSONDecoder().decode(WorktreeContextSnapshot.self, from: data) {
+            previous = decoded
+            if let fileIdentity {
+                Self.contextCache.store(decoded, identity: fileIdentity, for: url)
+            }
+        }
+        if let previous {
             // A launch snapshot captured before a live update can run later.
-            if initializing, previous.hostPID == pid, previous.hostStart == start { return }
+            if initializing, previous.hostPID == identity.pid, previous.hostStart == identity.start { return }
             if previous == snapshot { return }
         }
-        try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
+        do {
+            try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
+            if let writtenIdentity = ContextSnapshotCache.fileIdentity(at: url) {
+                Self.contextCache.store(snapshot, identity: writtenIdentity, for: url)
+            } else {
+                Self.contextCache.remove(for: url)
+            }
+        } catch {
+            Self.contextCache.remove(for: url)
+            throw error
+        }
     }
 
     public func context(worktree: String,
                         isCurrentHost: (Int32, Int64) -> Bool = { ProcessIdentityReader.startTimeMicroseconds(ofPID: $0) == $1 }) throws -> WorktreeContextSnapshot {
         try ensureDirectory()
-        let url = contextURL(worktree: worktree)
-        guard let data = try? Data(contentsOf: url), data.count <= 262_144,
-              let snapshot = try? JSONDecoder().decode(WorktreeContextSnapshot.self, from: data),
-              snapshot.version == 1, snapshot.worktree == worktree,
-              isCurrentHost(snapshot.hostPID, snapshot.hostStart) else {
-            throw AttentionFileHandoffError.contextUnavailable
+        let decoder = JSONDecoder()
+        for url in [contextURL(worktree: worktree), legacyContextURL(worktree: worktree)] {
+            guard let data = try? Data(contentsOf: url), data.count <= 262_144,
+                  let snapshot = try? decoder.decode(WorktreeContextSnapshot.self, from: data),
+                  snapshot.version == 1, snapshot.worktree == worktree,
+                  isCurrentHost(snapshot.hostPID, snapshot.hostStart) else { continue }
+            return snapshot
         }
-        return snapshot
+        throw AttentionFileHandoffError.contextUnavailable
     }
 
-    private func contextURL(worktree: String) -> URL {
+    private var contextsDirectory: URL {
+        rootDirectory.appendingPathComponent("contexts", isDirectory: true)
+    }
+
+    func contextURL(worktree: String) -> URL {
+        contextsDirectory.appendingPathComponent("context-\(key(for: worktree)).json")
+    }
+
+    private func legacyContextURL(worktree: String) -> URL {
         rootDirectory.appendingPathComponent("context-\(key(for: worktree)).json")
     }
 
@@ -204,11 +243,12 @@ public struct AttentionFileHandoff: Sendable {
         try ensureDirectory()
         let files = try FileManager.default.contentsOfDirectory(at: rootDirectory,
             includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey])
+        let decoder = JSONDecoder()
         for file in files where file.lastPathComponent.hasPrefix("recap-") && file.pathExtension == "json" {
             guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
                   values.isRegularFile == true, (values.fileSize ?? 0) <= 131_072,
                   let data = try? Data(contentsOf: file),
-                  let event = try? JSONDecoder().decode(AttentionFileRecapEvent.self, from: data),
+                  let event = try? decoder.decode(AttentionFileRecapEvent.self, from: data),
                   event.worktree == worktree, event.agentID == agentID, event.recap.isValid else { continue }
             if let update = event.recap.contextUpdate {
                 if update.purpose != nil && update.now != nil { return true }
@@ -463,27 +503,29 @@ public struct AttentionFileHandoff: Sendable {
                 || (includeProgress && ($0.lastPathComponent.hasPrefix("progress-") || $0.lastPathComponent.hasPrefix("response-") || $0.lastPathComponent.hasPrefix("recap-"))))
         }
         var events: [(URL, AttentionFileActivityEvent)] = []
+        let decoder = JSONDecoder()
         for file in files {
             let values = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
             // Sparse receipts also carry their original update, including the drawing.
-            let limit = file.lastPathComponent.hasPrefix("recap-") || file.lastPathComponent.hasPrefix("stop-") ? 131_072 : 65_536
+            let name = file.lastPathComponent
+            let limit = name.hasPrefix("recap-") || name.hasPrefix("stop-") ? 131_072 : 65_536
             guard values.isRegularFile == true, (values.fileSize ?? 0) <= limit else {
                 try? FileManager.default.removeItem(at: file)
                 continue
             }
             let data = try Data(contentsOf: file)
             let event: AttentionFileActivityEvent?
-            if file.lastPathComponent.hasPrefix("stop-") {
-                event = (try? JSONDecoder().decode(AttentionFileStopEvent.self, from: data))
+            if name.hasPrefix("stop-") {
+                event = (try? decoder.decode(AttentionFileStopEvent.self, from: data))
                     .map { AttentionFileActivityEvent.stop($0) }
-            } else if file.lastPathComponent.hasPrefix("recap-") {
-                event = (try? JSONDecoder().decode(AttentionFileRecapEvent.self, from: data))
+            } else if name.hasPrefix("recap-") {
+                event = (try? decoder.decode(AttentionFileRecapEvent.self, from: data))
                     .map { AttentionFileActivityEvent.recap($0) }
-            } else if file.lastPathComponent.hasPrefix("response-") {
-                event = (try? JSONDecoder().decode(AttentionFileResponseEvent.self, from: data))
+            } else if name.hasPrefix("response-") {
+                event = (try? decoder.decode(AttentionFileResponseEvent.self, from: data))
                     .map { AttentionFileActivityEvent.response($0) }
             } else {
-                event = (try? JSONDecoder().decode(AttentionFileProgressEvent.self, from: data))
+                event = (try? decoder.decode(AttentionFileProgressEvent.self, from: data))
                     .map { AttentionFileActivityEvent.progress($0) }
             }
             guard let event else {
@@ -555,17 +597,26 @@ public struct AttentionFileHandoff: Sendable {
     }
 
     func ensureDirectory() throws {
+        try ensureDirectory(rootDirectory)
+    }
+
+    private func ensureDirectory(_ directory: URL) throws {
+        if try existingDirectoryInfo(at: directory) != nil { return }
         try FileManager.default.createDirectory(
-            at: rootDirectory,
+            at: directory,
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
-        guard try existingDirectoryInfo() != nil else { throw AttentionFileHandoffError.unsafeDirectory }
+        guard try existingDirectoryInfo(at: directory) != nil else { throw AttentionFileHandoffError.unsafeDirectory }
     }
 
     func existingDirectoryInfo() throws -> stat? {
+        try existingDirectoryInfo(at: rootDirectory)
+    }
+
+    private func existingDirectoryInfo(at directory: URL) throws -> stat? {
         var info = stat()
-        guard lstat(rootDirectory.path, &info) == 0 else {
+        guard lstat(directory.path, &info) == 0 else {
             if errno == ENOENT { return nil }
             throw AttentionFileHandoffError.unsafeDirectory
         }
@@ -576,26 +627,106 @@ public struct AttentionFileHandoff: Sendable {
         }
         return info
     }
+
+    /// Cheap filename-only scan so directory-watch callbacks ignore Graftty's
+    /// own file removals and non-event metadata files.
+    func hasPendingEventFiles() -> Bool {
+        guard let dir = opendir(rootDirectory.path) else { return false }
+        defer { closedir(dir) }
+        guard let nameOffset = MemoryLayout<dirent>.offset(of: \.d_name) else { return false }
+        while let entry = readdir(dir) {
+            let name = String(cString: UnsafeRawPointer(entry).advanced(by: nameOffset).assumingMemoryBound(to: CChar.self))
+            guard name.hasSuffix(".json") else { continue }
+            if name.hasPrefix("stop-") || name.hasPrefix("progress-")
+                || name.hasPrefix("response-") || name.hasPrefix("recap-") {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+private final class ContextSnapshotCache: @unchecked Sendable {
+    struct FileIdentity: Equatable {
+        let dev: dev_t
+        let ino: ino_t
+        let size: off_t
+        let mtimeSec: Int
+        let mtimeNsec: Int
+    }
+
+    private struct Entry {
+        let snapshot: WorktreeContextSnapshot
+        let identity: FileIdentity
+    }
+
+    private let lock = NSLock()
+    private var entries: [URL: Entry] = [:]
+
+    static func fileIdentity(at url: URL) -> FileIdentity? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        #if canImport(Darwin)
+        let sec = info.st_mtimespec.tv_sec
+        let nsec = info.st_mtimespec.tv_nsec
+        #else
+        let sec = info.st_mtim.tv_sec
+        let nsec = info.st_mtim.tv_nsec
+        #endif
+        return FileIdentity(dev: info.st_dev, ino: info.st_ino, size: info.st_size, mtimeSec: sec, mtimeNsec: nsec)
+    }
+
+    func snapshot(for url: URL, matching identity: FileIdentity) -> WorktreeContextSnapshot? {
+        lock.withLock {
+            guard let entry = entries[url], entry.identity == identity else { return nil }
+            return entry.snapshot
+        }
+    }
+
+    func store(_ snapshot: WorktreeContextSnapshot, identity: FileIdentity, for url: URL) {
+        lock.withLock {
+            if entries.count >= 512, entries[url] == nil {
+                entries.removeAll(keepingCapacity: true)
+            }
+            entries[url] = Entry(snapshot: snapshot, identity: identity)
+        }
+    }
+
+    func remove(for url: URL) {
+        _ = lock.withLock {
+            entries.removeValue(forKey: url)
+        }
+    }
 }
 
 /// A directory event makes stopped cards prompt; the timer catches missed
 /// vnode events and files left behind by an app restart.
 public final class AttentionFileHandoffObserver: @unchecked Sendable {
+    public static let defaultDebounceDelay: Duration = .milliseconds(75)
+
     private let handoff: AttentionFileHandoff
+    private let debounceDelay: Duration
     private let queue = DispatchQueue(label: "com.graftty.attention-file-handoff", qos: .utility)
     #if !os(Linux)
     private var source: DispatchSourceFileSystemObject?
     #endif
     private var timer: DispatchSourceTimer?
+    private var pendingWork: DispatchWorkItem?
+    private var isStopped = false
 
-    public init(handoff: AttentionFileHandoff = AttentionFileHandoff()) {
+    public init(
+        handoff: AttentionFileHandoff = AttentionFileHandoff(),
+        debounceDelay: Duration = AttentionFileHandoffObserver.defaultDebounceDelay
+    ) {
         self.handoff = handoff
+        self.debounceDelay = debounceDelay
     }
 
     public func start(_ onChange: @escaping @Sendable () -> Void) throws {
         try handoff.ensureDirectory()
         queue.sync {
             guard timer == nil else { return }
+            isStopped = false
             var recoverySeconds = 1
             #if !os(Linux)
             let fd = open(handoff.rootDirectory.path, O_EVTONLY)
@@ -603,7 +734,9 @@ public final class AttentionFileHandoffObserver: @unchecked Sendable {
                 let source = DispatchSource.makeFileSystemObjectSource(
                     fileDescriptor: fd, eventMask: [.write], queue: queue
                 )
-                source.setEventHandler(handler: onChange)
+                source.setEventHandler { [weak self] in
+                    self?.scheduleDebouncedChange(onChange)
+                }
                 source.setCancelHandler { _ = close(fd) }
                 source.resume()
                 self.source = source
@@ -612,15 +745,37 @@ public final class AttentionFileHandoffObserver: @unchecked Sendable {
             #endif
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now() + .seconds(recoverySeconds), repeating: .seconds(recoverySeconds))
-            timer.setEventHandler(handler: onChange)
+            timer.setEventHandler { [weak self] in
+                guard let self, !self.isStopped, self.handoff.hasPendingEventFiles() else { return }
+                onChange()
+            }
             timer.resume()
             self.timer = timer
+            if handoff.hasPendingEventFiles() {
+                onChange()
+            }
+        }
+    }
+
+    private func scheduleDebouncedChange(_ onChange: @escaping @Sendable () -> Void) {
+        guard !isStopped, pendingWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isStopped else { return }
+            self.pendingWork = nil
+            guard self.handoff.hasPendingEventFiles() else { return }
             onChange()
         }
+        pendingWork = work
+        let components = debounceDelay.components
+        let delayMs = Int(components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000)
+        queue.asyncAfter(deadline: .now() + .milliseconds(max(1, delayMs)), execute: work)
     }
 
     public func stop() {
         queue.sync {
+            isStopped = true
+            pendingWork?.cancel()
+            pendingWork = nil
             #if !os(Linux)
             source?.cancel()
             source = nil

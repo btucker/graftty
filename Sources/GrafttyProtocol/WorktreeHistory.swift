@@ -199,17 +199,29 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
     @discardableResult
     public mutating func record(_ response: AgentResponse) -> Bool {
         guard !response.text.isEmpty else { return false }
-        if let index = responses.firstIndex(where: { $0.id == response.id }) {
+        if let index = responses.lastIndex(where: { $0.id == response.id }) {
             // Completion also freezes the final text and session metadata against
             // stale partial deliveries, including handoffs from older app versions.
             if responses[index].isFinal == true, response.isFinal != true { return false }
             guard responses[index] != response else { return false }
+            let timestampChanged = responses[index].timestamp != response.timestamp
             responses[index] = response
-        } else {
+            if timestampChanged {
+                let beforeOutOfOrder = index > 0 && responses[index - 1].timestamp > response.timestamp
+                let afterOutOfOrder = index + 1 < responses.count && response.timestamp > responses[index + 1].timestamp
+                if beforeOutOfOrder || afterOutOfOrder {
+                    responses.sort { $0.timestamp < $1.timestamp }
+                }
+            }
+            return true
+        }
+        if let last = responses.last, response.timestamp < last.timestamp {
             if responses.count == 128, responses.allSatisfy({ $0.timestamp > response.timestamp }) { return false }
             responses.append(response)
+            responses.sort { $0.timestamp < $1.timestamp }
+        } else {
+            responses.append(response)
         }
-        responses.sort { $0.timestamp < $1.timestamp }
         if responses.count > 128 { responses.removeFirst(responses.count - 128) }
         return true
     }
@@ -301,9 +313,13 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
                 return true
             }
         }
-        if inputs.count == 128, inputs.allSatisfy({ $0.timestamp > input.timestamp }) { return consumedExpectation }
-        inputs.append(input)
-        inputs.sort { $0.timestamp < $1.timestamp }
+        if let last = inputs.last, input.timestamp < last.timestamp {
+            if inputs.count == 128, inputs.allSatisfy({ $0.timestamp > input.timestamp }) { return consumedExpectation }
+            inputs.append(input)
+            inputs.sort { $0.timestamp < $1.timestamp }
+        } else {
+            inputs.append(input)
+        }
         // Match the bounded checkpoint model without letting prompt text grow
         // every persisted state and paired-device snapshot indefinitely.
         if inputs.count > 128 { inputs.removeFirst(inputs.count - 128) }

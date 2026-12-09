@@ -346,6 +346,50 @@ struct AttentionFileHandoffTests {
         #expect(observed.wait(timeout: .now() + 5) == .success)
     }
 
+    @Test func observerDoesNotSelfTriggerOnContextPublishOrEventRemoval() async throws {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+            func increment() { lock.withLock { count += 1 } }
+            var value: Int { lock.withLock { count } }
+        }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("graftty-attention-no-self-trigger-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let handoff = AttentionFileHandoff(rootDirectory: root)
+        let triggers = Counter()
+        let observer = AttentionFileHandoffObserver(handoff: handoff, debounceDelay: .milliseconds(30))
+        defer { observer.stop() }
+
+        try observer.start {
+            triggers.increment()
+        }
+        // Initial start() check runs once (or zero if no files exist); record baseline.
+        try await Task.sleep(for: .milliseconds(80))
+        let baseline = triggers.value
+
+        // Publishing context snapshots lives outside the watched event directory.
+        try handoff.publishContext(nil, worktree: "/repo/one", emoji: "🔧")
+        try handoff.publishContext(.init(recap: .init(title: "T", completed: "C", next: "N"), at: Date()),
+                                   worktree: "/repo/one", emoji: "🔧")
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(triggers.value == baseline, "publishContext should not wake the event directory watcher")
+
+        // Writing an incoming event triggers the observer once, and removing it does not self-trigger a second drain.
+        try handoff.progress(worktree: "/repo/one", agentID: "codex-1", runtime: .codex, sessionID: nil)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while triggers.value == baseline, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let afterEvent = triggers.value
+        #expect(afterEvent == baseline + 1)
+
+        let files = try handoff.takeActivities { _ in }
+        try handoff.remove(files)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(triggers.value == afterEvent, "handoff.remove should not self-trigger another callback when no events remain")
+    }
+
     @Test("Duplicate Claude Stop handlers share the current user turn receipt")
     func duplicateStopsWithoutProviderTurnID() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
