@@ -126,35 +126,35 @@ struct SubprocessTerminationTests {
     func terminationLockIsReleasedAcrossProcessRunAndCatchesConcurrentStop() throws {
         // 1. Fast exit during process.run() must not block on termination.lock.
         let fastExitReached = FlagBox()
-        var fastTermination: SubprocessTermination?
-        let fastProcess = HookedSubprocess {
+        let fastProcess = HookedSubprocess()
+        let fastTermination = SubprocessTermination(process: fastProcess)
+        fastProcess.setOnRun {
             let done = DispatchSemaphore(value: 0)
             DispatchQueue.global().async {
-                fastTermination?.finish()
+                fastTermination.finish()
                 fastExitReached.set()
                 done.signal()
             }
             #expect(done.wait(timeout: .now() + 2) == .success)
         }
-        fastTermination = SubprocessTermination(process: fastProcess)
-        try fastTermination?.start()
+        try fastTermination.start()
         #expect(fastExitReached.isSet)
 
         // 2. Concurrent stop() during process.run() before isRunning flips true
         //    must not deadlock and must still deliver SIGTERM + schedule SIGKILL.
         let scheduler = ManualSubprocessScheduler()
         defer { scheduler.finish() }
-        var stopTermination: SubprocessTermination?
-        let stoppingProcess = HookedSubprocess {
+        let stoppingProcess = HookedSubprocess()
+        let stopTermination = SubprocessTermination(process: stoppingProcess, scheduler: scheduler.scheduler)
+        stoppingProcess.setOnRun {
             let done = DispatchSemaphore(value: 0)
             DispatchQueue.global().async {
-                stopTermination?.stop(timedOut: false)
+                stopTermination.stop(timedOut: false)
                 done.signal()
             }
             #expect(done.wait(timeout: .now() + 2) == .success)
         }
-        stopTermination = SubprocessTermination(process: stoppingProcess, scheduler: scheduler.scheduler)
-        try stopTermination?.start()
+        try stopTermination.start()
         #expect(stoppingProcess.terminateCount == 1)
         let escalation = try #require(scheduler.pendingAction())
         #expect(escalation.seconds == 2)
@@ -226,17 +226,22 @@ private final class HookedSubprocess: TerminableSubprocess, @unchecked Sendable 
     private let lock = NSLock()
     private var running = false
     private var terminated = 0
-    private let onRun: () -> Void
-
-    init(onRun: @escaping () -> Void) {
-        self.onRun = onRun
-    }
+    private var onRun: (@Sendable () -> Void)?
 
     var isRunning: Bool { lock.withLock { running } }
     var terminateCount: Int { lock.withLock { terminated } }
 
+    func setOnRun(_ hook: @escaping @Sendable () -> Void) {
+        lock.withLock { onRun = hook }
+    }
+
     func run() {
-        onRun()
+        let hook: (@Sendable () -> Void)? = lock.withLock {
+            let current = onRun
+            onRun = nil
+            return current
+        }
+        hook?()
         lock.withLock { running = true }
     }
 
