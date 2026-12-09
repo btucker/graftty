@@ -363,21 +363,164 @@ struct AgentPluginInstallerTests {
         }
     }
 
-    @Test("Codex plugin switches honor quoted tables, dotted keys, comments, and multiline user text.")
-    func codexPluginRegistrationParsing() {
-        let id = "graftty-team@graftty"
-        for config in [
-            "[plugins.\"graftty-team@graftty\"] # comment\nenabled = true # comment",
-            "[ 'plugins' . 'graftty-team@graftty' ]\n'enabled' = true",
-            "plugins.\"graftty-team@graftty\".enabled=true",
-            "[plugins.\"graftty-team@graftty\"]\r\nenabled = true\r\n",
-            "[plugins]\n\"graftty-team@graftty\".enabled=true",
+    private struct CodexPluginTOMLFixture: CustomTestStringConvertible, Sendable {
+        let name: String
+        let config: String
+        let expected: [String: Bool]
+        var testDescription: String { name }
+    }
+
+    private static let codexPluginTOMLFixtures: [CodexPluginTOMLFixture] = [
+        CodexPluginTOMLFixture(
+            name: "quoted table with comments",
+            config: "[plugins.\"graftty-team@graftty\"] # comment\nenabled = true # comment",
+            expected: ["graftty-team@graftty": true]
+        ),
+        CodexPluginTOMLFixture(
+            name: "spaced single-quoted table",
+            config: "[ 'plugins' . 'graftty-team@graftty' ]\n'enabled' = true",
+            expected: ["graftty-team@graftty": true]
+        ),
+        CodexPluginTOMLFixture(
+            name: "root dotted key",
+            config: "plugins.\"graftty-team@graftty\".enabled=true",
+            expected: ["graftty-team@graftty": true]
+        ),
+        CodexPluginTOMLFixture(
+            name: "CRLF quoted table enabled",
+            config: "[plugins.\"graftty-team@graftty\"]\r\nenabled = true\r\n",
+            expected: ["graftty-team@graftty": true]
+        ),
+        CodexPluginTOMLFixture(
+            name: "CRLF quoted table disabled with comments",
+            config: "[plugins.\"graftty@graftty\"] # opted out\r\nenabled = false # keep off\r\n",
+            expected: ["graftty@graftty": false]
+        ),
+        CodexPluginTOMLFixture(
+            name: "subtable dotted key",
+            config: "[plugins]\n\"graftty-team@graftty\".enabled=true",
+            expected: ["graftty-team@graftty": true]
+        ),
+        CodexPluginTOMLFixture(
+            name: "CRLF subtable dotted key disabled",
+            config: "[plugins]\r\n\"graftty@graftty\".enabled = false\r\n",
+            expected: ["graftty@graftty": false]
+        ),
+        CodexPluginTOMLFixture(
+            name: "multiline basic string decoy LF",
+            config: "instructions = \"\"\"\n[plugins.\"graftty-team@graftty\"]\nenabled = true\n\"\"\"\n[plugins.\"graftty@graftty\"]\nenabled = false",
+            expected: ["graftty@graftty": false]
+        ),
+        CodexPluginTOMLFixture(
+            name: "multiline basic string decoy CRLF",
+            config: "instructions = \"\"\"\r\n[plugins.\"graftty-team@graftty\"]\r\nenabled = true\r\n\"\"\"\r\n[plugins.\"graftty@graftty\"]\r\nenabled = false\r\n",
+            expected: ["graftty@graftty": false]
+        ),
+        CodexPluginTOMLFixture(
+            name: "multiline literal string decoy CRLF",
+            config: "instructions = '''\r\n[plugins.\"graftty@graftty\"]\r\nenabled = false\r\n'''\r\n[plugins.\"graftty-team@graftty\"]\r\nenabled = true\r\n",
+            expected: ["graftty-team@graftty": true]
+        ),
+        CodexPluginTOMLFixture(
+            name: "quoted string boolean ignored",
+            config: "[plugins.\"graftty-team@graftty\"]\nenabled = \"true\"",
+            expected: [:]
+        ),
+        CodexPluginTOMLFixture(
+            name: "invalid multi-equals ignored",
+            config: "[plugins.\"graftty-team@graftty\"]\nenabled = false = true\n",
+            expected: [:]
+        ),
+        CodexPluginTOMLFixture(
+            name: "surrounding unrelated tables isolated CRLF",
+            config: "# top comment\r\nmodel = \"o3\"\r\n[other]\r\nplugins.\"graftty-team@graftty\".enabled = true\r\n[plugins.\"graftty@graftty\"]\r\nenabled = false\r\n[desktop]\r\nenabled = true\r\n",
+            expected: ["graftty@graftty": false]
+        ),
+    ]
+
+    @Test(
+        "Codex plugin switches honor quoted tables, dotted keys, comments, multiline text, and line endings.",
+        arguments: codexPluginTOMLFixtures
+    )
+    private func codexPluginRegistrationParsing(fixture: CodexPluginTOMLFixture) {
+        #expect(CodexHomeMirror.pluginEnablement(in: fixture.config) == fixture.expected)
+    }
+
+    @Test("""
+    @spec AGENT-6.241: When Graftty discovers or refreshes Codex plugin state from config.toml, the application shall parse enabled and disabled plugin switches consistently across macOS and Linux for quoted tables, dotted keys, comments, multiline strings, and LF or CRLF line endings while leaving config.toml untouched.
+    """)
+    func codexDiscoveryAndRefreshHonorTOMLPluginSwitches() async throws {
+        let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let configuration = destination.appendingPathComponent("config.toml")
+        let installer = AgentPluginInstaller(
+            codexConfigurationURL: configuration,
+            claudeSettingsURL: destination.appendingPathComponent("claude-settings.json")
+        )
+        let plan = try installer.prepare(destinationRoot: destination)
+        let prefix = "# user settings\r\nmodel = \"o3\"\r\ninstructions = \"\"\"\r\n[plugins.\"graftty-team@graftty\"]\r\nenabled = true\r\n\"\"\"\r\n"
+        let suffix = "\r\n[desktop]\r\nnotifications = true\r\n"
+
+        // Disabled replacement switches block refresh and report `.disabled` across TOML spellings and CRLF.
+        for switchBlock in [
+            "[plugins.\"graftty@graftty\"] # opted out\r\nenabled = false # comment\r\n",
+            "[ 'plugins' . 'graftty@graftty' ]\r\n'enabled' = false\r\n",
+            "plugins.\"graftty@graftty\".enabled = false\r\n",
+            "[plugins]\r\n\"graftty@graftty\".enabled = false\r\n",
+            "[plugins.\"graftty-team@graftty\"]\r\nenabled = true\r\n[plugins.\"graftty@graftty\"]\r\nenabled = false\r\n",
         ] {
-            #expect(CodexHomeMirror.pluginEnablement(in: config) == [id: true])
+            let content = Data((prefix + switchBlock + suffix).utf8)
+            try content.write(to: configuration)
+            let statusExecutor = ProviderStatusCLIExecutor(inventories: ["codex": .output(Self.currentCodexPlugin)])
+            #expect(await installer.providerStatus(for: .codex, executor: statusExecutor) == .disabled)
+            let refreshExecutor = InventoryPluginCLIExecutor(codex: Self.currentCodexPlugin, claude: "[]")
+            #expect(await installer.refresh(plan, executor: refreshExecutor).succeeded)
+            #expect(await refreshExecutor.mutations().isEmpty)
+            #expect(try Data(contentsOf: configuration) == content)
         }
-        let fake = "instructions = \"\"\"\n[plugins.\"graftty-team@graftty\"]\nenabled = true\n\"\"\"\n[plugins.\"graftty@graftty\"]\nenabled = false"
-        #expect(CodexHomeMirror.pluginEnablement(in: fake) == ["graftty@graftty": false])
-        #expect(CodexHomeMirror.pluginEnablement(in: "[plugins.\"graftty-team@graftty\"]\nenabled = \"true\"").isEmpty)
+
+        // Disabled legacy switch alone neither installs nor mutates config.toml.
+        let disabledLegacy = Data((prefix + "[plugins.\"graftty-team@graftty\"]\r\nenabled = false\r\n" + suffix).utf8)
+        try disabledLegacy.write(to: configuration)
+        let emptyStatusExecutor = ProviderStatusCLIExecutor(inventories: ["codex": .output(#"{"installed":[]}"#)])
+        #expect(await installer.providerStatus(for: .codex, executor: emptyStatusExecutor) == .notInstalled)
+        let disabledLegacyRefresh = InventoryPluginCLIExecutor(codex: #"{"installed":[]}"#, claude: "[]")
+        #expect(await installer.refresh(plan, executor: disabledLegacyRefresh).succeeded)
+        #expect(await disabledLegacyRefresh.mutations().isEmpty)
+        #expect(try Data(contentsOf: configuration) == disabledLegacy)
+
+        // Enabled legacy switch in CRLF config triggers migration through refresh.
+        for enabledBlock in [
+            "[plugins.\"graftty-team@graftty\"] # legacy\r\nenabled = true\r\n",
+            "[ 'plugins' . 'graftty-team@graftty' ]\r\n'enabled' = true\r\n",
+            "plugins.\"graftty-team@graftty\".enabled=true\r\n",
+        ] {
+            let content = Data((prefix + enabledBlock + suffix).utf8)
+            try content.write(to: configuration)
+            let migrating = InventoryPluginCLIExecutor(
+                codexInventories: [#"{"installed":[]}"#, Self.currentCodexPlugin, Self.currentCodexPlugin],
+                claudeInventories: ["[]"],
+                codexConfigurationURL: configuration
+            )
+            #expect(await installer.refresh(plan, executor: migrating).succeeded)
+            #expect(await migrating.mutations().map(\.arguments) == plan.installSteps.filter {
+                $0.provider == .codex
+            }.map(\.arguments) + [["plugin", "remove", "graftty-team@graftty"]])
+        }
+
+        // Multiline decoy text containing a disabled plugin table does not suppress an enabled plugin.
+        let decoy = Data((
+            "# keep header\r\nnotes = '''\r\n[plugins.\"graftty@graftty\"]\r\nenabled = false\r\n'''\r\n" + suffix
+        ).utf8)
+        try decoy.write(to: configuration)
+        let activeStatusExecutor = ProviderStatusCLIExecutor(inventories: ["codex": .output(Self.currentCodexPlugin)])
+        #expect(await installer.providerStatus(for: .codex, executor: activeStatusExecutor) == .installed)
+        let activeRefresh = InventoryPluginCLIExecutor(codex: Self.currentCodexPlugin, claude: "[]")
+        #expect(await installer.refresh(plan, executor: activeRefresh).succeeded)
+        #expect(await activeRefresh.mutations().map(\.arguments) == plan.installSteps.filter {
+            $0.provider == .codex
+        }.map(\.arguments))
+        #expect(try Data(contentsOf: configuration) == decoy)
     }
 
     @Test("""
