@@ -5,7 +5,7 @@ Subject: Paging: resize history guard
 
 
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 3f311d2bc242c91222e79985d5b07c29bac8622e..5a0581039ee690bae5d8e7b662c2e334975c4925 100644
+index 286227347c5a57690d2188ee3e8917ca332558ed..df35b18bb6eb3d7cbc8ae92bb9a4db2267c78b39 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
 @@ -60,6 +60,11 @@ tabstops: Tabstops,
@@ -20,7 +20,7 @@ index 3f311d2bc242c91222e79985d5b07c29bac8622e..5a0581039ee690bae5d8e7b662c2e334
  /// The size of the screen in pixels. This is used for pty events and images
  width_px: u32 = 0,
  height_px: u32 = 0,
-@@ -4970,6 +4975,9 @@ pub fn resize(
+@@ -5030,6 +5035,9 @@ pub fn resize(
      // and alt fails than the reverse.
      try tw.check(.primary_screen);
      const primary = self.screens.get(.primary).?;
@@ -31,7 +31,7 @@ index 3f311d2bc242c91222e79985d5b07c29bac8622e..5a0581039ee690bae5d8e7b662c2e334
          .cols = opts.cols,
          .rows = opts.rows,
 diff --git a/src/terminal/snapshot/snapshot.zig b/src/terminal/snapshot/snapshot.zig
-index 6b1a0ecda99ce7f2f9167b04a77ad14770373627..98b51d8b9804dc61ba682d002b960cdf9cbfd160 100644
+index 1693e73217516812b2e464f710736bd208628877..9c3c60841b21941f2205ac9d82b828c5f8b43fa4 100644
 --- a/src/terminal/snapshot/snapshot.zig
 +++ b/src/terminal/snapshot/snapshot.zig
 @@ -378,6 +378,10 @@ pub const Decoder = struct {
@@ -140,7 +140,7 @@ index 6b1a0ecda99ce7f2f9167b04a77ad14770373627..98b51d8b9804dc61ba682d002b960cdf
              break :destination self.restoredScreen(t, sequence.key);
          };
  
-@@ -2476,6 +2531,120 @@ test "incremental decode discards history after a resize" {
+@@ -2546,6 +2601,120 @@ test "incremental decode discards history after a resize" {
      try testing.expectEqual(resized_total, primary.pages.scrollbar().total);
  }
  

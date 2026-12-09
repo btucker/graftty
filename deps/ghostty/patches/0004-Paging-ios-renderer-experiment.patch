@@ -91,7 +91,7 @@ index d0a88285b64c5eb0ac109c890c511498b0b68772..befa106744884808fd43e7208bfc9679
      const Darwin = struct {
          export fn ghostty_surface_set_display_id(ptr: *Surface, display_id: u32) void {
 diff --git a/src/build/Config.zig b/src/build/Config.zig
-index 5693bab38f74d5e9fcd8a2f378a8d53bde61b9ee..c0ae1e187ee62d66f648fea488b7ed7607539054 100644
+index 8c2dbb84cf57d0e1f93bfb2c8a07a82ece3aee39..33b530365ce40567369ca9031f5e76e2efb0ee3a 100644
 --- a/src/build/Config.zig
 +++ b/src/build/Config.zig
 @@ -161,17 +161,6 @@ pub fn init(b: *std.Build, versions: Versions) !Config {
@@ -112,7 +112,7 @@ index 5693bab38f74d5e9fcd8a2f378a8d53bde61b9ee..c0ae1e187ee62d66f648fea488b7ed76
          // If we have no minimum OS version, we set the default based on
          // our tag. Not all tags have a minimum so this may be null.
          if (result.query.os_version_min == null) {
-@@ -928,6 +917,8 @@ pub fn osVersionMin(tag: std.Target.Os.Tag) ?std.Target.Query.OsVersion {
+@@ -1005,6 +994,8 @@ pub fn osVersionMin(tag: std.Target.Os.Tag) ?std.Target.Query.OsVersion {
              .patch = 0,
          } },
  
@@ -147,7 +147,7 @@ index 81c7a4a9f11112c4e4b62fa960b9e9efae77a6bc..e1b7a8f31aa873f2a2c751d46ff68a92
      };
  
 diff --git a/src/font/shaper/coretext.zig b/src/font/shaper/coretext.zig
-index 1d0fdfa4b0608ba4a80f9fd7d15e9d0752d1c37d..4aab0ee7317f12d37910c262e13cf17020868b5c 100644
+index 2b39188004af1499f36c2cc0a76459e31fb747ec..810801c6ec9bdc4cb3c288575494588a3c5f89ca 100644
 --- a/src/font/shaper/coretext.zig
 +++ b/src/font/shaper/coretext.zig
 @@ -76,8 +76,8 @@ pub const Shaper = struct {
