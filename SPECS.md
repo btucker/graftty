@@ -1614,7 +1614,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **KEY-2.2** When libghostty requests a clipboard read (e.g., from `Cmd+V` or the context menu Paste), the application shall read from `NSPasteboard.general` and return the text via `ghostty_surface_complete_clipboard_request`.
 
-**KEY-2.3** Selection clipboard requests (X11-style primary selection) shall route to the same general pasteboard, as macOS does not provide a distinct selection clipboard.
+**KEY-2.3** When libghostty requests a selection clipboard write or read (GHOSTTY_CLIPBOARD_SELECTION), the application shall not route it to NSPasteboard.general, so Ghostty's default macOS primary copy-on-select cannot overwrite the user's system clipboard.
 
 **KEY-2.4** OSC 52 read-confirmation prompts shall be declined by default for security; terminal programs requesting OSC 52 reads shall fail silently rather than succeeding without user consent.
 
