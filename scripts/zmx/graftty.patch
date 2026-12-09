@@ -47,7 +47,7 @@ index cb33595..707e427 100644
  log_mode: u32 = 0o640,
  tracked_envs: []const u8 = "DISPLAY,SSH_AUTH_SOCK,SSH_AGENT_PID,SSH_CONNECTION,WINDOWID,XAUTHORITY,KITTY_LISTEN_ON,KITTY_PID,KITTY_WINDOW_ID",
 diff --git a/src/client.zig b/src/client.zig
-index 4d1351b..1f7910c 100644
+index 4d1351b..8866428 100644
 --- a/src/client.zig
 +++ b/src/client.zig
 @@ -35,6 +35,10 @@ pub const AttachOptions = struct {
@@ -176,12 +176,12 @@ index 4d1351b..1f7910c 100644
  
      ipc.send(client_sock, .Run, cmd_to_send.?) catch |err| switch (err) {
          error.ConnectionResetByPeer, error.BrokenPipe => return 0,
-@@ -643,8 +677,19 @@ pub fn tail(alloc: Allocator, io: Io, names: []const []const u8, writer: ?*Io.Wr
+@@ -643,10 +677,22 @@ pub fn tail(alloc: Allocator, io: Io, names: []const []const u8, writer: ?*Io.Wr
          const socket_path = try socket.getSocketPath(alloc, cfg.socket_dir, session_name);
          defer alloc.free(socket_path);
          const sock = try socket.sessionConnect(socket_path);
-+        // Identify as a Tail client so a snapshot-capable daemon streams raw
-+        // output instead of waiting to classify this connection.
++        // Send .Tail before appending to fds, skipping sessions that closed
++        // between connect and send instead of failing the whole multi-tail.
 +        ipc.send(sock, .Tail, "") catch |err| switch (err) {
 +            error.ConnectionResetByPeer, error.BrokenPipe => {
 +                lib_posix.close(sock);
@@ -196,7 +196,10 @@ index 4d1351b..1f7910c 100644
 -        try ipc.send(sock, .Tail, "");
      }
  
++    if (fds.items.len == 0) return 0;
      return tailInternal(alloc, fds.items, false, false, writer);
+ }
+ 
 diff --git a/src/daemonize.zig b/src/daemonize.zig
 index 82a0e2c..2722fd6 100644
 --- a/src/daemonize.zig
@@ -403,7 +406,7 @@ index 64224ce..9f4845b 100644
 +    try std.testing.expectEqualSlices(u8, &.{ 1, 4, 3, 2, 1, 0, 0, 0 }, bytes);
 +}
 diff --git a/src/loop.zig b/src/loop.zig
-index 6aff55d..0560e43 100644
+index 6aff55d..08b7f49 100644
 --- a/src/loop.zig
 +++ b/src/loop.zig
 @@ -13,10 +13,17 @@ const daemonize = @import("daemonize.zig");
@@ -712,15 +715,20 @@ index 6aff55d..0560e43 100644
      defer vt_stream.deinit();
  
      // Carries the tail of the previous PTY read so the task-exit marker
-@@ -299,7 +486,20 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -299,7 +486,25 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
  
          try poll_fds.append(gpa, .{ .fd = signal.sig_pipe[0], .events = lib_posix.POLL.IN, .revents = 0 });
  
 +        var poll_timeout_ms: i32 = -1;
-+        const now_ms = std.Io.Timestamp.now(io, .awake).toMilliseconds();
++        var now_ms: ?i64 = null;
          for (daemon.clients.items) |client| {
 +            if (client.pty_output_state == .classifying and client.legacy_tail_candidate) {
-+                const remaining = client.legacy_tail_ready_at_ms - now_ms;
++                const current_ms = now_ms orelse blk: {
++                    const t = std.Io.Timestamp.now(io, .awake).toMilliseconds();
++                    now_ms = t;
++                    break :blk t;
++                };
++                const remaining = client.legacy_tail_ready_at_ms - current_ms;
 +                if (remaining <= 0) {
 +                    poll_timeout_ms = 0;
 +                } else {
@@ -733,7 +741,7 @@ index 6aff55d..0560e43 100644
              var events: i16 = lib_posix.POLL.IN;
              if (client.has_pending_output) {
                  events |= lib_posix.POLL.OUT;
-@@ -311,8 +511,16 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -311,8 +516,16 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
              });
          }
  
@@ -752,7 +760,7 @@ index 6aff55d..0560e43 100644
  
          if (daemon.pending_write != null) {
              try daemon.checkWriteDeadline(gpa, std.Io.Timestamp.now(io, .awake).toMilliseconds());
-@@ -341,6 +549,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -341,6 +554,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
              client.* = Client{
                  .alloc = gpa,
                  .socket_fd = client_fd,
@@ -760,7 +768,7 @@ index 6aff55d..0560e43 100644
                  .read_buf = try ipc.SocketBuffer.init(gpa),
                  .write_buf = undefined,
              };
-@@ -349,6 +558,16 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -349,6 +563,16 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
              // buffer is userspace-only: it drains via POLLOUT to the client socket,
              // which has no corresponding kernel-imposed per-write limit.
              client.write_buf = try std.ArrayList(u8).initCapacity(client.alloc, 65536);
@@ -777,31 +785,33 @@ index 6aff55d..0560e43 100644
              try daemon.clients.append(gpa, client);
              std.log.info(
                  "client connected fd={d} total={d}",
-@@ -356,6 +575,23 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -356,6 +580,25 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
              );
          }
  
-+        const classification_now_ms = std.Io.Timestamp.now(io, .awake).toMilliseconds();
-+        for (daemon.clients.items[0..num_polled_clients], 0..) |client, client_i| {
-+            const revents = poll_fds.items[client_i + 3].revents;
-+            const has_socket_event = revents &
-+                (lib_posix.POLL.IN | lib_posix.POLL.HUP | lib_posix.POLL.ERR | lib_posix.POLL.NVAL) != 0;
-+            if (client.pty_output_state == .classifying and
-+                client.legacy_tail_candidate and
-+                classification_now_ms >= client.legacy_tail_ready_at_ms and
-+                !has_socket_event)
-+            {
-+                // Pre-Tail-tag clients subscribe by opening a socket and
-+                // remaining silent. Replay everything buffered during the
-+                // classification window once silence identifies that client.
-+                try client.startReceivingPtyOutput(gpa, true);
++        if (now_ms != null) {
++            const classification_now_ms = std.Io.Timestamp.now(io, .awake).toMilliseconds();
++            for (daemon.clients.items[0..num_polled_clients], 0..) |client, client_i| {
++                const revents = poll_fds.items[client_i + 3].revents;
++                const has_socket_event = revents &
++                    (lib_posix.POLL.IN | lib_posix.POLL.HUP | lib_posix.POLL.ERR | lib_posix.POLL.NVAL) != 0;
++                if (client.pty_output_state == .classifying and
++                    client.legacy_tail_candidate and
++                    classification_now_ms >= client.legacy_tail_ready_at_ms and
++                    !has_socket_event)
++                {
++                    // Pre-Tail-tag clients subscribe by opening a socket and
++                    // remaining silent. Replay everything buffered during the
++                    // classification window once silence identifies that client.
++                    try client.startReceivingPtyOutput(gpa, true);
++                }
 +            }
 +        }
 +
          const inp_flags = lib_posix.POLL.IN | lib_posix.POLL.HUP | lib_posix.POLL.ERR | lib_posix.POLL.NVAL;
          if (poll_fds.items[1].revents & inp_flags != 0) {
              // Read from PTY. Buffer is sized to N_TTY_BUF_SIZE (4096): the hard
-@@ -412,9 +648,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -412,9 +655,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
  
                              // Notify connected clients
                              for (daemon.clients.items) |c| {
@@ -812,7 +822,7 @@ index 6aff55d..0560e43 100644
                              }
                          }
  
-@@ -429,15 +663,13 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -429,15 +670,13 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
  
                      // Broadcast data to subscribed clients.
                      for (daemon.clients.items) |client| {
@@ -829,7 +839,7 @@ index 6aff55d..0560e43 100644
                      }
                  }
              }
-@@ -462,7 +694,6 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -462,7 +701,6 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
          // Only iterate over clients that were present when poll_fds was constructed
          // poll_fds contains [server, pty, sig_pipe, client0, client1, ...]
          // So number of clients in poll_fds is poll_fds.items.len - 3
@@ -837,7 +847,7 @@ index 6aff55d..0560e43 100644
          if (i > num_polled_clients) {
              // If we have more clients than polled (i.e. we just accepted one), start from the
              // polled ones
-@@ -492,13 +723,26 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -492,13 +730,26 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
                      if (last) break :daemon_loop;
                      continue;
                  }
@@ -845,7 +855,7 @@ index 6aff55d..0560e43 100644
  
                  while (client.read_buf.next()) |msg| {
 +                    switch (msg.header.tag) {
-+                        .Tail, .Init, .Capabilities, .Run => {},
++                        .Tail, .Init, .Capabilities => {},
 +                        else => client.ignoreDeferredPtyOutput(gpa),
 +                    }
                      switch (msg.header.tag) {
@@ -865,7 +875,7 @@ index 6aff55d..0560e43 100644
                          .Switch => try daemon.handleSwitch(gpa, msg.payload),
                          .Resize => try daemon.handleResize(gpa, client, pty_fd, &term, msg.payload),
                          .Detach => {
-@@ -516,13 +760,18 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -516,13 +767,18 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
                          .LabelGet => try daemon.handleLabelGet(gpa, client),
                          .LabelSet => try daemon.handleLabelSet(gpa, client, msg.payload),
                          .LabelClear => try daemon.handleLabelClear(gpa, client),
@@ -887,7 +897,7 @@ index 6aff55d..0560e43 100644
                          .Write => try daemon.handleWrite(gpa, client, msg.payload),
                          _ => {
                              std.log.warn(
-@@ -581,12 +830,24 @@ const ClientResult = struct {
+@@ -581,12 +837,24 @@ const ClientResult = struct {
  /// Client represents each terminal that has connected to a session.
  ///
  /// Multiple Clients can connect to a single session.
@@ -913,7 +923,7 @@ index 6aff55d..0560e43 100644
      read_buf: ipc.SocketBuffer,
      write_buf: std.ArrayList(u8),
      env_str: ?[]u8 = null,
-@@ -595,9 +856,81 @@ pub const Client = struct {
+@@ -595,9 +863,81 @@ pub const Client = struct {
          lib_posix.close(self.socket_fd);
          self.read_buf.deinit();
          self.write_buf.deinit(self.alloc);
@@ -995,7 +1005,7 @@ index 6aff55d..0560e43 100644
      fn setEnv(self: *Client, gpa: std.mem.Allocator, env_str: []const u8) !void {
          if (self.env_str) |s| gpa.free(s);
          self.env_str = if (env_str.len > 0) try gpa.dupe(u8, env_str) else null;
-@@ -671,6 +1004,7 @@ pub const Daemon = struct {
+@@ -671,6 +1011,7 @@ pub const Daemon = struct {
      pty_fd: i32 = -1, // set by daemonLoop so handleRun can probe the foreground process
      shell: []const u8 = "/bin/sh",
      quiet: bool = false,
@@ -1003,7 +1013,7 @@ index 6aff55d..0560e43 100644
  
      /// Create a Daemon. Caller is responsible for freeing all variables passed
      /// into the init fn.
-@@ -762,7 +1096,7 @@ pub const Daemon = struct {
+@@ -762,7 +1103,7 @@ pub const Daemon = struct {
      /// and run the clientLoop.  If it's the daemon then we need to bail since
      /// the daemonLoop is created inside this fn and when it returns that means
      /// the daemon stopped and needs to exit.
@@ -1012,7 +1022,7 @@ index 6aff55d..0560e43 100644
          const sesh_name = self.session_name;
          std.log.info("ensure session session={s}", .{sesh_name});
          var dir = try std.Io.Dir.openDirAbsolute(io, self.cfg.socket_dir, .{});
-@@ -803,10 +1137,16 @@ pub const Daemon = struct {
+@@ -803,10 +1144,16 @@ pub const Daemon = struct {
              return false;
          }
  
@@ -1031,7 +1041,7 @@ index 6aff55d..0560e43 100644
          std.log.info("creating session={s}", .{sesh_name});
          const server_sock_fd: lib_posix.socket_t = try socket.createSocket(self.socket_path);
          const log_fd = if (log.log_system.file) |f| f.handle else -1;
-@@ -838,7 +1178,7 @@ pub const Daemon = struct {
+@@ -838,7 +1185,7 @@ pub const Daemon = struct {
              switch (err) {
                  error.IsClientProc => {
                      // send a msg to the client that the session was created.
@@ -1040,7 +1050,7 @@ index 6aff55d..0560e43 100644
                          var w_buf: [2048]u8 = undefined;
                          var w = std.Io.File.stdout().writer(io, &w_buf);
                          try w.interface.print("session \"{s}\" created\n", .{sesh_name});
-@@ -975,7 +1315,7 @@ pub const Daemon = struct {
+@@ -975,7 +1322,7 @@ pub const Daemon = struct {
          }
  
          // check if leader needs to be updated by detecting any user input
@@ -1049,7 +1059,7 @@ index 6aff55d..0560e43 100644
              try self.setLeader(gpa, client);
              self.queuePtyInput(gpa, payload);
          }
-@@ -1022,45 +1362,116 @@ pub const Daemon = struct {
+@@ -1022,45 +1369,116 @@ pub const Daemon = struct {
      pub fn handleInit(
          self: *Daemon,
          gpa: std.mem.Allocator,
@@ -1186,7 +1196,7 @@ index 6aff55d..0560e43 100644
                  ipc.appendMessage(gpa, &client.write_buf, .Output, term_output) catch |err| {
                      std.log.warn(
                          "failed to buffer terminal state for client err={s}",
-@@ -1069,26 +1480,79 @@ pub const Daemon = struct {
+@@ -1069,26 +1487,79 @@ pub const Daemon = struct {
                  };
                  client.has_pending_output = true;
              }
@@ -1234,8 +1244,7 @@ index 6aff55d..0560e43 100644
 +        }
 +        try client.startReceivingPtyOutput(gpa, false);
 +    }
- 
--            std.log.debug("init resize rows={d} cols={d}", .{ resize.rows, resize.cols });
++
 +    pub fn handleCapabilities(
 +        _: *Daemon,
 +        gpa: std.mem.Allocator,
@@ -1254,7 +1263,8 @@ index 6aff55d..0560e43 100644
 +        client.pixel_size = std.mem.bytesToValue(ipc.PixelSize, payload);
 +        client.has_pixel_size = true;
 +    }
-+
+ 
+-            std.log.debug("init resize rows={d} cols={d}", .{ resize.rows, resize.cols });
 +    fn clientWinsize(
 +        client: *const Client,
 +        pty_fd: i32,
@@ -1278,7 +1288,7 @@ index 6aff55d..0560e43 100644
      }
  
      pub fn handleResize(
-@@ -1099,18 +1563,32 @@ pub const Daemon = struct {
+@@ -1099,18 +1570,32 @@ pub const Daemon = struct {
          term: *ghostty_vt.Terminal,
          payload: []const u8,
      ) !void {
@@ -1316,7 +1326,7 @@ index 6aff55d..0560e43 100644
      }
  
      pub fn handleDetach(self: *Daemon, gpa: std.mem.Allocator, client: *Client, i: usize) void {
-@@ -1207,7 +1685,7 @@ pub const Daemon = struct {
+@@ -1207,7 +1692,7 @@ pub const Daemon = struct {
              @fromBackingInt(@intCast(payload[0]))
          else
              .plain;
@@ -1325,7 +1335,7 @@ index 6aff55d..0560e43 100644
              defer gpa.free(output);
              try ipc.appendMessage(gpa, &client.write_buf, .History, output);
              client.has_pending_output = true;
-@@ -1228,13 +1706,14 @@ pub const Daemon = struct {
+@@ -1228,13 +1713,14 @@ pub const Daemon = struct {
          const request = std.mem.bytesToValue(ipc.Capture, payload);
          const format = std.enums.fromInt(util.HistoryFormat, request.format) orelse return;
          self.setPwd(term);
@@ -1337,11 +1347,11 @@ index 6aff55d..0560e43 100644
      }
  
      pub fn handleRun(self: *Daemon, gpa: std.mem.Allocator, io: std.Io, client: *Client, payload: []const u8) !void {
-+        client.discardDeferredPtyOutput(gpa, .ignoring);
++        client.ignoreDeferredPtyOutput(gpa);
          // Reset task tracking so the new command's exit marker is detected.
          // Without this, a second `zmx run` on the same session is ignored
          // because task_exit_code is still set from the first run.
-@@ -1245,7 +1724,7 @@ pub const Daemon = struct {
+@@ -1245,7 +1731,7 @@ pub const Daemon = struct {
  
          if (payload.len == 0) return;
  
@@ -1350,7 +1360,7 @@ index 6aff55d..0560e43 100644
          const cmd = payload;
  
          // Chain the exit marker with `;` on the same line. `$?` captures the
-@@ -1269,6 +1748,9 @@ pub const Daemon = struct {
+@@ -1269,6 +1755,9 @@ pub const Daemon = struct {
  
          try ipc.appendMessage(gpa, &client.write_buf, .Ack, "");
          client.has_pending_output = true;
@@ -1360,7 +1370,7 @@ index 6aff55d..0560e43 100644
          std.log.debug("run command len={d}", .{payload.len});
      }
  
-@@ -1322,8 +1804,7 @@ pub const Daemon = struct {
+@@ -1322,8 +1811,7 @@ pub const Daemon = struct {
          self.setPwd(term);
          self.has_pty_output = true;
          for (self.clients.items) |client| {
@@ -1370,7 +1380,7 @@ index 6aff55d..0560e43 100644
          }
          if (self.clients.items.len > 0) {
              lib_posix.kill(self.pid, lib_posix.SIG.WINCH) catch |err| {
-@@ -1371,6 +1852,9 @@ pub const Daemon = struct {
+@@ -1371,6 +1859,9 @@ pub const Daemon = struct {
              );
          }
          self.pending_write = .{ .client = client, .encoded = encoded };
@@ -1380,7 +1390,7 @@ index 6aff55d..0560e43 100644
          std.log.debug(
              "write command len={d} file_path={s}",
              .{ file_content.len, file_path },
-@@ -1534,7 +2018,7 @@ test "client loop restores prior signal handlers after the server connection clo
+@@ -1534,7 +2025,7 @@ test "client loop restores prior signal handlers after the server connection clo
      var sockets: [2]i32 = undefined;
      try std.testing.expectEqual(@as(c_int, 0), std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &sockets));
      lib_posix.close(sockets[1]);
@@ -1389,7 +1399,7 @@ index 6aff55d..0560e43 100644
      try std.testing.expectEqual(.detach, result.kind);
      try std.testing.expectEqual(@as(i32, -1), signal.sig_pipe[0]);
      try std.testing.expectEqual(@as(i32, -1), signal.sig_pipe[1]);
-@@ -1557,7 +2041,9 @@ test "daemon deinit leaves the caller-owned socket path intact" {
+@@ -1557,7 +2048,9 @@ test "daemon deinit leaves the caller-owned socket path intact" {
  
  test "terminal retains the configured scrollback without the default byte cap" {
      const alloc = std.testing.allocator;
@@ -1400,7 +1410,7 @@ index 6aff55d..0560e43 100644
      var term = try initTerminal(alloc, std.testing.io, .{ .cols = 80, .rows = 24 }, &cfg);
      defer term.deinit(alloc);
      var stream = term.vtStream();
-@@ -1566,7 +2052,7 @@ test "terminal retains the configured scrollback without the default byte cap" {
+@@ -1566,7 +2059,7 @@ test "terminal retains the configured scrollback without the default byte cap" {
      stream.nextSlice("first line\r\n");
      for (1..cfg.max_scrollback_lines) |_| stream.nextSlice("more output\r\n");
  
@@ -1409,7 +1419,7 @@ index 6aff55d..0560e43 100644
      defer alloc.free(history);
      try std.testing.expect(std.mem.startsWith(u8, history, "first line\n"));
  
-@@ -1574,7 +2060,7 @@ test "terminal retains the configured scrollback without the default byte cap" {
+@@ -1574,7 +2067,7 @@ test "terminal retains the configured scrollback without the default byte cap" {
      for (0..cfg.max_scrollback_lines) |_| stream.nextSlice("more output\r\n");
      stream.nextSlice("latest line\r\n");
  
@@ -1418,6 +1428,46 @@ index 6aff55d..0560e43 100644
      defer alloc.free(pruned_history);
      try std.testing.expect(std.mem.indexOf(u8, pruned_history, "first line") == null);
      try std.testing.expect(std.mem.indexOf(u8, pruned_history, "latest line") != null);
+@@ -1726,3 +2219,39 @@ test "handleEnvGet returns leader client's environment variables including unset
+     const pay3 = client_req.write_buf.items[@sizeOf(ipc.Header)..];
+     try std.testing.expectEqualStrings("DISPLAY=:99\n", pay3);
+ }
++
++test "queuePtyMessage gates TaskComplete by client output subscription state" {
++    const alloc = std.testing.allocator;
++    const fds = try lib_posix.pipe2(.{});
++    defer lib_posix.close(fds[1]);
++    var client: Client = .{
++        .alloc = alloc,
++        .socket_fd = fds[0],
++        .read_buf = try ipc.SocketBuffer.init(alloc),
++        .write_buf = .empty,
++    };
++    defer client.deinit(alloc);
++
++    // Classifying clients defer both Output and TaskComplete in order.
++    try client.queuePtyMessage(alloc, .Output, "out");
++    try client.queuePtyMessage(alloc, .TaskComplete, &[_]u8{42});
++    try std.testing.expectEqual(@as(usize, 0), client.write_buf.items.len);
++    try std.testing.expect(client.deferred_pty_output.items.len > 0);
++
++    // Snapshot-pending and ignoring clients drop broadcasts without queueing.
++    client.discardDeferredPtyOutput(alloc, .snapshot_pending);
++    try client.queuePtyMessage(alloc, .TaskComplete, &[_]u8{7});
++    try std.testing.expectEqual(@as(usize, 0), client.write_buf.items.len);
++
++    client.discardDeferredPtyOutput(alloc, .ignoring);
++    try client.queuePtyMessage(alloc, .TaskComplete, &[_]u8{8});
++    try std.testing.expectEqual(@as(usize, 0), client.write_buf.items.len);
++
++    // Receiving clients get TaskComplete directly in write_buf.
++    try client.startReceivingPtyOutput(alloc, false);
++    try client.queuePtyMessage(alloc, .TaskComplete, &[_]u8{0});
++    const hdr = std.mem.bytesToValue(ipc.Header, client.write_buf.items[0..@sizeOf(ipc.Header)]);
++    try std.testing.expectEqual(ipc.Tag.TaskComplete, hdr.tag);
++    try std.testing.expectEqual(@as(u32, 1), hdr.len);
++    try std.testing.expectEqual(@as(u8, 0), client.write_buf.items[@sizeOf(ipc.Header)]);
++}
 diff --git a/src/main.zig b/src/main.zig
 index 35b2dc3..7177422 100644
 --- a/src/main.zig

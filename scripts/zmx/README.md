@@ -162,8 +162,8 @@ style replay, the SGR reset before the attach clear, the `printEnv` double
 free, the dangling-symlink loop, terminal restore on SIGHUP/SIGTERM/SIGINT
 (ZMX-9.9), streaming `zmx write` after leaving canonical mode (including empty
 files), stopping OSC 133;A `redraw=0` prompt-mark rewriting, output-subscription
-gating for `.Output`/`.TaskComplete`, restoring prior signal handlers and raw
-mode on session switch, clearing `--labels`/command across session switches,
+gating for `.Output`/`.TaskComplete`, restoring prior signal handlers on client
+loop exit and leaving raw mode on session switch, clearing `--labels`/command across session switches,
 command-echo suppression across partial reads, preserving caller-owned
 `socket_path` on daemon shutdown, empty `TERM` fallback to `xterm-256color`,
 and `/dev/tty` `ENXIO` handling. These ship in `graftty12`.
