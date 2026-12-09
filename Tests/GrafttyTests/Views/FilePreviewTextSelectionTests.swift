@@ -15,6 +15,7 @@ struct FilePreviewTextSelectionTests {
         Paragraph
 
         ```swift
+        // Visible comment
         let value = "<literal>"
         ```
 
@@ -23,6 +24,8 @@ struct FilePreviewTextSelectionTests {
         ```
         """
         let file = try FilePreviewFile(.init(filename: "type.md", bytes: Data(markdown.utf8)))
+        let html = try FilePreviewFile(.init(filename: "type.html",
+            bytes: Data("<pre><code class='language-swift'>let html = true</code></pre>".utf8)))
         try #require(ghosttyInitWithoutArguments() == 0)
         let config = GhosttyConfig(loadUserConfig: false)
         let configURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -32,16 +35,29 @@ struct FilePreviewTextSelectionTests {
         let theme = GhosttyTheme(config: config, portableConfig: "font-family = Menlo\n")
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 500, height: 300),
                               styleMask: [.titled], backing: .buffered, defer: false)
-        let tray = NativeFilePreviewTray(preview: .init(files: [file]), onDismiss: {}, onInteraction: { _ in }, theme: theme)
+        let tray = NativeFilePreviewTray(preview: .init(files: [html, file, html]), onDismiss: {}, onInteraction: { _ in }, theme: theme)
         window.contentView = tray
         defer { tray.tearDown(); window.contentView = nil }
         let view = try #require(tray.subviews.compactMap { $0 as? WKWebView }.first)
+        let htmlCode = "document.querySelector('code')?.textContent ?? ''"
+        try await waitForText(htmlCode, in: view, expected: "let html = true")
+        tray.nextFile()
         try await waitForText("document.querySelector('code .hljs-keyword')?.textContent ?? ''", in: view, expected: "let")
         try await waitForText("getComputedStyle(document.querySelector('p')).fontSize", in: view, expected: "19.5px")
         try await waitForText("String(getComputedStyle(document.querySelector('p')).fontFamily.includes('Menlo'))", in: view, expected: "false")
         try await waitForText("String(getComputedStyle(document.querySelector('pre code')).fontFamily.includes('Menlo'))", in: view, expected: "true")
-        try await waitForText("document.querySelector('.language-swift')?.textContent.trim()", in: view, expected: "let value = \"<literal>\"")
+        try await waitForText("document.querySelector('.language-swift')?.textContent.trim()", in: view,
+                              expected: "// Visible comment\nlet value = \"<literal>\"")
         try await waitForText("String(document.querySelector('.language-unrecognized').children.length)", in: view, expected: "0")
+
+        let gray = GhosttyTheme(backgroundRGB: .init(r: 0.5, g: 0.5, b: 0.5), foregroundRGB: .init(r: 0, g: 0, b: 0))
+        tray.configure(theme: gray, navigation: nil)
+        try await waitForText("document.querySelector('.hljs-keyword') && getComputedStyle(document.querySelector('.hljs-keyword')).color",
+                              in: view, expected: "rgb(0, 0, 0)")
+        try await waitForText("getComputedStyle(document.querySelector('.hljs-comment')).color", in: view, expected: "rgb(0, 0, 0)")
+        tray.nextFile()
+        try await waitForText(htmlCode, in: view, expected: "let html = true")
+        try await waitForText("String(document.querySelector('code').children.length)", in: view, expected: "0")
     }
 
     @Test("@spec PREVIEW-1.26: When a Mac preview displays a Markdown file, the application shall render it as a selectable document using the active Ghostty theme.", arguments: [true, false])

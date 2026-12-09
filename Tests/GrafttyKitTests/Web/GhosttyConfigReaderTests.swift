@@ -3,6 +3,13 @@ import Testing
 @testable import GrafttyKit
 
 struct GhosttyConfigReaderTests {
+    @Test func prefersCurrentXDGConfigAfterLegacyConfig() throws {
+        let paths = GhosttyConfigReader.candidatePaths()
+        let legacy = try #require(paths.first)
+        #expect(legacy.hasSuffix("/ghostty/config"))
+        #expect(paths.dropFirst().first == legacy + ".ghostty")
+    }
+
     @Test func preservesIncludedSettingsInGhosttyLoadOrderWithoutHostPaths() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

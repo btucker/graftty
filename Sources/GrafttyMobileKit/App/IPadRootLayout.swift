@@ -131,6 +131,7 @@ public struct IPadRootLayout: View {
                     host: selectedHost,
                     appState: appState,
                     paneEnvironment: selectedPaneEnvironment,
+                    previewTheme: presentationHostID == selectedHost?.id ? appState.theme : .fallback,
                     ghosttyCommandContext: ghosttyCommandContext,
                     onSelectPane: { sessionName in
                         guard selectionGeneration == appState.worktreeList.selectionGeneration,
@@ -785,6 +786,7 @@ struct IPadDetailColumn: View {
     /// `ghosttyCommandContext`: `shouldShowSplitControls` gates the toolbar
     /// group on `paneControlClient` availability.
     let paneEnvironment: PaneEnvironment
+    let previewTheme: GhosttyThemeColors
     let ghosttyCommandContext: MobileGhosttyCommandContext
     let onSelectPane: (String) -> Void
     let onBackToWorktrees: () -> Void
@@ -854,7 +856,7 @@ struct IPadDetailColumn: View {
                         }
                         // One preview control: the worktree menu. Panes still
                         // auto-open new previews.
-                        WorktreePreviewMenu(host: host, worktree: worktree.path, theme: appState.theme)
+                        WorktreePreviewMenu(host: host, worktree: worktree.path, theme: previewTheme)
                         if let controls = focusedPaneControls, controls.browserAvailable {
                             Button(action: controls.openBrowser) {
                                 Label("Browser", systemImage: "globe")

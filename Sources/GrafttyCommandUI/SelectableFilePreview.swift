@@ -8,9 +8,10 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
     private static let documentURL = URL(string: "graftty-preview://snapshot/document")!
     private static let markdownURL = URL(string: "graftty-preview://snapshot/markdown")!
     private var loadedDocumentURL: URL?
+    private var installedSyntaxHighlighting = false
 
     private static let syntaxHighlighting: WKUserScript? = {
-        guard let url = Bundle.module.url(forResource: "highlight.min", withExtension: "js"),
+        guard let url = CommandUIResourceBundle.bundle?.url(forResource: "highlight.min", withExtension: "js"),
               let library = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         let source = """
         (() => {
@@ -67,9 +68,6 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
             }
             """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
         configuration.userContentController.addUserScript(selectionStyle)
-        if let syntaxHighlighting = Self.syntaxHighlighting {
-            configuration.userContentController.addUserScript(syntaxHighlighting)
-        }
         super.init(frame: .zero, configuration: configuration)
         navigationDelegate = self
         allowsLinkPreview = false
@@ -100,6 +98,10 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
             "X-DNS-Prefetch-Control": "off"
         ])!
         let view = existing ?? SelectableFilePreview()
+        if isMarkdown, !view.installedSyntaxHighlighting, let syntaxHighlighting {
+            view.configuration.userContentController.addUserScript(syntaxHighlighting)
+            view.installedSyntaxHighlighting = true
+        }
         view.loadedDocumentURL = document
         view.loadSimulatedRequest(URLRequest(url: document), response: response, responseData: contents)
         return view

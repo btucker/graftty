@@ -42,10 +42,11 @@ enum MarkdownPreview {
             --fill: \(cssColor(theme.contextBackgroundRGB));
             --line: color-mix(in srgb, currentColor 22%, transparent);
             --code-font: \(codeFonts);
-            --keyword: \(syntaxColor(5, theme: theme, dark: "#d8a9ef", light: "#753786"));
-            --string: \(syntaxColor(2, theme: theme, dark: "#b8ce82", light: "#375908"));
-            --literal: \(syntaxColor(3, theme: theme, dark: "#ffd18b", light: "#87530c"));
-            --name: \(syntaxColor(6, theme: theme, dark: "#8bddda", light: "#145c62"));
+            --keyword: \(syntaxColor(5, theme: theme, dark: 0xd8a9ef, light: 0x753786));
+            --string: \(syntaxColor(2, theme: theme, dark: 0xb8ce82, light: 0x375908));
+            --literal: \(syntaxColor(3, theme: theme, dark: 0xffd18b, light: 0x87530c));
+            --name: \(syntaxColor(6, theme: theme, dark: 0x8bddda, light: 0x145c62));
+            --comment: \(syntaxColor(8, theme: theme, dark: 0xaab3be, light: 0x505960));
             font: \(theme.font.size ?? 16)px/1.6 system-ui, sans-serif;
         }
         body { margin: 0; }
@@ -74,7 +75,7 @@ enum MarkdownPreview {
         .hljs-string, .hljs-regexp, .hljs-addition { color: var(--string); }
         .hljs-number, .hljs-literal, .hljs-symbol { color: var(--literal); }
         .hljs-title, .hljs-type, .hljs-built_in, .hljs-attr { color: var(--name); }
-        .hljs-comment, .hljs-quote { color: color-mix(in srgb, currentColor 76%, var(--fill)); font-style: italic; }
+        .hljs-comment, .hljs-quote { color: var(--comment); font-style: italic; }
         blockquote { margin-inline: 0; padding-inline-start: 1rem; border-inline-start: .2rem solid var(--line); }
         table { border-collapse: collapse; }
         th, td { border: 1px solid var(--line); padding: .3em .65em; }
@@ -91,14 +92,20 @@ enum MarkdownPreview {
         return Data(document.utf8)
     }
 
-    private static func syntaxColor(_ index: Int, theme: GhosttyThemeColors, dark: String, light: String) -> String {
-        for variant in [index, index + 8] {
-            if let color = theme.ansiPalette[variant],
-               GhosttyThemeColors.contrastRatio(color, theme.contextBackgroundRGB) >= 4.5 {
-                return cssColor(color)
-            }
+    private static func syntaxColor(_ index: Int, theme: GhosttyThemeColors, dark: UInt32, light: UInt32) -> String {
+        let value = theme.isDark ? dark : light
+        let fallback = GhosttyThemeColors.RGB(
+            r: Double((value >> 16) & 0xff) / 255,
+            g: Double((value >> 8) & 0xff) / 255,
+            b: Double(value & 0xff) / 255
+        )
+        let background = theme.contextBackgroundRGB
+        let candidates = [theme.ansiPalette[index], theme.ansiPalette[index + 8], fallback, theme.foregroundRGB]
+        for case let color? in candidates where GhosttyThemeColors.contrastRatio(color, background) >= 4.5 {
+            return cssColor(color)
         }
-        return theme.isDark ? dark : light
+        let black = GhosttyThemeColors.RGB(r: 0, g: 0, b: 0)
+        return GhosttyThemeColors.contrastRatio(black, background) >= 4.5 ? "black" : "white"
     }
 
     private static func cssFontFamily(_ family: String) -> String {
