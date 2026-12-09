@@ -209,6 +209,45 @@ struct MobileWatchCompanionTests {
         #expect(snapshot.unavailableHosts.isEmpty)
     }
 
+    @Test("@spec WATCH-2.9: While pane title changes are withheld from Apple Watch, the iPhone shall keep the latest pane titles for its next watch snapshot, including the retained terminals of a host that becomes unavailable.")
+    func withheldTitlesReachTheNextPush() throws {
+        let directory = try RemoteConnectionTestSupport.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = "MobileWatchCompanionTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Without wake details, an unavailable host's rows drop and the phone
+        // carries its terminals forward from its own last snapshot.
+        let host = try RemoteConnectionTestSupport.makePairedHost(directory: directory)
+        let coordinator = RemoteConnectionCoordinator(directory: directory, connectionsAllowedInitially: false)
+        let companion = MobileWatchCompanion(coordinator: coordinator, defaults: defaults)
+        let window = MultiHostFeed(coordinator: coordinator)
+        window.setHosts([host])
+        func row(title: String) -> WorktreePanes {
+            .init(path: "/wt", displayName: "watch", repoDisplayName: "Graftty", displayBranch: "watch",
+                  state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+                  layout: .leaf(sessionName: "pane", title: title, attentionText: nil, isBusy: false, attentionSource: nil),
+                  sidebar: .init(id: "/wt", projectID: "p", paneIDs: ["pane": "slot"]))
+        }
+        window.receive(.frame(.snapshot([row(title: "Fixing tests")])), from: host)
+        companion.setEnabled(true)
+        companion.update(from: window)
+        #expect(try snapshot(in: defaults).terminals?.map(\.title) == ["Fixing tests"])
+
+        // A title-only change is not pushed (WATCH-1.10).
+        let pushed = defaults.data(forKey: WatchCompanionSettings.snapshotKey)
+        window.receive(.frame(.snapshot([row(title: "Tests pass")])), from: host)
+        companion.update(from: window)
+        #expect(defaults.data(forKey: WatchCompanionSettings.snapshotKey) == pushed)
+
+        window.receive(.unavailable, from: host)
+        #expect(window.state.rows.isEmpty)
+        companion.update(from: window)
+        let snapshot = try snapshot(in: defaults)
+        #expect(snapshot.unavailableHosts == [host.label])
+        #expect(snapshot.terminals?.map(\.title) == ["Tests pass"])
+    }
+
     private func snapshot(in defaults: UserDefaults) throws -> WatchAttentionSnapshot {
         let bytes = try #require(defaults.data(forKey: WatchCompanionSettings.snapshotKey))
         return try JSONDecoder().decode(WatchAttentionSnapshot.self, from: bytes)
