@@ -258,6 +258,31 @@ struct WorktreeMonitorBridgeTests {
         #expect(stateBox.state.selectedWorktreePath == nil)
     }
 
+    @MainActor
+    @Test func noOpReconcileAndBranchEventsPreservePersistenceRevision() async throws {
+        let repoPath = "/repo"
+        let compute = RecordingStatsCompute()
+        let stateBox = AppStateBox(AppState(
+            repos: [
+                RepoEntry(
+                    path: repoPath,
+                    displayName: "repo",
+                    worktrees: [WorktreeEntry(path: repoPath, branch: "main", state: .running)]
+                )
+            ]
+        ))
+        let revisionBefore = stateBox.state.persistenceRevision
+        let bridge = makeBridge(
+            stateBox: stateBox,
+            compute: compute,
+            discoverWorktrees: { _ in [DiscoveredWorktree(path: repoPath, branch: "main")] }
+        )
+        bridge.worktreeMonitorDidDetectChange(WorktreeMonitor(), repoPath: repoPath)
+        bridge.worktreeMonitorDidDetectBranchChange(WorktreeMonitor(), worktreePath: repoPath)
+        try await waitUntil(timeout: 2.0) { compute.callCount(for: repoPath) == 1 }
+        #expect(stateBox.state.persistenceRevision == revisionBefore, "no-op reconcile/branch tick must not bump persistenceRevision")
+    }
+
     private func waitUntil(
         timeout: TimeInterval,
         condition: @MainActor @escaping () async -> Bool

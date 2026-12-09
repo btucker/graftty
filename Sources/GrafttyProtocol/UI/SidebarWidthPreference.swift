@@ -63,23 +63,63 @@ public extension View {
     /// (250ms by default) so a drag doesn't write on every layout pass.
     /// Only writes if the binding's current value differs.
     func persistSidebarWidth(to binding: Binding<Double>, when enabled: Bool = true) -> some View {
-        modifier(SidebarWidthPersister(binding: binding, enabled: enabled))
+        modifier(SidebarWidthPersister(source: .preference, binding: binding, enabled: enabled))
+    }
+
+    /// Observe the receiver's rendered width directly via `onGeometryChange`
+    /// and persist it into `binding` after `sidebarWidthDebounce`, without
+    /// propagating a `PreferenceKey` across sibling columns.
+    func trackSidebarWidth(to binding: Binding<Double>, when enabled: Bool = true) -> some View {
+        modifier(SidebarWidthPersister(source: .geometry, binding: binding, enabled: enabled))
     }
 }
 
 private struct SidebarWidthPersister: ViewModifier {
+    enum Source {
+        case preference
+        case geometry
+    }
+
+    let source: Source
     let binding: Binding<Double>
     let enabled: Bool
     @Environment(\.sidebarWidthDebounce) private var debounce
     @State private var cancelPendingWrite: SidebarWidthDebounce.Cancel?
+    @State private var lastObservedWidth: Double = 0
 
     func body(content: Content) -> some View {
-        content.onPreferenceChange(SidebarWidthKey.self) { width in
-            guard enabled, width > 0 else { return }
-            scheduleWrite(width)
+        Group {
+            switch source {
+            case .preference:
+                content.onPreferenceChange(SidebarWidthKey.self, perform: handleObservedWidth)
+            case .geometry:
+                content.onGeometryChange(for: Double.self) { proxy in
+                    let width = Double(proxy.size.width)
+                    return width.isFinite ? (width * 2).rounded() / 2 : 0
+                } action: { handleObservedWidth($0) }
+            }
         }
-        .onChange(of: enabled) { _, _ in cancelWrite() }
+        .onChange(of: enabled) { _, isEnabled in
+            if isEnabled, lastObservedWidth > 0, binding.wrappedValue != lastObservedWidth {
+                scheduleWrite(lastObservedWidth)
+            } else {
+                cancelWrite()
+            }
+        }
         .onDisappear(perform: cancelWrite)
+    }
+
+    private func handleObservedWidth(_ width: Double) {
+        lastObservedWidth = width
+        guard enabled, width > 0 else {
+            cancelWrite()
+            return
+        }
+        if binding.wrappedValue == width {
+            cancelWrite()
+            return
+        }
+        scheduleWrite(width)
     }
 
     private func cancelWrite() {

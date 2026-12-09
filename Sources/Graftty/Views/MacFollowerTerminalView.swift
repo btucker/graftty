@@ -71,6 +71,16 @@ final class MacFollowerTerminalView: NSView {
     private var historyCellSize: CGSize?
     private var lastHistoryGrid: CGSize?
     private var historyTimer: Timer?
+    /// Enables follower scrollers, raised canvas framing, and the secondary
+    /// history mirror surface. False during transient local checkpoint attach.
+    var showsFollowerChrome = true {
+        didSet {
+            guard showsFollowerChrome != oldValue else { return }
+            if !showsFollowerChrome { followerZoomScale = 1 }
+            needsLayout = true
+            updateHistoryTimer()
+        }
+    }
     var followerGrid: DisplayGrid? {
         didSet {
             guard followerGrid != oldValue else { return }
@@ -83,6 +93,10 @@ final class MacFollowerTerminalView: NSView {
             updateHistoryTimer()
         }
     }
+    /// True when the pane is presenting a remote-owned display with follower
+    /// scrollers, zoom, and history chrome (as opposed to a transient local
+    /// checkpoint attach).
+    private var isInteractiveFollower: Bool { showsFollowerChrome && followerGrid != nil }
 
     init(terminalView: SurfaceNSView, metrics: @escaping () -> ghostty_surface_size_s,
          scrollView: NSScrollView = NSScrollView(),
@@ -115,7 +129,7 @@ final class MacFollowerTerminalView: NSView {
         }
         addGestureRecognizer(magnificationGesture)
         terminalView.followerScrollHandler = { [weak self] event in
-            guard let self, self.followerGrid != nil else { return false }
+            guard let self, self.isInteractiveFollower else { return false }
             self.scrollWheel(with: event)
             return true
         }
@@ -163,7 +177,7 @@ final class MacFollowerTerminalView: NSView {
 
     func magnify(by amount: CGFloat, around point: CGPoint) {
         guard amount.isFinite else { return }
-        if followerGrid != nil {
+        if isInteractiveFollower {
             setFollowerZoomScale(pinchStartScale * (1 + amount), around: point)
         } else {
             let steps = Int((amount - consumedMagnification) / 0.1)
@@ -175,7 +189,7 @@ final class MacFollowerTerminalView: NSView {
 
     func performZoomAction(_ action: GhosttyAction) {
         guard [.increaseFontSize, .decreaseFontSize, .resetFontSize].contains(action) else { return }
-        guard followerGrid != nil else { performNativeFontAction(action.rawValue); return }
+        guard isInteractiveFollower else { performNativeFontAction(action.rawValue); return }
         let next: CGFloat
         switch action {
         case .increaseFontSize: next = followerZoomScale * 1.1
@@ -192,7 +206,7 @@ final class MacFollowerTerminalView: NSView {
     }
 
     func setFollowerZoomScale(_ scale: CGFloat, around point: CGPoint) {
-        guard followerGrid != nil, presentation != nil, scale.isFinite else { return }
+        guard isInteractiveFollower, presentation != nil, scale.isFinite else { return }
         let next = min(4, max(1, scale))
         guard next != followerZoomScale else { return }
         let offset = scrollView.contentView.bounds.origin
@@ -216,16 +230,20 @@ final class MacFollowerTerminalView: NSView {
 
     @discardableResult
     func updateScrollbar(_ reported: ghostty_action_scrollbar_s) -> Bool {
-        if followerGrid != nil, let window, !window.occlusionState.contains(.visible) {
+        guard followerGrid != nil, showsFollowerChrome else {
+            parkedScrollbar = nil
+            scrollbar = reported
+            nativeRow = min(reported.offset, historyRows)
+            return false
+        }
+        if let window, !window.occlusionState.contains(.visible) {
             parkedScrollbar = reported
             return false
         }
         parkedScrollbar = nil
         // Native state includes imported pages and output that may precede its
         // callback. A delayed callback must not hide that history again.
-        let value = followerGrid != nil
-            ? terminalView.surface.flatMap(terminalView.surfaceOperations.readScrollbar) ?? reported
-            : reported
+        let value = terminalView.surface.flatMap(terminalView.surfaceOperations.readScrollbar) ?? reported
         guard value.total != scrollbar.total || value.offset != scrollbar.offset || value.len != scrollbar.len else { return false }
         let bottom = atBottom
         let within = scrollView.contentView.bounds.minY - CGFloat(nativeRow) * rowHeight
@@ -275,18 +293,21 @@ final class MacFollowerTerminalView: NSView {
             if scrollView.contentView.bounds.origin != .zero { scrollView.contentView.scroll(to: .zero) }
             return
         }
-        positionFrame(canvasWidth: canvas.size.width * min(canvas.scale, 1) * followerZoomScale,
+        let chrome = showsFollowerChrome
+        let activeZoom = chrome ? followerZoomScale : 1
+        let activeRow: UInt64 = chrome ? nativeRow : 0
+        positionFrame(canvasWidth: chrome ? canvas.size.width * min(canvas.scale, 1) * activeZoom : nil,
                       pixelScale: pixelScale)
         let viewport = scrollView.contentSize
-        setScrollers(enabled: true)
+        setScrollers(enabled: chrome)
         let presentation = canvas.presentation(
             viewport: viewport, nativeRowHeight: CGFloat(size.cell_height_px) / pixelScale,
-            historyRows: historyRows, zoomScale: followerZoomScale, maximumBaseScale: 1
+            historyRows: chrome ? historyRows : 0, zoomScale: activeZoom, maximumBaseScale: 1
         )
         self.presentation = presentation
         rowHeight = presentation.rowHeight
         document.setFrameIfChanged(CGRect(origin: .zero, size: presentation.contentSize))
-        positionCanvas(canvas)
+        positionCanvas(canvas, row: activeRow)
         let pixels = CGSize(
             width: (canvas.size.width * pixelScale).rounded(),
             height: (canvas.size.height * pixelScale).rounded()
@@ -296,18 +317,27 @@ final class MacFollowerTerminalView: NSView {
             if terminalView.frame.origin != .zero { terminalView.setFrameOrigin(.zero) }
             terminalView.setFrameSize(canvas.size)
         }
-        let offset = wasAtBottom && nativeRow == historyRows
-            ? document.bounds.height - viewport.height
-            : CGFloat(nativeRow) * rowHeight + max(0, withinCanvas)
-        let origin = CGPoint(
-            x: min(scrollView.contentView.bounds.minX, max(0, document.bounds.width - viewport.width)),
-            y: min(max(0, offset), max(0, document.bounds.height - viewport.height))
-        )
+        let origin: CGPoint
+        if chrome {
+            let offset = wasAtBottom && nativeRow == historyRows
+                ? document.bounds.height - viewport.height
+                : CGFloat(nativeRow) * rowHeight + max(0, withinCanvas)
+            origin = CGPoint(
+                x: min(scrollView.contentView.bounds.minX, max(0, document.bounds.width - viewport.width)),
+                y: min(max(0, offset), max(0, document.bounds.height - viewport.height))
+            )
+        } else {
+            origin = .zero
+        }
         if scrollView.contentView.bounds.origin != origin {
             scrollView.contentView.scroll(to: origin)
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }
-        refreshHistory()
+        if chrome {
+            refreshHistory()
+        } else {
+            removeHistory()
+        }
     }
 
     private func setScrollers(enabled: Bool) {
@@ -377,26 +407,26 @@ final class MacFollowerTerminalView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard followerGrid != nil else { super.mouseDown(with: event); return }
+        guard isInteractiveFollower else { super.mouseDown(with: event); return }
         onFocusTerminal?()
         window?.makeFirstResponder(terminalView)
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard followerGrid != nil, !forwardingScrollWheel else { super.scrollWheel(with: event); return }
+        guard isInteractiveFollower, !forwardingScrollWheel else { super.scrollWheel(with: event); return }
         defer { terminalView.historyScrollNotifier?() }
         forwardingScrollWheel = true
         defer { forwardingScrollWheel = false }
         scrollView.scrollWheel(with: event)
     }
 
-    private func positionCanvas(_ canvas: FollowerTerminalLayout.Layout) {
+    private func positionCanvas(_ canvas: FollowerTerminalLayout.Layout, row: UInt64) {
         guard let presentation else { return }
-        scaledView.fit(frame: presentation.screenFrame(at: nativeRow), nativeSize: canvas.size)
+        scaledView.fit(frame: presentation.screenFrame(at: row), nativeSize: canvas.size)
     }
 
     private func didScroll() {
-        guard !adjusting, followerGrid != nil, rowHeight > 0 else { return }
+        guard !adjusting, isInteractiveFollower, rowHeight > 0 else { return }
         let row = atBottom ? historyRows : UInt64(min(CGFloat(historyRows), max(0, floor(scrollView.contentView.bounds.minY / rowHeight))))
         if row != nativeRow, let surface = terminalView.surface {
             nativeRow = row
@@ -413,7 +443,7 @@ final class MacFollowerTerminalView: NSView {
     /// Scrolls the follower canvas so absolute row `row` is at its top; false when
     /// this view is not following, so the caller scrolls the native viewport instead.
     func reveal(row: UInt64) -> Bool {
-        guard followerGrid != nil, rowHeight > 0 else { return false }
+        guard isInteractiveFollower, rowHeight > 0 else { return false }
         defer { terminalView.historyScrollNotifier?() }
         let maxY = max(0, document.bounds.height - scrollView.contentView.bounds.height)
         let y = min(maxY, CGFloat(min(row, historyRows)) * rowHeight)
@@ -440,7 +470,7 @@ final class MacFollowerTerminalView: NSView {
     private func updateHistoryTimer() {
         historyTimer?.invalidate()
         historyTimer = nil
-        guard window?.occlusionState.contains(.visible) == true, followerGrid != nil else {
+        guard showsFollowerChrome, window?.occlusionState.contains(.visible) == true, followerGrid != nil else {
             removeHistory()
             return
         }
@@ -474,7 +504,7 @@ final class MacFollowerTerminalView: NSView {
         // Native size and grid calls can wait on the parser's mutex. Do not
         // call them on main while that parser may be waiting for main to tick.
         guard !retiringHistory, historyWriter?.isWriting != true else { return }
-        guard let grid = followerGrid, rowHeight > 0,
+        guard showsFollowerChrome, let grid = followerGrid, rowHeight > 0,
               window?.occlusionState.contains(.visible) == true, let source = terminalView.surface,
               let makeHistorySurface else { return }
         let size = metrics()

@@ -20,15 +20,28 @@ struct SurfaceViewWrapper: NSViewRepresentable {
         handle.followerPresentation = view
         view.onFocusTerminal = onFocusTerminal
         view.theme = theme
+        view.showsFollowerChrome = handle.showsFollowerChrome
         view.followerGrid = handle.presentationGrid
         view.updateScrollbar(handle.followerScrollbar)
         return view
     }
 
     func updateNSView(_ view: MacFollowerTerminalView, context: Context) {
+        applyUpdate(to: view)
+    }
+
+    func applyUpdate(to view: MacFollowerTerminalView) {
         view.onFocusTerminal = onFocusTerminal
-        view.theme = theme
-        view.followerGrid = handle.presentationGrid
-        view.needsLayout = true
+        if view.theme != theme {
+            view.theme = theme
+        }
+        let nextChrome = handle.showsFollowerChrome
+        if view.showsFollowerChrome != nextChrome {
+            view.showsFollowerChrome = nextChrome
+        }
+        let nextGrid = handle.presentationGrid
+        if view.followerGrid != nextGrid {
+            view.followerGrid = nextGrid
+        }
     }
 }

@@ -60,7 +60,7 @@ public extension ControlPlatform {
     @discardableResult func drainAttentionHandoff() async -> Bool { true }
     var chatPermissions: ClaudeChatPermissionRegistry? { nil }
     func publishContextSnapshot(worktree: String) {
-        try? state.publishContextSnapshot(worktree: worktree)
+        state.enqueueContextSnapshot(worktree: worktree)
     }
     var drawingThemeContext: String? { nil }
     var hostStart: Date { ProcessIdentityReader.currentProcessStart }

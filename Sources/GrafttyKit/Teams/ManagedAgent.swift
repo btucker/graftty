@@ -351,10 +351,14 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
         return value
     }
 
-    public mutating func observeWaiting(_ waiting: Bool) {
-        guard [.starting, .running, .waiting].contains(status) else { return }
+    @discardableResult
+    public mutating func observeWaiting(_ waiting: Bool) -> Bool {
+        guard [.starting, .running, .waiting].contains(status) else { return false }
+        let nextStatus: Status = waiting ? .waiting : .running
+        guard processObservation != .reachable || status != nextStatus else { return false }
         processObservation = .reachable
-        status = waiting ? .waiting : .running
+        status = nextStatus
+        return true
     }
 
     public mutating func restartConversation() throws {

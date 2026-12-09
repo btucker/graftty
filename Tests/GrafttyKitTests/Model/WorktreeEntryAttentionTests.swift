@@ -216,4 +216,28 @@ struct WorktreeEntryAttentionTests {
         #expect(resumed.agentProgressTimes["codex:session:one"]
                 == Date(timeIntervalSince1970: 500).timeIntervalSinceReferenceDate)
     }
+
+    @Test func clearAgentStopAttentionReturnsFalseAndPreservesAppStateRevisionOnNoOp() {
+        var entry = WorktreeEntry(path: "/wt", branch: "f")
+        let first = entry.clearAgentStopAttention(
+            providerSessionKey: "codex:session:one",
+            progressedAt: Date(timeIntervalSince1970: 100)
+        )
+        #expect(first == true, "recording initial progress timestamp mutates entry")
+        let second = entry.clearAgentStopAttention(
+            providerSessionKey: "codex:session:one",
+            progressedAt: Date(timeIntervalSince1970: 200)
+        )
+        #expect(second == false, "repeated progress with no stop or attention is a no-op")
+
+        var state = AppState(repos: [RepoEntry(path: "/wt", displayName: "wt", worktrees: [entry])])
+        let revBefore = state.persistenceRevision
+        let changed = state.clearAgentStopAttention(
+            worktreePath: "/wt",
+            providerSessionKey: "codex:session:one",
+            progressedAt: Date(timeIntervalSince1970: 300)
+        )
+        #expect(changed == false)
+        #expect(state.persistenceRevision == revBefore, "no-op clearAgentStopAttention must not bump persistenceRevision")
+    }
 }

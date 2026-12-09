@@ -44,14 +44,39 @@ struct SubprocessLaunch: Sendable {
     var reap: @Sendable (pid_t, UnsafeMutablePointer<Int32>, Int32) -> pid_t = { waitpid($0, $1, $2) }
 }
 
-/// Runs a delayed stop action. Production uses GCD; tests inject a manual
-/// scheduler so they fire the timeout and the SIGKILL escalation themselves
-/// instead of waiting on wall-clock timers (CLI-1.3).
+/// Runs a delayed stop action and returns a cancellation closure. Production
+/// uses a cancellable timer; tests inject a manual scheduler so they fire the
+/// timeout and the SIGKILL escalation themselves instead of waiting on
+/// wall-clock timers (CLI-1.3).
 struct SubprocessScheduler: Sendable {
-    let after: @Sendable (_ seconds: TimeInterval, _ action: @escaping @Sendable () -> Void) -> Void
+    let schedule: @Sendable (_ seconds: TimeInterval, _ action: @escaping @Sendable () -> Void) -> (@Sendable () -> Void)
+
+    init(_ schedule: @escaping @Sendable (_ seconds: TimeInterval, _ action: @escaping @Sendable () -> Void) -> (@Sendable () -> Void)) {
+        self.schedule = schedule
+    }
 
     static let dispatch = SubprocessScheduler { seconds, action in
-        DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: action)
+        let timer = DisarmableTimer(seconds: seconds, action: action)
+        return { timer.cancel() }
+    }
+}
+
+private final class DisarmableTimer: @unchecked Sendable {
+    private let timer: DispatchSourceTimer
+
+    init(seconds: TimeInterval, action: @escaping @Sendable () -> Void) {
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        self.timer = timer
+        timer.schedule(deadline: .now() + seconds, repeating: .never)
+        timer.setEventHandler {
+            timer.cancel()
+            action()
+        }
+        timer.activate()
+    }
+
+    func cancel() {
+        timer.cancel()
     }
 }
 
@@ -64,7 +89,11 @@ struct SubprocessOutput: Sendable {
 enum Subprocess {
     /// Runs the command until exit, cancellation, or its deadline.
     static func run(_ launch: SubprocessLaunch) async throws -> SubprocessOutput {
-        let process = SpawnedSubprocess(reap: launch.reap)
+        // One serial queue targeting `.global(qos: .utility)` serializes
+        // stdout reads, stderr reads, and child exit handling for this
+        // subprocess, eliminating cross-source mutex contention.
+        let queue = DispatchQueue(label: "com.graftty.subprocess", target: .global(qos: .utility))
+        let process = SpawnedSubprocess(queue: queue, reap: launch.reap)
         process.environment = launch.environment
         process.executableURL = URL(fileURLWithPath: launch.executable)
         process.arguments = launch.arguments
@@ -86,14 +115,14 @@ enum Subprocess {
             // Drain while the child runs: waiting for exit before reading
             // would leave a child that fills the ~64 KB pipe buffer blocked
             // on write forever. The termination handler then reads what is
-            // left (CLI-1.4); each stream's reads share one lock, so the two
-            // never interleave chunks.
-            let stdout = Pipe()
-            let stderr = Pipe()
-            buffers.stdout.attach(stdout)
-            buffers.stderr.attach(stderr)
-            process.standardOutput = stdout
-            process.standardError = stderr
+            // left (CLI-1.4); all sources share `queue`, so live reads and
+            // the final drain never run concurrently.
+            let stdout = try RawPipe()
+            let stderr = try RawPipe()
+            buffers.stdout.attach(readFD: stdout.takeReadFD(), queue: queue)
+            buffers.stderr.attach(readFD: stderr.takeReadFD(), queue: queue)
+            process.standardOutput = .pipe(stdout)
+            process.standardError = .pipe(stderr)
         case .files:
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("graftty-process-\(UUID().uuidString)")
@@ -109,8 +138,8 @@ enum Subprocess {
             openedHandles.append(stdout)
             let stderr = try FileHandle(forWritingTo: stderrURL)
             openedHandles.append(stderr)
-            process.standardOutput = stdout
-            process.standardError = stderr
+            process.standardOutput = .fileHandle(stdout)
+            process.standardError = .fileHandle(stderr)
         }
 
         let termination = SubprocessTermination(
@@ -121,13 +150,14 @@ enum Subprocess {
             try await withCheckedThrowingContinuation { continuation in
                 process.terminationHandler = { process in
                     termination.finish()
-                    // The child is dead, so everything it wrote is already in
-                    // the pipes. Read it now instead of waiting for EOF, which
-                    // a background child that inherited a pipe, or a
+                    // Runs on `queue`, serialized with stdout and stderr read
+                    // sources. The child is dead, so everything it wrote is
+                    // already in the pipes. Read it now instead of waiting for
+                    // EOF, which a background child that inherited a pipe, or a
                     // readability callback queued behind a busy dispatch pool,
                     // can hold back (CLI-1.4). A no-op for `.files` capture.
-                    buffers.stdout.finish()
-                    buffers.stderr.finish()
+                    buffers.stdout.finish(drain: true)
+                    buffers.stderr.finish(drain: true)
                     continuation.resume(returning: Result { try process.reapedStatus() })
                 }
                 do {
@@ -137,9 +167,12 @@ enum Subprocess {
                     }
                 } catch {
                     termination.finish()
-                    buffers.stdout.finish()
-                    buffers.stderr.finish()
-                    continuation.resume(throwing: error)
+                    process.closeWritePipes()
+                    queue.async {
+                        buffers.stdout.finish(drain: false)
+                        buffers.stderr.finish(drain: false)
+                        continuation.resume(throwing: error)
+                    }
                 }
             }
         } onCancel: {
@@ -174,11 +207,9 @@ enum Subprocess {
     /// `FileHandle` reads raise an *uncatchable* `NSFileHandleOperationException`
     /// ("Bad file descriptor") when the fd is already closed (CLI-1.1); a raw
     /// `read` reports EBADF as -1, which reads as EOF here.
-    static func drainChunk(fd: Int32, upTo limit: Int? = nil) -> Data? {
-        // The final drain already knows how many bytes remain. A live pipe
-        // callback can also represent EOF, which still needs one read.
-        let available = limit ?? max(1, pendingByteCount(fd) ?? 4096)
-        guard available > 0 else { return nil }
+    static func drainChunk(fd: Int32) -> Data? {
+        // A live pipe callback can also represent EOF, which still needs one read.
+        let available = max(1, pendingByteCount(fd) ?? 4096)
         var bytes = Data(count: min(available, 64 * 1024))
         let count = bytes.withUnsafeMutableBytes { buffer in
             var count: Int
@@ -207,24 +238,17 @@ enum Subprocess {
 
     /// What `fd` held when called, without blocking: at most the bytes
     /// `FIONREAD` reported, stopping early at EOF or when the pipe empties.
-    /// A closed descriptor reads as empty.
+    /// A closed descriptor reads as empty. Delegates to `PipeStream`'s bounded
+    /// exit-drain implementation so tests exercise the production drain path.
     static func readWithoutBlocking(_ fd: Int32) -> Data {
         let flags = fcntl(fd, F_GETFL)
         guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0 else { return Data() }
-        // Once the child has exited, everything it wrote is already in the
-        // pipe. Read only that much: a background writer refilling the pipe
-        // would otherwise keep this loop, and the caller, going (CLI-1.4).
-        var remaining = pendingByteCount(fd) ?? 1 << 20
-        var result = Data()
-        // Stops at EOF, or at EAGAIN when the pipe is empty but still open.
-        while remaining > 0, let chunk = drainChunk(fd: fd, upTo: remaining) {
-            result.append(chunk)
-            remaining -= chunk.count
-        }
-        return result
+        let stream = PipeStream(limit: nil, onOutput: nil)
+        stream.drainRemainingNonBlocking(fd: fd)
+        return stream.data
     }
 
-    /// `Duration` → seconds as a `Double`, for `DispatchQueue.asyncAfter`
+    /// `Duration` → seconds as a `Double`, for `SubprocessScheduler` timers
     /// and the `timedOut` error payload.
     static func seconds(of duration: Duration) -> Double {
         let c = duration.components
@@ -244,15 +268,14 @@ protocol TerminableSubprocess: AnyObject {
 
 /// Stops one subprocess on timeout or cancellation: SIGTERM first, then
 /// SIGKILL if the child is still running after `killGrace` (CLI-1.3). One
-/// lock orders launch, stop, and the kill check. The process checks that its
+/// lock orders stop requests and the kill check. The process checks that its
 /// child is unreaped under the same lock as its reaper, so a late action
 /// cannot signal a PID the reaper released (CLI-1.8).
 ///
-/// Delayed actions capture this object, and it holds the `Process`, weakly.
-/// `DispatchQueue.asyncAfter` retains a scheduled closure until its deadline,
-/// so a strong capture would keep a fast command's `Process` and pipe
-/// descriptors alive for the rest of a long timeout (CLI-1.2). An action that
-/// fires after the process finished is a no-op.
+/// Delayed timer actions capture this object weakly, and it holds the
+/// subprocess weakly, so a fast command's subprocess and pipe descriptors are
+/// released immediately even if a timer outlives the scope (CLI-1.2). `finish()`
+/// and `deinit` also cancel any armed timers immediately.
 final class SubprocessTermination: @unchecked Sendable {
     private let killGrace: TimeInterval
     private let scheduler: SubprocessScheduler
@@ -261,7 +284,10 @@ final class SubprocessTermination: @unchecked Sendable {
     private weak var process: (any TerminableSubprocess)?
     private var isFinished = false
     private var stopRequested = false
+    private var stopDelivered = false
+    private var pendingTimedOut = false
     private var _didTimeout = false
+    private var cancellations: [@Sendable () -> Void] = []
 
     init(process: any TerminableSubprocess, killGrace: TimeInterval = 2, scheduler: SubprocessScheduler = .dispatch) {
         self.process = process
@@ -269,37 +295,76 @@ final class SubprocessTermination: @unchecked Sendable {
         self.scheduler = scheduler
     }
 
+    deinit {
+        for cancel in cancellations { cancel() }
+    }
+
     var didTimeout: Bool { lock.withLock { _didTimeout } }
 
-    /// Launches the process unless a cancellation already stopped it.
+    /// Launches the process unless a cancellation already stopped it. Releases
+    /// `lock` across `process.run()` so fast-exiting children do not contend
+    /// on `finish()`, then catches any stop that arrived before `isRunning`.
     func start() throws {
-        try lock.withLock {
+        let process: (any TerminableSubprocess)? = try lock.withLock {
             guard !stopRequested else { throw CancellationError() }
-            try process?.run()
+            return self.process
+        }
+        try process?.run()
+        let signalled = lock.withLock { () -> Bool in
+            guard !isFinished, stopRequested, !stopDelivered else { return false }
+            guard let process, process.isRunning else { return false }
+            stopDelivered = true
+            if pendingTimedOut { _didTimeout = true }
+            process.terminate()
+            return true
+        }
+        if signalled {
+            scheduleTimer(after: killGrace) { [weak self] in self?.killIfRunning() }
         }
     }
 
     func armTimeout(after seconds: Double) {
-        guard !lock.withLock({ isFinished }) else { return }
-        scheduler.after(seconds) { [weak self] in self?.stop(timedOut: true) }
+        guard !lock.withLock({ isFinished || stopRequested }) else { return }
+        scheduleTimer(after: seconds) { [weak self] in self?.stop(timedOut: true) }
     }
 
-    /// Called once the process has exited (or failed to launch).
+    /// Called once the process has exited (or failed to launch). Cancels any
+    /// armed timeout or SIGKILL escalation timers immediately.
     func finish() {
-        lock.withLock { isFinished = true }
+        let pending = lock.withLock { () -> [@Sendable () -> Void] in
+            isFinished = true
+            let items = cancellations
+            cancellations.removeAll()
+            return items
+        }
+        for cancel in pending { cancel() }
     }
 
     func stop(timedOut: Bool) {
         let signalled = lock.withLock { () -> Bool in
             guard !isFinished else { return false }
             stopRequested = true
-            guard let process, process.isRunning else { return false }
-            if timedOut { _didTimeout = true }
+            if timedOut { pendingTimedOut = true }
+            guard !stopDelivered, let process, process.isRunning else { return false }
+            stopDelivered = true
+            if pendingTimedOut { _didTimeout = true }
             process.terminate()
             return true
         }
         if signalled {
-            scheduler.after(killGrace) { [weak self] in self?.killIfRunning() }
+            scheduleTimer(after: killGrace) { [weak self] in self?.killIfRunning() }
+        }
+    }
+
+    private func scheduleTimer(after seconds: TimeInterval, action: @escaping @Sendable () -> Void) {
+        let cancel = scheduler.schedule(seconds, action)
+        let alreadyFinished = lock.withLock { () -> Bool in
+            if isFinished { return true }
+            cancellations.append(cancel)
+            return false
+        }
+        if alreadyFinished {
+            cancel()
         }
     }
 
@@ -308,6 +373,54 @@ final class SubprocessTermination: @unchecked Sendable {
             guard !isFinished, let process else { return }
             process.killIfRunning()
         }
+    }
+}
+
+/// Raw POSIX pipe with `FD_CLOEXEC` on both ends and `O_NONBLOCK` set once on
+/// the read descriptor, avoiding Foundation `Pipe` / `FileHandle` overhead and
+/// per-EOF `fcntl` syscalls.
+final class RawPipe: @unchecked Sendable {
+    private var _readFD: Int32
+    private var _writeFD: Int32
+
+    init() throws {
+        var fds: [Int32] = [-1, -1]
+        guard pipe(&fds) == 0 else { throw Self.posixError(errno) }
+        guard fcntl(fds[0], F_SETFD, FD_CLOEXEC) == 0,
+              fcntl(fds[1], F_SETFD, FD_CLOEXEC) == 0,
+              fcntl(fds[0], F_SETFL, O_NONBLOCK) == 0 else {
+            let code = errno
+            close(fds[0])
+            close(fds[1])
+            throw Self.posixError(code)
+        }
+        _readFD = fds[0]
+        _writeFD = fds[1]
+    }
+
+    var writeFD: Int32 { _writeFD }
+
+    /// Transfers ownership of the read descriptor to a `DispatchSourceRead`
+    /// whose cancel handler closes it.
+    func takeReadFD() -> Int32 {
+        let fd = _readFD
+        _readFD = -1
+        return fd
+    }
+
+    func closeWrite() {
+        guard _writeFD >= 0 else { return }
+        close(_writeFD)
+        _writeFD = -1
+    }
+
+    deinit {
+        if _readFD >= 0 { close(_readFD) }
+        if _writeFD >= 0 { close(_writeFD) }
+    }
+
+    private static func posixError(_ code: Int32) -> POSIXError {
+        POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
     }
 }
 
@@ -322,11 +435,25 @@ private final class PipeBuffers: Sendable {
     }
 }
 
-/// Serializes live reads with the final drain after the child exits.
+/// Captures one pipe's bytes entirely on its subprocess's serial queue — no
+/// mutex is needed because live reads and `finish(drain:)` run on the same
+/// serial queue, and `data` is read only after `continuation.resume` finishes.
 private final class PipeStream: @unchecked Sendable {
-    private let lock = NSLock()
+    private enum ReadResult {
+        case bytes(Int)
+        case eof
+        case wouldBlock
+    }
+
+    private static let stackScratchLimit = 4096
+    private static let initialHeapScratch = 16 * 1024
+    private static let maxChunkSize = 64 * 1024
+
     private var bytes = Data()
     private var source: DispatchSourceRead?
+    private var readFD: Int32 = -1
+    private var scratch: UnsafeMutablePointer<UInt8>?
+    private var scratchCapacity = 0
 
     private let limit: Int?
     private let onOutput: (@Sendable (Data) -> Void)?
@@ -336,68 +463,161 @@ private final class PipeStream: @unchecked Sendable {
         self.onOutput = onOutput
     }
 
-    private func append(_ chunk: Data) {
-        bytes.append(chunk)
-        if let limit, bytes.count > limit { bytes = Data(bytes.suffix(limit)) }
-        onOutput?(chunk)
+    deinit {
+        releaseScratch()
     }
 
-    var data: Data { lock.withLock { bytes } }
+    /// Valid only after `finish(drain:)` has completed on the serial queue.
+    var data: Data { bytes }
 
-    func attach(_ pipe: Pipe) {
-        let fd = pipe.fileHandleForReading.fileDescriptor
-        let reader = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global(qos: .utility))
-        // libdispatch may still reference the descriptor after cancel() returns.
-        reader.setCancelHandler { withExtendedLifetime(pipe) {} }
-        reader.setEventHandler { [weak self] in self?.drainAvailable(fd: fd) }
+    func attach(readFD: Int32, queue: DispatchQueue) {
+        self.readFD = readFD
+        let reader = DispatchSource.makeReadSource(fileDescriptor: readFD, queue: queue)
+        // libdispatch may still reference the descriptor after cancel() returns;
+        // close it only once the cancel handler fires.
+        reader.setCancelHandler { close(readFD) }
+        reader.setEventHandler { [weak self] in self?.drainAvailable() }
         source = reader
         reader.activate()
     }
 
-    private func drainAvailable(fd: Int32) {
-        lock.withLock {
-            guard let source else { return }
-            // This is the pipe's only reader. The final drain removes the
-            // source under this same lock before it consumes any bytes.
-            if source.data == 0 {
-                // Linux may report hangup while the pipe still holds bytes.
-                // Deliver them even if the child closed stdout long before exit.
-                append(Subprocess.readWithoutBlocking(fd))
-                source.cancel()
+    private func drainAvailable() {
+        guard let source else { return }
+        let available = source.data
+        if available == 0 {
+            #if !canImport(Darwin)
+            // Linux may report hangup while the pipe still holds bytes.
+            // Deliver them even if the child closed stdout long before exit.
+            drainRemainingNonBlocking(fd: readFD)
+            #endif
+            self.source = nil
+            source.cancel()
+            releaseScratch()
+        } else {
+            #if canImport(Darwin)
+            // Darwin kqueue reports exact bytes waiting in the pipe.
+            let readLimit = Int(min(available, UInt(Self.maxChunkSize)))
+            #else
+            // Linux epoll reports readiness (`1`), not byte count. Size the
+            // read from FIONREAD so large pipes drain in full chunks instead of
+            // 1 byte per wakeup while small reads still fit on the stack.
+            let readLimit = min(Self.maxChunkSize, max(1, Subprocess.pendingByteCount(readFD) ?? Self.stackScratchLimit))
+            #endif
+            switch readChunkIntoBuffer(fd: readFD, upTo: readLimit) {
+            case .bytes, .wouldBlock:
+                break
+            case .eof:
                 self.source = nil
-            } else if let chunk = Subprocess.drainChunk(fd: fd, upTo: Int(source.data)) {
-                append(chunk)
-            } else {
                 source.cancel()
-                self.source = nil
+                releaseScratch()
             }
         }
     }
 
-    func finish() {
-        lock.withLock {
-            guard let source else { return }
-            self.source = nil
-            append(Subprocess.readWithoutBlocking(Int32(source.handle)))
-            source.cancel()
+    func finish(drain: Bool) {
+        guard let source else { return }
+        self.source = nil
+        if drain {
+            drainRemainingNonBlocking(fd: readFD)
         }
+        source.cancel()
+        releaseScratch()
+    }
+
+    func drainRemainingNonBlocking(fd: Int32) {
+        // Once the child has exited, everything it wrote is already in the
+        // pipe. Read only that much: a background writer refilling the pipe
+        // would otherwise keep this loop, and the caller, going (CLI-1.4).
+        var remaining = Subprocess.pendingByteCount(fd) ?? (1 << 20)
+        while remaining > 0 {
+            switch readChunkIntoBuffer(fd: fd, upTo: remaining) {
+            case .bytes(let count):
+                remaining -= count
+            case .eof, .wouldBlock:
+                return
+            }
+        }
+    }
+
+    private func readChunkIntoBuffer(fd: Int32, upTo limit: Int) -> ReadResult {
+        let toRead = min(limit, Self.maxChunkSize)
+        guard toRead > 0 else { return .wouldBlock }
+        if toRead <= Self.stackScratchLimit {
+            return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: toRead) { buffer in
+                readInto(fd: fd, pointer: buffer.baseAddress!, capacity: toRead)
+            }
+        }
+        let buffer = ensureScratch(capacity: toRead)
+        return readInto(fd: fd, pointer: buffer, capacity: toRead)
+    }
+
+    private func readInto(fd: Int32, pointer: UnsafeMutablePointer<UInt8>, capacity: Int) -> ReadResult {
+        var count: Int
+        repeat {
+            count = read(fd, pointer, capacity)
+        } while count < 0 && errno == EINTR
+        if count > 0 {
+            bytes.append(pointer, count: count)
+            if let limit, bytes.count > limit {
+                bytes = Data(bytes.suffix(limit))
+            }
+            if let onOutput {
+                onOutput(Data(bytes: pointer, count: count))
+            }
+            return .bytes(count)
+        }
+        if count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+            return .wouldBlock
+        }
+        return .eof
+    }
+
+    private func ensureScratch(capacity: Int) -> UnsafeMutablePointer<UInt8> {
+        if let scratch, scratchCapacity >= capacity {
+            return scratch
+        }
+        let nextCapacity = min(Self.maxChunkSize, max(capacity, max(scratchCapacity * 2, Self.initialHeapScratch)))
+        scratch?.deallocate()
+        let allocated = UnsafeMutablePointer<UInt8>.allocate(capacity: nextCapacity)
+        scratch = allocated
+        scratchCapacity = nextCapacity
+        return allocated
+    }
+
+    private func releaseScratch() {
+        scratch?.deallocate()
+        scratch = nil
+        scratchCapacity = 0
     }
 }
 
 /// Waits for the command's PID, independently of any descendants that
 /// inherited its pipes. Both platforms spawn with the same signal and fd rules.
 final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
+    enum OutputTarget: Sendable {
+        case pipe(RawPipe)
+        case fileHandle(FileHandle)
+
+        var writeDescriptor: Int32 {
+            switch self {
+            case .pipe(let pipe): pipe.writeFD
+            case .fileHandle(let handle): handle.fileDescriptor
+            }
+        }
+    }
+
     var executableURL: URL?
     var arguments: [String]?
     var currentDirectoryURL: URL?
     var environment: [String: String]?
     /// Nil inherits the app's stdin.
     var standardInput: FileHandle?
-    /// A `Pipe` or `FileHandle`; nil inherits the app's stream.
-    var standardOutput: Any?
-    var standardError: Any?
+    /// Nil inherits the app's stream.
+    var standardOutput: OutputTarget?
+    var standardError: OutputTarget?
     var terminationHandler: (@Sendable (SpawnedSubprocess) -> Void)?
 
+    private let queue: DispatchQueue
     private let lock = NSLock()
     private var pid: pid_t = 0
     private var running = false
@@ -406,7 +626,11 @@ final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
     /// `waitpid(2)`; tests inject one whose status another waiter took (CLI-1.9).
     private let reap: @Sendable (pid_t, UnsafeMutablePointer<Int32>, Int32) -> pid_t
 
-    init(reap: @escaping @Sendable (pid_t, UnsafeMutablePointer<Int32>, Int32) -> pid_t = { waitpid($0, $1, $2) }) {
+    init(
+        queue: DispatchQueue = DispatchQueue(label: "com.graftty.subprocess", target: .global(qos: .utility)),
+        reap: @escaping @Sendable (pid_t, UnsafeMutablePointer<Int32>, Int32) -> pid_t = { waitpid($0, $1, $2) }
+    ) {
+        self.queue = queue
         self.reap = reap
     }
 
@@ -419,6 +643,11 @@ final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
         return status
     }
 
+    func closeWritePipes() {
+        if case .pipe(let pipe) = standardOutput { pipe.closeWrite() }
+        if case .pipe(let pipe) = standardError { pipe.closeWrite() }
+    }
+
     func run() throws {
         guard let executableURL else { throw POSIXError(.ENOENT) }
         let spawned = try SpawnedProcessGroup.spawn(
@@ -426,31 +655,32 @@ final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
             env: environment,
             directory: currentDirectoryURL?.path, resetsSignals: true,
             standardInput: standardInput?.fileDescriptor,
-            standardOutput: Self.writeDescriptor(standardOutput) ?? STDOUT_FILENO,
-            standardError: Self.writeDescriptor(standardError) ?? STDERR_FILENO,
+            standardOutput: standardOutput?.writeDescriptor ?? STDOUT_FILENO,
+            standardError: standardError?.writeDescriptor ?? STDERR_FILENO,
             closeDescriptors: [])
         // The child holds its own copies; the readers see EOF once it and
         // any descendants close them.
-        for case let pipe as Pipe in [standardOutput, standardError] {
-            try? pipe.fileHandleForWriting.close()
-        }
+        closeWritePipes()
         lock.withLock {
             pid = spawned
             running = true
         }
         #if canImport(Darwin)
-        let exit = DispatchSource.makeProcessSource(identifier: spawned, eventMask: .exit, queue: .global(qos: .utility))
+        let exit = DispatchSource.makeProcessSource(identifier: spawned, eventMask: .exit, queue: queue)
         exit.setEventHandler {
             exit.cancel()
             self.collectExit()
         }
         exit.activate()
         #else
-        // Linux has no dispatch process source. Wait outside the dispatch pool.
+        // Linux has no dispatch process source. Wait outside the dispatch pool,
+        // then hop onto `queue` so exit handling serializes with pipe reads.
         Thread {
             var info = siginfo_t()
             while waitid(P_PID, id_t(spawned), &info, WEXITED | WNOWAIT) == -1, errno == EINTR {}
-            self.collectExit()
+            self.queue.async {
+                self.collectExit()
+            }
         }.start()
         #endif
     }
@@ -484,13 +714,5 @@ final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
         let handler = terminationHandler
         terminationHandler = nil
         handler?(self)
-    }
-
-    private static func writeDescriptor(_ stream: Any?) -> Int32? {
-        switch stream {
-        case let pipe as Pipe: pipe.fileHandleForWriting.fileDescriptor
-        case let handle as FileHandle: handle.fileDescriptor
-        default: nil
-        }
     }
 }

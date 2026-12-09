@@ -773,11 +773,60 @@ public final class ScrollbackMapModel: ObservableObject {
     private var isVisible: Bool { !visibleHosts.isEmpty }
     private var pending: Task<Void, Never>?
     private var evictionCheck: Task<Void, Never>?
-    private enum OldestRow: Equatable {
+    private enum OldestRow: Equatable, Sendable {
         case unknown
         case sampled(String?)
     }
+    private enum EvictionExpectation: Equatable, Sendable {
+        case none
+        case sampledFirstRow(String?)
+        case discardGeneration(UInt64)
+    }
+    private struct RecoveryCache: Sendable {
+        let id: String
+        let usedSavedBase: Bool
+        let savedMessages: [ScrollbackMap.Message]
+        let confirmedInputs: [ScrollbackMap.Mark]
+        let renderedInputs: [(row: Int, text: String)]
+    }
+    private struct ScanCache: Sendable {
+        let totalRows: Int
+        let viewportLength: Int
+        /// Rows strictly below `stableHistoryEnd` were outside the mutable active area
+        /// during the last scan and remain unchanged during append-only growth.
+        let stableHistoryEnd: Int
+        let state: ScrollbackState?
+        let firstRow: OldestRow
+        let messages: [ScrollbackMap.Message]
+        let baseMarks: [ScrollbackMap.Mark]
+        let recovery: RecoveryCache?
+
+        init(
+            totalRows: Int,
+            viewportLength: Int,
+            state: ScrollbackState?,
+            firstRow: OldestRow,
+            messages: [ScrollbackMap.Message],
+            baseMarks: [ScrollbackMap.Mark],
+            recovery: RecoveryCache? = nil
+        ) {
+            self.totalRows = totalRows
+            self.viewportLength = viewportLength
+            self.stableHistoryEnd = viewportLength > 0 ? max(0, totalRows - viewportLength) : 0
+            self.state = state?.withTotalRows(totalRows)
+            self.firstRow = firstRow
+            self.messages = messages
+            self.baseMarks = baseMarks
+            self.recovery = recovery
+        }
+    }
+    private enum WorkerOutcome: Sendable {
+        case completed(map: ScrollbackMap?, entries: [String: ScrollbackMapEntry], cache: ScanCache?)
+        case requiresFullRescan
+    }
     private var scannedFirstRow = OldestRow.unknown
+    private var scanCache: ScanCache?
+    private var needsFullRescan = false
     private let debounce: Duration
     private let evictionCheckInterval: Duration
 
@@ -798,20 +847,31 @@ public final class ScrollbackMapModel: ObservableObject {
         guard messages != self.messages || recovery?.id != self.recovery?.id else { return }
         self.messages = messages
         capturedEntries = ScrollbackMapEntry.entries(in: timeline)
-        if self.recovery?.id != recovery?.id { self.recovery = recovery }
-        if messages.isEmpty, recovery == nil { map = nil; entries = [:]; stopEvictionCheck() }
+        if self.recovery?.id != recovery?.id {
+            self.recovery = recovery
+            needsFullRescan = true
+        }
+        if messages.isEmpty, recovery == nil {
+            map = nil
+            entries = [:]
+            scanCache = nil
+            stopEvictionCheck()
+        }
         scheduleRebuild()
     }
 
     /// Scrollbar reports arrive for every scroll; only a size change rescans.
     public func update(viewport: ScrollbackViewport) {
         guard viewport != self.viewport else { return }
-        let resized = viewport.total != self.viewport.total
+        let resized = viewport.total != self.viewport.total || viewport.length != self.viewport.length
         self.viewport = viewport
         if resized { scheduleRebuild() }
     }
 
-    public func terminalHistoryDidChange() { scheduleRebuild() }
+    public func terminalHistoryDidChange() {
+        needsFullRescan = true
+        scheduleRebuild()
+    }
 
     public func setVisible(_ visible: Bool) { setVisible(visible, for: "default") }
 
@@ -828,7 +888,7 @@ public final class ScrollbackMapModel: ObservableObject {
     }
 
     /// Each change restarts the wait, so streaming output scans once it settles.
-    private func scheduleRebuild(ifOldestRowIs expectedRow: OldestRow = .unknown) {
+    private func scheduleRebuild(evictionExpectation: EvictionExpectation = .none) {
         pending?.cancel()
         pending = nil
         guard isVisible, !messages.isEmpty || recovery != nil, terminal != nil else { return }
@@ -836,60 +896,389 @@ public final class ScrollbackMapModel: ObservableObject {
         pending = Task { [weak self] in
             try? await Task.sleep(for: debounce)
             guard !Task.isCancelled, let self, let terminal = self.terminal else { return }
-            let firstRow = terminal.firstRowText()
-            if case .sampled(let expected) = expectedRow, firstRow != expected {
-                // Eviction moved the marks, even if the next oldest row has the original text.
-                self.scannedFirstRow = .unknown
+            let currentState = terminal.scrollbackState()
+            let hasDiscardGeneration = currentState?.historyDiscardGeneration != nil
+            if case .discardGeneration(let expected) = evictionExpectation,
+               currentState?.historyDiscardGeneration != expected {
+                // Eviction is still streaming; wait for the next check to settle (CONTEXT-38.1).
+                self.scanCache = nil
+                self.needsFullRescan = true
                 self.pending = nil
                 return
             }
-            let decode = terminal.captureScrollback(limit: ScrollbackMap.readLimit)
-            let messages = self.messages, recovery = self.recovery, capturedEntries = self.capturedEntries
-            let worker = Task.detached(priority: .userInitiated) { () -> (ScrollbackMap?, [String: ScrollbackMapEntry]) in
-                guard !Task.isCancelled, let snapshot = decode(), !Task.isCancelled else { return (nil, [:]) }
-                var scan = ScrollbackMap.Scan(snapshot)
-                let captured = scan.locate(messages)
-                guard let recovery, !Task.isCancelled else { return (captured, capturedEntries) }
-                let timeline = recovery.load?()
-                let saved = timeline.map(ScrollbackMap.messages(in:)) ?? []
-                var entries = capturedEntries.merging(timeline.map(ScrollbackMapEntry.entries(in:)) ?? [:]) { captured, _ in captured }
-                let base = captured.marks.isEmpty ? scan.locate(saved) : captured
-                let savedInputs = scan.codexInputMarks(saved)
-                let capturedInputs = scan.codexInputMarks(messages)
-                let savedIDs = Set(savedInputs.map(\.eventID))
-                let confirmed = savedInputs + capturedInputs.filter { !savedIDs.contains($0.eventID) }
-                let confirmedTexts = Set(confirmed.compactMap { entries[$0.eventID]?.text })
-                var marksByRow: [Int: ScrollbackMap.Mark] = [:]
-                for mark in base.marks {
-                    if mark.kind == .input, let text = entries[mark.eventID]?.text, confirmedTexts.contains(text) { continue }
-                    marksByRow[mark.row] = mark
+            let firstRow: OldestRow
+            if hasDiscardGeneration {
+                firstRow = .unknown
+            } else {
+                let sampled = terminal.firstRowText()
+                if case .sampledFirstRow(let expected) = evictionExpectation, sampled != expected {
+                    // Eviction moved the marks, even if the next oldest row has the original text.
+                    self.scannedFirstRow = .unknown
+                    self.scanCache = nil
+                    self.needsFullRescan = true
+                    self.pending = nil
+                    return
                 }
-                // Keep the captured event ID when both sources describe the same prompt row.
-                for mark in confirmed { marksByRow[mark.row] = mark }
-                if recovery.load == nil {
-                    for (row, text) in ScrollbackMap.renderedCodexInputs(in: snapshot) where marksByRow[row]?.kind != .input {
-                        let id = "codex-rendered:\(row)"
-                        marksByRow[row] = .init(row: row, kind: .input, eventID: id)
-                        entries[id] = .init(kind: .input, text: text, timestamp: nil, sender: nil)
-                    }
-                }
-                return (ScrollbackMap(totalRows: snapshot.totalRows, marks: Array(marksByRow.values)), entries)
+                firstRow = .sampled(sampled)
             }
-            let (map, entries) = await withTaskCancellationHandler {
+
+            let currentTotal = currentState?.totalRows ?? self.viewport.total
+            let currentViewportLength = currentState?.viewportLength ?? self.viewport.length
+            let reusableCache: ScanCache? = {
+                guard !self.needsFullRescan, let cache = self.scanCache, self.map != nil,
+                      cache.recovery?.id == self.recovery?.id,
+                      self.messages.starts(with: cache.messages) else { return nil }
+                if let currentState, let cachedState = cache.state {
+                    guard currentState.isAppendOnlyContinuation(of: cachedState) else { return nil }
+                    if currentState.historyDiscardGeneration == nil, firstRow != cache.firstRow {
+                        return nil
+                    }
+                    return cache
+                }
+                guard currentViewportLength > 0,
+                      currentViewportLength == cache.viewportLength,
+                      currentTotal >= cache.totalRows,
+                      firstRow == cache.firstRow else { return nil }
+                return cache
+            }()
+
+            let messages = self.messages, recovery = self.recovery, capturedEntries = self.capturedEntries
+            // `reusableCache` already verified `messages.starts(with: cache.messages)`.
+            let messagesUnchanged = reusableCache.map { messages.count == $0.messages.count } ?? false
+
+            // Fast path 1: nothing changed since the last scan (e.g. tab visibility toggle).
+            if let cache = reusableCache,
+               currentTotal == cache.totalRows,
+               messagesUnchanged,
+               recovery?.load == nil {
+                self.pending = nil
+                self.startEvictionCheck()
+                return
+            }
+
+            // Decide whether to scan incrementally from a tail boundary or run a full scan.
+            let incrementalPlan: (fromRow: Int, cache: ScanCache)? = {
+                guard let cache = reusableCache else { return nil }
+                // When recovery is active and captured messages changed, run a full scan so
+                // captured timeline events can supersede earlier rendered/saved marks.
+                if recovery != nil && !messagesUnchanged { return nil }
+                let windowFirst = max(0, currentTotal - ScrollbackMap.readLimit)
+                if messagesUnchanged {
+                    let overlap = recovery == nil ? 8 : max(32, currentViewportLength)
+                    let scanStart = max(windowFirst, max(0, cache.stableHistoryEnd - overlap))
+                    guard scanStart > 0 else { return nil }
+                    return (scanStart, cache)
+                }
+                // Timeline appended new messages (recovery == nil): new messages must appear
+                // chronologically after the last previously located mark.
+                guard let lastLocatedRow = cache.baseMarks.last?.row else { return nil }
+                let boundary = lastLocatedRow < cache.stableHistoryEnd
+                    ? lastLocatedRow + 1
+                    : max(0, cache.stableHistoryEnd - 8)
+                let scanStart = max(windowFirst, boundary)
+                guard scanStart > 0 else { return nil }
+                return (scanStart, cache)
+            }()
+
+            // Fast path 2: pure output append where every message is already locked in immutable history.
+            if let plan = incrementalPlan,
+               recovery == nil,
+               messagesUnchanged {
+                let (lockedBase, tailMessages) = Self.splitLockedMarks(
+                    from: plan.cache.baseMarks,
+                    before: plan.fromRow,
+                    in: messages
+                )
+                if tailMessages.isEmpty {
+                    let updatedMap = ScrollbackMap(totalRows: currentTotal, marks: lockedBase)
+                    self.map = updatedMap
+                    self.entries = capturedEntries
+                    self.scannedFirstRow = firstRow
+                    self.needsFullRescan = false
+                    self.scanCache = ScanCache(
+                        totalRows: currentTotal,
+                        viewportLength: currentViewportLength,
+                        state: currentState,
+                        firstRow: firstRow,
+                        messages: messages,
+                        baseMarks: lockedBase
+                    )
+                    self.pending = nil
+                    self.startEvictionCheck()
+                    return
+                }
+            }
+
+            let fromRow = incrementalPlan?.fromRow ?? 0
+            let decode = fromRow > 0
+                ? terminal.captureScrollback(fromRow: fromRow, limit: ScrollbackMap.readLimit)
+                : terminal.captureScrollback(limit: ScrollbackMap.readLimit)
+            let postCaptureState = terminal.scrollbackState()
+            if incrementalPlan != nil,
+               let preState = currentState,
+               let postCaptureState,
+               !postCaptureState.isAppendOnlyContinuation(of: preState) {
+                self.needsFullRescan = true
+                self.scanCache = nil
+                self.pending = nil
+                self.scheduleRebuild()
+                return
+            }
+            let capturedState = postCaptureState ?? currentState
+            let worker = Task.detached(priority: .userInitiated) { () -> WorkerOutcome in
+                guard !Task.isCancelled, let snapshot = decode(), !Task.isCancelled else {
+                    return .completed(map: nil, entries: [:], cache: nil)
+                }
+                if let plan = incrementalPlan, snapshot.firstRow >= plan.fromRow {
+                    return Self.mergeIncremental(
+                        snapshot: snapshot,
+                        cache: plan.cache,
+                        messages: messages,
+                        recovery: recovery,
+                        capturedEntries: capturedEntries,
+                        viewportLength: currentViewportLength,
+                        state: capturedState,
+                        firstRow: firstRow
+                    )
+                }
+                return Self.buildFull(
+                    snapshot: snapshot,
+                    messages: messages,
+                    recovery: recovery,
+                    capturedEntries: capturedEntries,
+                    viewportLength: currentViewportLength,
+                    state: capturedState,
+                    firstRow: firstRow
+                )
+            }
+            let outcome = await withTaskCancellationHandler {
                 await worker.value
             } onCancel: { worker.cancel() }
             guard !Task.isCancelled else { return }
-            let userCount = map?.marks.count { $0.kind == .input } ?? 0
-            scrollbackLog.debug("Scan found \(userCount) user marks among \(map?.marks.count ?? 0) total.")
-            self.entries = entries
-            self.map = map
-            self.scannedFirstRow = .sampled(firstRow)
-            self.pending = nil
-            self.startEvictionCheck()
+            switch outcome {
+            case .requiresFullRescan:
+                self.needsFullRescan = true
+                self.scanCache = nil
+                self.pending = nil
+                self.scheduleRebuild()
+            case .completed(let map, let entries, let cache):
+                let userCount = map?.marks.count { $0.kind == .input } ?? 0
+                scrollbackLog.debug("Scan found \(userCount) user marks among \(map?.marks.count ?? 0) total.")
+                if let map {
+                    self.entries = entries
+                    self.map = map
+                    self.scanCache = cache
+                    self.scannedFirstRow = firstRow
+                    self.needsFullRescan = false
+                } else {
+                    self.scanCache = nil
+                    self.scannedFirstRow = firstRow
+                    self.needsFullRescan = true
+                    if self.map == nil { self.entries = [:] }
+                }
+                self.pending = nil
+                self.startEvictionCheck()
+            }
         }
     }
 
-    /// Reads one row per interval, never the full scan, and rescans when it moved.
+    nonisolated private static func splitLockedMarks(
+        from marks: [ScrollbackMap.Mark],
+        before cut: Int,
+        in source: [ScrollbackMap.Message]
+    ) -> (locked: [ScrollbackMap.Mark], tailMessages: [ScrollbackMap.Message]) {
+        let locked = marks.filter { $0.row < cut }
+        let lastLockedIndex = locked.last.flatMap { mark in
+            source.lastIndex { $0.eventID == mark.eventID }
+        } ?? -1
+        let tailMessages = lastLockedIndex + 1 < source.count
+            ? Array(source[(lastLockedIndex + 1)...])
+            : []
+        return (locked, tailMessages)
+    }
+
+    nonisolated private static func mergeCodexInputs(
+        saved: [ScrollbackMap.Message],
+        captured: [ScrollbackMap.Message],
+        in scan: inout ScrollbackMap.Scan,
+        excluding lockedIDs: Set<String> = []
+    ) -> [ScrollbackMap.Mark] {
+        let savedCandidates = lockedIDs.isEmpty ? saved : saved.filter { !lockedIDs.contains($0.eventID) }
+        let capturedCandidates = lockedIDs.isEmpty ? captured : captured.filter { !lockedIDs.contains($0.eventID) }
+        let savedInputs = savedCandidates.isEmpty ? [] : scan.codexInputMarks(savedCandidates)
+        let capturedInputs = capturedCandidates.isEmpty ? [] : scan.codexInputMarks(capturedCandidates)
+        guard !savedInputs.isEmpty else { return capturedInputs }
+        guard !capturedInputs.isEmpty else { return savedInputs }
+        let savedIDs = Set(savedInputs.map(\.eventID))
+        return savedInputs + capturedInputs.filter { !savedIDs.contains($0.eventID) }
+    }
+
+    nonisolated private static func buildFull(
+        snapshot: ScrollbackRows,
+        messages: [ScrollbackMap.Message],
+        recovery: ScrollbackMapRecovery?,
+        capturedEntries: [String: ScrollbackMapEntry],
+        viewportLength: Int,
+        state: ScrollbackState?,
+        firstRow: OldestRow
+    ) -> WorkerOutcome {
+        var scan = ScrollbackMap.Scan(snapshot)
+        let captured = scan.locate(messages)
+        guard let recovery, !Task.isCancelled else {
+            let cache = ScanCache(
+                totalRows: snapshot.totalRows,
+                viewportLength: viewportLength,
+                state: state,
+                firstRow: firstRow,
+                messages: messages,
+                baseMarks: captured.marks
+            )
+            return .completed(map: captured, entries: capturedEntries, cache: cache)
+        }
+        let timeline = recovery.load?()
+        let saved = timeline.map(ScrollbackMap.messages(in:)) ?? []
+        let mergedEntries = timeline.map {
+            capturedEntries.merging(ScrollbackMapEntry.entries(in: $0)) { captured, _ in captured }
+        } ?? capturedEntries
+        let usedSavedBase = captured.marks.isEmpty
+        let base = usedSavedBase ? scan.locate(saved) : captured
+        let confirmed = mergeCodexInputs(saved: saved, captured: messages, in: &scan)
+        let rendered = recovery.load == nil ? ScrollbackMap.renderedCodexInputs(in: snapshot) : []
+        let (map, entries) = assembleRecoveredMap(
+            totalRows: snapshot.totalRows,
+            baseMarks: base.marks,
+            confirmedInputs: confirmed,
+            renderedInputs: rendered,
+            baseEntries: mergedEntries
+        )
+        let cache = ScanCache(
+            totalRows: snapshot.totalRows,
+            viewportLength: viewportLength,
+            state: state,
+            firstRow: firstRow,
+            messages: messages,
+            baseMarks: base.marks,
+            recovery: RecoveryCache(
+                id: recovery.id,
+                usedSavedBase: usedSavedBase,
+                savedMessages: saved,
+                confirmedInputs: confirmed,
+                renderedInputs: rendered
+            )
+        )
+        return .completed(map: map, entries: entries, cache: cache)
+    }
+
+    nonisolated private static func mergeIncremental(
+        snapshot: ScrollbackRows,
+        cache: ScanCache,
+        messages: [ScrollbackMap.Message],
+        recovery: ScrollbackMapRecovery?,
+        capturedEntries: [String: ScrollbackMapEntry],
+        viewportLength: Int,
+        state: ScrollbackState?,
+        firstRow: OldestRow
+    ) -> WorkerOutcome {
+        let cut = snapshot.firstRow
+        var scan = ScrollbackMap.Scan(snapshot)
+
+        guard let recovery, let recoveryCache = cache.recovery else {
+            let (lockedBase, tailMessages) = splitLockedMarks(from: cache.baseMarks, before: cut, in: messages)
+            let tailMarks = tailMessages.isEmpty ? [] : scan.locate(tailMessages).marks
+            let combinedBase = lockedBase + tailMarks
+            let map = ScrollbackMap(totalRows: snapshot.totalRows, marks: combinedBase)
+            let newCache = ScanCache(
+                totalRows: snapshot.totalRows,
+                viewportLength: viewportLength,
+                state: state,
+                firstRow: firstRow,
+                messages: messages,
+                baseMarks: combinedBase
+            )
+            return .completed(map: map, entries: capturedEntries, cache: newCache)
+        }
+
+        let timeline = recovery.load?()
+        let saved = timeline.map(ScrollbackMap.messages(in:)) ?? []
+        if recovery.load != nil, saved != recoveryCache.savedMessages {
+            // A local Codex saved transcript gained or reordered messages; rescan full history.
+            return .requiresFullRescan
+        }
+        let mergedEntries = timeline.map {
+            capturedEntries.merging(ScrollbackMapEntry.entries(in: $0)) { captured, _ in captured }
+        } ?? capturedEntries
+
+        let baseSource = recoveryCache.usedSavedBase ? saved : messages
+        let (lockedBase, tailBaseMessages) = splitLockedMarks(from: cache.baseMarks, before: cut, in: baseSource)
+        let tailBaseMarks = tailBaseMessages.isEmpty ? [] : scan.locate(tailBaseMessages).marks
+        let combinedBase = lockedBase + tailBaseMarks
+
+        let lockedConfirmed = recoveryCache.confirmedInputs.filter { $0.row < cut }
+        let lockedConfirmedIDs = lockedConfirmed.isEmpty ? Set<String>() : Set(lockedConfirmed.map(\.eventID))
+        let tailConfirmed = mergeCodexInputs(
+            saved: saved,
+            captured: messages,
+            in: &scan,
+            excluding: lockedConfirmedIDs
+        )
+        let combinedConfirmed = lockedConfirmed + tailConfirmed
+
+        let combinedRendered: [(row: Int, text: String)] = if recovery.load == nil {
+            recoveryCache.renderedInputs.filter { $0.row < cut } + ScrollbackMap.renderedCodexInputs(in: snapshot)
+        } else {
+            []
+        }
+
+        let (map, entries) = assembleRecoveredMap(
+            totalRows: snapshot.totalRows,
+            baseMarks: combinedBase,
+            confirmedInputs: combinedConfirmed,
+            renderedInputs: combinedRendered,
+            baseEntries: mergedEntries
+        )
+        let newCache = ScanCache(
+            totalRows: snapshot.totalRows,
+            viewportLength: viewportLength,
+            state: state,
+            firstRow: firstRow,
+            messages: messages,
+            baseMarks: combinedBase,
+            recovery: RecoveryCache(
+                id: recovery.id,
+                usedSavedBase: recoveryCache.usedSavedBase,
+                savedMessages: saved,
+                confirmedInputs: combinedConfirmed,
+                renderedInputs: combinedRendered
+            )
+        )
+        return .completed(map: map, entries: entries, cache: newCache)
+    }
+
+    nonisolated private static func assembleRecoveredMap(
+        totalRows: Int,
+        baseMarks: [ScrollbackMap.Mark],
+        confirmedInputs: [ScrollbackMap.Mark],
+        renderedInputs: [(row: Int, text: String)],
+        baseEntries: [String: ScrollbackMapEntry]
+    ) -> (ScrollbackMap, [String: ScrollbackMapEntry]) {
+        var entries = baseEntries
+        let confirmedTexts = Set(confirmedInputs.compactMap { entries[$0.eventID]?.text })
+        var marksByRow: [Int: ScrollbackMap.Mark] = [:]
+        for mark in baseMarks {
+            if mark.kind == .input, let text = entries[mark.eventID]?.text, confirmedTexts.contains(text) { continue }
+            marksByRow[mark.row] = mark
+        }
+        // Keep the captured event ID when both sources describe the same prompt row.
+        for mark in confirmedInputs { marksByRow[mark.row] = mark }
+        for (row, text) in renderedInputs where marksByRow[row]?.kind != .input {
+            let id = "codex-rendered:\(row)"
+            marksByRow[row] = .init(row: row, kind: .input, eventID: id)
+            entries[id] = .init(kind: .input, text: text, timestamp: nil, sender: nil)
+        }
+        return (ScrollbackMap(totalRows: totalRows, marks: Array(marksByRow.values)), entries)
+    }
+
+    /// Checks O(1) history state when available, falling back to sampling row 0 otherwise.
     private func startEvictionCheck() {
         guard evictionCheck == nil else { return }
         let interval = evictionCheckInterval
@@ -897,11 +1286,27 @@ public final class ScrollbackMapModel: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self else { return }
-                // A pending scan records the row itself; hiding the pane cancels this loop.
+                // A pending scan records the state itself; hiding the pane cancels this loop.
                 guard self.pending == nil, let terminal = self.terminal else { continue }
-                let first = terminal.firstRowText()
-                if .sampled(first) != self.scannedFirstRow || (self.map == nil && first != nil) {
-                    self.scheduleRebuild(ifOldestRowIs: .sampled(first))
+                if let state = terminal.scrollbackState(), let discardGen = state.historyDiscardGeneration {
+                    if let cachedState = self.scanCache?.state {
+                        if state.historyDiscardGeneration != cachedState.historyDiscardGeneration {
+                            self.needsFullRescan = true
+                            self.scheduleRebuild(evictionExpectation: .discardGeneration(discardGen))
+                        } else if !state.isAppendOnlyContinuation(of: cachedState) {
+                            self.needsFullRescan = true
+                            self.scheduleRebuild()
+                        } else if state.totalRows != cachedState.totalRows {
+                            self.scheduleRebuild()
+                        }
+                    } else if (self.map == nil || self.needsFullRescan) && state.totalRows > 0 {
+                        self.scheduleRebuild(evictionExpectation: .discardGeneration(discardGen))
+                    }
+                } else {
+                    let first = terminal.firstRowText()
+                    if .sampled(first) != self.scannedFirstRow || (self.map == nil && first != nil) {
+                        self.scheduleRebuild(evictionExpectation: .sampledFirstRow(first))
+                    }
                 }
             }
         }
