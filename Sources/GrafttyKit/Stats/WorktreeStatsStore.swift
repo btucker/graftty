@@ -15,12 +15,91 @@ public final class WorktreeStatsStore {
     /// Keyed by worktree path. Absent key means "not computed yet or cleared".
     public private(set) var stats: [String: WorktreeStats] = [:]
 
-    /// Cached origin default branch name (e.g. `"main"`) per repo path.
-    /// `.some(nil)` caches a "no default branch resolvable" result so we
-    /// don't retry on every poll. The name (not the ref) is stored because
-    /// home and linked worktrees form different refs from it.
+    /// Cached origin default branch outcome per repo path.
+    /// Explicitly distinguishes an unknown value (missing key) from a known
+    /// absence (`.absent`) so repos without an origin default branch do not
+    /// repeat `GitOriginDefaultBranch` probes on every poll or fetch.
+    /// Stored with a zero-subprocess metadata fingerprint so adding an origin
+    /// or changing its default branch automatically invalidates prior entries.
+    enum CachedDefaultBranch: Equatable, Sendable {
+        case resolved(String)
+        case absent
+
+        var branchName: String? {
+            if case .resolved(let name) = self { return name }
+            return nil
+        }
+
+        var resolution: GitOriginDefaultBranch.Resolution {
+            switch self {
+            case .resolved(let name): return .resolved(name)
+            case .absent: return .absent
+            }
+        }
+    }
+
+    private struct CachedDefaultBranchEntry: Equatable {
+        let value: CachedDefaultBranch
+        let fingerprint: OriginMetadataInspector.DefaultBranchFingerprint?
+    }
+
+    private struct InFlightDefaultBranchResolution {
+        let generation: Int
+        let fingerprint: OriginMetadataInspector.DefaultBranchFingerprint?
+        let startedAt: Date
+        let task: Task<GitOriginDefaultBranch.Resolution, Never>
+    }
+
+    private struct FetchOriginState {
+        let fingerprint: OriginMetadataInspector.OriginRefStateFingerprint
+        var refreshedTargets: [String: String]
+    }
+
     @ObservationIgnored
-    private var defaultBranchByRepo: [String: String?] = [:]
+    private var defaultBranchByRepo: [String: CachedDefaultBranchEntry] = [:]
+
+    /// Store-wide monotonic generation counter paired with per-active-repo
+    /// generation tokens so `clearRepo` can remove keys cleanly without
+    /// risking generation reuse or unbounded map growth.
+    @ObservationIgnored
+    private var nextDefaultBranchGeneration = 0
+
+    @ObservationIgnored
+    private var repoDefaultBranchGeneration: [String: Int] = [:]
+
+    @ObservationIgnored
+    private var inFlightDefaultBranchResolution: [String: InFlightDefaultBranchResolution] = [:]
+
+    /// On-disk origin-ref state observed right after a successful `performRepoFetch`,
+    /// along with the `(worktreePath: branch)` targets that fetch refreshed.
+    /// Delayed watcher notifications (macOS FSEvents or Linux metadata polling)
+    /// that observe the exact same on-disk state reuse that refresh instead of
+    /// launching a duplicate pass.
+    @ObservationIgnored
+    private var lastFetchOriginState: [String: FetchOriginState] = [:]
+
+    /// Fetch generation actively executing `fetch(repoPath)`. When FSEvents
+    /// (`kFSEventStreamCreateFlagNoDefer`) or Linux polling delivers an
+    /// origin-ref notification while `git fetch` is still exiting, we fold
+    /// those targets into the fetch's single post-fetch pass rather than
+    /// launching a parallel duplicate pass.
+    @ObservationIgnored
+    private var activeFetchGeneration: [String: Int] = [:]
+
+    /// Targets observed by `handleOriginRefChange` while `fetch(repoPath)` was
+    /// running, flushed if the fetch fails or is superseded so external ref
+    /// updates are never dropped.
+    @ObservationIgnored
+    private var deferredOriginRefTargets: [String: [String: String]] = [:]
+
+    /// Active off-main origin-ref fingerprint scans. Records any `clearRepo` or
+    /// `clear(worktreePath:)` calls that arrive during the suspension so a
+    /// resuming scan cannot resurrect cleared state (`DIVERGE-4.5` / `GIT-3.6`).
+    @ObservationIgnored
+    private var inFlightOriginRefScans: [UUID: (repoPath: String, clearedRepo: Bool, clearedWorktrees: Set<String>)] = [:]
+
+    @ObservationIgnored
+    private let now: () -> Date
 
     /// Per-worktree compute slots. A hung prior Task (e.g., a `git`
     /// subprocess blocked on a ref-transaction lock during a concurrent
@@ -115,6 +194,9 @@ public final class WorktreeStatsStore {
     private let computeLocalDefault: LocalComputeFunction?
 
     @ObservationIgnored
+    private let executor: CLIExecutor?
+
+    @ObservationIgnored
     public let autoTracking: GitAutoTracking
 
     @ObservationIgnored
@@ -137,20 +219,36 @@ public final class WorktreeStatsStore {
         _ cachedDefault: String?, _ defaultBranchHint: String?
     ) async -> ComputeResult
 
-    /// Result of a background compute attempt. `defaultBranch` is cached
-    /// on main regardless of whether stats landed; `stats` carries its
-    /// own `upstreamRefs` so the UI tooltip shows the actual ref
-    /// measured against (`WorktreeStats.upstreamRefs.displayLabel`).
-    /// `stats == nil` with `defaultBranch != nil` is a transient compute
-    /// failure (`DIVERGE-4.9`); `defaultBranch == nil` means the repo
-    /// has no authoritative resolved default. Local-only hint stats may
-    /// still be returned, without caching that hint as the origin default.
+    /// Result of a background compute attempt. `defaultBranchResolution`
+    /// distinguishes a resolved default branch, a confirmed absence (cached),
+    /// and a transient Git error (retryable, never cached as absence).
+    /// `stats` carries its own `upstreamRefs` so the UI tooltip shows the
+    /// actual ref measured against (`WorktreeStats.upstreamRefs.displayLabel`).
+    /// `stats == nil` with `.resolved` or `.failed` is a transient failure
+    /// (`DIVERGE-4.9`); `.absent` with `stats == nil` means the repo has no
+    /// authoritative resolved default. Local-only hint stats may still be
+    /// returned without caching that hint as the origin default.
     public struct ComputeResult: Sendable {
-        public let defaultBranch: String?
         public let stats: WorktreeStats?
+        public let defaultBranchResolution: GitOriginDefaultBranch.Resolution
+
+        public var defaultBranch: String? {
+            if case .resolved(let name) = defaultBranchResolution {
+                return name
+            }
+            return nil
+        }
 
         public init(defaultBranch: String?, stats: WorktreeStats?) {
-            self.defaultBranch = defaultBranch
+            self.stats = stats
+            self.defaultBranchResolution = defaultBranch.map(GitOriginDefaultBranch.Resolution.resolved) ?? .absent
+        }
+
+        public init(
+            defaultBranchResolution: GitOriginDefaultBranch.Resolution,
+            stats: WorktreeStats?
+        ) {
+            self.defaultBranchResolution = defaultBranchResolution
             self.stats = stats
         }
     }
@@ -179,11 +277,14 @@ public final class WorktreeStatsStore {
         backgroundProcessLimiter: BackgroundProcessLimiter = BackgroundProcessLimiter(capacity: 4),
         autoTracking: GitAutoTracking? = nil,
         computeLocalDefault: LocalComputeFunction? = nil,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        executor: CLIExecutor? = nil
     ) {
         repoRefs.countLimit = 128
         self.compute = compute
         self.fetch = fetch
+        self.executor = executor
+        self.now = now
         // The shared limiter bounds how many five-subprocess divergence
         // pipelines run at once. Together with the schedulers' batch size,
         // a large workspace no longer turns a safety-net tick or event burst
@@ -233,7 +334,17 @@ public final class WorktreeStatsStore {
     /// `performRepoFetchForTesting` reaches the fetch call instead of
     /// short-circuiting at the resolve-default-branch step.
     func seedDefaultBranchForTesting(_ branch: String, forRepo repoPath: String) {
-        defaultBranchByRepo[repoPath] = branch
+        _ = currentDefaultBranchGeneration(forRepo: repoPath)
+        defaultBranchByRepo[repoPath] = CachedDefaultBranchEntry(
+            value: .resolved(branch),
+            fingerprint: OriginMetadataInspector.DefaultBranchFingerprint.capture(repoPath: repoPath)
+        )
+    }
+
+    /// Inspects the raw cached default-branch state for tests without
+    /// triggering re-resolution.
+    func cachedDefaultBranchForTesting(_ repoPath: String) -> CachedDefaultBranch? {
+        cachedDefaultBranch(forRepo: repoPath).value
     }
 
     func isInFlightForTesting(_ worktreePath: String) -> Bool {
@@ -285,6 +396,120 @@ public final class WorktreeStatsStore {
         enqueueRefresh(worktreePath: worktreePath, repoPath: repoPath, branch: branch)
     }
 
+    /// Invalidates any cached origin default branch (resolved or absent) for
+    /// `repoPath` so the next refresh or fetch re-probes Git.
+    func invalidateDefaultBranch(forRepo repoPath: String) {
+        bumpDefaultBranchGeneration(forRepo: repoPath)
+        defaultBranchByRepo.removeValue(forKey: repoPath)
+        inFlightDefaultBranchResolution.removeValue(forKey: repoPath)?.task.cancel()
+    }
+
+    /// Drops repository-scoped caches (default-branch resolution, fetch-origin
+    /// deduplication state, in-flight fetch slot, and shared ref batch) when a
+    /// repository is removed or relocated.
+    public func clearRepo(repoPath: String) {
+        nextDefaultBranchGeneration += 1
+        repoDefaultBranchGeneration.removeValue(forKey: repoPath)
+        defaultBranchByRepo.removeValue(forKey: repoPath)
+        inFlightDefaultBranchResolution.removeValue(forKey: repoPath)?.task.cancel()
+        fetchScheduler.invalidate(repoPath)
+        activeFetchGeneration.removeValue(forKey: repoPath)
+        deferredOriginRefTargets.removeValue(forKey: repoPath)
+        for id in inFlightOriginRefScans.keys where inFlightOriginRefScans[id]?.repoPath == repoPath {
+            inFlightOriginRefScans[id]?.clearedRepo = true
+        }
+        lastFetchOriginState.removeValue(forKey: repoPath)
+        fetchTargets.removeValue(forKey: repoPath)
+        queuedByRepo.removeValue(forKey: repoPath)
+        repoRefs.removeObject(forKey: repoPath as NSString)
+    }
+
+    /// Handles a watcher notification that remote-tracking refs under `origin`
+    /// changed (macOS FSEvents or Linux metadata poll).
+    ///
+    /// If `performRepoFetch` is actively running `git fetch`, targets are folded
+    /// into that fetch's single post-fetch pass (and flushed if the fetch fails).
+    /// If the on-disk origin-ref state still matches the snapshot captured right
+    /// after a completed `performRepoFetch`, worktrees already refreshed by that
+    /// fetch are skipped so the delayed watcher signal does not launch a second
+    /// pass. Any subsequent ref change (including one that lands while Git is
+    /// still running) alters the snapshot and schedules a full refresh (or
+    /// trailing refresh for in-flight worktrees).
+    public func handleOriginRefChange(
+        repoPath: String,
+        worktrees: [(path: String, branch: String)]
+    ) async {
+        if hasLiveActiveFetch(forRepo: repoPath) {
+            foldOriginRefIntoActiveFetch(repoPath: repoPath, worktrees: worktrees)
+            return
+        }
+
+        let scanID = UUID()
+        inFlightOriginRefScans[scanID] = (repoPath: repoPath, clearedRepo: false, clearedWorktrees: [])
+        defer { inFlightOriginRefScans.removeValue(forKey: scanID) }
+
+        let currentOriginState = await OriginMetadataInspector.OriginRefStateFingerprint.captureOffMain(repoPath: repoPath)
+        guard let scanState = inFlightOriginRefScans[scanID], !scanState.clearedRepo else { return }
+        let liveWorktrees = worktrees.filter { !scanState.clearedWorktrees.contains($0.path) }
+
+        if hasLiveActiveFetch(forRepo: repoPath) {
+            foldOriginRefIntoActiveFetch(repoPath: repoPath, worktrees: liveWorktrees)
+            return
+        }
+
+        if let currentOriginState,
+           let lastFetch = lastFetchOriginState[repoPath],
+           lastFetch.fingerprint == currentOriginState {
+            let uncovered = liveWorktrees.filter { lastFetch.refreshedTargets[$0.path] != $0.branch }
+            guard !uncovered.isEmpty else { return }
+            for target in uncovered {
+                lastFetchOriginState[repoPath]?.refreshedTargets[target.path] = target.branch
+                enqueueRefresh(worktreePath: target.path, repoPath: repoPath, branch: target.branch)
+            }
+            return
+        }
+
+        flushOriginRefChange(repoPath: repoPath, worktrees: liveWorktrees)
+    }
+
+    private func hasLiveActiveFetch(forRepo repoPath: String) -> Bool {
+        guard let activeGen = activeFetchGeneration[repoPath] else { return false }
+        return fetchScheduler.isCurrent(repoPath, generation: activeGen) && fetchScheduler.isLive(repoPath)
+    }
+
+    private func foldOriginRefIntoActiveFetch(
+        repoPath: String,
+        worktrees: [(path: String, branch: String)]
+    ) {
+        var targets = fetchTargets[repoPath] ?? [:]
+        var deferred = deferredOriginRefTargets[repoPath] ?? [:]
+        for wt in worktrees {
+            targets[wt.path] = wt.branch
+            deferred[wt.path] = wt.branch
+        }
+        fetchTargets[repoPath] = targets
+        deferredOriginRefTargets[repoPath] = deferred
+    }
+
+    private func flushOriginRefChange(
+        repoPath: String,
+        worktrees: [(path: String, branch: String)]
+    ) {
+        lastFetchOriginState.removeValue(forKey: repoPath)
+        if GitdirResolver.resolveCommonGitDirectory(repoPath: repoPath) == nil {
+            // In-memory / non-existent repo path (e.g. unit-test stubs) has no
+            // on-disk metadata to fingerprint; invalidate explicitly so origin
+            // ref events still re-probe default-branch state without spuriously
+            // wiping caches for large real repositories.
+            invalidateDefaultBranch(forRepo: repoPath)
+        }
+        refreshAutoTracking(repoPath: repoPath)
+        repoRefs.removeObject(forKey: repoPath as NSString)
+        for wt in worktrees {
+            enqueueRefresh(worktreePath: wt.path, repoPath: repoPath, branch: wt.branch)
+        }
+    }
+
     private func enqueueRefresh(worktreePath: String, repoPath: String, branch: String) {
         // Defer to an in-flight refresh only while its Task is plausibly
         // still running. A normal compute completes in milliseconds, so
@@ -314,51 +539,160 @@ public final class WorktreeStatsStore {
         }
     }
 
+    private struct CompletedCompute: Sendable {
+        let repo: String
+        let result: ComputeResult
+        let defaultBranchGeneration: Int
+        let defaultBranchFingerprint: OriginMetadataInspector.DefaultBranchFingerprint?
+        let shouldUpdateDefaultBranchCache: Bool
+    }
+
     private func runRefresh(worktreePath: String, generation: Int) async {
         guard statsScheduler.isCurrent(worktreePath, generation: generation) else { return }
         guard let completed = await statsScheduler.run(worktreePath, generation: generation, {
             await self.computePending(worktreePath: worktreePath, generation: generation)
         }), let completed else { return }
-        apply(worktreePath: worktreePath, repoPath: completed.repo, result: completed.result,
-              fetchGeneration: generation)
+        apply(worktreePath: worktreePath, completed: completed, fetchGeneration: generation)
     }
 
     /// Origin-ref notifications and fetch completion can arrive while a compute
     /// is waiting for a process permit. Its first Git command sees both changes.
     /// An event that arrives during that command still queues a trailing read.
-    private func computePending(worktreePath: String, generation: Int) async -> (repo: String, result: ComputeResult)? {
+    private func computePending(worktreePath: String, generation: Int) async -> CompletedCompute? {
         guard statsScheduler.isCurrent(worktreePath, generation: generation),
               let request = pendingRefresh.removeValue(forKey: worktreePath) else { return nil }
         let repo = getRepos().first(where: { $0.path == request.repoPath })
         let worktree = repo?.worktrees.first(where: { $0.path == worktreePath })
-        let cached = defaultBranchByRepo[request.repoPath] ?? nil
-        let result: ComputeResult
+        let lookup = cachedDefaultBranch(forRepo: request.repoPath)
+        let dbGeneration = currentDefaultBranchGeneration(forRepo: request.repoPath)
         let local = worktreePath != request.repoPath && worktree?.isPinned == true && worktree?.autoTrackEnabled == true
         if local, let computeLocalDefault {
-            result = await computeLocalDefault(worktreePath, request.repoPath, request.branch, cached, repo?.defaultBranchHint)
-        } else if !local, let compute {
-            result = await compute(worktreePath, request.repoPath, request.branch, cached)
+            let result = await computeLocalDefault(worktreePath, request.repoPath, request.branch, lookup.value?.branchName, repo?.defaultBranchHint)
+            return CompletedCompute(
+                repo: request.repoPath,
+                result: result,
+                defaultBranchGeneration: dbGeneration,
+                defaultBranchFingerprint: lookup.fingerprint,
+                shouldUpdateDefaultBranchCache: true
+            )
+        }
+        if !local, let compute {
+            let result = await compute(worktreePath, request.repoPath, request.branch, lookup.value?.branchName)
+            return CompletedCompute(
+                repo: request.repoPath,
+                result: result,
+                defaultBranchGeneration: dbGeneration,
+                defaultBranchFingerprint: lookup.fingerprint,
+                shouldUpdateDefaultBranchCache: true
+            )
+        }
+
+        // DIVERGE-4.12: share one end-to-end subprocess budget across default-
+        // branch resolution and divergence stats computation so the combined
+        // pipeline stays below the 30-second abandonment threshold.
+        let deadline = GitCommandDeadline(timeout: Self.localCommandTimeout())
+        let resolved: CachedDefaultBranch
+        let resolvedFingerprint: OriginMetadataInspector.DefaultBranchFingerprint?
+        let cameFromCache: Bool
+        if let cached = lookup.value {
+            resolved = cached
+            resolvedFingerprint = lookup.fingerprint
+            cameFromCache = true
         } else {
-            let key = request.repoPath as NSString
-            let batch: GitStatsRefBatch
-            if let existing = repoRefs.object(forKey: key), existing.created.duration(to: .now) < .seconds(15) {
-                batch = existing
-            } else {
-                let active = repo.map { repo in repo.worktrees.filter { shouldPollStats(for: $0, in: repo) }.map(\.branch) } ?? []
-                batch = GitStatsRefBatch(branches: Set(active + [request.branch]))
+            switch await resolveDefaultBranch(
+                forRepo: request.repoPath,
+                prefetchedFingerprint: lookup.fingerprint,
+                hasPrefetchedFingerprint: true,
+                deadline: deadline
+            ) {
+            case .resolved(let name):
+                resolved = .resolved(name)
+                resolvedFingerprint = lookup.fingerprint
+                cameFromCache = false
+            case .absent:
+                resolved = .absent
+                resolvedFingerprint = lookup.fingerprint
+                cameFromCache = false
+            case .failed:
+                return CompletedCompute(
+                    repo: request.repoPath,
+                    result: ComputeResult(defaultBranchResolution: .failed, stats: nil),
+                    defaultBranchGeneration: dbGeneration,
+                    defaultBranchFingerprint: nil,
+                    shouldUpdateDefaultBranchCache: false
+                )
+            }
+        }
+        if case .absent = resolved, !local {
+            return CompletedCompute(
+                repo: request.repoPath,
+                result: ComputeResult(defaultBranchResolution: .absent, stats: nil),
+                defaultBranchGeneration: currentDefaultBranchGeneration(forRepo: request.repoPath),
+                defaultBranchFingerprint: nil,
+                shouldUpdateDefaultBranchCache: false
+            )
+        }
+        let remainingTimeout: Duration
+        do {
+            remainingTimeout = try deadline.remaining()
+        } catch {
+            return CompletedCompute(
+                repo: request.repoPath,
+                result: ComputeResult(defaultBranchResolution: resolved.resolution, stats: nil),
+                defaultBranchGeneration: currentDefaultBranchGeneration(forRepo: request.repoPath),
+                defaultBranchFingerprint: nil,
+                shouldUpdateDefaultBranchCache: false
+            )
+        }
+        let key = request.repoPath as NSString
+        let batch: GitStatsRefBatch
+        if let existing = repoRefs.object(forKey: key), existing.created.duration(to: .now) < .seconds(15) {
+            batch = existing
+        } else {
+            let active = repo.map { repo in repo.worktrees.filter { shouldPollStats(for: $0, in: repo) }.map(\.branch) } ?? []
+            batch = GitStatsRefBatch(branches: Set(active + [request.branch]), timeout: remainingTimeout)
+            if remainingTimeout >= .seconds(15) {
                 repoRefs.setObject(batch, forKey: key)
             }
-            let compute = Self.makeDefaultCompute(useLocalDefault: local, fallbackDefaultBranch: local ? repo?.defaultBranchHint : nil,
-                                                  cache: committedStats, refBatch: batch)
-            result = await compute(worktreePath, request.repoPath, request.branch, cached)
         }
-        return (request.repoPath, result)
+        let postResolveGeneration = currentDefaultBranchGeneration(forRepo: request.repoPath)
+        let outcome = await Self.runDefaultCompute(
+            worktreePath: worktreePath,
+            repoPath: request.repoPath,
+            branch: request.branch,
+            cachedDefault: resolved,
+            cachedFingerprint: resolvedFingerprint,
+            allowReprobeOnMissingBase: cameFromCache,
+            executor: executor,
+            deadline: deadline,
+            useLocalDefault: local,
+            fallbackDefaultBranch: local ? repo?.defaultBranchHint : nil,
+            cache: committedStats,
+            refBatch: batch
+        )
+        let didChangeResolution = outcome.result.defaultBranchResolution != resolved.resolution
+        return CompletedCompute(
+            repo: request.repoPath,
+            result: outcome.result,
+            defaultBranchGeneration: postResolveGeneration,
+            defaultBranchFingerprint: outcome.reprobedFingerprint ?? resolvedFingerprint,
+            shouldUpdateDefaultBranchCache: didChangeResolution
+        )
     }
 
     public func clear(worktreePath: String) {
         stats.removeValue(forKey: worktreePath)
         for repo in fetchTargets.keys {
             fetchTargets[repo]?.removeValue(forKey: worktreePath)
+        }
+        for repo in deferredOriginRefTargets.keys {
+            deferredOriginRefTargets[repo]?.removeValue(forKey: worktreePath)
+        }
+        for repo in lastFetchOriginState.keys {
+            lastFetchOriginState[repo]?.refreshedTargets.removeValue(forKey: worktreePath)
+        }
+        for id in inFlightOriginRefScans.keys {
+            inFlightOriginRefScans[id]?.clearedWorktrees.insert(worktreePath)
         }
         pendingRefresh.removeValue(forKey: worktreePath)
         // Release the in-flight gate so a subsequent `refresh` isn't
@@ -482,58 +816,285 @@ public final class WorktreeStatsStore {
         refBatch: GitStatsRefBatch? = nil
     ) -> ComputeFunction {
         { worktreePath, repoPath, branch, cachedDefault in
-            let batch = refBatch ?? GitStatsRefBatch(branches: [branch], timeout: timeout)
-            let deadline = GitCommandDeadline(timeout: timeout)
-            let resolvedName: String?
-            let name: String?
-            if let cached = cachedDefault {
-                resolvedName = cached
-                name = cached
-            } else {
-                resolvedName = await GitOriginDefaultBranch.resolve(
-                    repoPath: repoPath,
-                    deadline: deadline,
-                    using: executor
-                )
-                name = resolvedName ?? fallbackDefaultBranch
+            await runDefaultCompute(
+                worktreePath: worktreePath,
+                repoPath: repoPath,
+                branch: branch,
+                cachedDefault: cachedDefault.map(CachedDefaultBranch.resolved),
+                cachedFingerprint: nil,
+                allowReprobeOnMissingBase: cachedDefault != nil,
+                executor: executor,
+                deadline: GitCommandDeadline(timeout: timeout),
+                useLocalDefault: useLocalDefault,
+                fallbackDefaultBranch: fallbackDefaultBranch,
+                cache: cache,
+                refBatch: refBatch
+            ).result
+        }
+    }
+
+    private struct DefaultComputeOutcome: Sendable {
+        let result: ComputeResult
+        let reprobedFingerprint: OriginMetadataInspector.DefaultBranchFingerprint?
+    }
+
+    private nonisolated static func runDefaultCompute(
+        worktreePath: String,
+        repoPath: String,
+        branch: String,
+        cachedDefault: CachedDefaultBranch?,
+        cachedFingerprint: OriginMetadataInspector.DefaultBranchFingerprint?,
+        allowReprobeOnMissingBase: Bool,
+        executor: CLIExecutor? = nil,
+        deadline: GitCommandDeadline,
+        useLocalDefault: Bool = false,
+        fallbackDefaultBranch: String? = nil,
+        cache: GitCommitStatsCache = GitCommitStatsCache(),
+        refBatch: GitStatsRefBatch? = nil
+    ) async -> DefaultComputeOutcome {
+        let batchTimeout = (try? deadline.remaining()) ?? .zero
+        let batch = refBatch ?? GitStatsRefBatch(branches: [branch], timeout: batchTimeout)
+        let resolution: GitOriginDefaultBranch.Resolution
+        switch cachedDefault {
+        case .resolved(let cached):
+            resolution = .resolved(cached)
+        case .absent:
+            resolution = .absent
+        case nil:
+            resolution = await GitOriginDefaultBranch.resolveResult(
+                repoPath: repoPath,
+                deadline: deadline,
+                using: executor
+            )
+        }
+
+        func effectiveName(for res: GitOriginDefaultBranch.Resolution) -> String? {
+            switch res {
+            case .resolved(let name): return name
+            case .absent: return fallbackDefaultBranch
+            case .failed: return nil
             }
-            guard let name else {
-                return ComputeResult(defaultBranch: nil, stats: nil)
-            }
+        }
+
+        guard let name = effectiveName(for: resolution) else {
+            return DefaultComputeOutcome(
+                result: ComputeResult(defaultBranchResolution: resolution, stats: nil),
+                reprobedFingerprint: nil
+            )
+        }
+
+        func computeWith(
+            name: String,
+            resolution: GitOriginDefaultBranch.Resolution,
+            allowReprobe: Bool,
+            reprobedFingerprint: OriginMetadataInspector.DefaultBranchFingerprint?
+        ) async -> DefaultComputeOutcome {
             let defaultRef = useLocalDefault ? "refs/heads/\(name)" : "origin/\(name)"
             let branchRef = !branch.isEmpty && (branch != name || useLocalDefault) ? "origin/\(branch)" : nil
             let fullDefault = useLocalDefault ? defaultRef : "refs/remotes/\(defaultRef)"
             let fullBranch = branchRef.map { "refs/remotes/\($0)" }
-            let stats: WorktreeStats?
             do {
                 let snapshot = try await batch.snapshot(at: repoPath, defaultName: name, defaultRef: fullDefault,
                                                         branch: branch, branchRef: fullBranch, using: executor)
                 let pushed = fullBranch.flatMap { snapshot.tips[$0] }
                 guard let base = snapshot.tips[fullDefault], GitWorktreeStats.isObjectID(base),
                       pushed.map(GitWorktreeStats.isObjectID) != false else {
-                    return ComputeResult(defaultBranch: resolvedName, stats: nil)
+                    if allowReprobe, snapshot.tips[fullDefault] == nil, !useLocalDefault {
+                        let freshFingerprint = OriginMetadataInspector.DefaultBranchFingerprint.capture(repoPath: repoPath)
+                        // On a real repository with an unchanged on-disk
+                        // fingerprint (e.g., dangling `origin/HEAD`), re-probing
+                        // cannot produce a different default branch.
+                        if cachedFingerprint == nil || freshFingerprint != cachedFingerprint {
+                            let refreshed = await GitOriginDefaultBranch.resolveResult(
+                                repoPath: repoPath,
+                                deadline: deadline,
+                                using: executor
+                            )
+                            switch refreshed {
+                            case .resolved(let updatedName) where updatedName != name:
+                                return await computeWith(
+                                    name: updatedName,
+                                    resolution: refreshed,
+                                    allowReprobe: false,
+                                    reprobedFingerprint: freshFingerprint
+                                )
+                            case .resolved, .absent, .failed:
+                                return DefaultComputeOutcome(
+                                    result: ComputeResult(defaultBranchResolution: refreshed, stats: nil),
+                                    reprobedFingerprint: freshFingerprint
+                                )
+                            }
+                        }
+                    }
+                    return DefaultComputeOutcome(
+                        result: ComputeResult(defaultBranchResolution: resolution, stats: nil),
+                        reprobedFingerprint: reprobedFingerprint
+                    )
                 }
-                stats = try await GitWorktreeStats.compute(worktreePath: worktreePath,
+                let stats = try await GitWorktreeStats.compute(worktreePath: worktreePath,
                     upstreamRefs: .init(defaultRef: defaultRef, branchRef: pushed == nil ? nil : branchRef),
                     deadline: deadline, using: executor, resolvedRefs: .init(defaultRef: base, branchRef: pushed),
                     cache: snapshot.isShallow ? nil : cache)
+                // A display hint may support local-only stats, but must not
+                // become an authoritative cache entry for later origin scans.
+                return DefaultComputeOutcome(
+                    result: ComputeResult(defaultBranchResolution: resolution, stats: stats),
+                    reprobedFingerprint: reprobedFingerprint
+                )
             } catch {
-                stats = nil
+                return DefaultComputeOutcome(
+                    result: ComputeResult(defaultBranchResolution: resolution, stats: nil),
+                    reprobedFingerprint: reprobedFingerprint
+                )
             }
-            // A display hint may support local-only stats, but must not
-            // become an authoritative cache entry for later origin scans.
-            return ComputeResult(defaultBranch: resolvedName, stats: stats)
         }
+
+        return await computeWith(
+            name: name,
+            resolution: resolution,
+            allowReprobe: allowReprobeOnMissingBase,
+            reprobedFingerprint: nil
+        )
+    }
+
+    private func currentDefaultBranchGeneration(forRepo repoPath: String) -> Int {
+        if let existing = repoDefaultBranchGeneration[repoPath] {
+            return existing
+        }
+        nextDefaultBranchGeneration += 1
+        repoDefaultBranchGeneration[repoPath] = nextDefaultBranchGeneration
+        return nextDefaultBranchGeneration
+    }
+
+    @discardableResult
+    private func bumpDefaultBranchGeneration(forRepo repoPath: String) -> Int {
+        nextDefaultBranchGeneration += 1
+        repoDefaultBranchGeneration[repoPath] = nextDefaultBranchGeneration
+        return nextDefaultBranchGeneration
+    }
+
+    private func cachedDefaultBranch(
+        forRepo repoPath: String
+    ) -> (value: CachedDefaultBranch?, fingerprint: OriginMetadataInspector.DefaultBranchFingerprint?) {
+        let currentFingerprint = OriginMetadataInspector.DefaultBranchFingerprint.capture(repoPath: repoPath)
+        guard let entry = defaultBranchByRepo[repoPath] else {
+            return (nil, currentFingerprint)
+        }
+        guard entry.fingerprint == currentFingerprint else {
+            defaultBranchByRepo.removeValue(forKey: repoPath)
+            return (nil, currentFingerprint)
+        }
+        return (entry.value, currentFingerprint)
+    }
+
+    private func storeDefaultBranch(
+        _ resolution: GitOriginDefaultBranch.Resolution,
+        fingerprint: OriginMetadataInspector.DefaultBranchFingerprint?,
+        generation: Int,
+        forRepo repoPath: String
+    ) {
+        guard repoDefaultBranchGeneration[repoPath] == generation else { return }
+        switch resolution {
+        case .resolved(let name):
+            defaultBranchByRepo[repoPath] = CachedDefaultBranchEntry(
+                value: .resolved(name),
+                fingerprint: fingerprint
+            )
+        case .absent:
+            defaultBranchByRepo[repoPath] = CachedDefaultBranchEntry(
+                value: .absent,
+                fingerprint: fingerprint
+            )
+        case .failed:
+            // Transient Git errors are retryable; never cache absence.
+            defaultBranchByRepo.removeValue(forKey: repoPath)
+        }
+    }
+
+    /// Resolves and caches a repository's origin default branch, sharing one
+    /// in-flight probe across concurrent worktrees or fetch/stats overlap.
+    /// Enforces the abandonment threshold and fingerprint freshness so a hung
+    /// or pre-mutation probe can never latch or poison a newer caller.
+    private func resolveDefaultBranch(
+        forRepo repoPath: String,
+        prefetchedFingerprint: OriginMetadataInspector.DefaultBranchFingerprint? = nil,
+        hasPrefetchedFingerprint: Bool = false,
+        deadline: GitCommandDeadline
+    ) async -> GitOriginDefaultBranch.Resolution {
+        let currentFingerprint: OriginMetadataInspector.DefaultBranchFingerprint?
+        if hasPrefetchedFingerprint {
+            currentFingerprint = prefetchedFingerprint
+        } else {
+            let lookup = cachedDefaultBranch(forRepo: repoPath)
+            if let cached = lookup.value {
+                return cached.resolution
+            }
+            currentFingerprint = lookup.fingerprint
+        }
+
+        var generation = currentDefaultBranchGeneration(forRepo: repoPath)
+        let currentTime = now()
+        if let inFlight = inFlightDefaultBranchResolution[repoPath] {
+            let abandonmentSeconds: TimeInterval = {
+                let (seconds, attoseconds) = RepoPollScheduler.abandonmentThreshold.components
+                return Double(seconds) + Double(attoseconds) / 1e18
+            }()
+            let isLive = currentTime.timeIntervalSince(inFlight.startedAt) < abandonmentSeconds
+            if inFlight.generation == generation,
+               inFlight.fingerprint == currentFingerprint,
+               isLive {
+                return await inFlight.task.value
+            }
+            // Supersede an abandoned or pre-mutation probe so its late finish
+            // cannot overwrite the cache or clear the replacement slot.
+            inFlight.task.cancel()
+            generation = bumpDefaultBranchGeneration(forRepo: repoPath)
+        }
+
+        let executor = self.executor
+        let task = Task<GitOriginDefaultBranch.Resolution, Never> {
+            await GitOriginDefaultBranch.resolveResult(
+                repoPath: repoPath,
+                deadline: deadline,
+                using: executor
+            )
+        }
+        inFlightDefaultBranchResolution[repoPath] = InFlightDefaultBranchResolution(
+            generation: generation,
+            fingerprint: currentFingerprint,
+            startedAt: currentTime,
+            task: task
+        )
+        let resolution = await task.value
+        if inFlightDefaultBranchResolution[repoPath]?.generation == generation {
+            inFlightDefaultBranchResolution.removeValue(forKey: repoPath)
+        }
+        storeDefaultBranch(
+            resolution,
+            fingerprint: currentFingerprint,
+            generation: generation,
+            forRepo: repoPath
+        )
+        return resolution
     }
 
     private func apply(
         worktreePath: String,
-        repoPath: String,
-        result: ComputeResult,
+        completed: CompletedCompute,
         fetchGeneration: Int
     ) {
-        // Repo-level cache is path-agnostic; always update it.
-        defaultBranchByRepo[repoPath] = result.defaultBranch
+        let repoPath = completed.repo
+        let result = completed.result
+        // Repo-level cache is path-agnostic; update it when the compute produced
+        // a fresh or changed resolution (never caching transient `.failed` errors).
+        if completed.shouldUpdateDefaultBranchCache {
+            storeDefaultBranch(
+                result.defaultBranchResolution,
+                fingerprint: completed.defaultBranchFingerprint,
+                generation: completed.defaultBranchGeneration,
+                forRepo: repoPath
+            )
+        }
         // DIVERGE-4.5: drop the stats write if the caller's clear() or
         // a superseding `refresh` invalidated us while the git
         // subprocess was running. The slot is left untouched in that
@@ -551,11 +1112,11 @@ public final class WorktreeStatsStore {
             if stats[worktreePath] != s {
                 stats[worktreePath] = s
             }
-        } else if result.defaultBranch == nil {
+        } else if case .absent = result.defaultBranchResolution {
             stats.removeValue(forKey: worktreePath)
         }
-        // `DIVERGE-4.9`: nil stats with a resolved defaultBranch
-        // means compute threw — preserve the last-known ↑N ↓M.
+        // `DIVERGE-4.9`: nil stats with `.resolved` or `.failed` means a
+        // transient error — preserve the last-known ↑N ↓M.
 
         if let pending {
             enqueueRefresh(
@@ -710,28 +1271,43 @@ public final class WorktreeStatsStore {
         // if this fetch hung past the abandonment threshold and a later
         // tick superseded it, the stale Task declines to clear the live
         // slot. Same intent as `apply`'s generation guard (DIVERGE-4.5).
+        var shouldFlushDeferredOriginRef = true
         defer {
+            let wasActiveOwner = activeFetchGeneration[repoPath] == fetchGeneration
+            if wasActiveOwner {
+                activeFetchGeneration.removeValue(forKey: repoPath)
+            }
+            let deferred = (shouldFlushDeferredOriginRef && wasActiveOwner)
+                ? deferredOriginRefTargets.removeValue(forKey: repoPath)
+                : nil
             if fetchScheduler.release(repoPath, generation: fetchGeneration) {
                 fetchTargets.removeValue(forKey: repoPath)
             }
+            if let deferred, !deferred.isEmpty {
+                flushOriginRefChange(
+                    repoPath: repoPath,
+                    worktrees: deferred.map { (path: $0.key, branch: $0.value) }
+                )
+            }
         }
 
-        let defaultBranchResult: String?
-        if let cached = defaultBranchByRepo[repoPath] ?? nil {
-            defaultBranchResult = cached
-        } else {
-            defaultBranchResult = await GitOriginDefaultBranch.resolve(
-                repoPath: repoPath,
-                timeout: Self.localCommandTimeout()
-            )
-        }
+        let defaultBranchResult = await resolveDefaultBranch(
+            forRepo: repoPath,
+            deadline: GitCommandDeadline(timeout: Self.localCommandTimeout())
+        )
         guard fetchScheduler.isCurrent(repoPath, generation: fetchGeneration) else { return }
-        self.defaultBranchByRepo[repoPath] = defaultBranchResult
-        guard defaultBranchResult != nil else {
+        switch defaultBranchResult {
+        case .resolved:
+            break
+        case .absent:
             fetchScheduler.recordSuccess(repoPath)
+            return
+        case .failed:
+            fetchScheduler.recordFailure(repoPath)
             return
         }
 
+        activeFetchGeneration[repoPath] = fetchGeneration
         do {
             try await fetch(repoPath)
             guard fetchScheduler.isCurrent(repoPath, generation: fetchGeneration) else { return }
@@ -743,10 +1319,28 @@ public final class WorktreeStatsStore {
             return
         }
 
+        let originState = await OriginMetadataInspector.OriginRefStateFingerprint.captureOffMain(repoPath: repoPath)
+        guard fetchScheduler.isCurrent(repoPath, generation: fetchGeneration) else { return }
+
+        if activeFetchGeneration[repoPath] == fetchGeneration {
+            activeFetchGeneration.removeValue(forKey: repoPath)
+        }
+        shouldFlushDeferredOriginRef = false
+        deferredOriginRefTargets.removeValue(forKey: repoPath)
+
+        let targets = fetchTargets.removeValue(forKey: repoPath) ?? [:]
+        if let originState {
+            lastFetchOriginState[repoPath] = FetchOriginState(
+                fingerprint: originState,
+                refreshedTargets: targets
+            )
+        } else {
+            lastFetchOriginState.removeValue(forKey: repoPath)
+        }
+
         refreshAutoTracking(repoPath: repoPath)
 
         repoRefs.removeObject(forKey: repoPath as NSString)
-        let targets = fetchTargets.removeValue(forKey: repoPath) ?? [:]
         for (path, branch) in targets {
             enqueueRefresh(worktreePath: path, repoPath: repoPath, branch: branch)
         }
