@@ -251,6 +251,30 @@ public actor AgentChatHost {
         return await session.answer(requestID: requestID, decision: decision)
     }
 
+    public func cancelQueued(binding: AgentChatBinding, submissionID: String, current: AgentChatBinding?) async -> Bool {
+        guard let session = session(for: binding, current: current) else { return false }
+        return await session.cancelQueued(submissionID: submissionID)
+    }
+
+    public func promoteQueued(
+        binding: AgentChatBinding, submissionID: String, current: AgentChatBinding?, features: AgentChatFeatures
+    ) async -> Bool {
+        guard let session = session(for: binding, current: current) else { return false }
+        return await session.promoteQueued(submissionID: submissionID, features: features)
+    }
+
+    public func editQueued(
+        binding: AgentChatBinding, submissionID: String, text: String, current: AgentChatBinding?
+    ) async -> Bool {
+        guard let session = session(for: binding, current: current) else { return false }
+        return await session.editQueued(submissionID: submissionID, text: text)
+    }
+
+    public func interrupt(binding: AgentChatBinding, current: AgentChatBinding?) async -> Bool {
+        guard let session = session(for: binding, current: current) else { return false }
+        return await session.interrupt()
+    }
+
     /// Launching a provider's client and its handshake can block. They run
     /// off the host actor, as team delivery does, so other tabs are not held up.
     static func offActor<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {

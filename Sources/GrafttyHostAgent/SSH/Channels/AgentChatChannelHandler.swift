@@ -19,6 +19,7 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
     // These properties are confined to the channel event loop.
     private var connection: AgentChatConnection?
     private var opened = false
+    private var features: AgentChatFeatures = []
     private var inactive = false
     private var tasks: [UUID: Task<Void, Never>] = [:]
 
@@ -40,8 +41,10 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
             // One channel serves one tab for its whole life.
             guard !opened else { context.close(promise: nil); return }
             opened = true
+            let features = AgentChatFeatures(names: names)
+            self.features = features
             run(on: channel) { [self, opener, deviceID] in
-                let connection = await opener(deviceID, worktreePath, agentID, AgentChatFeatures(names: names))
+                let connection = await opener(deviceID, worktreePath, agentID, features)
                 switch await connection.open() {
                 case .unavailable(let reason):
                     await send(.unavailable(reason: reason), on: channel)
@@ -65,6 +68,19 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
                 let accepted = await connection?.answer(binding, requestID, decision) ?? false
                 await send(.answered(requestID: requestID, accepted: accepted), on: channel)
             }
+        case .cancelQueued(let binding, let submissionID):
+            queueAction(submissionID, on: channel) { await $0.cancelQueued(binding, submissionID) }
+        case .promoteQueued(let binding, let submissionID):
+            queueAction(submissionID, on: channel) { await $0.promoteQueued(binding, submissionID) }
+        case .editQueued(let binding, let submissionID, let text):
+            queueAction(submissionID, on: channel) { await $0.editQueued(binding, submissionID, text) }
+        case .interrupt(let binding):
+            guard features.contains(.midTurnSteering) else { context.close(promise: nil); return }
+            let connection = connection
+            run(on: channel) { [self] in
+                let accepted = await connection?.interrupt(binding) ?? false
+                await send(.interrupted(accepted: accepted), on: channel)
+            }
         }
     }
 
@@ -76,6 +92,18 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
         tasks = [:]
         connection = nil
         context.fireChannelInactive()
+    }
+
+    private func queueAction(
+        _ submissionID: String, on channel: Channel,
+        action: @escaping @Sendable (AgentChatConnection) async -> Bool
+    ) {
+        guard features.contains(.midTurnSteering) else { channel.close(promise: nil); return }
+        let connection = connection
+        run(on: channel) { [self] in
+            let accepted = if let connection { await action(connection) } else { false }
+            await send(.queueUpdated(submissionID: submissionID, accepted: accepted), on: channel)
+        }
     }
 
     /// Starts work that ends with the channel. Runs on the event loop.

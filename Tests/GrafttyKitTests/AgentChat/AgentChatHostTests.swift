@@ -23,6 +23,37 @@ struct AgentChatHostTests {
         AgentChatSubmission(binding: endpoint.binding, submissionID: id, text: "hello")
     }
 
+    @Test("@spec AGENT-6.242: When a viewer cancels, edits, or promotes a queued Chat message, the host shall update the shared queue for all viewers and, on promotion, immediately submit that message as a mid-turn steer.")
+    func hostRoutesQueueActionsToTheCurrentBinding() async throws {
+        let servers = Servers()
+        let host = host(servers)
+        let endpoint = endpoint()
+        let (snapshot, updates) = try await host.open(endpoint, features: .midTurnSteering)
+        let server = try #require(servers.all.first)
+        server.push(#"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"t1"}}}"#)
+        var iterator = updates.makeAsyncIterator()
+        while let update = await iterator.next() {
+            if update.event == .turnState(.active) { break }
+        }
+        let binding = snapshot.binding
+        for id in ["edit", "cancel"] {
+            let message = AgentChatSubmission(binding: binding, submissionID: id, text: id, mode: .queue)
+            #expect(await host.submit(message, current: binding, features: .midTurnSteering) == .accepted)
+        }
+        #expect(await host.cancelQueued(binding: binding, submissionID: "cancel", current: nil) == false)
+        #expect(await host.cancelQueued(binding: binding, submissionID: "cancel", current: binding))
+        #expect(await host.editQueued(binding: binding, submissionID: "edit", text: "Revised", current: binding))
+        let (edited, _) = try await host.open(endpoint, features: .midTurnSteering)
+        #expect(edited.queuedMessages?.map(\.text) == ["Revised"])
+        #expect(await host.promoteQueued(binding: binding, submissionID: "edit", current: binding,
+                                         features: .midTurnSteering))
+        let params = server.sent("turn/steer").first?["params"] as? [String: Any]
+        #expect((params?["input"] as? [[String: Any]])?.first?["text"] as? String == "Revised")
+        let (promoted, _) = try await host.open(endpoint, features: .midTurnSteering)
+        #expect(promoted.queuedMessages?.isEmpty == true)
+    }
+
+
     @Test func twoViewersOfOneTabShareOneConnection() async throws {
         let servers = Servers()
         let host = host(servers)
@@ -333,4 +364,12 @@ struct AgentChatHostTests {
             return backend
         }
     }
+}
+
+
+private extension AgentChatBackend {
+    func cancelQueued(submissionID: String) async -> Bool { false }
+    func promoteQueued(submissionID: String, features: AgentChatFeatures) async -> Bool { false }
+    func editQueued(submissionID: String, text: String) async -> Bool { false }
+    func interrupt() async -> Bool { false }
 }

@@ -33,7 +33,12 @@ actor CodexChatSession: AgentChatBackend {
     private var earlyItems: [AgentChatEvent] = []
     /// The provider's own ID for each request that Chat may still answer.
     private var answerable: [String: Any] = [:]
-    private var isAdmitting = false
+    private var submittingID: String?
+    private var isAdmitting: Bool { submittingID != nil }
+    private var activeTurnID: String?
+    private var completedTurnID: String?
+    // turn/steer has no client message ID. Match its echo on the same turn.
+    private var pendingSteers: [(id: String, turnID: String, text: String, echoText: String)] = []
     private var skills: [CodexChatDecoder.Skill] = []
 
     init(binding: AgentChatBinding, transport: any CodexChatTransport) {
@@ -97,35 +102,145 @@ actor CodexChatSession: AgentChatBackend {
     }
 
     func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
-        await submit(submissionID: submission.submissionID, text: submission.text)
+        let id = submission.submissionID
+        if let earlier = feed.rememberedResult(for: id) { return earlier }
+        guard submittingID != id else { return .rejected(.busy) }
+        guard !feed.isEnded else { return .rejected(.ended) }
+        let state = feed.snapshot.turnState
+        if (submission.mode == .queue && (state != .idle || !feed.queuedMessages.isEmpty))
+            || (submission.mode != nil && (isAdmitting || state == .waitingOnRequest
+                || !feed.snapshot.requests.isEmpty)) {
+            return enqueue(submission)
+        }
+        let result = await send(submission, promoting: false)
+        if case .rejected = result {} else { feed.remember(result, for: id) }
+        scheduleDrain()
+        return result
     }
 
-    /// Starts one turn for `submissionID`, however often it is retried.
     func submit(submissionID: String, text: String) async -> AgentChatSubmissionResult {
-        if let earlier = feed.rememberedResult(for: submissionID) { return earlier }
-        guard !feed.isEnded else { return .rejected(.ended) }
-        guard !isAdmitting, feed.snapshot.turnState == .idle else { return .rejected(.busy) }
-        isAdmitting = true
-        defer { isAdmitting = false }
+        await submit(.init(binding: feed.snapshot.binding, submissionID: submissionID, text: text), features: [])
+    }
 
+    private func enqueue(_ submission: AgentChatSubmission) -> AgentChatSubmissionResult {
+        guard !feed.isEnded else { return .rejected(.ended) }
+        feed.enqueue(submissionID: submission.submissionID, text: submission.text)
+        return .accepted
+    }
+
+    private func send(_ submission: AgentChatSubmission, promoting: Bool) async -> AgentChatSubmissionResult {
+        guard !feed.isEnded else { return .rejected(.ended) }
+        guard !isAdmitting, feed.snapshot.requests.isEmpty else { return .rejected(.busy) }
+        submittingID = submission.submissionID
+        defer { submittingID = nil }
+
+        let state = feed.snapshot.turnState
+        if state == .active, submission.mode == .steer {
+            guard let activeTurnID else {
+                return promoting ? .rejected(.busy) : enqueue(submission)
+            }
+            let id = submission.submissionID
+            let input = CodexChatDecoder.input(text: submission.text, skills: skills)
+            pendingSteers.append((id, activeTurnID, submission.text, CodexChatDecoder.userMessageText(input)))
+            feed.markSteered(id)
+            let params: [String: Any] = [
+                "threadId": threadID,
+                "expectedTurnId": activeTurnID,
+                "input": input,
+            ]
+            var wasSent = false
+            do {
+                _ = try await call("turn/steer", params) { wasSent = true }
+                return .accepted
+            } catch CodexChatTransportError.rpc {
+                discardSteer(id)
+                if feed.snapshot.turnState == .idle, feed.snapshot.requests.isEmpty {
+                    return await startTurn(submission)
+                }
+                return promoting ? .rejected(.busy) : enqueue(submission)
+            } catch {
+                if wasSent { return .uncertain }
+                discardSteer(id)
+                return .rejected(.unavailable)
+            }
+        }
+        guard state == .idle else { return .rejected(.busy) }
+        return await startTurn(submission)
+    }
+
+    private func startTurn(_ submission: AgentChatSubmission) async -> AgentChatSubmissionResult {
         let params: [String: Any] = [
             "threadId": threadID,
-            "clientUserMessageId": submissionID,
-            "input": CodexChatDecoder.input(text: text, skills: skills),
+            "clientUserMessageId": submission.submissionID,
+            "input": CodexChatDecoder.input(text: submission.text, skills: skills),
         ]
         var wasSent = false
-        let result: AgentChatSubmissionResult
         do {
-            _ = try await call("turn/start", params) { wasSent = true }
-            result = .accepted
-            emit(.turnState(.active))
+            let reply = try await call("turn/start", params) { wasSent = true }
+            let id = (reply["turn"] as? [String: Any])?["id"] as? String
+            if !feed.isEnded, id == nil || id != completedTurnID {
+                if activeTurnID == nil { activeTurnID = id }
+                if feed.snapshot.turnState == .idle { emit(.turnState(.active)) }
+            }
+            return .accepted
         } catch CodexChatTransportError.rpc {
             return .rejected(.unavailable)
         } catch {
-            guard wasSent else { return .rejected(.unavailable) }
-            result = .uncertain
+            return wasSent ? .uncertain : .rejected(.unavailable)
         }
-        feed.remember(result, for: submissionID)
+    }
+
+    private func discardSteer(_ id: String) {
+        pendingSteers.removeAll { $0.id == id }
+        feed.unmarkSteered(id)
+    }
+
+    func cancelQueued(submissionID: String) async -> Bool {
+        guard feed.cancelQueued(submissionID: submissionID) else { return false }
+        scheduleDrain()
+        return true
+    }
+
+    func editQueued(submissionID: String, text: String) async -> Bool {
+        guard feed.editQueued(submissionID: submissionID, text: text) else { return false }
+        scheduleDrain()
+        return true
+    }
+
+    func promoteQueued(submissionID: String, features: AgentChatFeatures) async -> Bool {
+        guard !isAdmitting, let message = feed.claimQueued(submissionID: submissionID) else { return false }
+        let result = await deliverQueued(message, steer: true)
+        return result == .accepted || result == .uncertain
+    }
+
+    func interrupt() async -> Bool {
+        guard !feed.isEnded, feed.snapshot.turnState == .active, let activeTurnID else { return false }
+        do {
+            _ = try await call("turn/interrupt", ["threadId": threadID, "turnId": activeTurnID])
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func scheduleDrain() {
+        guard !isAdmitting, feed.canDrainQueue else { return }
+        Task { [weak self] in await self?.drainQueue() }
+    }
+
+    private func drainQueue() async {
+        guard !isAdmitting, let message = feed.claimQueued() else { return }
+        _ = await deliverQueued(message, steer: false)
+    }
+
+    private func deliverQueued(_ message: AgentChatQueuedMessage, steer: Bool) async -> AgentChatSubmissionResult {
+        let submission = AgentChatSubmission(
+            binding: feed.snapshot.binding, submissionID: message.id, text: message.text,
+            mode: steer ? .steer : nil
+        )
+        let result = await send(submission, promoting: steer)
+        feed.releaseQueued(message.id, result: result)
+        if result == .accepted || result == .uncertain || steer { scheduleDrain() }
         return result
     }
 
@@ -175,6 +290,22 @@ actor CodexChatSession: AgentChatBackend {
             refreshCommands()
             return
         }
+        if isLoaded, params["threadId"] as? String == threadID {
+            let id = (params["turn"] as? [String: Any])?["id"] as? String ?? params["turnId"] as? String
+            switch method {
+            case "turn/started":
+                activeTurnID = id
+                pendingSteers.removeAll { $0.turnID != id }
+                emit(.turnState(.active))
+            case "turn/completed":
+                completedTurnID = id
+                if activeTurnID == nil || id == nil || id == activeTurnID {
+                    activeTurnID = nil
+                    emit(.turnState(.idle))
+                }
+            default: break
+            }
+        }
         for event in CodexChatDecoder.events(notification: method, params: params, threadID: threadID) {
             if case .requestResolved(let id) = event { answerable[id] = nil }
             guard isLoaded else {
@@ -192,6 +323,7 @@ actor CodexChatSession: AgentChatBackend {
     private func install(history result: [String: Any]) -> Bool {
         guard let history = CodexChatDecoder.history(threadResult: result) else { return false }
         isLoaded = true
+        activeTurnID = history.activeTurnID
         for item in history.items { emit(.item(item)) }
         emit(.turnState(history.turnState))
         earlyItems.forEach(emit)
@@ -218,7 +350,31 @@ actor CodexChatSession: AgentChatBackend {
     }
 
     private func emit(_ event: AgentChatEvent) {
+        if case .item(let item) = event, item.kind == .user {
+            if let previous = feed.snapshot.items.last(where: { $0.id == item.id && $0.isSteer == true }) {
+                feed.emit(.item(steerEcho(item, submissionID: previous.submissionID)))
+                return
+            }
+            if let index = pendingSteers.firstIndex(where: {
+                $0.id == item.submissionID || (item.submissionID == nil && $0.turnID == item.turnID
+                    && ($0.text == item.text || $0.echoText == item.text))
+            }) {
+                let id = pendingSteers.remove(at: index).id
+                feed.emit(.item(steerEcho(item, submissionID: id)))
+                return
+            }
+        }
         feed.emit(event)
+        switch event {
+        case .turnState(.idle): activeTurnID = nil; scheduleDrain()
+        case .requestResolved: scheduleDrain()
+        default: break
+        }
+    }
+
+    private func steerEcho(_ item: AgentChatItem, submissionID: String?) -> AgentChatItem {
+        AgentChatItem(id: item.id, turnID: item.turnID, kind: item.kind, text: item.text,
+                      detail: item.detail, submissionID: submissionID, isComplete: item.isComplete, isSteer: true)
     }
 
     private func removeSubscriber(_ id: UUID) {

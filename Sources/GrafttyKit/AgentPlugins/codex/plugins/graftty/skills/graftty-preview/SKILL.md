@@ -27,6 +27,12 @@ Save one HTML file with inline CSS, inline SVG for diagrams, and embedded images
 
 Make the explanation readable without JavaScript, remote fonts, libraries, or network requests. For a site that needs JavaScript, navigation, or external assets, serve it and use `graftty open 'http://localhost:3000'` instead. Use the task's authoring tools for existing images, documents, or scientific plots; do not convert every artifact to HTML.
 
+## Live visual progress while building
+
+When building a multi-step feature, architecture, refactor, or UI, create a self-contained HTML progress view early and open it with `graftty preview`. Choose a visual that fits the work. Use an architecture diagram to show which components are planned, in progress, or verified, a state diagram to show which transitions work, or a component preview to show a UI as it takes shape. Show what changed and what the checks confirmed.
+
+Save updates to the same HTML file as milestones land. Graftty reloads the preview in place when you save, so one open preview follows the build.
+
 ## Native preview
 
 In the macOS preview window or native tray, drag across HTML or plain text and press Command-C to copy it. Drag the header to move it, the bottom edge to change height, or the corner grip to resize. Use the previous and next controls or the file picker to move through a collection. Quick Look provides pages, zoom, and media controls for other document types. Open… opens the selected original file in its default app and reports errors in the tray. Close dismisses the tray; Escape dismisses only while the preview owns focus. Arrival preserves terminal focus and does not resize the terminal grid.

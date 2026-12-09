@@ -107,6 +107,24 @@ enum AgentChatPresentation {
         }
     }
 
+    static func liveStep(in snapshot: AgentChatSnapshot) -> String? {
+        guard let last = snapshot.items.last else { return nil }
+        for item in snapshot.items.reversed() {
+            guard item.turnID == last.turnID else { break }
+            switch item.kind {
+            case .reasoning, .command, .tool, .fileChange:
+                if !item.isComplete {
+                    if item.kind == .reasoning { return "Thinking…" }
+                    return item.text.split(whereSeparator: \.isNewline).first.map(String.init)
+                }
+            case .agent: return last.kind == .agent && !last.isComplete ? "Writing…" : nil
+            case .user, .notice: return nil
+            }
+            if item.turnID == nil { break }
+        }
+        return nil
+    }
+
     static func rows(_ items: [AgentChatItem]) -> [Row] {
         var rows: [Row] = []
         for item in items {

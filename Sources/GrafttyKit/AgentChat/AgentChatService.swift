@@ -44,6 +44,26 @@ public final class AgentChatService {
             answer: { [weak self] binding, requestID, decision in
                 await self?.answer(binding: binding, requestID: requestID, decision: decision,
                                    worktreePath: worktreePath) ?? false
+            },
+            cancelQueued: { [weak self] binding, id in
+                guard features.contains(.midTurnSteering), binding.agentID == agentID, let self else { return false }
+                let current = await self.resolveBinding(worktreePath: worktreePath, agentID: agentID)
+                return await self.host.cancelQueued(binding: binding, submissionID: id, current: current)
+            },
+            promoteQueued: { [weak self] binding, id in
+                guard features.contains(.midTurnSteering), binding.agentID == agentID, let self else { return false }
+                let current = await self.resolveBinding(worktreePath: worktreePath, agentID: agentID)
+                return await self.host.promoteQueued(binding: binding, submissionID: id, current: current, features: features)
+            },
+            editQueued: { [weak self] binding, id, text in
+                guard features.contains(.midTurnSteering), binding.agentID == agentID, let self else { return false }
+                let current = await self.resolveBinding(worktreePath: worktreePath, agentID: agentID)
+                return await self.host.editQueued(binding: binding, submissionID: id, text: text, current: current)
+            },
+            interrupt: { [weak self] binding in
+                guard features.contains(.midTurnSteering), binding.agentID == agentID, let self else { return false }
+                let current = await self.resolveBinding(worktreePath: worktreePath, agentID: agentID)
+                return await self.host.interrupt(binding: binding, current: current)
             }
         )
     }

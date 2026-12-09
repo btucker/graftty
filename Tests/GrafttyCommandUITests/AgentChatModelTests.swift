@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import GrafttyProtocol
 @testable import GrafttyCommandUI
@@ -13,6 +14,7 @@ struct AgentChatModelTests {
         var submissions: [AgentChatSubmission] = []
         var answers: [String] = []
         var answerAccepted = true
+        var queuedCancellations: [String] = []
         /// Runs while a submission is in flight, before its result returns.
         var whileSubmitting: (@Sendable () async -> Void)?
         let updates: AsyncStream<AgentChatUpdate>
@@ -34,6 +36,10 @@ struct AgentChatModelTests {
                 answer: { _, requestID, _ in
                     self.answers.append(requestID)
                     return self.answerAccepted
+                },
+                cancelQueued: { _, id in
+                    self.queuedCancellations.append(id)
+                    return self.snapshot.queuedMessages?.contains { $0.id == id } == true
                 }
             )
         }
@@ -183,7 +189,7 @@ struct AgentChatModelTests {
             host.push.yield(.init(sequence: 1, event: .turnState(.active)))
             host.push.yield(.init(sequence: 2, event: .item(echo)))
             while model.snapshot?.sequence != 2 { await Task.yield() }
-            #expect(!model.canSend)
+            #expect(model.canSend == (editDraft && !echoBeforeResult))
         }
         if echoBeforeResult { host.whileSubmitting = { await publishEcho() } }
         await model.send()
@@ -296,21 +302,41 @@ struct AgentChatModelTests {
         #expect(model.draft.utf8.elementsEqual(edited.utf8))
     }
 
-    @Test func sendIsOfferedOnlyWhenTheSessionCanTakeATurn() async {
-        let host = idleHost()
+    @Test("@spec AGENT-6.246: While a Chat turn is active, AgentChatModel shall keep sending enabled, clear the draft optimistically on Steer or Queue, restore it on rejection, pull the last queued message into an empty draft on edit, and mark echoed mid-turn steers for inline display.")
+    func workingComposerClearsImmediatelyAndRestoresARejectedDraft() async {
+        let queued = ["first", "last"].map {
+            AgentChatQueuedMessage(submissionID: $0, text: "Queued " + $0, createdAt: Date())
+        }
+        let host = Host(.init(binding: binding, turnState: .active, queuedMessages: queued))
         let (model, task) = await attached(host)
         defer { task.cancel() }
 
-        #expect(model.canSend == false)
         model.draft = "next"
         #expect(model.canSend)
-
-        host.push.yield(AgentChatUpdate(sequence: 1, event: .turnState(.active)))
-        while model.snapshot?.turnState != .active { await Task.yield() }
-        #expect(model.canSend == false)
-        #expect(model.draft == "next")
+        host.whileSubmitting = { await MainActor.run { #expect(model.draft.isEmpty) } }
+        host.result = .rejected(.busy)
         await model.send()
-        #expect(host.submissions.isEmpty)
+        #expect(model.draft == "next")
+        #expect(host.submissions.first?.mode == .steer)
+
+        host.result = .accepted
+        await model.queue()
+        #expect(model.draft.isEmpty)
+        #expect(host.submissions.last?.mode == .queue)
+
+        if let last = model.queuedMessages.last { await model.editQueued(last.id) }
+        #expect(host.queuedCancellations == ["last"])
+        #expect(model.draft == "Queued last")
+
+        await model.editQueued("first")
+        #expect(host.queuedCancellations == ["last", "first"])
+        #expect(model.draft == "Queued first\n\nQueued last")
+
+        let echo = AgentChatItem(id: "echo", turnID: "t", kind: .user, text: "Redirect",
+                                 isComplete: true, isSteer: true)
+        host.push.yield(.init(sequence: 1, event: .item(echo)))
+        while model.snapshot?.sequence != 1 { await Task.yield() }
+        #expect(model.snapshot?.items.last?.isSteer == true)
     }
 
     @Test func aStaleAnswerLeavesNoActionBehind() async {

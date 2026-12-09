@@ -128,14 +128,14 @@ enum AntigravityChatDecoder {
         )
     }
 
+    static func isRunning(_ runStatus: String?) -> Bool {
+        runStatus == "CASCADE_RUN_STATUS_RUNNING" || runStatus == "CASCADE_RUN_STATUS_BUSY"
+    }
+
     static func turnState(runStatus: String?, steps: [Int: Step]) -> AgentChatTurnState {
-        switch runStatus {
-        case "CASCADE_RUN_STATUS_RUNNING", "CASCADE_RUN_STATUS_BUSY":
-            let waiting = steps.values.contains { isWaiting($0) && $0["requestedInteraction"] != nil }
-            return waiting ? .waitingOnRequest : .active
-        default:
-            return .idle
-        }
+        guard isRunning(runStatus) else { return .idle }
+        let waiting = steps.values.contains { isWaiting($0) && $0["requestedInteraction"] != nil }
+        return waiting ? .waitingOnRequest : .active
     }
 
     /// The `interaction` of a `HandleCascadeUserInteraction` request.

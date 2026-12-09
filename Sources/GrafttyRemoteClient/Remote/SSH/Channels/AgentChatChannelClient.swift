@@ -18,6 +18,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     private let deadline: ReplyDeadline
     private let lock = NIOLock()
     private var pending: [String: SSHReplyWaiter<AgentChatServerMessage>] = [:]
+    private var supportsSteering = false
     private var updates: AsyncStream<AgentChatUpdate>.Continuation?
 
     public convenience init(parentChannel: Channel, parentHandler: NIOSSHHandler, timeout: Duration = .seconds(30)) {
@@ -58,10 +59,11 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         }
         continuation.onTermination = { [weak self] _ in self?.close() }
         let reply = try? await request("open", .open(
-            worktreePath: worktreePath, agentID: agentID, features: AgentChatFeatures.terminalDraft.names
+            worktreePath: worktreePath, agentID: agentID, features: AgentChatFeatures([.terminalDraft, .midTurnSteering]).names
         ))
         switch reply {
         case .snapshot(let snapshot):
+            lock.withLock { supportsSteering = snapshot.queuedMessages != nil }
             return .attached(snapshot, stream)
         case .unavailable(let reason):
             close()
@@ -73,6 +75,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     }
 
     public func submit(_ submission: AgentChatSubmission) async -> AgentChatSubmissionResult {
+        if submission.mode == .queue, !lock.withLock({ supportsSteering }) { return .rejected(.unavailable) }
         // Once the frame is written the host may act on it, whatever happens
         // to its reply.
         let written = NIOLockedValueBox(false)
@@ -89,6 +92,44 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         )
         if case .answered(_, let accepted) = reply { return accepted }
         return false
+    }
+
+    public func cancelQueued(binding: AgentChatBinding, submissionID: String) async -> Bool {
+        await updateQueue(submissionID, .cancelQueued(binding: binding, submissionID: submissionID))
+    }
+
+    public func promoteQueued(binding: AgentChatBinding, submissionID: String) async -> Bool {
+        await updateQueue(submissionID, .promoteQueued(binding: binding, submissionID: submissionID))
+    }
+
+    public func editQueued(binding: AgentChatBinding, submissionID: String, text: String) async -> Bool {
+        await updateQueue(submissionID, .editQueued(binding: binding, submissionID: submissionID, text: text))
+    }
+
+    private func updateQueue(_ submissionID: String, _ message: AgentChatClientMessage) async -> Bool {
+        let reply = await steeringRequest("queue:\(submissionID)", message)
+        if case .queueUpdated(_, let accepted) = reply { return accepted }
+        return false
+    }
+
+    public func interrupt(binding: AgentChatBinding) async -> Bool {
+        let reply = await steeringRequest("interrupt", .interrupt(binding: binding))
+        if case .interrupted(let accepted) = reply { return accepted }
+        return false
+    }
+
+    private func steeringRequest(_ key: String, _ message: AgentChatClientMessage) async -> AgentChatServerMessage? {
+        guard lock.withLock({ supportsSteering }) else { return nil }
+        do {
+            return try await request(key, message)
+        } catch ClientError.timedOut {
+            // A late acknowledgment has the same key as a later action on
+            // this item. Retire this channel so it cannot answer a new action.
+            close()
+            return nil
+        } catch {
+            return nil
+        }
     }
 
     public func close() {
@@ -140,6 +181,8 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         case .snapshot, .unavailable: key = "open"
         case .submitted(let submissionID, _): key = "submit:\(submissionID)"
         case .answered(let requestID, _): key = "answer:\(requestID)"
+        case .queueUpdated(let submissionID, _): key = "queue:\(submissionID)"
+        case .interrupted: key = "interrupt"
         }
         lock.withLock { pending.removeValue(forKey: key) }?.finish(.success(message))
     }
@@ -192,6 +235,18 @@ extension AgentChatConnection {
                 await current.withLockedValue { $0 }?.answer(
                     binding: binding, requestID: requestID, decision: decision
                 ) ?? false
+            },
+            cancelQueued: { binding, id in
+                await current.withLockedValue { $0 }?.cancelQueued(binding: binding, submissionID: id) ?? false
+            },
+            promoteQueued: { binding, id in
+                await current.withLockedValue { $0 }?.promoteQueued(binding: binding, submissionID: id) ?? false
+            },
+            editQueued: { binding, id, text in
+                await current.withLockedValue { $0 }?.editQueued(binding: binding, submissionID: id, text: text) ?? false
+            },
+            interrupt: { binding in
+                await current.withLockedValue { $0 }?.interrupt(binding: binding) ?? false
             }
         )
     }

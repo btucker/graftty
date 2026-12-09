@@ -10,6 +10,7 @@ final class FakeCodexServer: CodexChatTransport, @unchecked Sendable {
     private var continuation: AsyncThrowingStream<String, Error>.Continuation?
     private var sentMessages: [[String: Any]] = []
     private var replies: [String: Any] = [:]
+    private var errors: [String: String] = [:]
     private var held: Set<String> = []
     private var failing: Set<String> = []
     private let stream: AsyncThrowingStream<String, Error>
@@ -23,6 +24,7 @@ final class FakeCodexServer: CodexChatTransport, @unchecked Sendable {
             "thread/resume": Self.object(history),
             "skills/list": ["data": [[String: Any]]()],
             "turn/start": ["turn": ["id": "turn-new"]],
+            "turn/steer": [String: Any](),
             "turn/interrupt": [String: Any](),
         ]
     }
@@ -33,6 +35,10 @@ final class FakeCodexServer: CodexChatTransport, @unchecked Sendable {
 
     func reply(to method: String, with result: String) {
         lock.withLock { replies[method] = Self.object(result) }
+    }
+
+    func refuse(_ method: String, with error: String) {
+        lock.withLock { errors[method] = error }
     }
 
     /// Leaves requests for `method` unanswered until `release`.
@@ -65,10 +71,12 @@ final class FakeCodexServer: CodexChatTransport, @unchecked Sendable {
     }
 
     private func answer(_ message: [String: Any]) {
-        guard let id = message["id"], let method = message["method"] as? String,
-              let result = lock.withLock({ replies[method] }),
-              let data = try? JSONSerialization.data(withJSONObject: ["id": id, "result": result])
-        else { return }
+        guard let id = message["id"], let method = message["method"] as? String else { return }
+        let reply: [String: Any]? = lock.withLock {
+            if let error = errors[method] { return ["id": id, "error": ["message": error]] }
+            return replies[method].map { ["id": id, "result": $0] }
+        }
+        guard let reply, let data = try? JSONSerialization.data(withJSONObject: reply) else { return }
         push(String(decoding: data, as: UTF8.self))
     }
 
@@ -162,6 +170,83 @@ struct CodexChatSessionTests {
         }
         #expect(viewer.snapshot.items.map(\.text) == ["from TUI", "BRAVO"])
         #expect(await session.snapshot.items == viewer.snapshot.items)
+    }
+
+    @Test("@spec AGENT-6.241: When a viewer submits a queued message while a turn is active, the host shall store it in the shared session queue, broadcast the updated queue to every midTurnSteering viewer, and automatically submit the head queued message once the turn returns to idle with no pending requests.")
+    func queueBroadcastsAndDrainsOnce() async throws {
+        let server = FakeCodexServer()
+        let session = try await started(server)
+        server.push(#"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"t1"}}}"#)
+        _ = await eventually(session) { $0.turnState == .active }
+        let (_, first) = await session.subscribe(features: .midTurnSteering)
+        let (_, second) = await session.subscribe(features: .midTurnSteering)
+        let message = AgentChatSubmission(binding: binding, submissionID: "q", text: "Follow up", mode: .queue)
+        #expect(await session.submit(message, features: .midTurnSteering) == .accepted)
+        #expect(await session.submit(message, features: .midTurnSteering) == .accepted)
+        #expect(await session.snapshot.queuedMessages?.map(\.id) == ["q"])
+        #expect(server.sent("turn/start").isEmpty)
+        server.push(#"{"id":4,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","command":"ls"}}"#)
+        server.push(#"{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"t1"}}}"#)
+        let pending = await eventually(session) { $0.turnState == .idle && !$0.requests.isEmpty }
+        #expect(pending.queuedMessages?.map(\.id) == ["q"])
+        #expect(server.sent("turn/start").isEmpty)
+        server.push(#"{"method":"serverRequest/resolved","params":{"threadId":"thread-1","requestId":4}}"#)
+        _ = await eventually(session) { $0.queuedMessages?.isEmpty == true }
+        #expect(server.sent("turn/start").count == 1)
+        await session.stop(reason: "done")
+        for stream in [first, second] {
+            var queues: [[String]] = []
+            for await update in stream {
+                if case .queuedMessages(let queue) = update.event { queues.append(queue.map(\.id)) }
+            }
+            #expect(queues == [["q"], []])
+        }
+    }
+
+    @Test("@spec AGENT-6.243: When a viewer sends a mid-turn steer to an active Codex Chat tab, the application shall send turn/steer with the active turn's expectedTurnId, retry once with turn/start if the turn completed in flight, and send turn/interrupt on Stop.")
+    func steerAndInterruptUseTheActiveTurnID() async throws {
+        let server = FakeCodexServer(history: #"{"thread":{"id":"thread-1","turns":[{"id":"t1","status":"inProgress","items":[]}]}}"#)
+        server.reply(to: "skills/list", with: #"{"data":[{"skills":[{"name":"review","description":"Review","path":"/skills/review/SKILL.md","enabled":true}]}]}"#)
+        let session = try await started(server)
+        _ = await eventually(session) { $0.commands.first?.invocation == "$review" }
+        let message = AgentChatSubmission(binding: binding, submissionID: "s", text: "$review the changes", mode: .steer)
+        #expect(await session.submit(message, features: .midTurnSteering) == .accepted)
+        let steer = server.sent("turn/steer").first?["params"] as? [String: Any]
+        #expect(steer?["expectedTurnId"] as? String == "t1")
+        #expect((steer?["input"] as? [[String: Any]])?.map { $0["type"] as? String } == ["text", "skill"])
+        server.push(#"{"method":"item/completed","params":{"threadId":"thread-1","turnId":"t1","item":{"type":"userMessage","id":"echo","content":[{"type":"text","text":"$review the changes"},{"type":"skill","name":"review","path":"/skills/review/SKILL.md"}]}}}"#)
+        let echo = await eventually(session) { $0.items.last?.id == "echo" }
+        #expect(echo.items.last?.isSteer == true)
+        #expect(echo.items.last?.submissionID == "s")
+        #expect(await session.interrupt())
+        let stop = server.sent("turn/interrupt").first?["params"] as? [String: Any]
+        #expect(stop?["turnId"] as? String == "t1")
+    }
+
+
+    @Test func aSteerRefusedAfterTheTurnCompletesStartsOneNewTurn() async throws {
+        let server = FakeCodexServer()
+        let session = try await started(server)
+        server.push(#"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"t1"}}}"#)
+        _ = await eventually(session) { $0.turnState == .active }
+        server.hold("turn/steer")
+        server.refuse("turn/steer", with: "Turn has already completed")
+        let message = AgentChatSubmission(binding: binding, submissionID: "s", text: "Redirect", mode: .steer)
+
+        let steering = Task { await session.submit(message, features: .midTurnSteering) }
+        for _ in 0..<400 where server.sent("turn/steer").isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(server.sent("turn/steer").count == 1)
+        server.push(#"{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"t1"}}}"#)
+        _ = await eventually(session) { $0.turnState == .idle }
+        server.release("turn/steer")
+
+        #expect(await steering.value == .accepted)
+        #expect(await session.submit(message, features: .midTurnSteering) == .accepted)
+        let turn = try #require(server.sent("turn/start").first?["params"] as? [String: Any])
+        #expect(turn["clientUserMessageId"] as? String == "s")
+        #expect(server.sent("turn/start").count == 1)
     }
 
     @Test func aChatSubmissionStartsOneTurnOnTheBoundThread() async throws {

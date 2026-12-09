@@ -21,7 +21,9 @@ actor AntigravityChatSession: AgentChatBackend {
     /// Stream messages that arrived before the history loaded.
     private var early: [Data]? = []
     private var streamTask: Task<Void, Never>?
-    private var isAdmitting = false
+    private var submittingID: String?
+    private var isAdmitting: Bool { submittingID != nil }
+    private var streamRevision = 0
 
     init(binding: AgentChatBinding, conversationID: String, rpc: any AntigravityRPC) {
         self.conversationID = conversationID
@@ -63,29 +65,106 @@ actor AntigravityChatSession: AgentChatBackend {
     }
 
     func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
-        if let earlier = feed.rememberedResult(for: submission.submissionID) { return earlier }
+        let id = submission.submissionID
+        if let earlier = feed.rememberedResult(for: id) { return earlier }
+        guard submittingID != id else { return .rejected(.busy) }
         guard !feed.isEnded else { return .rejected(.ended) }
-        guard !isAdmitting, feed.snapshot.turnState == .idle else { return .rejected(.busy) }
-        isAdmitting = true
-        defer { isAdmitting = false }
-        let result: AgentChatSubmissionResult
+        let state = feed.snapshot.turnState
+        if (submission.mode == .queue && (state != .idle || !feed.queuedMessages.isEmpty))
+            || (submission.mode != nil && (isAdmitting || state == .waitingOnRequest
+                || !feed.snapshot.requests.isEmpty)) {
+            return enqueue(submission)
+        }
+        let result = await send(submission, promoting: false)
+        if result != .rejected(.busy) { feed.remember(result, for: id) }
+        scheduleDrain()
+        return result
+    }
+
+    private func enqueue(_ submission: AgentChatSubmission) -> AgentChatSubmissionResult {
+        guard !feed.isEnded else { return .rejected(.ended) }
+        feed.enqueue(submissionID: submission.submissionID, text: submission.text)
+        return .accepted
+    }
+
+    private func send(_ submission: AgentChatSubmission, promoting: Bool) async -> AgentChatSubmissionResult {
+        guard !feed.isEnded else { return .rejected(.ended) }
+        guard !isAdmitting, feed.snapshot.requests.isEmpty else { return .rejected(.busy) }
+        let state = feed.snapshot.turnState
+        let steering = state == .active && submission.mode == .steer
+        guard state == .idle || steering else { return .rejected(.busy) }
+        submittingID = submission.submissionID
+        defer { submittingID = nil }
+        let revision = streamRevision
+        if steering { feed.markSteered(submission.submissionID) }
         do {
             _ = try await rpc.call("SendUserCascadeMessage", [
                 "cascadeId": conversationID,
                 "items": [["text": submission.text]],
                 "clientMessageId": submission.submissionID,
             ])
-            result = .accepted
-            // The stream reports the turn shortly; until then a second send is busy.
-            if !feed.isEnded, feed.snapshot.turnState == .idle { feed.emit(.turnState(.active)) }
+            // The stream may already have reported the result of this turn.
+            if !steering, !feed.isEnded, streamRevision == revision, feed.snapshot.turnState == .idle {
+                feed.emit(.turnState(.active))
+            }
+            return .accepted
         } catch AntigravityAgentClientError.http {
-            // The server answered and refused: nothing was sent. An unreadable
-            // reply to an accepted call stays uncertain.
-            result = .rejected(.unavailable)
+            if steering {
+                feed.unmarkSteered(submission.submissionID)
+                return promoting ? .rejected(.busy) : enqueue(submission)
+            }
+            return .rejected(.unavailable)
         } catch {
-            result = .uncertain
+            return .uncertain
         }
-        feed.remember(result, for: submission.submissionID)
+    }
+
+    func cancelQueued(submissionID: String) async -> Bool {
+        guard feed.cancelQueued(submissionID: submissionID) else { return false }
+        scheduleDrain()
+        return true
+    }
+
+    func editQueued(submissionID: String, text: String) async -> Bool {
+        guard feed.editQueued(submissionID: submissionID, text: text) else { return false }
+        scheduleDrain()
+        return true
+    }
+
+    func promoteQueued(submissionID: String, features: AgentChatFeatures) async -> Bool {
+        guard !isAdmitting, let message = feed.claimQueued(submissionID: submissionID) else { return false }
+        let result = await deliverQueued(message, steer: true)
+        return result == .accepted || result == .uncertain
+    }
+
+    func interrupt() async -> Bool {
+        guard !feed.isEnded, feed.snapshot.turnState != .idle else { return false }
+        do {
+            _ = try await rpc.call("CancelCascadeInvocation", ["cascadeId": conversationID])
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func scheduleDrain() {
+        guard !isAdmitting, feed.canDrainQueue else { return }
+        Task { [weak self] in await self?.drainQueue() }
+    }
+
+    private func drainQueue() async {
+        guard !isAdmitting, let message = feed.claimQueued() else { return }
+        _ = await deliverQueued(message, steer: false)
+    }
+
+    private func deliverQueued(_ message: AgentChatQueuedMessage, steer: Bool) async -> AgentChatSubmissionResult {
+        let submission = AgentChatSubmission(
+            binding: feed.snapshot.binding, submissionID: message.id, text: message.text,
+            mode: steer ? .steer : nil
+        )
+        let result = await send(submission, promoting: steer)
+        feed.releaseQueued(message.id, result: result)
+        if result == .accepted || result == .uncertain || steer { scheduleDrain() }
         return result
     }
 
@@ -105,6 +184,7 @@ actor AntigravityChatSession: AgentChatBackend {
             return false
         }
         feed.emit(.requestResolved(id: requestID))
+        scheduleDrain()
         return true
     }
 
@@ -128,7 +208,10 @@ actor AntigravityChatSession: AgentChatBackend {
     private func apply(_ message: Data) {
         let update = Decoder.streamUpdate(message)
         if let id = update.trajectoryID { trajectoryID = id }
-        if let status = update.runStatus { runStatus = status }
+        if let status = update.runStatus {
+            if Decoder.isRunning(runStatus) != Decoder.isRunning(status) { streamRevision += 1 }
+            runStatus = status
+        }
         apply(update.steps)
     }
 
@@ -157,6 +240,7 @@ actor AntigravityChatSession: AgentChatBackend {
         guard !feed.isEnded, let runStatus else { return }
         let state = Decoder.turnState(runStatus: runStatus, steps: steps)
         if state != feed.snapshot.turnState { feed.emit(.turnState(state)) }
+        scheduleDrain()
     }
 
     private func removeSubscriber(_ id: UUID) {

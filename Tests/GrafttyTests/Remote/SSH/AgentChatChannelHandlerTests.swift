@@ -62,6 +62,18 @@ struct AgentChatChannelHandlerTests {
                             _answers.append(requestID)
                             return _snapshot.requests.contains { $0.id == requestID }
                         }
+                    },
+                    cancelQueued: { [self] binding, id in
+                        lock.withLock { binding == _snapshot.binding && id == "cancel" }
+                    },
+                    promoteQueued: { [self] binding, id in
+                        lock.withLock { binding == _snapshot.binding && id == "steer" }
+                    },
+                    editQueued: { [self] binding, id, text in
+                        lock.withLock { binding == _snapshot.binding && id == "edit" && text == "Revised" }
+                    },
+                    interrupt: { [self] binding in
+                        lock.withLock { binding == _snapshot.binding }
                     }
                 )
             }
@@ -99,6 +111,27 @@ struct AgentChatChannelHandlerTests {
         updates.forEach(session.push)
         for update in updates {
             #expect(try await next(channel) == .update(update))
+        }
+        _ = try? await channel.finish()
+    }
+
+    @Test func steeringActionsReturnTheHostsAcknowledgment() async throws {
+        let snapshot = AgentChatSnapshot(binding: binding, queuedMessages: [])
+        let channel = try await channel(Session(snapshot))
+        try await send(.open(worktreePath: "/repo/wt", agentID: "codex-1", features: ["midTurnSteering"]), on: channel)
+        #expect(try await next(channel) == .snapshot(snapshot))
+
+        let actions: [(AgentChatClientMessage, AgentChatServerMessage)] = [
+            (.cancelQueued(binding: binding, submissionID: "cancel"), .queueUpdated(submissionID: "cancel", accepted: true)),
+            (.promoteQueued(binding: binding, submissionID: "steer"), .queueUpdated(submissionID: "steer", accepted: true)),
+            (.editQueued(binding: binding, submissionID: "edit", text: "Revised"),
+                .queueUpdated(submissionID: "edit", accepted: true)),
+            (.editQueued(binding: binding, submissionID: "edit", text: ""), .queueUpdated(submissionID: "edit", accepted: false)),
+            (.interrupt(binding: binding), .interrupted(accepted: true)),
+        ]
+        for (message, reply) in actions {
+            try await send(message, on: channel)
+            #expect(try await next(channel) == reply)
         }
         _ = try? await channel.finish()
     }

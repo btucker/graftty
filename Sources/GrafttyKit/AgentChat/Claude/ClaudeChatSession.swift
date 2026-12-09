@@ -51,9 +51,11 @@ actor ClaudeChatSession: AgentChatBackend {
     private var decoder = ClaudeTranscriptDecoder()
     private let tail: ClaudeTranscriptTail
     private var status: ClaudeSessionStatus.Status = .unknown
-    /// The submission whose prompt Claude has not recorded yet.
-    private var attribution: String?
-    private var isSubmitting = false
+    /// Prompts sent with Return that Claude has not recorded yet.
+    private var awaitingEcho: [(id: String, text: String)] = []
+    private var submittingID: String?
+    private var isInterrupting = false
+    private var isSubmitting: Bool { submittingID != nil || isInterrupting }
     private var missedReads = 0
     private var tickTask: Task<Void, Never>?
 
@@ -118,19 +120,119 @@ actor ClaudeChatSession: AgentChatBackend {
             return await stop(reason: AgentChatBackendReason.conversationChanged)
         }
         await apply(current)
+        await drainQueue()
         await mirror()
     }
 
     func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
-        if let earlier = feed.rememberedResult(for: submission.submissionID) { return earlier }
+        let id = submission.submissionID
+        if let earlier = feed.rememberedResult(for: id) { return earlier }
+        guard submittingID != id else { return .rejected(.busy) }
+        guard !feed.isEnded else { return .rejected(.ended) }
+        guard Self.acceptsPrompt(submission.text) else { return .rejected(.unavailable) }
+        let current = liveStatus()
+        if (submission.mode == .queue && (current != .idle || !feed.queuedMessages.isEmpty))
+            || (submission.mode != nil && (isSubmitting || current == .waiting
+                || !feed.snapshot.requests.isEmpty)) {
+            return enqueue(submission)
+        }
+        let result = await send(submission, from: current, fromQueue: false)
+        if case .rejected = result {} else { feed.remember(result, for: id) }
+        scheduleDrain()
+        return result
+    }
+
+    private func enqueue(_ submission: AgentChatSubmission) -> AgentChatSubmissionResult {
+        guard !feed.isEnded else { return .rejected(.ended) }
+        feed.enqueue(submissionID: submission.submissionID, text: submission.text)
+        return .accepted
+    }
+
+    private func send(
+        _ submission: AgentChatSubmission, from current: ClaudeSessionStatus.Status?, fromQueue: Bool
+    ) async -> AgentChatSubmissionResult {
         guard !feed.isEnded else { return .rejected(.ended) }
         guard !isSubmitting else { return .rejected(.busy) }
-        isSubmitting = true
-        let result = await type(submission)
-        isSubmitting = false
-        // A rejection typed nothing, so the same submission may be retried.
-        if case .rejected = result {} else { feed.remember(result, for: submission.submissionID) }
+        let steering = submission.mode == .steer && current == .busy
+        guard current == .idle || steering else { return .rejected(.busy) }
+        let inputStatus: ClaudeSessionStatus.Status = steering ? .busy : .idle
+        submittingID = submission.submissionID
+        defer { submittingID = nil }
+        guard let draft = await readDraft() else {
+            if fromQueue { return .rejected(.busy) }
+            return steering ? enqueue(submission) : .rejected(.unavailable)
+        }
+        guard liveStatus() == inputStatus else {
+            if steering && !fromQueue { return enqueue(submission) }
+            return .rejected(.busy)
+        }
+        return await type(submission, draft: draft, inputStatus: inputStatus)
+    }
+
+    func cancelQueued(submissionID: String) async -> Bool {
+        guard feed.cancelQueued(submissionID: submissionID) else { return false }
+        scheduleDrain()
+        return true
+    }
+
+    func editQueued(submissionID: String, text: String) async -> Bool {
+        guard Self.acceptsPrompt(text), feed.editQueued(submissionID: submissionID, text: text) else { return false }
+        scheduleDrain()
+        return true
+    }
+
+    func promoteQueued(submissionID: String, features: AgentChatFeatures) async -> Bool {
+        guard !isSubmitting, feed.snapshot.requests.isEmpty,
+              let message = feed.claimQueued(submissionID: submissionID) else { return false }
+        let result = await deliverQueued(message, steer: true)
+        return result == .accepted || result == .uncertain
+    }
+
+    func interrupt() async -> Bool {
+        guard !isSubmitting, !feed.isEnded, liveStatus() == .busy else { return false }
+        isInterrupting = true
+        defer {
+            isInterrupting = false
+            scheduleDrain()
+        }
+        do {
+            try await pane.send("\u{1B}")
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func scheduleDrain() {
+        guard !isSubmitting, feed.canDrainQueue else { return }
+        Task { [weak self] in await self?.drainQueue() }
+    }
+
+    private func drainQueue() async {
+        guard !isSubmitting, !feed.queuedMessages.isEmpty, status == .idle,
+              let message = feed.claimQueued() else { return }
+        _ = await deliverQueued(message, steer: false)
+    }
+
+    private func deliverQueued(_ message: AgentChatQueuedMessage, steer: Bool) async -> AgentChatSubmissionResult {
+        let submission = AgentChatSubmission(
+            binding: feed.snapshot.binding, submissionID: message.id, text: message.text,
+            mode: steer ? .steer : nil
+        )
+        let result = await send(submission, from: liveStatus(), fromQueue: true)
+        feed.releaseQueued(message.id, result: result)
+        if result == .accepted || result == .uncertain || steer { scheduleDrain() }
         return result
+    }
+
+    private static func acceptsPrompt(_ text: String) -> Bool {
+        let leading = text.drop(while: \.isWhitespace)
+        return !leading.hasPrefix("/") && !leading.hasPrefix("!")
+    }
+
+    private func liveStatus() -> ClaudeSessionStatus.Status? {
+        guard !feed.isEnded, let current = currentStatus(), current.sessionID == target.sessionID else { return nil }
+        return current.status
     }
 
     func answer(requestID: String, decision: AgentChatDecision) async -> Bool {
@@ -150,13 +252,10 @@ actor ClaudeChatSession: AgentChatBackend {
     // MARK: - Sends
 
     /// AGENT-6.232: clear the box, paste, then Return as its own write.
-    private func type(_ submission: AgentChatSubmission) async -> AgentChatSubmissionResult {
-        guard currentStatus()?.status == .idle else { return .rejected(.busy) }
-        let leading = submission.text.drop { $0.isWhitespace }
-        if leading.hasPrefix("/") || leading.hasPrefix("!") { return .rejected(.unavailable) }
+    private func type(
+        _ submission: AgentChatSubmission, draft: String, inputStatus: ClaudeSessionStatus.Status
+    ) async -> AgentChatSubmissionResult {
         let text = Self.pasteable(submission.text)
-
-        guard let draft = await readDraft() else { return .rejected(.unavailable) }
         guard draft == (submission.expectedDraft ?? "") else {
             if draft != feed.snapshot.terminalDraft { feed.emit(.terminalDraft(draft)) }
             return .rejected(.draftChanged)
@@ -166,8 +265,9 @@ actor ClaudeChatSession: AgentChatBackend {
             for _ in 0..<Self.clearPasses {
                 do { try await pane.send(Self.clearKeys) } catch { return .rejected(.unavailable) }
                 await sleep(.milliseconds(100))
-                guard currentStatus()?.status == .idle else { return .rejected(.busy) }
-                if await readDraft() == "" {
+                guard let currentDraft = await readDraft() else { return .rejected(.unavailable) }
+                guard liveStatus() == inputStatus else { return .rejected(.busy) }
+                if currentDraft.isEmpty {
                     cleared = true
                     break
                 }
@@ -175,28 +275,24 @@ actor ClaudeChatSession: AgentChatBackend {
             guard cleared else { return .rejected(.unavailable) }
         }
 
-        attribution = submission.submissionID
         do {
             try await pane.send("\u{1B}[200~" + text + "\u{1B}[201~")
         } catch {
-            attribution = nil
             return .uncertain
         }
         await sleep(.milliseconds(150))
         // AGENT-6.238: Return submits the whole box, so it must hold the paste alone.
-        guard await pasteLanded(text) else {
-            // Chat did not press Return, so a prompt sent later from the terminal is not this one.
-            attribution = nil
-            return .uncertain
-        }
+        guard await pasteLanded(text), liveStatus() == inputStatus else { return .uncertain }
+        let id = submission.submissionID
+        if inputStatus == .busy { feed.markSteered(id) }
+        awaitingEcho.append((id, Self.ignoringWhitespace(text)))
         do { try await pane.send("\r") } catch { return .uncertain }
 
         for _ in 0..<Self.confirmAttempts {
             await sleep(.milliseconds(100))
             try? readTranscript()
-            guard let current = currentStatus(), current.status != .idle else { continue }
-            var confirmed = attribution == nil
-            if !confirmed { confirmed = await readDraft() == "" }
+            var confirmed = !awaitingEcho.contains { $0.id == id }
+            if !confirmed, liveStatus() == .busy { confirmed = await readDraft() == "" }
             if confirmed {
                 if !feed.isEnded, feed.snapshot.turnState == .idle { feed.emit(.turnState(.active)) }
                 // Mirroring pauses until the turn ends; the box Claude submitted is empty.
@@ -268,11 +364,11 @@ actor ClaudeChatSession: AgentChatBackend {
         }
     }
 
-    /// The first new prompt after a paste is the submission's.
     private func emit(_ event: AgentChatEvent) {
-        if case .item(let item) = event, item.kind == .user, let submissionID = attribution,
+        if case .item(let item) = event, item.kind == .user,
+           let index = awaitingEcho.firstIndex(where: { $0.text == Self.ignoringWhitespace(item.text) }),
            !feed.snapshot.items.contains(where: { $0.id == item.id }) {
-            attribution = nil
+            let submissionID = awaitingEcho.remove(at: index).id
             // Return submitted the box with the paste, so it is empty now.
             if feed.snapshot.terminalDraft != "" { feed.emit(.terminalDraft("")) }
             feed.emit(.item(AgentChatItem(

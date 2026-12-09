@@ -53,10 +53,9 @@ public struct AgentChatView: View {
                 }
                 if let ended = snapshot.endedReason {
                     Text(ended).font(.callout).foregroundStyle(.secondary).padding(12)
-                } else if expanded {
-                    draftCard
                 } else {
-                    composer
+                    composerStatus(snapshot)
+                    if expanded { draftCard } else { composer }
                 }
             } else {
                 ProgressView("Loading conversation…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -231,10 +230,6 @@ public struct AgentChatView: View {
         dismissedDraft == model.draft ? [] : model.slashMatches
     }
 
-    private var hasNonEmptyDraft: Bool {
-        !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
     /// AGENT-6.233: the user's text no longer matches what the terminal holds.
     private var terminalDraftHint: some View {
         Label("Terminal draft changed", systemImage: "apple.terminal")
@@ -247,9 +242,6 @@ public struct AgentChatView: View {
             if !model.isBrowsingCommands { matchRow }
             if let notice = model.notice {
                 Label(notice, systemImage: "exclamationmark.circle")
-                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
-            } else if model.snapshot?.turnState == .active, hasNonEmptyDraft {
-                Text("Working — you can send once this turn finishes.")
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
             } else if model.terminalDraftDiverged {
                 terminalDraftHint.padding(.horizontal, 4)
@@ -287,7 +279,7 @@ public struct AgentChatView: View {
                     }
                     .accessibilityLabel("Expand Draft")
                 }
-                if matches.isEmpty { sendButton }
+                if matches.isEmpty { sendActions }
             }
             .padding(.horizontal, 6).padding(.vertical, 5)
             .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: Self.composerCornerRadius, style: .continuous))
@@ -305,6 +297,101 @@ public struct AgentChatView: View {
             // Typing again brings the keyboard back in the list's place. An
             // unchanged value is not written: every write redraws the view.
             if focused, model.isBrowsingCommands { model.isBrowsingCommands = false }
+        }
+    }
+
+    @ViewBuilder private func composerStatus(_ snapshot: AgentChatSnapshot) -> some View {
+        if model.supportsSteering, model.isTurnActive || !model.queuedMessages.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                if !model.queuedMessages.isEmpty { queueTray }
+                if model.isTurnActive {
+                    HStack(spacing: 7) {
+                        ProgressView().controlSize(.small).accessibilityHidden(true)
+                        Text(AgentChatPresentation.liveStep(in: snapshot) ?? "Working…")
+                            .lineLimit(1)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            Task { await model.interrupt() }
+                        } label: {
+                            Label("Stop", systemImage: "stop.fill").frame(minHeight: Self.controlSize)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.isInterrupting)
+                        .accessibilityLabel("Stop turn")
+                    }
+                    .font(.caption)
+                }
+            }
+            .frame(maxWidth: 748)
+            .padding(.horizontal, Self.composerHorizontalPadding + 6)
+        }
+    }
+
+    private var queueTray: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Queued").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(spacing: 1) {
+                    ForEach(model.queuedMessages) { message in
+                        HStack(spacing: 8) {
+                            Text(message.text).lineLimit(1)
+                            Spacer(minLength: 0)
+                            Button("Steer now") { Task { await model.promoteQueued(message.id) } }
+                            Button {
+                                recall(message.id)
+                            } label: {
+                                Image(systemName: "arrow.up")
+                                    .frame(minWidth: Self.controlSize, minHeight: Self.controlSize)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("Edit queued message")
+                            .disabled(!model.canEditQueued)
+                            Button {
+                                Task { await model.cancelQueued(message.id) }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .frame(minWidth: Self.controlSize, minHeight: Self.controlSize)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("Cancel queued message")
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .frame(minHeight: Self.controlSize)
+                        .padding(.leading, 8)
+                    }
+                }
+            }
+            .frame(height: Self.controlSize * CGFloat(min(3, model.queuedMessages.count)))
+            .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    @ViewBuilder private var sendActions: some View {
+        if model.supportsSteering, model.snapshot?.turnState != .idle {
+            Button {
+                Task { await model.queue() }
+            } label: {
+                Text("Queue").padding(.horizontal, 6).frame(minHeight: Self.controlSize)
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            .disabled(!model.canSend)
+            .help("Queue (⌥↵)")
+        }
+        if model.supportsSteering, model.isTurnActive {
+            Button(action: send) {
+                Label("Steer", systemImage: "return")
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: Self.controlSize)
+                    .background(.orange.opacity(0.23), in: Capsule())
+            }
+            .font(.caption.weight(.semibold))
+            .disabled(!model.canSend)
+            .opacity(model.canSend ? 1 : 0.45)
+        } else if !model.supportsSteering || model.snapshot?.turnState == .idle {
+            sendButton
         }
     }
 
@@ -459,7 +546,7 @@ public struct AgentChatView: View {
                     .frame(width: 32, height: 32)
                 Text("Draft to \(agentName)").font(.subheadline.weight(.semibold))
                 Spacer()
-                sendButton
+                sendActions
             }
             .buttonStyle(.plain)
             .padding(.horizontal, 8).padding(.vertical, 6)
@@ -488,6 +575,11 @@ public struct AgentChatView: View {
     /// Hardware keys only. On the software keyboard Return adds a line and
     /// the Send button submits.
     private func handle(_ press: KeyPress, matches: [AgentChatCommand]) -> KeyPress.Result {
+        if press.key == .return, press.modifiers.contains(.option), !press.modifiers.contains(.shift) {
+            guard model.supportsSteering else { return .ignored }
+            Task { await model.queue() }
+            return .handled
+        }
         if !matches.isEmpty {
             switch press.key {
             case .downArrow:
@@ -496,7 +588,7 @@ public struct AgentChatView: View {
             case .upArrow:
                 highlighted = max(highlighted - 1, 0)
                 return .handled
-            case .return:
+            case .return where !press.modifiers.contains(.shift):
                 choose(matches[min(highlighted, matches.count - 1)])
                 return .handled
             case .escape:
@@ -506,14 +598,32 @@ public struct AgentChatView: View {
                 return .ignored
             }
         }
-        guard press.key == .return, !press.modifiers.contains(.shift) else { return .ignored }
-        send()
-        return .handled
+        switch press.key {
+        case .return where !press.modifiers.contains(.shift):
+            send()
+            return .handled
+        case .upArrow where !model.isBrowsingCommands && model.canRecallQueued:
+            guard let last = model.queuedMessages.last else { return .ignored }
+            recall(last.id)
+            return .handled
+        case .escape where !model.isBrowsingCommands && model.draft.isEmpty && model.isTurnActive && model.supportsSteering:
+            Task { await model.interrupt() }
+            return .handled
+        default:
+            return .ignored
+        }
     }
 
     private func choose(_ command: AgentChatCommand) {
         model.choose(command)
         composerFocused = true
+    }
+
+    private func recall(_ id: String) {
+        Task {
+            await model.editQueued(id)
+            if !model.draft.isEmpty { composerFocused = true }
+        }
     }
 
     private func send() {

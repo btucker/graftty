@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>M2 Build Progress · Mid-Turn Steering &amp; Live Queue</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #181b20;
+  --panel: #21252c;
+  --card: #282c34;
+  --border: #363c46;
+  --fg: #e6e9ed;
+  --fg-2: #b8c0c9;
+  --muted: #848d98;
+  --dim: #5d6570;
+  --green: #98c379;
+  --green-bg: rgba(152,195,121,0.14);
+  --amber: #e5c07b;
+  --amber-bg: rgba(229,192,123,0.14);
+  --blue: #7aa6da;
+  --blue-bg: rgba(122,166,218,0.14);
+  --cyan: #70c0b1;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px/1.5 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+main {
+  max-width: 1020px;
+  margin: 0 auto;
+  padding: 28px 22px 56px;
+}
+header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 14px;
+  padding-bottom: 16px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--border);
+}
+.kicker {
+  font: 11px var(--mono);
+  color: var(--muted);
+  margin-bottom: 5px;
+}
+h1 {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.35px;
+}
+.sub {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.summary-pill {
+  font: 11.5px var(--mono);
+  padding: 5px 11px;
+  border-radius: 7px;
+  background: var(--amber-bg);
+  border: 1px solid rgba(229,192,123,0.4);
+  color: var(--amber);
+}
+
+/* Architecture Diagram */
+.arch-box {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 18px;
+  margin-bottom: 22px;
+  overflow-x: auto;
+}
+.arch-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.legend {
+  display: flex;
+  gap: 14px;
+  font: 11px var(--mono);
+}
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+
+/* Layer Checklist Grid */
+.layers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 12px;
+}
+.layer {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 13px 15px;
+}
+.layer.done { border-color: rgba(152,195,121,0.45); }
+.layer.active { border-color: rgba(229,192,123,0.55); }
+.layer-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.layer-top strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.st {
+  font: 10.5px var(--mono);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255,255,255,0.06);
+  color: var(--muted);
+}
+.st.done { background: var(--green-bg); color: var(--green); }
+.st.active { background: var(--amber-bg); color: var(--amber); }
+.layer p {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.specs {
+  font: 11px var(--mono);
+  color: var(--muted);
+}
+code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--fg);
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <div class="kicker">UX-of-chat-UI · Milestone M2 · Live Architecture Progress</div>
+      <h1>Mid-Turn Steering, Host Queue &amp; Interrupt</h1>
+      <p class="sub">All 224 focused tests and the iOS simulator build passed. The full SwiftPM run reported failures in existing project-generation, filesystem tracking, and native terminal tests.</p>
+    </div>
+    <div class="summary-pill">M2 verified · Full SwiftPM remains red</div>
+  </header>
+
+  <section class="arch-box">
+    <div class="arch-title">
+      <span>End-to-end steering &amp; queue data flow (Mac + GrafttyMobile)</span>
+      <div class="legend">
+        <span><i class="dot" style="background:var(--dim);"></i>Planned</span>
+        <span><i class="dot" style="background:var(--amber);"></i>Building</span>
+        <span><i class="dot" style="background:var(--green);"></i>Verified</span>
+      </div>
+    </div>
+
+    <svg viewBox="0 0 920 250" style="width:100%; min-width:680px; height:auto; display:block;" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M0 1 L10 5 L0 9 Z" fill="#636b78"/>
+        </marker>
+      </defs>
+
+      <!-- 1. Mac & Mobile UI -->
+      <rect x="14" y="26" width="188" height="196" rx="9" fill="#282c34" stroke="#98c379" stroke-width="1.6"/>
+      <text x="28" y="49" fill="#e6e9ed" font-family="-apple-system,sans-serif" font-size="12.5" font-weight="600">Mac &amp; Mobile UI</text>
+      <text x="28" y="67" fill="#848d98" font-family="ui-monospace,monospace" font-size="10.5">AgentChatView + Model</text>
+      <rect x="28" y="82" width="160" height="32" rx="6" fill="#21252c" stroke="#363c46"/>
+      <text x="38" y="102" fill="#e5c07b" font-family="ui-monospace,monospace" font-size="10.5">↵ Steer · ⌥↵ Queue</text>
+      <rect x="28" y="122" width="160" height="32" rx="6" fill="#21252c" stroke="#363c46"/>
+      <text x="38" y="142" fill="#7aa6da" font-family="ui-monospace,monospace" font-size="10.5">Queue Tray (↑ edit · ×)</text>
+      <rect x="28" y="162" width="160" height="32" rx="6" fill="#21252c" stroke="#363c46"/>
+      <text x="38" y="182" fill="#e06c75" font-family="ui-monospace,monospace" font-size="10.5">Esc / Stop · ↳ Steered</text>
+      <text x="28" y="211" fill="#98c379" font-family="ui-monospace,monospace" font-size="10">✓ Verified · AGENT-6.246</text>
+
+      <!-- Arrow 1->2 -->
+      <path d="M202 124 L250 124" stroke="#636b78" stroke-width="1.6" marker-end="url(#a)"/>
+
+      <!-- 2. Protocol & Remote SSH -->
+      <rect x="254" y="48" width="176" height="152" rx="9" fill="#282c34" stroke="#98c379" stroke-width="1.6"/>
+      <text x="268" y="72" fill="#e6e9ed" font-family="-apple-system,sans-serif" font-size="12.5" font-weight="600">Protocol &amp; SSH</text>
+      <text x="268" y="90" fill="#848d98" font-family="ui-monospace,monospace" font-size="10.5">GrafttyProtocol</text>
+      <text x="268" y="112" fill="#b8c0c9" font-family="ui-monospace,monospace" font-size="10">.midTurnSteering bit</text>
+      <text x="268" y="130" fill="#b8c0c9" font-family="ui-monospace,monospace" font-size="10">mode: .steer | .queue</text>
+      <text x="268" y="148" fill="#b8c0c9" font-family="ui-monospace,monospace" font-size="10">queuedMessages[]</text>
+      <text x="268" y="166" fill="#b8c0c9" font-family="ui-monospace,monospace" font-size="10">ChannelClient/Handler</text>
+      <text x="268" y="188" fill="#98c379" font-family="ui-monospace,monospace" font-size="10">✓ Verified · AGENT-6.240</text>
+
+      <!-- Arrow 2->3 -->
+      <path d="M430 124 L478 124" stroke="#636b78" stroke-width="1.6" marker-end="url(#a)"/>
+
+      <!-- 3. Host Queue & Broadcaster -->
+      <rect x="482" y="48" width="176" height="152" rx="9" fill="#282c34" stroke="#98c379" stroke-width="1.6"/>
+      <text x="496" y="72" fill="#e6e9ed" font-family="-apple-system,sans-serif" font-size="12.5" font-weight="600">Host Queue</text>
+      <text x="496" y="90" fill="#848d98" font-family="ui-monospace,monospace" font-size="10.5">Host + Broadcaster</text>
+      <text x="496" y="112" fill="#b8c0c9" font-family="ui-monospace,monospace" font-size="10">Shared Mac ⇄ Mobile</text>
+      <text x="496" y="130" fill="#b8c0c9" font-family="ui-monospace,monospace" font-size="10">cancel / edit / promote</text>
+      <text x="496" y="148" fill="#b8c0c9" font-family="ui-monospace,monospace" font-size="10">Auto-drain on .idle</text>
+      <text x="496" y="166" fill="#b8c0c9" font-family="ui-monospace,monospace" font-size="10">isSteer attribution</text>
+      <text x="496" y="188" fill="#98c379" font-family="ui-monospace,monospace" font-size="10">✓ Verified · 6.241–242</text>
+
+      <!-- Arrows 3->4a/b/c -->
+      <path d="M658 88 L708 56" stroke="#636b78" stroke-width="1.6" marker-end="url(#a)"/>
+      <path d="M658 124 L708 124" stroke="#636b78" stroke-width="1.6" marker-end="url(#a)"/>
+      <path d="M658 160 L708 192" stroke="#636b78" stroke-width="1.6" marker-end="url(#a)"/>
+
+      <!-- 4a. Codex -->
+      <rect x="712" y="20" width="194" height="62" rx="8" fill="#282c34" stroke="#98c379" stroke-width="1.5"/>
+      <text x="724" y="40" fill="#e6e9ed" font-family="-apple-system,sans-serif" font-size="12" font-weight="600">CodexChatSession</text>
+      <text x="724" y="56" fill="#b8c0c9" font-family="ui-monospace,monospace" font-size="10">turn/steer · turn/interrupt</text>
+      <text x="724" y="72" fill="#98c379" font-family="ui-monospace,monospace" font-size="9.5">✓ Verified · AGENT-6.243</text>
+
+      <!-- 4b. Antigravity -->
+      <rect x="712" y="93" width="194" height="62" rx="8" fill="#282c34" stroke="#98c379" stroke-width="1.5"/>
+      <text x="724" y="113" fill="#e6e9ed" font-family="-apple-system,sans-serif" font-size="12" font-weight="600">AntigravityChatSession</text>
+      <text x="724" y="129" fill="#b8c0c9" font-family="ui-monospace,monospace" font-size="10">SendUser · CancelCascade</text>
+      <text x="724" y="145" fill="#98c379" font-family="ui-monospace,monospace" font-size="9.5">✓ Verified · AGENT-6.244</text>
+
+      <!-- 4c. Claude -->
+      <rect x="712" y="166" width="194" height="62" rx="8" fill="#282c34" stroke="#98c379" stroke-width="1.5"/>
+      <text x="724" y="186" fill="#e6e9ed" font-family="-apple-system,sans-serif" font-size="12" font-weight="600">ClaudeChatSession</text>
+      <text x="724" y="202" fill="#b8c0c9" font-family="ui-monospace,monospace" font-size="10">Safe busy paste · ESC</text>
+      <text x="724" y="218" fill="#98c379" font-family="ui-monospace,monospace" font-size="9.5">✓ Verified · AGENT-6.245</text>
+    </svg>
+  </section>
+
+  <section class="layers">
+    <div class="layer done">
+      <div class="layer-top"><strong>0. Design Spec &amp; Plan</strong><span class="st done">Done</span></div>
+      <p>Defined wire compatibility, host queue, per-provider steering/interrupt semantics, UI ergonomics, and visual-progress skill guidance.</p>
+      <div class="specs">docs/superpowers/specs/2026-12-08-agent-chat-mid-turn-steering-design.md</div>
+    </div>
+
+    <div class="layer done">
+      <div class="layer-top"><strong>1. Protocol &amp; Remote SSH</strong><span class="st done">Verified</span></div>
+      <p>Feature-gated <code>.midTurnSteering</code>, submission modes, queued messages, and SSH channel handlers/client.</p>
+      <div class="specs">AGENT-6.240</div>
+    </div>
+
+    <div class="layer done">
+      <div class="layer-top"><strong>2. Host Queue &amp; Broadcaster</strong><span class="st done">Verified</span></div>
+      <p>Shared host-owned queue with cancel, edit, promote-to-steer, and automatic idle drain across Mac &amp; Mobile.</p>
+      <div class="specs">AGENT-6.241 · AGENT-6.242</div>
+    </div>
+
+    <div class="layer done">
+      <div class="layer-top"><strong>3. Codex, Antigravity &amp; Claude</strong><span class="st done">Verified</span></div>
+      <p>Native mid-turn steer &amp; interrupt per provider with safe fallback to host queue when blocked.</p>
+      <div class="specs">AGENT-6.243 · 6.244 · 6.245</div>
+    </div>
+
+    <div class="layer done">
+      <div class="layer-top"><strong>4. Mac &amp; Mobile Chat UI</strong><span class="st done">Verified</span></div>
+      <p>Always-open Steer/Queue composer, Live Status + Stop strip, editable Queue Tray, and inline <code>↳ Steered</code> markers.</p>
+      <div class="specs">AGENT-6.246</div>
+    </div>
+
+    <div class="layer done">
+      <div class="layer-top"><strong>5. Live Visual Progress Skill</strong><span class="st done">Verified</span></div>
+      <p>Update bundled <code>graftty-preview</code> skill and SessionStart hook guidance so agents build live-reloading visual progress views.</p>
+      <div class="specs">AGENT-6.247</div>
+    </div>
+  </section>
+</main>
+</body>
+</html>

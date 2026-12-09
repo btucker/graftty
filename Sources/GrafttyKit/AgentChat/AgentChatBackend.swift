@@ -11,6 +11,10 @@ protocol AgentChatBackend: Actor {
     func subscribe(features: AgentChatFeatures) -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>)
     /// Starts one turn for the submission, however often it is retried.
     func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult
+    func cancelQueued(submissionID: String) async -> Bool
+    func promoteQueued(submissionID: String, features: AgentChatFeatures) async -> Bool
+    func editQueued(submissionID: String, text: String) async -> Bool
+    func interrupt() async -> Bool
     /// Answers a request that is still pending. False for one already settled.
     func answer(requestID: String, decision: AgentChatDecision) async -> Bool
     /// Ends the session for every viewer before it returns.

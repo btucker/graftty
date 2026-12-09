@@ -6078,7 +6078,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.212** When a viewer opens Chat on an Antigravity tab, the application shall load the conversation history and follow its live updates, keeping updates that arrive while the history loads.
 
-**AGENT-6.213** When Chat sends a message to an idle Antigravity agent, the application shall send it once with the submission ID as its client message ID and reject a second message while the turn runs.
+**AGENT-6.213** When Chat sends a message to an idle Antigravity agent, the application shall send it once with the submission ID as its client message ID and reject a second legacy submission without a mode while the turn runs.
 
 **AGENT-6.214** When a viewer answers an Antigravity permission request from Chat, the application shall answer the waiting step once; a request that is already settled shall not be answered.
 
@@ -6131,6 +6131,22 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.238** If the terminal's input box holds anything but the pasted Chat text, ignoring whitespace, then the application shall not press Return and shall report the send as uncertain.
 
 **AGENT-6.239** When a pending request names the decisions it accepts, Chat shall offer only those approval buttons.
+
+**AGENT-6.240** When a viewer without the midTurnSteering feature attaches to Agent Chat, the application shall omit queued messages from snapshots and skip queued-message update events.
+
+**AGENT-6.241** When a viewer submits a queued message while a turn is active, the host shall store it in the shared session queue, broadcast the updated queue to every midTurnSteering viewer, and automatically submit the head queued message once the turn returns to idle with no pending requests.
+
+**AGENT-6.242** When a viewer cancels, edits, or promotes a queued Chat message, the host shall update the shared queue for all viewers and, on promotion, immediately submit that message as a mid-turn steer.
+
+**AGENT-6.243** When a viewer sends a mid-turn steer to an active Codex Chat tab, the application shall send turn/steer with the active turn's expectedTurnId, retry once with turn/start if the turn completed in flight, and send turn/interrupt on Stop.
+
+**AGENT-6.244** When a viewer sends a mid-turn steer to an active Antigravity Chat tab, the application shall call SendUserCascadeMessage, falling back to the host queue if refused while busy, and call CancelCascadeInvocation on Stop.
+
+**AGENT-6.245** When a viewer sends a mid-turn steer to a busy Claude Chat tab, the application shall paste and submit only if the session is busy and the terminal input box is readable and matches the expected draft, otherwise enqueueing safely until idle when the box is unreadable or a dialog is waiting. Stop shall send Escape only while busy.
+
+**AGENT-6.246** While a Chat turn is active, AgentChatModel shall keep sending enabled, clear the draft optimistically on Steer or Queue, restore it on rejection, pull the last queued message into an empty draft on edit, and mark echoed mid-turn steers for inline display.
+
+**AGENT-6.247** When Graftty prepares provider plugins, the bundled graftty-preview skill for both providers shall instruct agents to maintain a task-tailored, live-reloading HTML visual progress view during multi-step builds by updating the same previewed file as milestones land.
 
 ## CLI — CLI
 

@@ -11,6 +11,8 @@ public final class AgentChatModel {
     /// Why the last send or answer did not go through.
     public private(set) var notice: String?
     public private(set) var isSending = false
+    public private(set) var isInterrupting = false
+    private var editingQueue = false
     public var draft = "" {
         didSet {
             if !isFollowingTerminal, !draft.utf8.elementsEqual(oldValue.utf8) {
@@ -60,9 +62,15 @@ public final class AgentChatModel {
     }
 
     public var canSend: Bool {
-        guard let snapshot, snapshot.endedReason == nil, snapshot.turnState == .idle, !isSending else { return false }
+        guard let snapshot, snapshot.endedReason == nil, !isSending else { return false }
         return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+
+    public var isTurnActive: Bool { snapshot?.turnState == .active }
+    public var supportsSteering: Bool { snapshot?.queuedMessages != nil }
+    public var queuedMessages: [AgentChatQueuedMessage] { snapshot?.queuedMessages ?? [] }
+    var canEditQueued: Bool { !isSending && !editingQueue }
+    var canRecallQueued: Bool { draft.isEmpty && canEditQueued }
 
     /// Attaches and follows the conversation until the view goes away or the
     /// conversation ends.
@@ -111,59 +119,110 @@ public final class AgentChatModel {
         isBrowsingCommands = false
     }
 
-    public func send() async {
+    public func send(mode: AgentChatSubmissionMode? = nil) async {
         guard canSend, let connection, let binding = snapshot?.binding else { return }
         let text = draft
         isSending = true
         notice = nil
+        replaceDraft("")
         let submission = AgentChatSubmission(
-            binding: binding, submissionID: UUID().uuidString, text: text, expectedDraft: mirroredBase
+            binding: binding, submissionID: UUID().uuidString, text: text,
+            expectedDraft: mirroredBase, mode: mode ?? .steer
         )
         pendingSend = PendingSend(binding: binding, submissionID: submission.submissionID)
         let result = await connection.submit(submission)
         isSending = false
-        guard let pendingSend else { return } // Chat attached to a different conversation.
+        guard let pendingSend, pendingSend.submissionID == submission.submissionID else { return }
         switch result {
         case .accepted:
             self.pendingSend = nil
-            // Only the text that was sent is cleared; later typing stays.
-            if draft.hasPrefix(text) { draft.removeFirst(text.count) }
             if draft.isEmpty { isDraftExpanded = false }
-            notice = nil
-            // The terminal's box was emptied to send; follow it from empty.
-            mirroredBase = nil
-            followTerminalDraft()
+            // An accepted queue entry may leave the terminal draft in place.
+            if snapshot?.terminalDraft != submission.expectedDraft || submission.expectedDraft == "" {
+                mirroredBase = nil
+                followTerminalDraft()
+            }
         case .uncertain:
             if pendingSend.sawEcho {
                 finishConfirmedSend(pendingSend)
-            } else if notice == nil {
-                notice = Self.uncertainNotice
+            } else {
+                if !pendingSend.draftWasEdited { replaceDraft(text) }
+                if notice == nil { notice = Self.uncertainNotice }
             }
         case .rejected(let reason):
             self.pendingSend = nil
+            if !pendingSend.draftWasEdited { replaceDraft(text) }
             notice = rejectionMessage(reason, text: text)
             if reason == .draftChanged {
                 // The viewer has now been shown the terminal's draft.
-                if draft == (mirroredBase ?? "") {
-                    followTerminalDraft(rebasing: true)
-                } else {
-                    mirroredBase = snapshot?.terminalDraft
-                }
+                mirroredBase = snapshot?.terminalDraft
             }
         }
     }
 
+    public func queue() async {
+        guard supportsSteering else { return }
+        await send(mode: .queue)
+    }
+
+    public func cancelQueued(_ id: String) async {
+        guard let connection, let binding = snapshot?.binding else { return }
+        let accepted = await connection.cancelQueued(binding, id)
+        if !accepted, snapshot?.binding == binding {
+            notice = "This message could not be removed from the queue."
+        }
+    }
+
+    public func promoteQueued(_ id: String) async {
+        guard let connection, let binding = snapshot?.binding else { return }
+        let accepted = await connection.promoteQueued(binding, id)
+        if !accepted, snapshot?.binding == binding {
+            notice = "This message could not be sent now."
+        }
+    }
+
+    /// Moves a queued message back to this viewer's composer.
+    public func editQueued(_ id: String) async {
+        guard canEditQueued, let connection, let binding = snapshot?.binding,
+              let message = queuedMessages.first(where: { $0.id == id }) else { return }
+        editingQueue = true
+        defer { editingQueue = false }
+        let accepted = await connection.cancelQueued(binding, id)
+        guard snapshot?.binding == binding else { return }
+        if accepted {
+            // Keep any existing draft, including text typed while the host answered.
+            draft = draft.isEmpty ? message.text : "\(message.text)\n\n\(draft)"
+        } else {
+            notice = "This message could not be moved back to your draft."
+        }
+    }
+
+    public func interrupt() async {
+        guard isTurnActive, !isInterrupting, supportsSteering,
+              let connection, let binding = snapshot?.binding else { return }
+        isInterrupting = true
+        defer { isInterrupting = false }
+        let accepted = await connection.interrupt(binding)
+        if !accepted, snapshot?.binding == binding, isTurnActive {
+            notice = "The agent could not stop this turn."
+        }
+    }
+
+    private func replaceDraft(_ text: String) {
+        isFollowingTerminal = true
+        draft = text
+        isFollowingTerminal = false
+    }
+
     /// An untouched composer takes the terminal's draft; an edited one keeps
     /// the user's text.
-    private func followTerminalDraft(rebasing: Bool = false) {
+    private func followTerminalDraft() {
         guard let mirrored = snapshot?.terminalDraft else { return }
         mirrorsTerminal = true
-        guard !isSending, rebasing || draft == (mirroredBase ?? "") else { return }
+        guard !isSending, draft == (mirroredBase ?? "") else { return }
         mirroredBase = mirrored
         guard draft != mirrored else { return }
-        isFollowingTerminal = true
-        draft = mirrored
-        isFollowingTerminal = false
+        replaceDraft(mirrored)
     }
 
     private func rejectionMessage(_ reason: AgentChatRejection, text: String) -> String {

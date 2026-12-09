@@ -40,6 +40,27 @@ struct AgentChatBroadcasterTests {
         #expect(modernEvents.first == .terminalDraft("more"))
     }
 
+    @Test("@spec AGENT-6.240: When a viewer without the midTurnSteering feature attaches to Agent Chat, the application shall omit queued messages from snapshots and skip queued-message update events.")
+    func queueIsOnlyVisibleToNegotiatedViewers() async {
+        var feed = AgentChatBroadcaster(binding: binding)
+        feed.enqueue(submissionID: "q", text: "Follow up")
+        let (legacy, legacyUpdates) = feed.subscribe(features: .terminalDraft)
+        let (modern, modernUpdates) = feed.subscribe(features: .midTurnSteering)
+        #expect(legacy.queuedMessages == nil)
+        #expect(modern.queuedMessages?.map(\.text) == ["Follow up"])
+        let edited = feed.editQueued(submissionID: "q", text: "Edited")
+        #expect(edited)
+        feed.finish(reason: "done")
+        var legacyIterator = legacyUpdates.makeAsyncIterator()
+        var modernIterator = modernUpdates.makeAsyncIterator()
+        #expect(await legacyIterator.next()?.event == .ended(reason: "done"))
+        if case .queuedMessages(let queue) = await modernIterator.next()?.event {
+            #expect(queue.map(\.text) == ["Edited"])
+        } else {
+            Issue.record("Missing queue update")
+        }
+    }
+
     @Test func finishEndsEveryStream() async {
         var broadcaster = AgentChatBroadcaster(binding: binding)
         let (_, first) = broadcaster.subscribe(features: [])

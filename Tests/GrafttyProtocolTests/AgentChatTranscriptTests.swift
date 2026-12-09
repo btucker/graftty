@@ -119,12 +119,28 @@ struct AgentChatTranscriptTests {
         let submission = try decoder.decode(AgentChatSubmission.self, from: Data(
             #"{"binding":{"agentID":"a","assignmentID":"A","conversationID":"c"},"submissionID":"s","text":"hi"}"#.utf8))
         #expect(submission.expectedDraft == nil)
+        #expect(submission.mode == nil)
         let request = try decoder.decode(AgentChatPendingRequest.self, from: Data(
             #"{"id":"r","kind":"commandApproval","summary":"ls","canAnswerInChat":true}"#.utf8))
         #expect(request.decisions == nil)
         let snapshot = try decoder.decode(AgentChatSnapshot.self, from: JSONEncoder().encode(
             AgentChatSnapshot(binding: AgentChatBinding(agentID: "a", assignmentID: "A", conversationID: "c"))))
         #expect(snapshot.terminalDraft == nil)
+        #expect(snapshot.queuedMessages == nil)
+    }
+
+    @Test func queueUpdatesReplaceTheSnapshotQueueAndEndClearsIt() throws {
+        var transcript = transcript()
+        let message = AgentChatQueuedMessage(submissionID: "q", text: "Later", createdAt: Date())
+        let update = AgentChatUpdate(sequence: 1, event: .queuedMessages([message]))
+        let data = try JSONEncoder().encode(update)
+        let decoded = try JSONDecoder().decode(AgentChatUpdate.self, from: data)
+        transcript.apply(decoded)
+        #expect(transcript.snapshot.queuedMessages == [message])
+        transcript.apply(.queuedMessages([]))
+        #expect(transcript.snapshot.queuedMessages == [])
+        transcript.apply(.ended(reason: "Done"))
+        #expect(transcript.snapshot.queuedMessages == nil)
     }
 
     @Test func terminalDraftEventsSetTheSnapshotDraft() {
@@ -140,5 +156,7 @@ struct AgentChatTranscriptTests {
         #expect(AgentChatFeatures(names: ["terminalDraft", "fromTheFuture"]) == .terminalDraft)
         #expect(AgentChatFeatures(names: nil) == [])
         #expect(AgentChatFeatures.terminalDraft.names == ["terminalDraft"])
+        let modern: AgentChatFeatures = [.terminalDraft, .midTurnSteering]
+        #expect(AgentChatFeatures(names: modern.names) == modern)
     }
 }

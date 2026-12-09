@@ -63,6 +63,10 @@ struct AgentChatChannelClientTests {
                 }
             case .answer(_, let requestID, _):
                 write(.answered(requestID: requestID, accepted: true), on: channel)
+            case .cancelQueued(_, let id), .promoteQueued(_, let id), .editQueued(_, let id, _):
+                write(.queueUpdated(submissionID: id, accepted: true), on: channel)
+            case .interrupt:
+                write(.interrupted(accepted: true), on: channel)
             }
         }
     }
@@ -113,12 +117,38 @@ struct AgentChatChannelClientTests {
             return
         }
         #expect(snapshot == host.snapshot)
-        #expect(host.received == [.open(worktreePath: "/repo/wt", agentID: "codex-1", features: ["terminalDraft"])])
+        #expect(host.received == [.open(worktreePath: "/repo/wt", agentID: "codex-1", features: ["terminalDraft", "midTurnSteering"])])
 
         let update = AgentChatUpdate(sequence: 1, event: .turnState(.active))
         host.push(update)
         var iterator = updates.makeAsyncIterator()
         #expect(await iterator.next() == update)
+        await link.close()
+    }
+
+    @Test(arguments: [false, true])
+    func queueActionsRequireHostSupport(negotiated: Bool) async throws {
+        let host = Host()
+        if negotiated { host.snapshot.queuedMessages = [] }
+        let (link, connection) = try await connect(host)
+        guard case .attached(_, let updates) = await connection.open() else {
+            Issue.record("expected the conversation")
+            return
+        }
+        defer { withExtendedLifetime(updates) {} }
+
+        let binding = Self.binding
+        #expect(await connection.editQueued(binding, "edit", "Revised") == negotiated)
+        #expect(await connection.promoteQueued(binding, "edit") == negotiated)
+        #expect(await connection.cancelQueued(binding, "cancel") == negotiated)
+        #expect(await connection.interrupt(binding) == negotiated)
+        let actions: [AgentChatClientMessage] = [
+            .editQueued(binding: binding, submissionID: "edit", text: "Revised"),
+            .promoteQueued(binding: binding, submissionID: "edit"),
+            .cancelQueued(binding: binding, submissionID: "cancel"),
+            .interrupt(binding: binding),
+        ]
+        #expect(Array(host.received.dropFirst()) == (negotiated ? actions : []))
         await link.close()
     }
 

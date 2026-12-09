@@ -16,6 +16,10 @@ struct AgentChatBroadcaster {
 
     private var transcript: AgentChatTranscript
     private var subscribers: [UUID: Subscriber] = [:]
+    private(set) var queuedMessages: [AgentChatQueuedMessage] = []
+    private var queuedInFlight: String?
+    private var blockedHead: String?
+    private var steeredSubmissionIDs: Set<String> = []
     private var submissions: [String: AgentChatSubmissionResult] = [:]
 
     init(binding: AgentChatBinding) {
@@ -27,9 +31,22 @@ struct AgentChatBroadcaster {
 
     /// Folds `event` into the transcript and sends it to every viewer that
     /// can decode it.
-    mutating func emit(_ event: AgentChatEvent) {
+    mutating func emit(_ incoming: AgentChatEvent) {
+        guard !isEnded else { return }
+        var event = incoming
+        if case .item(var item) = event, item.kind == .user,
+           let id = item.submissionID, steeredSubmissionIDs.contains(id) {
+            item.isSteer = true
+            event = .item(item)
+        }
         let update = AgentChatUpdate(sequence: transcript.snapshot.sequence + 1, event: event)
         transcript.apply(update)
+        if case .ended = event {
+            queuedMessages.removeAll()
+            queuedInFlight = nil
+            blockedHead = nil
+            steeredSubmissionIDs.removeAll()
+        }
         for subscriber in subscribers.values where Self.delivers(event, to: subscriber.features) {
             subscriber.continuation.yield(update)
         }
@@ -56,6 +73,11 @@ struct AgentChatBroadcaster {
         var snapshot = transcript.snapshot
         if snapshot.items.count > Self.snapshotItemLimit {
             snapshot.items.removeFirst(snapshot.items.count - Self.snapshotItemLimit)
+        }
+        if !isEnded, features.contains(.midTurnSteering) {
+            snapshot.queuedMessages = queuedMessages
+        } else {
+            snapshot.queuedMessages = nil
         }
         if !features.contains(.terminalDraft) { snapshot.terminalDraft = nil }
         return (snapshot, stream)
@@ -88,8 +110,80 @@ struct AgentChatBroadcaster {
         submissions[submissionID] = result
     }
 
+    mutating func markSteered(_ submissionID: String) {
+        steeredSubmissionIDs.insert(submissionID)
+    }
+
+    mutating func unmarkSteered(_ submissionID: String) {
+        steeredSubmissionIDs.remove(submissionID)
+    }
+
+    mutating func enqueue(submissionID: String, text: String) {
+        guard !isEnded, rememberedResult(for: submissionID) == nil else { return }
+        remember(.accepted, for: submissionID)
+        queuedMessages.append(.init(submissionID: submissionID, text: text, createdAt: Date()))
+        emit(.queuedMessages(queuedMessages))
+    }
+
+    mutating func cancelQueued(submissionID: String) -> Bool {
+        guard queuedInFlight != submissionID,
+              let index = queuedMessages.firstIndex(where: { $0.id == submissionID }) else { return false }
+        queuedMessages.remove(at: index)
+        if blockedHead == submissionID { blockedHead = nil }
+        emit(.queuedMessages(queuedMessages))
+        return true
+    }
+
+    mutating func editQueued(submissionID: String, text: String) -> Bool {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              queuedInFlight != submissionID,
+              let index = queuedMessages.firstIndex(where: { $0.id == submissionID }) else { return false }
+        queuedMessages[index].text = text
+        if blockedHead == submissionID { blockedHead = nil }
+        emit(.queuedMessages(queuedMessages))
+        return true
+    }
+
+    var canDrainQueue: Bool {
+        guard !isEnded, queuedInFlight == nil, let head = queuedMessages.first else { return false }
+        return snapshot.turnState == .idle && snapshot.requests.isEmpty && head.id != blockedHead
+    }
+
+    /// Keep a claimed item in place until the provider answers. A competing
+    /// viewer cannot edit or cancel a message while it is being delivered.
+    mutating func claimQueued(submissionID: String? = nil) -> AgentChatQueuedMessage? {
+        guard !isEnded, queuedInFlight == nil else { return nil }
+        let message: AgentChatQueuedMessage?
+        if let submissionID {
+            message = queuedMessages.first { $0.id == submissionID }
+        } else {
+            guard canDrainQueue else { return nil }
+            message = queuedMessages.first
+        }
+        queuedInFlight = message?.id
+        return message
+    }
+
+    mutating func releaseQueued(_ id: String, result: AgentChatSubmissionResult) {
+        guard queuedInFlight == id else { return }
+        queuedInFlight = nil
+        switch result {
+        case .accepted, .uncertain:
+            _ = cancelQueued(submissionID: id)
+            if result == .uncertain {
+                emit(.item(.init(id: "queued-delivery-" + id, turnID: nil, kind: .notice,
+                    text: "The agent may have received a queued message.", isComplete: true)))
+            }
+        case .rejected(let reason):
+            // A busy provider can retry once it settles. A draft conflict or
+            // other refusal stays at the head until a viewer edits or removes it.
+            if reason != .busy, queuedMessages.first?.id == id { blockedHead = id }
+        }
+    }
+
     private static func delivers(_ event: AgentChatEvent, to features: AgentChatFeatures) -> Bool {
         if case .terminalDraft = event { return features.contains(.terminalDraft) }
+        if case .queuedMessages = event { return features.contains(.midTurnSteering) }
         return true
     }
 }

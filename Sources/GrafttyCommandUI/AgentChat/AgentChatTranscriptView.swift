@@ -25,7 +25,8 @@ struct AgentChatTranscriptView: View {
                     AgentChatMessageRow(item: item)
                 }
             }
-            if snapshot.turnState == .active, snapshot.endedReason == nil, currentStep == nil {
+            if snapshot.queuedMessages == nil, snapshot.turnState == .active,
+               snapshot.endedReason == nil, currentStep == nil {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("Working…").font(.callout).foregroundStyle(.secondary)
@@ -50,7 +51,7 @@ private struct AgentChatMessageRow: View {
     var body: some View {
         switch item.kind {
         case .user:
-            AgentChatUserMessage(id: item.id, text: item.text)
+            AgentChatUserMessage(id: item.id, text: item.text, isSteered: item.isSteer == true)
         case .agent:
             if item.isComplete {
                 AgentChatMarkdownView(source: item.text).equatable()
@@ -71,12 +72,17 @@ private struct AgentChatMessageRow: View {
 struct AgentChatUserMessage: View {
     let id: String
     let text: String
+    var isSteered = false
     @State private var expanded = false
     @State private var fullHeight: CGFloat = 0
     @State private var collapsedHeight: CGFloat = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if isSteered {
+                Label("Steered", systemImage: "arrow.turn.down.right")
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            }
             Text(text)
                 .lineLimit(expanded ? nil : 9)
                 .textSelection(.enabled)
@@ -106,8 +112,11 @@ struct AgentChatUserMessage: View {
         .padding(.horizontal, 14).padding(.vertical, 11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(alignment: .leading) {
+            if isSteered { Capsule().fill(.orange.opacity(0.65)).frame(width: 2).padding(.vertical, 6) }
+        }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Your message")
+        .accessibilityLabel(isSteered ? "Steered message" : "Your message")
     }
 
     /// These labels measure the same width without participating in layout.
