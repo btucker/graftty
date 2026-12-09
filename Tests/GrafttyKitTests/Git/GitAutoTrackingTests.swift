@@ -387,7 +387,13 @@ struct GitAutoTrackingTests {
         let (root, clone, _) = try await makeClonedRepoOffMain()
         defer { try? FileManager.default.removeItem(at: root) }
         try #require(try await shellInRepoOffMain("printf 'ALPHA\\nbeta\\ngamma\\n' > file.txt && git commit -am remote && git push", at: root.appendingPathComponent("seed")) == 0)
-        try #require(try await shellInRepoOffMain("git fetch origin && echo local > local.txt && git add local.txt && git commit -m local", at: clone) == 0)
+        // The pull creates a merge commit through the app's own Git runner,
+        // which does not inherit the helper's identity variables; CI runners
+        // have no global identity, so set the repository's own, as users do.
+        try #require(try await shellInRepoOffMain("""
+            git config user.name Test && git config user.email test@test.com && \
+            git fetch origin && echo local > local.txt && git add local.txt && git commit -m local
+            """, at: clone) == 0)
         let run = try await runRealTracker(at: clone)
         #expect(run.handoffs.isEmpty)
         let remote = try #require(run.before.remoteCommit)
