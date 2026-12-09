@@ -64,6 +64,78 @@ struct SidebarWidthPreferenceTests {
         #expect(model.savedWidth == 240)
     }
 
+    @Test("trackSidebarWidth persists rendered width without publishing SidebarWidthKey")
+    @MainActor
+    func trackSidebarWidthPersistsWithoutPreferenceKey() async throws {
+        _ = NSApplication.shared
+        let model = DirectWidthFixture()
+        model.isEnabled = false
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 320, height: 100),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = NSHostingView(rootView: DirectWidthObserverFixture(model: model))
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        // While disabled, width is observed but not scheduled.
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(model.pendingWrite == nil)
+        #expect(model.observedPreferenceWidth == 0)
+
+        // Enabling later schedules the previously observed width without requiring another resize.
+        model.isEnabled = true
+        for _ in 0..<50 where model.pendingWrite == nil { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(model.pendingWrite != nil)
+        #expect(model.observedPreferenceWidth == 0)
+        #expect(model.savedWidth == 240)
+
+        model.pendingWrite?()
+        #expect(model.savedWidth == 320)
+
+        // Resizing schedules a new debounced write; disappearing cancels it.
+        model.pendingWrite = nil
+        window.setContentSize(NSSize(width: 380, height: 100))
+        for _ in 0..<50 where model.pendingWrite == nil { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(model.pendingWrite != nil)
+
+        model.isVisible = false
+        for _ in 0..<50 where model.pendingWrite != nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(model.pendingWrite == nil)
+        #expect(model.savedWidth == 320)
+    }
+
+    @MainActor
+    private final class DirectWidthFixture: ObservableObject {
+        @Published var isVisible = true
+        @Published var isEnabled = true
+        var savedWidth = 240.0
+        var observedPreferenceWidth = 0.0
+        var pendingWrite: (@MainActor () -> Void)?
+    }
+
+    private struct DirectWidthObserverFixture: View {
+        @ObservedObject var model: DirectWidthFixture
+
+        var body: some View {
+            Group {
+                if model.isVisible {
+                    Color.clear
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .trackSidebarWidth(
+                            to: Binding(get: { model.savedWidth }, set: { model.savedWidth = $0 }),
+                            when: model.isEnabled
+                        )
+                        .environment(\.sidebarWidthDebounce, SidebarWidthDebounce { write in
+                            model.pendingWrite = write
+                            return { model.pendingWrite = nil }
+                        })
+                }
+            }
+            .onPreferenceChange(SidebarWidthKey.self) { width in
+                model.observedPreferenceWidth = width
+            }
+        }
+    }
+
     @MainActor
     private final class WidthFixture: ObservableObject {
         @Published var isVisible = true

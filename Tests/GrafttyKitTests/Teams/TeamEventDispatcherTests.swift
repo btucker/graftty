@@ -281,6 +281,46 @@ struct TeamEventDispatcherTests {
         #expect(messages.first?.kind == "team_member_left")
     }
 
+    @Test("@spec GIT-6.11: When an automatic main-checkout pull hands off unfinished work, the application shall append one auto_track_handoff inbox row to the main worktree naming the stash commit, the apply and drop-by-index commands for that commit, and Git's error, without suggesting git stash pop, and shall raise a sidebar notice on the main worktree.")
+    func autoTrackHandoffAddressesMainWorktree() throws {
+        let root = try makeTempDir()
+        let repo = TeamTestFixtures.makeRepo(path: "/repo", displayName: "repo", branches: ["main"])
+        let inbox = TeamInbox(rootDirectory: root)
+        let dispatcher = TeamEventDispatcher(inbox: inbox, preferencesProvider: { TeamEventRoutingPreferences() },
+                                             templateProvider: { "" })
+        let commit = String(repeating: "c", count: 40)
+        let handoff = GitAutoTracking.PullHandoff(path: "/repo", branch: "main", stash: .unapplied(commit: commit),
+                                                  detail: "CONFLICT (content): Merge conflict in file.txt")
+        try dispatcher.dispatchAutoTrackHandoff(handoff, repos: [repo])
+        try dispatcher.dispatchAutoTrackHandoff(.init(path: "/elsewhere", branch: "main", stash: nil, detail: "x"), repos: [repo])
+
+        let messages = try inbox.messages(teamID: TeamLookup.id(forRepoPath: "/repo"))
+        let message = try #require(messages.first)
+        #expect(messages.count == 1)
+        #expect(message.kind == "auto_track_handoff")
+        #expect(message.to.worktree == "/repo")
+        #expect(message.body.contains("git stash apply \(commit)"))
+        #expect(message.body.contains("git stash drop stash@{<index>}"))
+        #expect(message.body.contains("CONFLICT (content): Merge conflict in file.txt"))
+        #expect(message.body.contains("Do not use `git stash pop`"))
+
+        var repos = [repo]
+        GitAutoTracking.raiseNotice(for: handoff, in: &repos, at: Date(timeIntervalSince1970: 1))
+        let attention = try #require(repos[0].worktrees.first(where: { $0.path == "/repo" })?.attention)
+        #expect(attention.text == "Auto-track pull stashed changes")
+        #expect(Attention.isValidText(attention.text))
+        GitAutoTracking.raiseNotice(for: .init(path: "/repo", branch: "main", stash: nil, detail: "x"), in: &repos, at: Date())
+        #expect(repos[0].worktrees.first(where: { $0.path == "/repo" })?.attention?.text == "Auto-track pull failed")
+    }
+
+    @Test func autoTrackHandoffWithoutStashCoversMergeInProgress() throws {
+        let event = TeamChannelEvents.autoTrackHandoff(.init(path: "/repo", branch: "main", stash: nil, detail: "CONFLICT"))
+        guard case let .event(_, _, body) = event else { throw CancellationError() }
+        // A clean checkout can still stop mid-merge; pulling again would fail.
+        #expect(body.contains("If it left a merge in progress, finish or abort it"))
+        #expect(!body.contains("still in the working tree"))
+    }
+
     @Test("""
     @spec AGENT-6.20: When the dispatcher writes a routable-event system row that carries a provider attribute, the application shall persist that provider on the inbox row as its source.
     """)

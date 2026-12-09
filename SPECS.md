@@ -1286,6 +1286,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-6.8** When auto-tracking resolves an existing local default branch and its origin tracking ref, the application shall read both commit IDs with one Git command.
 
+**GIT-6.9** When Auto-Track Remote pulls a main checkout that has uncommitted or untracked changes, the application shall stash them under a unique message, pull with merge reconciliation, reapply that stash by commit ID, and drop it once it reapplies cleanly, leaving nested linked worktrees untouched.
+
+**GIT-6.10** If an automatic main-checkout pull fails or its stash does not reapply cleanly, then the application shall keep any unapplied stash, restore the changes itself under a fresh time budget when no merge is in progress, and hand off the stash commit ID and everything Git printed about the failure for the main checkout's agent and the user to resolve.
+
+**GIT-6.11** When an automatic main-checkout pull hands off unfinished work, the application shall append one auto_track_handoff inbox row to the main worktree naming the stash commit, the apply and drop-by-index commands for that commit, and Git's error, without suggesting git stash pop, and shall raise a sidebar notice on the main worktree.
+
+**GIT-6.12** When Auto-Track Remote reapplies stashed main-checkout changes whose staged part still applies to the pulled commit, the application shall restore those changes as staged.
+
+**GIT-6.13** While the main checkout has a merge, cherry-pick, or revert waiting to be committed, Auto-Track Remote shall neither stash nor pull it.
+
 ## ATTN — Attention Notification System
 
 ### ATTN-1.x — CLI Tool
@@ -1475,6 +1485,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERSIST-2.13** While a state write is in flight, the application shall replace queued snapshots with the latest submitted snapshot before starting the next write.
 
 **PERSIST-2.14** When a Mac window changes its shared application state binding, the application shall schedule the current state for saving without waiting for a scene update.
+
+**PERSIST-2.15** When a caller waits for the next coalesced `AppState` save, the application shall preserve the armed debounce timer, resume once that snapshot or a newer one is durably written, and propagate any write failure.
+
+**PERSIST-2.16** While referenced worktree history revisions are unchanged since the previous successful save, the application shall skip scanning and synchronizing `worktree-history` while still performing a full orphan sweep on the first save after launch or after a save failure.
 
 ### PERSIST-3.x — Restore on Launch
 
@@ -6214,7 +6228,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CLI-1.10** When a running subprocess closes an output pipe, the application shall deliver its buffered output to the streaming observer before the subprocess exits.
 
-**CLI-1.11** When env cannot find the requested command, the application shall report a typed command-not-found error on macOS and Linux.
+**CLI-1.11** When CLIRunner cannot find the requested command, the application shall report a typed command-not-found error on macOS and Linux.
 
 **CLI-1.12** When a command runs and exits 127, the application shall preserve its exit status and stderr.
 
