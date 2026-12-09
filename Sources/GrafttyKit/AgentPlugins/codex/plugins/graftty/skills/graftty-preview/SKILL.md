@@ -31,6 +31,8 @@ Make the explanation readable without JavaScript, remote fonts, libraries, or ne
 
 When building a multi-step feature, architecture, refactor, or UI, create a self-contained HTML progress view early and open it with `graftty preview`. Choose a visual that fits the work. Use an architecture diagram to show which components are planned, in progress, or verified, a state diagram to show which transitions work, or a component preview to show a UI as it takes shape. Show what changed and what the checks confirmed.
 
+Also capture how the architecture and plan evolved as you build: call out what was originally planned, what changed when real constraints or surprises appeared, and why — not just green checkmarks.
+
 Save updates to the same HTML file as milestones land. Graftty reloads the preview in place when you save, so one open preview follows the build.
 
 ## Native preview

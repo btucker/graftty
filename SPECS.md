@@ -6146,7 +6146,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.246** While a Chat turn is active, AgentChatModel shall keep sending enabled, clear the draft optimistically on Steer or Queue, restore it on rejection, pull the last queued message into an empty draft on edit, and mark echoed mid-turn steers for inline display.
 
-**AGENT-6.247** When Graftty prepares provider plugins, the bundled graftty-preview skill for both providers shall instruct agents to maintain a task-tailored, live-reloading HTML visual progress view during multi-step builds by updating the same previewed file as milestones land.
+**AGENT-6.247** When Graftty prepares provider plugins, the bundled graftty-preview skill for both providers shall instruct agents to maintain a task-tailored, live-reloading HTML visual progress view during multi-step builds by updating the same previewed file as milestones land and showing how the architecture and plan evolved.
 
 ## CLI — CLI
 

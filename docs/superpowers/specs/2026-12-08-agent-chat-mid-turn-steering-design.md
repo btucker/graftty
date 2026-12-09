@@ -180,7 +180,7 @@ Promote/write each `@spec` as a Swift Testing `@Test` (Linux-compatible in `Graf
 - **AGENT-6.244** When a viewer sends a mid-turn steer to an active Antigravity Chat tab, the application shall call `SendUserCascadeMessage` (falling back to the host queue if refused while busy), and call `CancelCascadeInvocation` on Stop.
 - **AGENT-6.245** When a viewer sends a mid-turn steer to a busy Claude Chat tab, the application shall paste and submit only if the session is busy (never waiting on a dialog) and the terminal input box is readable and matches the expected draft, otherwise enqueueing safely until idle; Stop shall send Escape only while busy.
 - **AGENT-6.246** While a Chat turn is active, `AgentChatModel` shall keep sending enabled, clear the draft optimistically on Steer or Queue (restoring it on rejection), pull the last queued message into an empty draft on edit, and mark echoed mid-turn steers for inline display.
-- **AGENT-6.247** When Graftty prepares provider plugins, the bundled `graftty-preview` skill for both providers shall instruct agents to maintain a task-tailored, live-reloading HTML visual progress view during multi-step builds by updating the same previewed file as milestones land.
+- **AGENT-6.247** When Graftty prepares provider plugins, the bundled `graftty-preview` skill for both providers shall instruct agents to maintain a task-tailored, live-reloading HTML visual progress view during multi-step builds by updating the same previewed file as milestones land and showing how the architecture and plan evolved.
 
 ---
 
