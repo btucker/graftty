@@ -185,6 +185,10 @@ struct MainWindow: View {
                 pendingAddWorktree: $pendingAddWorktree,
                 navigation: sidebarNavigation
             )
+            .trackSidebarWidth(to: Binding(
+                get: { appState.sidebarWidth },
+                set: { if isActiveWorkspaceWindow { appState.sidebarWidth = $0 } }
+            ), when: true)
             .navigationSplitViewColumnWidth(
                 min: minimumSidebarWidth,
                 ideal: max(minimumSidebarWidth, appState.sidebarWidth),
@@ -340,10 +344,6 @@ struct MainWindow: View {
         .focusedSceneValue(\.addWorktreeAction, addWorktreeAction)
         .focusedSceneValue(\.addRepositoryAction, addRepository)
         .focusedSceneValue(\.worktreeNavAction, worktreeNavAction)
-        .persistSidebarWidth(to: Binding(
-            get: { appState.sidebarWidth },
-            set: { if isActiveWorkspaceWindow { appState.sidebarWidth = $0 } }
-        ), when: true)
         .onChange(of: selectedVoicePaneID) { _, _ in
             voiceDictation.cancel()
         }

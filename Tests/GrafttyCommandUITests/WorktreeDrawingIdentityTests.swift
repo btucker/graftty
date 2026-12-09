@@ -29,6 +29,49 @@ struct WorktreeDrawingWashTests {
         #expect(WorktreeHeaderWash(identity: .drawing(revision: "r", emoji: nil), project: nil, iconData: nil,
                                    background: .black, isDark: true) == nil)
     }
+
+    @Test func equalityUsesRevisionKeyAndCorruptDataFallsBack() throws {
+        // Two distinct valid PNG buffers sharing the same revision and byte count compare equal without byte diffs.
+        let pngA = try solidPNG(red: 1, green: 0, blue: 0)
+        let pngB = try solidPNG(red: 0, green: 0, blue: 1)
+        let sameCountData = Data(repeating: 0xBB, count: pngA.count)
+        let washA = try #require(WorktreeHeaderWash(identity: .drawing(revision: "r:99", emoji: "🧪"),
+                                                    project: nil, iconData: pngA, background: .black, isDark: true))
+        let washB = try #require(WorktreeHeaderWash(identity: .drawing(revision: "r:99", emoji: "🧪"),
+                                                    project: nil, iconData: sameCountData, background: .black, isDark: true))
+        let washC = try #require(WorktreeHeaderWash(identity: .drawing(revision: "r:100", emoji: "🧪"),
+                                                    project: nil, iconData: pngB, background: .black, isDark: true))
+        #expect(washA == washB)
+        #expect(washA != washC)
+
+        // Corrupt non-image bytes still fall back to emoji or initials.
+        let corrupt = Data([0x01, 0x02, 0x03, 0x04])
+        #expect(WorktreeHeaderWash(identity: .drawing(revision: "r:corrupt", emoji: "🗃️"),
+                                   project: nil, iconData: corrupt, background: .black, isDark: true)?.glyph == .emoji("🗃️"))
+        let corruptProj = SidebarProject(id: "p", repositoryID: "/p", name: "Graftty", iconRevision: "rev-corrupt")
+        if case .initials = WorktreeHeaderWash(identity: .project, project: corruptProj, iconData: corrupt,
+                                               background: .black, isDark: true)?.glyph {
+            // Expected fallback.
+        } else {
+            Issue.record("Expected corrupt project icon bytes to fall back to initials")
+        }
+
+        // Project icon equality also keys on iconRevision rather than comparing raw bytes.
+        let projA = SidebarProject(id: "p", repositoryID: "/p", name: "P", iconRevision: "rev-1")
+        let projB = SidebarProject(id: "p", repositoryID: "/p", name: "P", iconRevision: "rev-2")
+        let pWash1 = try #require(WorktreeHeaderWash(identity: .project, project: projA, iconData: pngA, background: .black, isDark: true))
+        let pWash2 = try #require(WorktreeHeaderWash(identity: .project, project: projA, iconData: sameCountData, background: .black, isDark: true))
+        let pWash3 = try #require(WorktreeHeaderWash(identity: .project, project: projB, iconData: pngB, background: .black, isDark: true))
+        #expect(pWash1 == pWash2)
+        #expect(pWash1 != pWash3)
+
+        // WorktreeHeaderWashView conforms to Equatable and accepts an explicit size.
+        let view1 = WorktreeHeaderWashView(wash: washA, size: CGSize(width: 800, height: 64))
+        let view2 = WorktreeHeaderWashView(wash: washB, size: CGSize(width: 800, height: 64))
+        let view3 = WorktreeHeaderWashView(wash: washA, size: CGSize(width: 900, height: 64))
+        #expect(view1 == view2)
+        #expect(view1 != view3)
+    }
 }
 
 @MainActor
