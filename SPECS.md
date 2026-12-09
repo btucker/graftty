@@ -1282,6 +1282,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-6.8** When auto-tracking resolves an existing local default branch and its origin tracking ref, the application shall read both commit IDs with one Git command.
 
+**GIT-6.9** When Auto-Track Remote pulls a main checkout that has uncommitted or untracked changes, the application shall stash them under a unique message, pull with merge reconciliation, reapply that stash by commit ID, and drop it once it reapplies cleanly, leaving nested linked worktrees untouched.
+
+**GIT-6.10** If an automatic main-checkout pull fails or its stash does not reapply cleanly, then the application shall keep any unapplied stash, restore the changes itself under a fresh time budget when no merge is in progress, and hand off the stash commit ID and everything Git printed about the failure for the main checkout's agent and the user to resolve.
+
+**GIT-6.11** When an automatic main-checkout pull hands off unfinished work, the application shall append one auto_track_handoff inbox row to the main worktree naming the stash commit, the apply and drop-by-index commands for that commit, and Git's error, without suggesting git stash pop, and shall raise a sidebar notice on the main worktree.
+
+**GIT-6.12** When Auto-Track Remote reapplies stashed main-checkout changes whose staged part still applies to the pulled commit, the application shall restore those changes as staged.
+
+**GIT-6.13** While the main checkout has a merge, cherry-pick, or revert waiting to be committed, Auto-Track Remote shall neither stash nor pull it.
+
 ## ATTN — Attention Notification System
 
 ### ATTN-1.x — CLI Tool

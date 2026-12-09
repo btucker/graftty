@@ -41,6 +41,7 @@ public enum TeamChannelEvents {
         public static let message       = "team_message"
         public static let memberJoined  = "team_member_joined"
         public static let memberLeft    = "team_member_left"
+        public static let autoTrackHandoff = "auto_track_handoff"
     }
 
     /// Wire-format event-type strings used in inbox `kind` fields and as
@@ -111,4 +112,35 @@ public enum TeamChannelEvents {
         )
     }
 
+    // MARK: - auto_track_handoff (GIT-6.11)
+
+    /// Tells the main checkout's agent how to finish an automatic pull. The
+    /// stash stack is shared by every worktree, so the instructions name the
+    /// entry by commit ID and never use `git stash pop`.
+    public static func autoTrackHandoff(_ handoff: GitAutoTracking.PullHandoff) -> ChannelServerMessage {
+        let drop = "then drop only that entry: find its index with `git stash list --format='%H %gs'` and run `git stash drop stash@{<index>}`. Do not use `git stash pop`; the stash stack is shared with other worktrees."
+        let steps: String
+        switch handoff.stash {
+        case .unapplied(let commit):
+            steps = "Your uncommitted changes are saved in stash commit \(commit). Finish or abort the merge in progress, run `git stash apply \(commit)`, resolve any conflicts, \(drop)"
+        case .conflicted(let commit):
+            // A failed apply may have restored only part of the entry, so the
+            // agent checks it before dropping.
+            steps = "Your uncommitted changes from stash commit \(commit) did not reapply cleanly, so that entry still holds them. Resolve any conflict markers, compare the working tree with `git stash show --include-untracked -p \(commit)` and restore anything missing, \(drop)"
+        case nil:
+            steps = "Resolve what Git reported below. If it left a merge in progress, finish or abort it; otherwise pull again with `git pull --no-rebase origin \(handoff.branch)`."
+        }
+        var attrs = ["worktree": handoff.path, "branch": handoff.branch]
+        if let commit = handoff.stashCommit { attrs["stash"] = commit }
+        return .event(
+            type: EventType.autoTrackHandoff,
+            attrs: attrs,
+            body: """
+            Auto-Track Remote could not finish pulling origin/\(handoff.branch) into this checkout. \(steps)
+
+            Git reported:
+            \(handoff.detail)
+            """
+        )
+    }
 }
