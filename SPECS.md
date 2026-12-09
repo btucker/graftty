@@ -5392,6 +5392,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.26** When a Mac preview displays a Markdown file, the application shall render it as a selectable document using the active Ghostty theme.
 
+**PREVIEW-1.27** When a Mac preview renders Markdown, the application shall use Ghostty's configured font size for proportional prose, use the configured terminal font families for fenced code, and highlight syntax for recognized language tags.
+
 ### PREVIEW-2.x
 
 **PREVIEW-2.1** When file preview offers arrive on mobile, the application shall select the latest preview for its owning pane and device, recognize legacy image intent, and exclude both from Browser resources.
@@ -5422,7 +5424,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-2.14** When a mobile preview displays HTML, the application shall allow the user to select a word in the rendered document and copy it.
 
-**PREVIEW-2.15** When a mobile preview collection includes a Markdown file, the application shall render it as a selectable document using the host's Ghostty theme.
+**PREVIEW-2.15** When a mobile preview collection includes a Markdown file, the application shall render it as a selectable document using the host's Ghostty colors and font size, use the configured terminal font families for fenced code, and highlight syntax for recognized language tags.
 
 ### PREVIEW-3.x
 

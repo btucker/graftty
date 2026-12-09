@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import GhosttyKit
 import GrafttyCommandUI
+import GrafttyKit
 import GrafttyProtocol
 import SwiftUI
 
@@ -71,12 +72,6 @@ final class GhosttyConfig {
             ghostty_config_get(config, &color, keyPtr, UInt(strlen(keyPtr)))
         }
         return ok ? color : nil
-    }
-
-    var paletteBlue: ghostty_config_color_s? {
-        var palette = ghostty_config_palette_s()
-        guard ghostty_config_get(config, &palette, "palette", 7) else { return nil }
-        return palette.colors.4
     }
 
     /// Read a floating-point value from the config by key (e.g.
@@ -185,7 +180,7 @@ struct GhosttyTheme: Equatable {
 
     /// Read theme colors from a `GhosttyConfig`. Missing keys fall back to
     /// `.fallback` component-wise.
-    init(config: GhosttyConfig) {
+    init(config: GhosttyConfig, portableConfig: String = GhosttyConfigReader.portableConfig()) {
         let backgroundRGB = config.color(forKey: "background").map(Self.toRGB)
             ?? GhosttyThemeColors.fallback.backgroundRGB
         let foregroundRGB = config.color(forKey: "foreground").map(Self.toRGB)
@@ -201,7 +196,10 @@ struct GhosttyTheme: Equatable {
                 foregroundRGB: foregroundRGB,
                 unfocusedSplitFillRGB: unfocusedSplitFillRGB,
                 unfocusedSplitOpacity: unfocusedSplitOpacity,
-                paletteBlueRGB: config.paletteBlue.map(Self.toRGB)
+                ansiPalette: Dictionary(uniqueKeysWithValues: GhosttyPresentationConfig.palette(config: config.config)
+                    .prefix(16).enumerated().map { ($0.offset, Self.toRGB($0.element)) }),
+                font: GhosttyFontOptions(parsingConfigText: portableConfig,
+                                         resolvedSize: GhosttyPresentationConfig.fontSize(config: config.config))
             )
         )
     }

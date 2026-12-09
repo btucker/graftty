@@ -6,6 +6,32 @@ import WebKit
 @MainActor
 public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
     private static let documentURL = URL(string: "graftty-preview://snapshot/document")!
+    private static let markdownURL = URL(string: "graftty-preview://snapshot/markdown")!
+    private var loadedDocumentURL: URL?
+
+    private static let syntaxHighlighting: WKUserScript? = {
+        guard let url = Bundle.module.url(forResource: "highlight.min", withExtension: "js"),
+              let library = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        let source = """
+        (() => {
+            if (location.href.split("#", 1)[0] !== "\(markdownURL.absoluteString)") return;
+            const blocks = document.querySelectorAll('pre > code[class^="language-"]');
+            if (!blocks.length) return;
+            \(library)
+            // Explicit language tags keep rendering predictable. Bound the work on large files.
+            let remaining = 512 * 1024;
+            for (const block of blocks) {
+                const language = block.className.slice("language-".length).toLowerCase();
+                if (!hljs.getLanguage(language)) continue;
+                const code = block.textContent;
+                if (code.length > 64 * 1024 || code.length > remaining) continue;
+                remaining -= code.length;
+                block.innerHTML = hljs.highlight(code, { language }).value;
+            }
+        })();
+        """
+        return WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
+    }()
 
     private static func mimeType(for url: URL) -> String? {
         guard url.isFileURL, let type = UTType(filenameExtension: url.pathExtension) else { return nil }
@@ -41,6 +67,9 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
             }
             """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
         configuration.userContentController.addUserScript(selectionStyle)
+        if let syntaxHighlighting = Self.syntaxHighlighting {
+            configuration.userContentController.addUserScript(syntaxHighlighting)
+        }
         super.init(frame: .zero, configuration: configuration)
         navigationDelegate = self
         allowsLinkPreview = false
@@ -64,13 +93,14 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
             contents = bytes
             contentType = String(data: bytes, encoding: .utf8) == nil ? mime : mime + "; charset=utf-8"
         }
-        let document = documentURL
+        let document = isMarkdown ? markdownURL : documentURL
         let response = HTTPURLResponse(url: document, statusCode: 200, httpVersion: nil, headerFields: [
             "Content-Type": contentType,
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; base-uri 'none'; form-action 'none'",
             "X-DNS-Prefetch-Control": "off"
         ])!
         let view = existing ?? SelectableFilePreview()
+        view.loadedDocumentURL = document
         view.loadSimulatedRequest(URLRequest(url: document), response: response, responseData: contents)
         return view
     }
@@ -81,6 +111,11 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
                         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         // Allow the initial document and its fragment links. A preview is not a browser.
         let url = navigationAction.request.url?.absoluteString.components(separatedBy: "#").first
-        decisionHandler(navigationAction.targetFrame?.isMainFrame == true && url == Self.documentURL.absoluteString ? .allow : .cancel)
+        guard let loadedDocumentURL, navigationAction.targetFrame?.isMainFrame == true,
+              url == loadedDocumentURL.absoluteString else {
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
     }
 }

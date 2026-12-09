@@ -766,7 +766,7 @@ struct SingleSessionView: View {
                     controller = retainedPanes?.cached(retainedPaneKey)?.container?.terminalView.controller
                         ?? MobileTerminalControllerFactory.make(configText: text)
                     baseConfigText = text
-                    terminalTheme = GhosttyThemeColors(parsingConfigText: text)
+                    terminalTheme = GhosttyThemeColors(parsingConfigText: macConfig ?? "")
                     preferredFontSize = GhosttyConfigFetcher.lastFontSize(in: text)
                         .map(Float.init)
                 }

@@ -1,4 +1,5 @@
 import AppKit
+import GhosttyKit
 import GrafttyKit
 import GrafttyProtocol
 import Testing
@@ -7,6 +8,42 @@ import WebKit
 
 @MainActor
 struct FilePreviewTextSelectionTests {
+    @Test("@spec PREVIEW-1.27: When a Mac preview renders Markdown, the application shall use Ghostty's configured font size for proportional prose, use the configured terminal font families for fenced code, and highlight syntax for recognized language tags.")
+    func usesGhosttyTypographyForMarkdown() async throws {
+        _ = NSApplication.shared
+        let markdown = """
+        Paragraph
+
+        ```swift
+        let value = "<literal>"
+        ```
+
+        ```unrecognized
+        let unchanged = 42
+        ```
+        """
+        let file = try FilePreviewFile(.init(filename: "type.md", bytes: Data(markdown.utf8)))
+        try #require(ghosttyInitWithoutArguments() == 0)
+        let config = GhosttyConfig(loadUserConfig: false)
+        let configURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try "font-size = 19.5\nfont-family = Menlo\n".write(to: configURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: configURL) }
+        configURL.path.withCString { ghostty_config_load_file(config.config, $0) }
+        let theme = GhosttyTheme(config: config, portableConfig: "font-family = Menlo\n")
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 500, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let tray = NativeFilePreviewTray(preview: .init(files: [file]), onDismiss: {}, onInteraction: { _ in }, theme: theme)
+        window.contentView = tray
+        defer { tray.tearDown(); window.contentView = nil }
+        let view = try #require(tray.subviews.compactMap { $0 as? WKWebView }.first)
+        try await waitForText("document.querySelector('code .hljs-keyword')?.textContent ?? ''", in: view, expected: "let")
+        try await waitForText("getComputedStyle(document.querySelector('p')).fontSize", in: view, expected: "19.5px")
+        try await waitForText("String(getComputedStyle(document.querySelector('p')).fontFamily.includes('Menlo'))", in: view, expected: "false")
+        try await waitForText("String(getComputedStyle(document.querySelector('pre code')).fontFamily.includes('Menlo'))", in: view, expected: "true")
+        try await waitForText("document.querySelector('.language-swift')?.textContent.trim()", in: view, expected: "let value = \"<literal>\"")
+        try await waitForText("String(document.querySelector('.language-unrecognized').children.length)", in: view, expected: "0")
+    }
+
     @Test("@spec PREVIEW-1.26: When a Mac preview displays a Markdown file, the application shall render it as a selectable document using the active Ghostty theme.", arguments: [true, false])
     func rendersThemedMarkdown(windowed: Bool) async throws {
         _ = NSApplication.shared

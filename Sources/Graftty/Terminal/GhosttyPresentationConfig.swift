@@ -26,15 +26,25 @@ enum GhosttyPresentationConfig {
             }
             if found { lines.append("\(key) = \(hex(color))") }
         }
-        var palette = ghostty_config_palette_s()
-        if ghostty_config_get(config, &palette, "palette", 7) {
-            withUnsafeBytes(of: &palette.colors) { bytes in
-                for (index, color) in bytes.bindMemory(to: ghostty_config_color_s.self).enumerated() {
-                    lines.append("palette = \(index)=\(hex(color))")
-                }
-            }
+        for (index, color) in palette(config: config).enumerated() {
+            lines.append("palette = \(index)=\(hex(color))")
+        }
+        if let size = fontSize(config: config) {
+            lines.append("font-size = \(size)")
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    static func palette(config: ghostty_config_t) -> [ghostty_config_color_s] {
+        var palette = ghostty_config_palette_s()
+        guard ghostty_config_get(config, &palette, "palette", 7) else { return [] }
+        return withUnsafeBytes(of: &palette.colors) { Array($0.bindMemory(to: ghostty_config_color_s.self)) }
+    }
+
+    static func fontSize(config: ghostty_config_t) -> Double? {
+        var size: Float = 0
+        guard ghostty_config_get(config, &size, "font-size", 9), size.isFinite, size > 0 else { return nil }
+        return Double(size)
     }
 
     private static func hex(_ color: ghostty_config_color_s) -> String {

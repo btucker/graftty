@@ -21,6 +21,8 @@ public struct GhosttyThemeColors: Sendable, Equatable {
     public let backgroundRGB: RGB
     public let foregroundRGB: RGB
     public let paletteBlueRGB: RGB?
+    public let ansiPalette: [Int: RGB]
+    public let font: GhosttyFontOptions
     public let unfocusedSplitFillRGB: RGB
     public let unfocusedSplitOpacity: Double
 
@@ -29,11 +31,15 @@ public struct GhosttyThemeColors: Sendable, Equatable {
         foregroundRGB: RGB,
         unfocusedSplitFillRGB: RGB? = nil,
         unfocusedSplitOpacity: Double = 0.7,
-        paletteBlueRGB: RGB? = nil
+        paletteBlueRGB: RGB? = nil,
+        ansiPalette: [Int: RGB] = [:],
+        font: GhosttyFontOptions = .init()
     ) {
         self.backgroundRGB = backgroundRGB
         self.foregroundRGB = foregroundRGB
-        self.paletteBlueRGB = paletteBlueRGB
+        self.paletteBlueRGB = paletteBlueRGB ?? ansiPalette[4]
+        self.ansiPalette = ansiPalette
+        self.font = font
         self.unfocusedSplitFillRGB = unfocusedSplitFillRGB ?? backgroundRGB
         self.unfocusedSplitOpacity = min(1, max(0.15, unfocusedSplitOpacity))
     }
@@ -57,8 +63,12 @@ public struct GhosttyThemeColors: Sendable, Equatable {
     }
 
     private func contrastWithBackground(_ rgb: RGB) -> Double {
-        let ink = Self.relativeLuminance(rgb)
-        let base = Self.relativeLuminance(backgroundRGB)
+        Self.contrastRatio(rgb, backgroundRGB)
+    }
+
+    public static func contrastRatio(_ foreground: RGB, _ background: RGB) -> Double {
+        let ink = relativeLuminance(foreground)
+        let base = relativeLuminance(background)
         return (max(ink, base) + 0.05) / (min(ink, base) + 0.05)
     }
 

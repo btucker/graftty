@@ -10,12 +10,28 @@ import WebKit
 @MainActor
 @Suite("@spec IOS-12.7: When an offered file has a native Quick Look preview, the application shall show it with Quick Look; otherwise, it shall present the system sharing and Open In interface.")
 struct NativeFilePreviewTests {
-    @Test("@spec PREVIEW-2.15: When a mobile preview collection includes a Markdown file, the application shall render it as a selectable document using the host's Ghostty theme.")
+    @Test("@spec PREVIEW-2.15: When a mobile preview collection includes a Markdown file, the application shall render it as a selectable document using the host's Ghostty colors and font size, use the configured terminal font families for fenced code, and highlight syntax for recognized language tags.")
     func rendersThemedMarkdown() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".markdown")
-        try Data("# Mobile notes\n\n**Selectable** text.".utf8).write(to: url)
+        let markdown = """
+        # Mobile notes
+
+        **Selectable** text.
+
+        ```python
+        def hello():
+            return 42
+        ```
+        """
+        try Data(markdown.utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        let theme = GhosttyThemeColors(parsingConfigText: "background = #fbf1c7\nforeground = #3c3836")
+        let theme = GhosttyThemeColors(parsingConfigText: """
+            background = #fbf1c7
+            foreground = #3c3836
+            font-size = 15.5
+            font-family = Menlo
+            palette = 5=#772266
+            """)
         #expect(MobilePreviewCollection.canPreview(url))
         let controller = NativeFilePreview.makeController(url: url, dataSource: NativeFilePreview.Coordinator(url: url),
                                                           collectionTheme: theme)
@@ -25,9 +41,14 @@ struct NativeFilePreviewTests {
         [document.querySelector('h1')?.textContent,
          getComputedStyle(document.documentElement).backgroundColor,
          document.body && getComputedStyle(document.body).color,
-         document.querySelector('strong') && getComputedStyle(document.querySelector('strong')).webkitUserSelect]
+         document.querySelector('strong') && getComputedStyle(document.querySelector('strong')).webkitUserSelect,
+         getComputedStyle(document.documentElement).fontSize,
+         document.querySelector('code') && String(getComputedStyle(document.querySelector('code')).fontFamily.includes('Menlo')),
+         document.querySelector('code .hljs-keyword')?.textContent,
+         document.querySelector('code .hljs-keyword') && getComputedStyle(document.querySelector('code .hljs-keyword')).color]
         """
-        let expected = ["Mobile notes", "rgb(251, 241, 199)", "rgb(60, 56, 54)", "text"]
+        let expected = ["Mobile notes", "rgb(251, 241, 199)", "rgb(60, 56, 54)", "text",
+                        "15.5px", "true", "def", "rgb(119, 34, 102)"]
         var result: [String]?
         repeat {
             result = try await web.evaluateJavaScript(expression) as? [String]

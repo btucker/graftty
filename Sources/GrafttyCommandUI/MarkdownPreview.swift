@@ -26,6 +26,7 @@ enum MarkdownPreview {
         guard let html = cmark_render_html(root, options, cmark_parser_get_syntax_extensions(parser)) else { return nil }
         defer { free(html) }
 
+        let codeFonts = (theme.font.families.map(cssFontFamily) + ["ui-monospace", "monospace"]).joined(separator: ", ")
         let document = """
         <!doctype html>
         <html>
@@ -40,7 +41,12 @@ enum MarkdownPreview {
             --accent: \(cssColor(theme.chatTintRGB));
             --fill: \(cssColor(theme.contextBackgroundRGB));
             --line: color-mix(in srgb, currentColor 22%, transparent);
-            font: 16px/1.6 system-ui, sans-serif;
+            --code-font: \(codeFonts);
+            --keyword: \(syntaxColor(5, theme: theme, dark: "#d8a9ef", light: "#753786"));
+            --string: \(syntaxColor(2, theme: theme, dark: "#b8ce82", light: "#375908"));
+            --literal: \(syntaxColor(3, theme: theme, dark: "#ffd18b", light: "#87530c"));
+            --name: \(syntaxColor(6, theme: theme, dark: "#8bddda", light: "#145c62"));
+            font: \(theme.font.size ?? 16)px/1.6 system-ui, sans-serif;
         }
         body { margin: 0; }
         main {
@@ -59,10 +65,16 @@ enum MarkdownPreview {
         li > ul, li > ol { margin-bottom: 0; }
         a { color: var(--accent); text-underline-offset: .15em; }
         input { accent-color: var(--accent); }
-        code { font: .9em ui-monospace, monospace; }
+        code { font: .9em var(--code-font); }
         pre, :not(pre) > code { background: var(--fill); border-radius: .35rem; }
         :not(pre) > code { padding: .15em .3em; }
         pre { padding: .75rem 1rem; overflow-x: auto; }
+        pre > code { font-size: 1rem; }
+        .hljs-keyword, .hljs-selector-tag, .hljs-meta { color: var(--keyword); }
+        .hljs-string, .hljs-regexp, .hljs-addition { color: var(--string); }
+        .hljs-number, .hljs-literal, .hljs-symbol { color: var(--literal); }
+        .hljs-title, .hljs-type, .hljs-built_in, .hljs-attr { color: var(--name); }
+        .hljs-comment, .hljs-quote { color: color-mix(in srgb, currentColor 76%, var(--fill)); font-style: italic; }
         blockquote { margin-inline: 0; padding-inline-start: 1rem; border-inline-start: .2rem solid var(--line); }
         table { border-collapse: collapse; }
         th, td { border: 1px solid var(--line); padding: .3em .65em; }
@@ -77,6 +89,22 @@ enum MarkdownPreview {
         </html>
         """
         return Data(document.utf8)
+    }
+
+    private static func syntaxColor(_ index: Int, theme: GhosttyThemeColors, dark: String, light: String) -> String {
+        for variant in [index, index + 8] {
+            if let color = theme.ansiPalette[variant],
+               GhosttyThemeColors.contrastRatio(color, theme.contextBackgroundRGB) >= 4.5 {
+                return cssColor(color)
+            }
+        }
+        return theme.isDark ? dark : light
+    }
+
+    private static func cssFontFamily(_ family: String) -> String {
+        // Escape the CSS string, including characters that could close the HTML style element.
+        let escaped = family.unicodeScalars.map { "\\" + String($0.value, radix: 16) + " " }.joined()
+        return "\"" + escaped + "\""
     }
 
     private static func cssColor(_ rgb: GhosttyThemeColors.RGB) -> String {
