@@ -116,6 +116,15 @@ struct ScrollbackMapTests {
         #expect(messages.map(\.text) == ["Fix the layout.", "Checked."])
         #expect(messages.map(\.eventID) == timeline.events.filter { $0.kind == .user || $0.kind == .agentMessage }.map(\.id))
     }
+
+    @Test func splitsPlainHistoryChunksAndRestoresTrailingBlankRows() {
+        #expect(ScrollbackRows.splitPlainRows(Data("a\nb\nc".utf8), count: 3) == ["a", "b", "c"])
+        #expect(ScrollbackRows.splitPlainRows(Data("\nafter".utf8), count: 2) == ["", "after"])
+        #expect(ScrollbackRows.splitPlainRows(Data("first".utf8), count: 4) == ["first", "", "", ""])
+        #expect(ScrollbackRows.splitPlainRows(Data(), count: 3) == ["", "", ""])
+        #expect(ScrollbackRows.splitPlainRows(Data("café 👩🏽‍💻\nnext".utf8), count: 2) == ["café 👩🏽‍💻", "next"])
+        #expect(ScrollbackRows.splitPlainRows(Data("extra".utf8), count: 0) == [])
+    }
 }
 
 @Suite("@spec CONTEXT-87: When a message's text occurs in an agent terminal's scrollback only out of chronological order, as another agent's message does when its words appear once near the top, the application shall leave that message without a row and still locate the messages recorded before it.")

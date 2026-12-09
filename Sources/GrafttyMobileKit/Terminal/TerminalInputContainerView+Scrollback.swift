@@ -15,11 +15,87 @@ extension TerminalInputContainerView: TerminalScrollback {
         #endif
     }
 
+    public func scrollbackState() -> ScrollbackState? {
+        #if GRAFTTY_PAGED_HISTORY
+        if let state = terminalView.surface?.currentHistoryState, state.totalRows > 0, state.columns > 0 {
+            return ScrollbackState(
+                totalRows: Int(clamping: state.totalRows),
+                viewportLength: Int(clamping: state.viewportLength),
+                columns: Int(state.columns),
+                historyDiscardGeneration: state.historyDiscardGeneration,
+                historyReflowGeneration: state.historyReflowGeneration,
+                historyPrependGeneration: state.historyPrependGeneration,
+                screenGeneration: state.screenGeneration
+            )
+        }
+        #endif
+        guard let scrollbar = railScrollbar, scrollbar.total > 0, scrollbar.len > 0 else { return nil }
+        let columns = Int(terminalGridMetrics?.columns ?? 0)
+        guard columns > 0 else { return nil }
+        return ScrollbackState(
+            totalRows: Int(clamping: scrollbar.total),
+            viewportLength: Int(clamping: scrollbar.len),
+            columns: columns
+        )
+    }
+
     public func scrollbackRows(limit: Int) -> ScrollbackRows? {
+        scrollbackRows(fromRow: 0, limit: limit)
+    }
+
+    public func captureScrollback(limit: Int) -> ScrollbackRowDecoder {
+        captureScrollback(fromRow: 0, limit: limit)
+    }
+
+    public func captureScrollback(fromRow: Int, limit: Int) -> ScrollbackRowDecoder {
+        #if GRAFTTY_PAGED_HISTORY
+        if let surface = terminalView.surface,
+           let state = surface.currentHistoryState,
+           state.totalRows > 0, state.columns > 0 {
+            let total = Int(clamping: state.totalRows)
+            let columns = Int(state.columns)
+            let windowFirst = max(0, total - max(0, limit))
+            let first = min(total, max(windowFirst, fromRow))
+            guard first < total else { return { ScrollbackRows(rows: [], firstRow: total, totalRows: total) } }
+            let rowsPerChunk = max(1, 32768 / columns)
+            var chunks: [(rows: Int, bytes: Data)] = []
+            var before = total
+            while before > first {
+                let requested = UInt32(clamping: min(rowsPerChunk, before - first))
+                guard let slice = surface.readPlainHistory(beforeRow: UInt64(before), rows: requested),
+                      slice.rows > 0 else { break }
+                chunks.append((Int(slice.rows), slice.bytes))
+                before -= Int(slice.rows)
+            }
+            let missing = before - first
+            let capturedChunks = chunks
+            return {
+                var rows = Array(repeating: "", count: missing)
+                rows.reserveCapacity(total - first)
+                for chunk in capturedChunks.reversed() {
+                    guard !Task.isCancelled else { return nil }
+                    rows.append(contentsOf: ScrollbackRows.splitPlainRows(chunk.bytes, count: chunk.rows))
+                }
+                return ScrollbackRows(rows: rows, firstRow: first, totalRows: total)
+            }
+        }
+        #endif
+        let snapshot = scrollbackRows(fromRow: fromRow, limit: limit)
+        return { snapshot }
+    }
+
+    public func scrollbackRows(fromRow: Int, limit: Int) -> ScrollbackRows? {
+        #if GRAFTTY_PAGED_HISTORY
+        if terminalView.surface?.currentHistoryState != nil {
+            return captureScrollback(fromRow: fromRow, limit: limit)()
+        }
+        #endif
         guard let session = scrollbackSession, let surface = terminalView.surface,
               let scrollbar = railScrollbar, scrollbar.total > 0, scrollbar.len > 0 else { return nil }
         let total = Int(clamping: scrollbar.total), page = Int(clamping: scrollbar.len)
-        let first = max(0, total - max(0, limit))
+        let windowFirst = max(0, total - max(0, limit))
+        let first = min(total, max(windowFirst, fromRow))
+        guard first < total else { return ScrollbackRows(rows: [], firstRow: total, totalRows: total) }
         var rows = [String](repeating: "", count: total - first)
         defer { surface.scrollToRow(UInt(clamping: scrollbar.offset)) }
         var top = first
@@ -37,9 +113,16 @@ extension TerminalInputContainerView: TerminalScrollback {
         return ScrollbackRows(rows: rows, firstRow: first, totalRows: total)
     }
 
-    /// Reads the viewport in place when it already shows row 0; otherwise pages to
-    /// the top for one read and restores the offset in the same main-actor turn.
+    /// Reads row 0 without moving the viewport when paged plain history is available;
+    /// otherwise falls back to paging row 0 and restoring the offset in one turn.
     public func firstRowText() -> String? {
+        #if GRAFTTY_PAGED_HISTORY
+        if let surface = terminalView.surface,
+           let slice = surface.readPlainHistory(beforeRow: 1, rows: 1),
+           slice.rows > 0 {
+            return ScrollbackRows.splitPlainRows(slice.bytes, count: Int(slice.rows)).first
+        }
+        #endif
         guard let session = scrollbackSession, let surface = terminalView.surface,
               let scrollbar = railScrollbar, scrollbar.total > 0 else { return nil }
         let atTop = scrollbar.offset == 0

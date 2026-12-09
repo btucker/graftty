@@ -311,6 +311,30 @@ public struct ScrollbackRows: Sendable, Equatable {
     public init(rows: [String], firstRow: Int, totalRows: Int) {
         self.rows = rows; self.firstRow = firstRow; self.totalRows = totalRows
     }
+
+    /// Splits newline-delimited plain-text UTF-8 rows, restoring any trailing
+    /// blank rows omitted at the end of a history chunk.
+    public static func splitPlainRows(_ bytes: Data, count: Int) -> [String] {
+        guard count > 0 else { return [] }
+        var rows: [String] = []
+        rows.reserveCapacity(count)
+        bytes.withUnsafeBytes { raw in
+            let buffer = raw.bindMemory(to: UInt8.self)
+            var start = 0
+            for index in buffer.indices where buffer[index] == 0x0A {
+                rows.append(String(decoding: buffer[start..<index], as: UTF8.self))
+                start = index + 1
+                if rows.count == count { return }
+            }
+            if rows.count < count {
+                rows.append(String(decoding: buffer[start..<buffer.count], as: UTF8.self))
+            }
+        }
+        if rows.count < count {
+            rows.append(contentsOf: repeatElement("", count: count - rows.count))
+        }
+        return rows
+    }
 }
 
 extension ScrollbackMap {

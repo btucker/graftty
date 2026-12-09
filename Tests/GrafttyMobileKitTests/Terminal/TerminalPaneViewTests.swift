@@ -2266,6 +2266,14 @@ struct FirstLineClearanceRefreshTests {
         #expect(marks.map(\.row) == [0], "First physical rows: \(container.scrollbackRows(limit: 200)?.rows.prefix(6) ?? [])")
         #expect(marks.compactMap { model.entries[$0.id]?.text } == ["the rail isn't appearing in this codex session on iPhone"])
         #expect(surface.currentScrollbar?.offset == UInt64(savedRow))
+        #if GRAFTTY_PAGED_HISTORY
+        let state = try #require(container.scrollbackState())
+        #expect(state.historyDiscardGeneration != nil)
+        #expect(state.totalRows > rows)
+        let tail = try #require(container.scrollbackRows(fromRow: state.totalRows - 5, limit: 200))
+        #expect(tail.firstRow == state.totalRows - 5 && tail.rows.count == 5)
+        #expect(surface.currentScrollbar?.offset == UInt64(savedRow))
+        #endif
     }
 
     @Test("@spec IOS-6.41: While a mobile terminal that reserves space for top chrome is in a window and has no scrollback, the application shall poll its viewport for first-line clearance at most four times per second; while it has scrollback, the application shall not poll its viewport for that check.")
