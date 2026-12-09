@@ -54,6 +54,7 @@ public final class PagedTerminalCoordinator {
     @ObservationIgnored public var onStatusChange: (@MainActor (Status) -> Void)?
     private var isAtHistoryBoundary = false
     private var hasCurrentSnapshot = false
+    private var suspendedForFastResume = false
     /// Retained rows remain readable after paging fails. Offer recovery where
     /// the reader needs unloaded history, or when there is no current checkpoint.
     public var showsHistoryRecovery: Bool {
@@ -128,7 +129,8 @@ public final class PagedTerminalCoordinator {
                   !value.ready.isEmpty, value.ready.count <= PagedTerminalLimits.readyBytes else {
                 throw PagedTerminalEnvelope.Error.invalid
             }
-            if checkpoint?.incarnation == value.incarnation, checkpoint?.id == value.id { return nil }
+            if !suspendedForFastResume, checkpoint?.incarnation == value.incarnation, checkpoint?.id == value.id { return nil }
+            suspendedForFastResume = false
             hasViewportHistoryDemand = false
             isAtHistoryBoundary = false
             hasCurrentSnapshot = false
@@ -390,14 +392,25 @@ public final class PagedTerminalCoordinator {
     /// Cancels any in-flight history requests while preserving the installed
     /// checkpoint identity and loaded page ordinals so a brief mobile fast-resume
     /// (`resumeAck`) keeps scrollback intact without re-downloading history.
+    /// If the replacement transport sends a fresh `.checkpoint` instead of
+    /// `.resumeAck` (even with the same incarnation/id), `suspendedForFastResume`
+    /// ensures the replacement checkpoint is installed rather than deduplicated.
     public func suspendForFastResume() {
+        suspendedForFastResume = true
         cancelPending()
         if status == .loading {
             status = remaining.contains(true) ? .available : .complete
         }
     }
 
+    /// Confirms that the replacement transport resumed via delta catch-up
+    /// (`.resumeAck`), preserving the existing checkpoint and scrollback.
+    public func completeFastResume() {
+        suspendedForFastResume = false
+    }
+
     public func disconnect() {
+        suspendedForFastResume = false
         hasViewportHistoryDemand = false
         isAtHistoryBoundary = false
         hasCurrentSnapshot = false

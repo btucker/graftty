@@ -423,9 +423,17 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
         terminate(discardOutput: true)
     }
 
+    public func closeAfterPause() {
+        terminate(discardOutput: true, sendPauseBeforeClose: true)
+    }
+
     /// Explicit close, overflow and transport failure release retained output
     /// immediately. A deliberate remote exit preserves its final bounded bytes.
-    private func terminate(discardOutput: Bool, error: any Error = ClientError.channelClosed) {
+    private func terminate(
+        discardOutput: Bool,
+        error: any Error = ClientError.channelClosed,
+        sendPauseBeforeClose: Bool = false
+    ) {
         let result = lock.withLock {
             closed = true
             if didFailReceive == nil { didFailReceive = error }
@@ -446,7 +454,19 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
         result.4?.finish(.failure(result.2))
         for waiter in result.0 { waiter.continuation.resume(throwing: result.2) }
         result.1.1?.close(promise: nil)
-        result.1.0?.close(promise: nil)
+        if let activeChild = result.1.0 {
+            if sendPauseBeforeClose {
+                let payload = WebControlEnvelope.pause.encoded()
+                activeChild.eventLoop.execute {
+                    if let data = Self.controlData(payload, on: activeChild) {
+                        activeChild.writeAndFlush(data, promise: nil)
+                    }
+                    activeChild.close(promise: nil)
+                }
+            } else {
+                activeChild.close(promise: nil)
+            }
+        }
     }
 
     public func resize(cols: Int, rows: Int) async {

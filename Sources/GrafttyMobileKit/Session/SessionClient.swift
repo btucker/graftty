@@ -1532,12 +1532,7 @@ public final class SessionClient {
         if let activeWS = ws {
             ws = nil
             if preserveForFastResume, activeWS.supportsWebControlTextFrames {
-                // Best-effort pause frame so the host parks the warm stream
-                // for fast-resume before closing the SSH channel.
-                Task {
-                    await activeWS.sendPause()
-                    activeWS.close()
-                }
+                activeWS.closeAfterPause()
             } else {
                 activeWS.close()
             }
@@ -1898,6 +1893,7 @@ public final class SessionClient {
             streamSeq = seq
         case .resumeAck(let incarnation, let mutationEpoch, let fromSeq, _):
             pendingResumeCursor = nil
+            paging?.completeFastResume()
             streamIncarnation = incarnation
             streamMutationEpoch = mutationEpoch
             streamSeq = fromSeq

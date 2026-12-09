@@ -2391,7 +2391,7 @@ struct SessionClientTests {
                 switch envelope {
                 case .resize, .ownerResize, .takeControl:
                     return true
-                case .hello, .grid, .ownership, .imagePaste:
+                case .hello, .grid, .ownership, .imagePaste, .visibility, .pause, .resume, .streamSync, .resumeAck:
                     return false
                 }
             }
@@ -2400,7 +2400,7 @@ struct SessionClientTests {
             switch envelope {
             case .resize, .ownerResize, .takeControl:
                 return true
-            case .hello, .grid, .ownership, .imagePaste:
+            case .hello, .grid, .ownership, .imagePaste, .visibility, .pause, .resume, .streamSync, .resumeAck:
                 return false
             }
         }

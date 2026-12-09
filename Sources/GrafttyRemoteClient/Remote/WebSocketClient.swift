@@ -51,6 +51,10 @@ public protocol WebSocketClient: AnyObject {
     func sendVisibility(_ visibility: TerminalVisibility) async
     /// Pauses live PTY streaming on the host while keeping the attachment open.
     func sendPause() async
+    /// Best-effort synchronous close that pipelines a `.pause` frame ahead of
+    /// channel EOF when supported so the host can park the warm stream without
+    /// delaying local socket teardown.
+    func closeAfterPause()
     /// Resumes live PTY streaming from a previously observed stream cursor.
     func sendResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async
 }
@@ -82,5 +86,6 @@ public extension WebSocketClient {
     }
     func sendVisibility(_ visibility: TerminalVisibility) async {}
     func sendPause() async {}
+    func closeAfterPause() { close() }
     func sendResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async {}
 }
