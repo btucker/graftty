@@ -23,7 +23,9 @@ public struct AppState: Codable, Sendable, Equatable {
     public var windowFrame: WindowFrame {
         didSet { if windowFrame != oldValue { persistenceRevision = UUID() } }
     }
-    public var sidebarNavigation: SidebarHostState? = nil { didSet { persistenceRevision = UUID() } }
+    public var sidebarNavigation: SidebarHostState? = nil {
+        didSet { if sidebarNavigation != oldValue { persistenceRevision = UUID() } }
+    }
     public var sidebarWidth: Double {
         didSet { if sidebarWidth != oldValue { persistenceRevision = UUID() } }
     }
@@ -42,6 +44,8 @@ public struct AppState: Codable, Sendable, Equatable {
         private var pending = true
 
         init(source: URL) { self.source = source }
+
+        var isPending: Bool { lock.withLock { pending } }
 
         func recoverBeforeSaving(_ file: JSONFileStore<AppState>) throws {
             try lock.withLock {
@@ -176,6 +180,7 @@ public struct AppState: Codable, Sendable, Equatable {
         for repoIdx in repos.indices {
             for wtIdx in repos[repoIdx].worktrees.indices
                 where repos[repoIdx].worktrees[wtIdx].path == path
+                    && repos[repoIdx].worktrees[wtIdx].focusedPaneSlotID != terminalID
             {
                 repos[repoIdx].worktrees[wtIdx].focusedPaneSlotID = terminalID
             }
@@ -184,12 +189,7 @@ public struct AppState: Codable, Sendable, Equatable {
 
     /// Viewing a pane clears its notifications without retiring agent requests.
     public mutating func viewPaneAttention(_ pane: PaneSlotID, forWorktreePath path: String) {
-        for repoIndex in repos.indices {
-            if let worktreeIndex = repos[repoIndex].worktrees.firstIndex(where: { $0.path == path }) {
-                repos[repoIndex].worktrees[worktreeIndex].viewPaneAttention(pane)
-                return
-            }
-        }
+        updateWorktree(atPath: path) { $0.viewPaneAttention(pane) }
     }
 
     /// Explicitly acknowledges a pane's attention and the stopped turn.
@@ -201,29 +201,40 @@ public struct AppState: Codable, Sendable, Equatable {
             for wtIdx in repos[repoIdx].worktrees.indices
                 where repos[repoIdx].worktrees[wtIdx].path == path
             {
-                repos[repoIdx].worktrees[wtIdx].acknowledgePaneAttention(pane)
+                var wt = repos[repoIdx].worktrees[wtIdx]
+                if wt.acknowledgePaneAttention(pane) {
+                    repos[repoIdx].worktrees[wtIdx] = wt
+                }
             }
         }
     }
 
     /// Applies AGENT-3.4 to the attention originally recorded for this stable
     /// provider session, even if its pane mapping changed in the meantime.
+    @discardableResult
     public mutating func clearAgentStopAttention(
         worktreePath: String,
         providerSessionKey: String?,
         progressedAt: Date = Date()
-    ) {
-        guard let providerSessionKey else { return }
-        for repoIdx in repos.indices {
-            for wtIdx in repos[repoIdx].worktrees.indices
-                where repos[repoIdx].worktrees[wtIdx].path == worktreePath {
-                repos[repoIdx].worktrees[wtIdx].clearAgentStopAttention(
-                    providerSessionKey: providerSessionKey,
-                    progressedAt: progressedAt
-                )
-                return
-            }
+    ) -> Bool {
+        guard let providerSessionKey else { return false }
+        return updateWorktree(atPath: worktreePath) {
+            $0.clearAgentStopAttention(
+                providerSessionKey: providerSessionKey,
+                progressedAt: progressedAt
+            )
         }
+    }
+
+    /// Mutates a copy of the worktree at `path` and writes it back into `repos`
+    /// only when `body` reports a change, avoiding spurious `persistenceRevision` bumps.
+    @discardableResult
+    public mutating func updateWorktree(atPath path: String, _ body: (inout WorktreeEntry) -> Bool) -> Bool {
+        guard let index = indices(forWorktreePath: path) else { return false }
+        var worktree = repos[index.repo].worktrees[index.worktree]
+        guard body(&worktree) else { return false }
+        repos[index.repo].worktrees[index.worktree] = worktree
+        return true
     }
 
     /// Shared primitive for the Delete Worktree (GIT-4.x) and Dismiss
@@ -252,12 +263,8 @@ public struct AppState: Codable, Sendable, Equatable {
     }
 
     public func worktree(forPath path: String) -> WorktreeEntry? {
-        for repo in repos {
-            if let wt = repo.worktrees.first(where: { $0.path == path }) {
-                return wt
-            }
-        }
-        return nil
+        guard let index = indices(forWorktreePath: path) else { return nil }
+        return repos[index.repo].worktrees[index.worktree]
     }
 
     /// Snapshot only panes that still belong to running worktrees. Closed
@@ -272,26 +279,28 @@ public struct AppState: Codable, Sendable, Equatable {
                         return (slot, value)
                     }
                     : []
-                repos[repoIndex].worktrees[worktreeIndex].paneTitleMetadata =
-                    Dictionary(uniqueKeysWithValues: saved)
+                let next = Dictionary(uniqueKeysWithValues: saved)
+                if worktree.paneTitleMetadata != next {
+                    repos[repoIndex].worktrees[worktreeIndex].paneTitleMetadata = next
+                }
             }
         }
     }
 
     public var savedPaneTitleMetadata: [PaneSlotID: PaneTitleMetadata] {
         var metadata: [PaneSlotID: PaneTitleMetadata] = [:]
-        for repo in repos {
-            for worktree in repo.worktrees where worktree.state == .running {
-                metadata.merge(worktree.paneTitleMetadata) { _, latest in latest }
+        for repoIndex in repos.indices {
+            for worktreeIndex in repos[repoIndex].worktrees.indices
+                where repos[repoIndex].worktrees[worktreeIndex].state == .running {
+                metadata.merge(repos[repoIndex].worktrees[worktreeIndex].paneTitleMetadata) { _, latest in latest }
             }
         }
         return metadata
     }
 
     public func repo(forWorktreePath path: String) -> RepoEntry? {
-        repos.first { repo in
-            repo.worktrees.contains { $0.path == path }
-        }
+        guard let index = indices(forWorktreePath: path) else { return nil }
+        return repos[index.repo]
     }
 
     /// `(repo, worktree)` index pair for the worktree at `path`, for
@@ -299,8 +308,8 @@ public struct AppState: Codable, Sendable, Equatable {
     /// value-returning `worktree(forPath:)` helper above is sufficient
     /// for reads; mutations need the indices.
     public func indices(forWorktreePath path: String) -> (repo: Int, worktree: Int)? {
-        for (ri, repo) in repos.enumerated() {
-            if let wi = repo.worktrees.firstIndex(where: { $0.path == path }) {
+        for ri in repos.indices {
+            for wi in repos[ri].worktrees.indices where repos[ri].worktrees[wi].path == path {
                 return (ri, wi)
             }
         }
@@ -377,30 +386,74 @@ public struct AppState: Codable, Sendable, Equatable {
 
     private static let fileName = "state.json"
 
-    private static func file(in directory: URL) -> JSONFileStore<AppState> {
-        JSONFileStore(fileURL: directory.appendingPathComponent(fileName), outputFormatting: [.prettyPrinted, .sortedKeys])
+    private static func file(in directory: URL, createsDirectory: Bool = true) -> JSONFileStore<AppState> {
+        JSONFileStore(
+            fileURL: directory.appendingPathComponent(fileName),
+            outputFormatting: [],
+            createsDirectory: createsDirectory
+        )
     }
 
     public func save(to directory: URL) throws {
+        try save(to: directory, historySync: nil)
+    }
+
+    func save(to directory: URL, historySync: WorktreeHistorySyncCache?) throws {
         if let loadError { throw loadError }
-        let file = Self.file(in: directory)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try WorktreeHistoryStore.withLock(in: directory, exclusive: true) {
-            try pendingCorruptBackup?.recoverBeforeSaving(file)
+        if pendingCorruptBackup?.isPending == true {
+            historySync?.invalidate()
+        }
+        let file = Self.file(in: directory, createsDirectory: false)
+        let cached = historySync?.snapshot()
+        var knownSyncedRevisions = cached?.revisions
+        var historyDirectoryEnsured = cached?.historyDirectoryEnsured ?? false
+        let saveLocked: () throws -> Void = {
+            try self.pendingCorruptBackup?.recoverBeforeSaving(file)
             let histories = WorktreeHistoryStore(in: directory)
             let manifest = try file.encode(self) { $0.userInfo[WorktreeHistoryStore.key] = histories }
             do {
-                try histories.stageReferencedFiles()
+                try histories.stageReferencedFiles(
+                    knownSyncedRevisions: knownSyncedRevisions,
+                    historyDirectoryEnsured: &historyDirectoryEnsured
+                )
                 try file.write(manifest)
             } catch {
                 histories.discardUnpublishedFiles(manifest: manifest, at: file.fileURL)
+                historySync?.invalidate()
                 throw error
             }
             // The manifest is durable. A cleanup failure leaves unused files
             // for the next successful save without invalidating this one.
-            do { try histories.removeSupersededFiles() }
-            catch { NSLog("[Graftty] history cleanup failed: %@", String(describing: error)) }
+            do {
+                try histories.removeSupersededFiles(knownSyncedRevisions: knownSyncedRevisions)
+                historySync?.recordSuccess(
+                    revisions: histories.referencedRevisions,
+                    historyDirectoryEnsured: historyDirectoryEnsured,
+                    didScan: histories.didScanDirectory,
+                    didFsync: histories.didFsyncDirectory
+                )
+            } catch {
+                historySync?.invalidate()
+                NSLog("[Graftty] history cleanup failed: %@", String(describing: error))
+            }
         }
+        if cached?.stateDirectoryEnsured == true {
+            do {
+                try WorktreeHistoryStore.withLock(in: directory, exclusive: true, saveLocked)
+                return
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                historySync?.invalidate()
+                knownSyncedRevisions = nil
+                historyDirectoryEnsured = false
+            } catch let error as POSIXError where error.code == .ENOENT {
+                historySync?.invalidate()
+                knownSyncedRevisions = nil
+                historyDirectoryEnsured = false
+            }
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        historySync?.recordStateDirectoryEnsured()
+        try WorktreeHistoryStore.withLock(in: directory, exclusive: true, saveLocked)
     }
 
     public static func load(from directory: URL) throws -> AppState {
@@ -515,9 +568,9 @@ public struct AppState: Codable, Sendable, Equatable {
     /// Snapshot of every `.running` worktree's split tree, keyed by path.
     public func runningSplitTreesByPath() -> [String: SplitTree] {
         var result: [String: SplitTree] = [:]
-        for repo in repos {
-            for wt in repo.worktrees where wt.state == .running {
-                result[wt.path] = wt.splitTree
+        for ri in repos.indices {
+            for wi in repos[ri].worktrees.indices where repos[ri].worktrees[wi].state == .running {
+                result[repos[ri].worktrees[wi].path] = repos[ri].worktrees[wi].splitTree
             }
         }
         return result
@@ -526,9 +579,9 @@ public struct AppState: Codable, Sendable, Equatable {
     /// Reverse lookup from a leaf to its hosting worktree's `(repo, worktree)`
     /// indices. Returns nil when no worktree owns the pane (mid-reassignment).
     public func indicesOfWorktreeContaining(terminalID: PaneSlotID) -> (repo: Int, worktree: Int)? {
-        for (ri, repo) in repos.enumerated() {
-            for (wi, wt) in repo.worktrees.enumerated()
-                where wt.splitTree.containsLeaf(terminalID) {
+        for ri in repos.indices {
+            for wi in repos[ri].worktrees.indices
+                where repos[ri].worktrees[wi].splitTree.containsLeaf(terminalID) {
                 return (ri, wi)
             }
         }
@@ -547,9 +600,9 @@ public struct AppState: Codable, Sendable, Equatable {
         var bestWorktreeIdx: Int?
         var bestLen = 0
         let normalized = Self.withTrailingSlash(path)
-        for (ri, repo) in repos.enumerated() {
-            for (wi, wt) in repo.worktrees.enumerated() {
-                let candidate = Self.withTrailingSlash(wt.path)
+        for ri in repos.indices {
+            for wi in repos[ri].worktrees.indices {
+                let candidate = Self.withTrailingSlash(repos[ri].worktrees[wi].path)
                 if normalized.hasPrefix(candidate), candidate.count > bestLen {
                     bestLen = candidate.count
                     bestRepoIdx = ri

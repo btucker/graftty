@@ -46,6 +46,46 @@ final class WorktreeHistorySnapshot: Codable, Sendable, Equatable {
     }
 }
 
+/// Tracks history revisions already synced to disk on a serial writer
+/// (such as `AppStatePersister`'s queue) so steady-state saves skip
+/// directory enumeration and `fsync(worktree-history/)` (PERSIST-2.16).
+final class WorktreeHistorySyncCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var syncedRevisions: Set<UUID>?
+    private var stateDirectoryEnsured = false
+    private var historyDirectoryEnsured = false
+    private var scans = 0
+    private var fsyncs = 0
+
+    var directoryScanCount: Int { lock.withLock { scans } }
+    var directoryFsyncCount: Int { lock.withLock { fsyncs } }
+
+    func snapshot() -> (revisions: Set<UUID>?, stateDirectoryEnsured: Bool, historyDirectoryEnsured: Bool) {
+        lock.withLock { (syncedRevisions, stateDirectoryEnsured, historyDirectoryEnsured) }
+    }
+
+    func recordStateDirectoryEnsured() {
+        lock.withLock { stateDirectoryEnsured = true }
+    }
+
+    func recordSuccess(revisions: Set<UUID>, historyDirectoryEnsured: Bool, didScan: Bool, didFsync: Bool) {
+        lock.withLock {
+            self.syncedRevisions = revisions
+            self.historyDirectoryEnsured = historyDirectoryEnsured
+            if didScan { self.scans += 1 }
+            if didFsync { self.fsyncs += 1 }
+        }
+    }
+
+    func invalidate() {
+        lock.withLock {
+            syncedRevisions = nil
+            stateDirectoryEnsured = false
+            historyDirectoryEnsured = false
+        }
+    }
+}
+
 /// Per-load or per-save context. Only AppState's on-disk coder uses references.
 /// A regular encoder still produces a self-contained worktree for other devices.
 final class WorktreeHistoryStore {
@@ -53,15 +93,23 @@ final class WorktreeHistoryStore {
     private let directory: URL
     private var stagedFiles: [URL] = []
     private var existing: Set<String>?
-    private var referenced: [String: WorktreeHistorySnapshot] = [:]
+    private var referenced: [UUID: WorktreeHistorySnapshot] = [:]
     private(set) var readError: (any Error)?
+    private(set) var didScanDirectory = false
+    private(set) var didFsyncDirectory = false
 
     init(in stateDirectory: URL) {
         directory = stateDirectory.appendingPathComponent("worktree-history", isDirectory: true)
     }
 
-    private func file(_ revision: UUID) -> JSONFileStore<WorktreeHistory> {
-        JSONFileStore(fileURL: directory.appendingPathComponent(revision.uuidString + ".json"), posixPermissions: 0o600)
+    var referencedRevisions: Set<UUID> { Set(referenced.keys) }
+
+    private func file(_ revision: UUID, createsDirectory: Bool = true) -> JSONFileStore<WorktreeHistory> {
+        JSONFileStore(
+            fileURL: directory.appendingPathComponent(revision.uuidString + ".json"),
+            createsDirectory: createsDirectory,
+            posixPermissions: 0o600
+        )
     }
 
     func read(_ revision: UUID) -> WorktreeHistory {
@@ -81,36 +129,79 @@ final class WorktreeHistoryStore {
 
     private func existingFiles() throws -> Set<String> {
         if let existing { return existing }
-        let names: Set<String>
-        do {
-            names = Set(try FileManager.default.contentsOfDirectory(atPath: directory.path))
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            names = []
+        didScanDirectory = true
+        var names = Set<String>()
+        guard let dir = opendir(directory.path) else {
+            if errno == ENOENT {
+                existing = names
+                return names
+            }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { closedir(dir) }
+        guard let nameOffset = MemoryLayout<dirent>.offset(of: \.d_name) else {
+            existing = names
+            return names
+        }
+        while true {
+            errno = 0
+            guard let entry = readdir(dir) else {
+                if errno != 0 {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                break
+            }
+            let name = String(cString: UnsafeRawPointer(entry).advanced(by: nameOffset).assumingMemoryBound(to: CChar.self))
+            if name != "." && name != ".." {
+                names.insert(name)
+            }
         }
         existing = names
         return names
     }
 
     func reference(_ snapshot: WorktreeHistorySnapshot) {
-        referenced[snapshot.revision.uuidString + ".json"] = snapshot
+        referenced[snapshot.revision] = snapshot
     }
 
     /// Finish encoding the manifest before writing any new files. Publish the
     /// manifest only once every referenced sidecar is durable.
-    func stageReferencedFiles() throws {
+    func stageReferencedFiles(
+        knownSyncedRevisions: Set<UUID>? = nil,
+        historyDirectoryEnsured: inout Bool
+    ) throws {
         guard !referenced.isEmpty else { return }
-        let files = try existingFiles()
-        for (name, snapshot) in referenced where !files.contains(name) {
-            let store = file(snapshot.revision)
-            stagedFiles.append(store.fileURL)
-            try store.save(snapshot.value)
+        let missing: [WorktreeHistorySnapshot]
+        if let knownSyncedRevisions {
+            missing = referenced.compactMap { revision, snapshot in
+                knownSyncedRevisions.contains(revision) ? nil : snapshot
+            }
+            guard !missing.isEmpty else { return }
+        } else {
+            let files = try existingFiles()
+            missing = referenced.compactMap { revision, snapshot in
+                files.contains(revision.uuidString + ".json") ? nil : snapshot
+            }
         }
+        if !missing.isEmpty {
+            if !historyDirectoryEnsured {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                historyDirectoryEnsured = true
+            }
+            for snapshot in missing {
+                let store = file(snapshot.revision, createsDirectory: false)
+                stagedFiles.append(store.fileURL)
+                try store.save(snapshot.value)
+            }
+            return
+        }
+        historyDirectoryEnsured = true
         // A previous staging attempt may have renamed a file and then failed
         // its directory fsync. A successful new write above syncs all entries.
-        guard stagedFiles.isEmpty else { return }
         let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { close(fd) }
+        didFsyncDirectory = true
         guard fsync(fd) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 
@@ -148,8 +239,15 @@ final class WorktreeHistoryStore {
         }
     }
 
-    func removeSupersededFiles() throws {
-        for name in try existingFiles().subtracting(referenced.keys) where name.hasSuffix(".json")
+    func removeSupersededFiles(knownSyncedRevisions: Set<UUID>? = nil) throws {
+        if let knownSyncedRevisions {
+            for revision in knownSyncedRevisions where referenced[revision] == nil {
+                try file(revision, createsDirectory: false).remove()
+            }
+            return
+        }
+        let referencedNames = Set(referenced.keys.map { $0.uuidString + ".json" })
+        for name in try existingFiles().subtracting(referencedNames) where name.hasSuffix(".json")
             && UUID(uuidString: String(name.dropLast(5))) != nil {
             try FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         }

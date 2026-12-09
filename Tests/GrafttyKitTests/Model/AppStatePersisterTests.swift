@@ -354,3 +354,182 @@ struct AppStatePersisterChangeHookTests {
         #expect(notified == 2)
     }
 }
+
+@Suite("@spec PERSIST-2.15: When a caller waits for the next coalesced `AppState` save, the application shall preserve the armed debounce timer, resume once that snapshot or a newer one is durably written, and propagate any write failure.")
+@MainActor
+struct AppStatePersisterWaitForNextSaveTests {
+
+    @Test func waitForNextSavePreservesArmedTimerAndResumesWhenTimerFires() async throws {
+        let writer = RecordingStateWriter()
+        let timer = ManualPersistTimer()
+        let persister = makePersister(writer, timer)
+
+        persister.markDirty(state(selecting: "/first"))
+        #expect(timer.isArmed)
+
+        var completed = false
+        let waiter = Task {
+            try await persister.waitForNextSave()
+            completed = true
+        }
+        for _ in 0..<5 { await Task.yield() }
+        #expect(!completed, "waitForNextSave returned before the coalesced timer fired")
+        #expect(timer.isArmed, "waitForNextSave cancelled the debounce timer instead of coalescing")
+        #expect(writer.written.isEmpty)
+
+        // A second mark during the same window coalesces into the same timer write.
+        persister.markDirty(state(selecting: "/second"))
+        #expect(timer.armedDelays.count == 1)
+
+        timer.fire()
+        try await waiter.value
+
+        #expect(completed)
+        #expect(writer.written.map(\.selectedWorktreePath) == ["/second"])
+    }
+
+    @Test func waitForNextSavePropagatesWriteFailure() async throws {
+        let writer = RecordingStateWriter()
+        let timer = ManualPersistTimer()
+        let persister = makePersister(writer, timer)
+        struct DiskFull: Error {}
+
+        writer.failWrites(with: DiskFull())
+        persister.markDirty(state(selecting: "/a"))
+
+        let waiter = Task { try await persister.waitForNextSave() }
+        for _ in 0..<5 { await Task.yield() }
+        timer.fire()
+
+        await #expect(throws: DiskFull.self) { try await waiter.value }
+    }
+
+    @Test func waitForNextSaveReturnsImmediatelyWhenNothingIsPendingOrFailed() async throws {
+        let writer = RecordingStateWriter()
+        let timer = ManualPersistTimer()
+        let persister = makePersister(writer, timer)
+
+        try await persister.waitForNextSave()
+        #expect(writer.written.isEmpty)
+
+        persister.markDirty(state(selecting: "/saved"))
+        try await persister.flushNow()
+        try await persister.waitForNextSave()
+        #expect(writer.written.count == 1)
+    }
+
+    @Test func waitForNextSaveWaitsForNewerMarkSubmittedWhilePreviousWriteIsInFlight() async throws {
+        let writer = RecordingStateWriter()
+        let timer = ManualPersistTimer()
+        let persister = makePersister(writer, timer)
+
+        writer.holdNextWrite()
+        persister.markDirty(state(selecting: "/first"))
+        timer.fire()
+        await writer.waitUntilAWriteIsParked()
+
+        persister.markDirty(state(selecting: "/second"))
+        var secondSaved = false
+        let waiter = Task {
+            try await persister.waitForNextSave()
+            secondSaved = true
+        }
+        for _ in 0..<5 { await Task.yield() }
+
+        writer.releaseHeldWrite()
+        // Wait for the first write to land; the waiter for "/second" must still be parked.
+        await writer.waitBrieflyForWrite(number: 1)
+        for _ in 0..<5 { await Task.yield() }
+        #expect(!secondSaved, "waitForNextSave resumed after an older write instead of waiting for its own generation")
+
+        timer.fire()
+        try await waiter.value
+        #expect(secondSaved)
+        #expect(writer.written.map(\.selectedWorktreePath) == ["/first", "/second"])
+    }
+
+    @Test func waitForNextSaveRetriesPreviousFailureWhenNoTimerIsArmed() async throws {
+        let writer = RecordingStateWriter()
+        let timer = ManualPersistTimer()
+        let persister = makePersister(writer, timer)
+        struct DiskFull: Error {}
+
+        writer.failNextWrite(with: DiskFull())
+        persister.markDirty(state(selecting: "/retry-me"))
+        timer.fire()
+        await writer.waitBrieflyForWrite(number: 1)
+        // Ensure the failed timer write has completed before calling waitForNextSave.
+        try await Task.sleep(for: .milliseconds(20))
+
+        try await persister.waitForNextSave()
+        #expect(writer.written.map(\.selectedWorktreePath) == ["/retry-me"])
+    }
+
+    @Test func waitForNextSaveDoesNotHangWhenArmedTimerSeesNilPendingAfterFailure() async throws {
+        let writer = RecordingStateWriter()
+        let timer = ManualPersistTimer()
+        let persister = makePersister(writer, timer)
+        struct DiskFull: Error {}
+
+        // Park Job 1 writing "/first".
+        writer.holdNextWrite()
+        persister.markDirty(state(selecting: "/first"))
+        timer.fire()
+        await writer.waitUntilAWriteIsParked()
+
+        // Queue flushNow (Job 2) behind Job 1, ensuring flushNow has already
+        // run cancelScheduledSave() before we arm Timer 2 with "/second".
+        let flush = Task { try? await persister.flushNow() }
+        try await Task.sleep(for: .milliseconds(10))
+        persister.markDirty(state(selecting: "/second"))
+        #expect(timer.isArmed)
+
+        // Park Job 2 when it starts, then release Job 1 so "/first" succeeds.
+        writer.holdNextWrite()
+        writer.releaseHeldWrite()
+        await writer.waitBrieflyForWrite(number: 2)
+        await writer.waitUntilAWriteIsParked()
+
+        // Job 2 has already popped pending ("/second", so pending == nil) while Timer 2 is still armed.
+        // Fail Job 2, then call waitForNextSave(); it must retry rather than hang waiting for Timer 2.
+        writer.failNextWrite(with: DiskFull())
+        writer.releaseHeldWrite()
+        await flush.value
+        #expect(timer.isArmed, "Timer 2 is still armed even though Job 2 already consumed pending")
+
+        try await persister.waitForNextSave()
+        #expect(writer.written.map(\.selectedWorktreePath) == ["/first", "/second"])
+    }
+
+    @Test func waitForNextSaveDoesNotHangBehindTrailingTimerJobAfterFailedFlush() async throws {
+        let writer = RecordingStateWriter()
+        let timer = ManualPersistTimer()
+        let persister = makePersister(writer, timer)
+        struct DiskFull: Error {}
+
+        writer.holdNextWrite()
+        persister.markDirty(state(selecting: "/zero"))
+        timer.fire()
+        await writer.waitUntilAWriteIsParked()
+
+        // Queue flushNow (Job 2) behind Job 1, then queue a trailing timer job (Job 3, retryFailed: false).
+        let flush = Task { try? await persister.flushNow() }
+        try await Task.sleep(for: .milliseconds(10))
+        persister.markDirty(state(selecting: "/one"))
+        timer.fire()
+
+        // Park Job 2, release Job 1 so "/zero" succeeds, then fail Job 2 while Job 3 is still queued.
+        writer.holdNextWrite()
+        writer.releaseHeldWrite()
+        await writer.waitBrieflyForWrite(number: 2)
+        await writer.waitUntilAWriteIsParked()
+
+        writer.failNextWrite(with: DiskFull())
+        writer.releaseHeldWrite()
+        await flush.value
+
+        // Waiter registers and must resolve via retry instead of hanging forever.
+        try await persister.waitForNextSave()
+        #expect(writer.written.map(\.selectedWorktreePath) == ["/zero", "/one"])
+    }
+}
