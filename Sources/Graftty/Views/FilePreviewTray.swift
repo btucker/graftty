@@ -94,8 +94,8 @@ final class NativeFilePreviewTray: NSView {
         layer?.cornerRadius = isWindowed ? 0 : 10
         layer?.masksToBounds = true
         quickLook.autostarts = false
-        // Theme only our chrome. HTML and other reviewed documents follow the
-        // system appearance, even when Ghostty uses the opposite color scheme.
+        // Quick Look and standalone HTML follow the system appearance.
+        // Rendered Markdown gets the Ghostty palette in its document CSS.
         quickLook.appearance = NSApp.effectiveAppearance
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in
@@ -222,6 +222,9 @@ final class NativeFilePreviewTray: NSView {
         let selectionChanged = preview.map(replacePreview) ?? false
         if needsMenus || selectionChanged { rebuildMenus() }
         else if themeChanged { tintMenuTitles() }
+        if themeChanged && !selectionChanged && SelectableFilePreview.rendersMarkdown(previewURL) {
+            loadDocument()
+        }
     }
 
     private static func sameMenuInputs(_ lhs: FilePreviewNavigation?, _ rhs: FilePreviewNavigation?) -> Bool {
@@ -261,8 +264,17 @@ final class NativeFilePreviewTray: NSView {
     private func loadSelection() {
         previous.isEnabled = selectedIndex > 0
         next.isEnabled = selectedIndex + 1 < preview.files.count
+        loadDocument()
         let file = preview.files[selectedIndex]
-        if let view = SelectableFilePreview.displaying(file.url, reusing: textPreview) {
+        if let app = NSWorkspace.shared.urlForApplication(toOpen: file.sourceURL ?? file.url) {
+            let name = FileManager.default.displayName(atPath: app.path)
+            open.title = "Open in " + (name as NSString).deletingPathExtension
+        } else { open.title = "Open" }
+    }
+
+    private func loadDocument() {
+        let url = previewURL
+        if let view = SelectableFilePreview.displaying(url, markdownTheme: theme.core, reusing: textPreview) {
             if textPreview == nil {
                 textPreview = view
                 quickLook.previewItem = nil
@@ -274,12 +286,8 @@ final class NativeFilePreviewTray: NSView {
             textPreview?.removeFromSuperview()
             textPreview = nil
             quickLook.isHidden = false
-            quickLook.previewItem = file.url as NSURL
+            quickLook.previewItem = url as NSURL
         }
-        if let app = NSWorkspace.shared.urlForApplication(toOpen: file.sourceURL ?? file.url) {
-            let name = FileManager.default.displayName(atPath: app.path)
-            open.title = "Open in " + (name as NSString).deletingPathExtension
-        } else { open.title = "Open" }
     }
 
     private func rebuildMenus() {

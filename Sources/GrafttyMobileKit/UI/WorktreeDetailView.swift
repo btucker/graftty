@@ -62,7 +62,9 @@ public struct WorktreeDetailView: View {
         self.onSelectPane = onSelectPane
     }
 
-    private var theme: GhosttyThemeColors { GhosttyThemeColors(parsingConfigText: baseConfig ?? "") }
+    private var theme: GhosttyThemeColors {
+        GhosttyThemeColors(parsingConfigText: (baseConfigHostID == host.id ? baseConfig : nil) ?? "")
+    }
     /// IOS-4.55: worktrees with agents get agent cards instead of pane tiles.
     private var overview: MobileWorktreeOverview? {
         guard !currentWorktree.showsCreationProgress,
@@ -78,7 +80,7 @@ public struct WorktreeDetailView: View {
                 if !currentWorktree.showsCreationProgress {
                     MobileNewAgentMenu(host: host, worktree: worktree.path, onSelect: onSelectPane)
                 }
-                WorktreePreviewMenu(host: host, worktree: worktree.path)
+                WorktreePreviewMenu(host: host, worktree: worktree.path, theme: theme)
             }
         }
         .navigationTitle(currentWorktree.showsCreationProgress ? currentWorktree.displayName : "")

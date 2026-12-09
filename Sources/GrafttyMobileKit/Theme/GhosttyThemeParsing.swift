@@ -12,7 +12,7 @@ public extension GhosttyThemeColors {
     init(parsingConfigText text: String) {
         var background: RGB?
         var foreground: RGB?
-        var paletteBlue: RGB?
+        var ansiPalette: [Int: RGB] = [:]
         var unfocusedSplitFill: RGB?
         var unfocusedSplitOpacity: Double?
 
@@ -30,9 +30,10 @@ public extension GhosttyThemeColors {
                 if let rgb = Self.parseHexColor(value) { foreground = rgb }
             case "palette":
                 let entry = value.split(separator: "=", maxSplits: 1)
-                if entry.count == 2, entry[0].trimmingCharacters(in: .whitespaces) == "4",
+                if entry.count == 2, let index = Int(entry[0].trimmingCharacters(in: .whitespaces)),
+                   (0..<16).contains(index),
                    let rgb = Self.parseHexColor(entry[1].trimmingCharacters(in: .whitespaces)) {
-                    paletteBlue = rgb
+                    ansiPalette[index] = rgb
                 }
             case "unfocused-split-fill":
                 if let rgb = Self.parseHexColor(value) {
@@ -57,7 +58,8 @@ public extension GhosttyThemeColors {
                 ?? resolvedBackground,
             unfocusedSplitOpacity: unfocusedSplitOpacity
                 ?? GhosttyThemeColors.fallback.unfocusedSplitOpacity,
-            paletteBlueRGB: paletteBlue
+            ansiPalette: ansiPalette,
+            font: GhosttyFontOptions(parsingConfigText: text)
         )
     }
 

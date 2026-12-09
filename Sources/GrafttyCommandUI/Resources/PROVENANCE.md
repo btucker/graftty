@@ -1,4 +1,6 @@
-# Provider marks
+# Command UI resources
+
+## Provider marks
 
 These marks identify the provider of an agent session. They are not Graftty branding.
 
@@ -7,3 +9,7 @@ These marks identify the provider of an agent session. They are not Graftty bran
 - `codex.png`: transparent 72 × 72 rendering of that SVG for SwiftUI on Mac and iOS.
 
 The native views render both PNGs as template images with semantic foreground tint. The original shapes are unchanged. Provider names remain accessible to screen readers. The provider marks remain the property of their respective owners.
+
+## Markdown highlighting
+
+`highlight.min.js` is the common-language browser build from `@highlightjs/cdn-assets` version 11.12.0. The bundled `HighlightJSLicense.txt` comes from the same release.

@@ -766,7 +766,7 @@ struct SingleSessionView: View {
                     controller = retainedPanes?.cached(retainedPaneKey)?.container?.terminalView.controller
                         ?? MobileTerminalControllerFactory.make(configText: text)
                     baseConfigText = text
-                    terminalTheme = GhosttyThemeColors(parsingConfigText: text)
+                    terminalTheme = GhosttyThemeColors(parsingConfigText: macConfig ?? "")
                     preferredFontSize = GhosttyConfigFetcher.lastFontSize(in: text)
                         .map(Float.init)
                 }
@@ -1347,6 +1347,7 @@ struct SingleSessionView: View {
                 browserConnectionReady: connection == .live,
                 isPaneFocused: isPaneFocused,
                 hasOwnershipSnapshot: client?.ownershipSnapshot != nil,
+                theme: terminalTheme,
                 showsWorktreeContext: !isEmbeddedPane,
                 showsPreviewLibrary: compactWorkspace != nil,
                 exportControls: isEmbeddedPane ? paneControlsSink.map { sink in { sink(step.sessionName, $0) } } : nil,
