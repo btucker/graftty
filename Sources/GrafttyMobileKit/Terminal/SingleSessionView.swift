@@ -1347,6 +1347,7 @@ struct SingleSessionView: View {
                 browserConnectionReady: connection == .live,
                 isPaneFocused: isPaneFocused,
                 hasOwnershipSnapshot: client?.ownershipSnapshot != nil,
+                theme: terminalTheme,
                 showsWorktreeContext: !isEmbeddedPane,
                 showsPreviewLibrary: compactWorkspace != nil,
                 exportControls: isEmbeddedPane ? paneControlsSink.map { sink in { sink(step.sessionName, $0) } } : nil,

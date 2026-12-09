@@ -99,6 +99,7 @@ let strictWarnings: [SwiftSetting] = [
 
 let containerProcessDependencies: [Target.Dependency] = isLinux ? [.product(name: "Subprocess", package: "swift-subprocess")] : []
 let appleDependencies: [Package.Dependency] = isLinux ? [] : [
+    .package(url: "https://github.com/swiftlang/swift-cmark.git", from: "0.9.0"),
     .package(url: "https://github.com/Lakr233/DisplayLink.git", from: "3.0.1"),
     .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
 ]
@@ -204,7 +205,12 @@ let package = Package(
         ),
         .target(
             name: "GrafttyCommandUI",
-            dependencies: ["GrafttyProtocol", "GhosttyTerminal"],
+            dependencies: [
+                "GrafttyProtocol",
+                "GhosttyTerminal",
+                .product(name: "cmark-gfm", package: "swift-cmark"),
+                .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
+            ],
             resources: [.process("Resources")],
             swiftSettings: strictWarnings
         ),

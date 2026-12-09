@@ -19,6 +19,7 @@ struct RemoteOpenButton: View {
     let browserConnectionReady: Bool
     let isPaneFocused: Bool
     let hasOwnershipSnapshot: Bool
+    var theme: GhosttyThemeColors = .fallback
     /// IPAD-1.31: iPad panes leave Worktree context to the toolbar's group.
     var showsWorktreeContext = true
     /// Compact agent routes keep the worktree library and the latest pane
@@ -270,7 +271,7 @@ struct RemoteOpenButton: View {
     @ViewBuilder
     private func resourceButtons(actionID: UUID) -> some View {
         if showsPreviewLibrary {
-            WorktreePreviewMenu(host: host, worktree: worktree, usesFloatingStyle: true,
+            WorktreePreviewMenu(host: host, worktree: worktree, theme: theme, usesFloatingStyle: true,
                 openLatest: imageReady ? imageOffer.map { offer in { open(offer, actionID: actionID) } } : nil,
                 latestFilename: imageOffer?.filename, isLatestBusy: isDownloading,
                 managementTransport: managementTransport)
@@ -335,6 +336,7 @@ struct RemoteOpenButton: View {
                             })
         } else if let url = preview.url, preview.imageRequest != nil {
             MobilePreviewCollection(urls: preview.files.isEmpty ? [url] : preview.files, snapshot: preview.retainedFiles,
+                                    theme: theme,
                                     dismiss: { if self.preview?.id == preview.id { showingPreview = false } })
         } else if let url = preview.url, url.isFileURL {
             NativeFilePreview(url: url)
@@ -699,23 +701,29 @@ private struct MountedResourceContent<Content: View>: View {
     }
 }
 
-/// Apple owns rendering and the share/open-in UI, including for HTML and CSV.
+/// Preview collections use selectable rich text. Other files use the system preview or sharing UI.
 struct NativeFilePreview: UIViewControllerRepresentable {
     let url: URL
-    var selectableHTML = false
+    var collectionTheme: GhosttyThemeColors? = nil
 
-    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
+    func makeCoordinator() -> Coordinator {
+        let coordinator = Coordinator(url: url)
+        coordinator.collectionTheme = collectionTheme
+        return coordinator
+    }
 
     func makeUIViewController(context: Context) -> UIViewController {
-        if selectableHTML, SelectableFilePreview.rendersHTML(url), let web = SelectableFilePreview.displaying(url) {
+        Self.makeController(url: url, dataSource: context.coordinator, collectionTheme: collectionTheme)
+    }
+
+    static func makeController(url: URL, dataSource: any QLPreviewControllerDataSource,
+                               collectionTheme: GhosttyThemeColors? = nil) -> UIViewController {
+        if let collectionTheme, SelectableFilePreview.rendersRichText(url),
+           let web = SelectableFilePreview.displaying(url, markdownTheme: collectionTheme) {
             let controller = UIViewController()
             controller.view = web
             return controller
         }
-        return Self.makeController(url: url, dataSource: context.coordinator)
-    }
-
-    static func makeController(url: URL, dataSource: any QLPreviewControllerDataSource) -> UIViewController {
         if QLPreviewController.canPreview(url as NSURL) {
             let controller = QLPreviewController()
             controller.dataSource = dataSource
@@ -726,10 +734,17 @@ struct NativeFilePreview: UIViewControllerRepresentable {
         return controller
     }
 
-    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
+        guard let collectionTheme, context.coordinator.collectionTheme != collectionTheme,
+              SelectableFilePreview.rendersMarkdown(url),
+              let web = uiViewController.view as? SelectableFilePreview else { return }
+        context.coordinator.collectionTheme = collectionTheme
+        _ = SelectableFilePreview.displaying(url, markdownTheme: collectionTheme, reusing: web)
+    }
 
     final class Coordinator: NSObject, QLPreviewControllerDataSource {
         var urls: [URL]
+        var collectionTheme: GhosttyThemeColors?
         init(url: URL) { self.urls = [url] }
         init(urls: [URL]) { self.urls = urls }
         func numberOfPreviewItems(in controller: QLPreviewController) -> Int { urls.count }

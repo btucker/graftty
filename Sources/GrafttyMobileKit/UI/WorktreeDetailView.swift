@@ -78,7 +78,7 @@ public struct WorktreeDetailView: View {
                 if !currentWorktree.showsCreationProgress {
                     MobileNewAgentMenu(host: host, worktree: worktree.path, onSelect: onSelectPane)
                 }
-                WorktreePreviewMenu(host: host, worktree: worktree.path)
+                WorktreePreviewMenu(host: host, worktree: worktree.path, theme: theme)
             }
         }
         .navigationTitle(currentWorktree.showsCreationProgress ? currentWorktree.displayName : "")

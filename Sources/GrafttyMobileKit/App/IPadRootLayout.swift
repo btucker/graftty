@@ -854,7 +854,7 @@ struct IPadDetailColumn: View {
                         }
                         // One preview control: the worktree menu. Panes still
                         // auto-open new previews.
-                        WorktreePreviewMenu(host: host, worktree: worktree.path)
+                        WorktreePreviewMenu(host: host, worktree: worktree.path, theme: appState.theme)
                         if let controls = focusedPaneControls, controls.browserAvailable {
                             Button(action: controls.openBrowser) {
                                 Label("Browser", systemImage: "globe")

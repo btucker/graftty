@@ -1,11 +1,51 @@
 import AppKit
 import GrafttyKit
+import GrafttyProtocol
 import Testing
 import WebKit
 @testable import Graftty
 
 @MainActor
 struct FilePreviewTextSelectionTests {
+    @Test("@spec PREVIEW-1.26: When a Mac preview displays a Markdown file, the application shall render it as a selectable document using the active Ghostty theme.", arguments: [true, false])
+    func rendersThemedMarkdown(windowed: Bool) async throws {
+        _ = NSApplication.shared
+        let markdown = """
+        # Preview notes
+
+        **Selectable** text and `inline code`.
+
+        | Step | Status |
+        | --- | --- |
+        | Build | Ready |
+
+        <script>document.body.replaceChildren()</script>
+        """
+        let file = try FilePreviewFile(.init(filename: "notes.MD", bytes: Data(markdown.utf8)))
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 500, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let dark = GhosttyTheme(core: .init(backgroundRGB: .init(r: 0, g: 0, b: 0),
+                                            foregroundRGB: .init(r: 1, g: 1, b: 1)))
+        let light = GhosttyTheme(core: .init(backgroundRGB: .init(r: 1, g: 1, b: 1),
+                                             foregroundRGB: .init(r: 0, g: 0, b: 0)))
+        let tray = NativeFilePreviewTray(preview: .init(files: [file]), onDismiss: {}, onInteraction: { _ in },
+                                         isWindowed: windowed, theme: dark)
+        window.contentView = tray
+        defer { tray.tearDown(); window.contentView = nil }
+        let view = try #require(tray.subviews.compactMap { $0 as? WKWebView }.first)
+        let heading = "document.querySelector('h1')?.textContent ?? ''"
+        let background = "getComputedStyle(document.documentElement).backgroundColor"
+        try await waitForText(heading, in: view, expected: "Preview notes")
+        try await waitForText(background, in: view, expected: "rgb(0, 0, 0)")
+        try await waitForText("getComputedStyle(document.querySelector('strong')).webkitUserSelect", in: view, expected: "text")
+        try await waitForText("document.querySelector('td:last-child')?.textContent ?? ''", in: view, expected: "Ready")
+        try await waitForText("String(document.querySelectorAll('script').length)", in: view, expected: "0")
+        tray.configure(theme: light, navigation: nil)
+        try await waitForText(background, in: view, expected: "rgb(255, 255, 255)")
+        try await waitForText(heading, in: view, expected: "Preview notes")
+        #expect(tray.quickLook.isHidden)
+    }
+
     @Test("@spec PREVIEW-1.24: When a Mac preview displays HTML or plain text, the application shall allow the user to select and copy the displayed text in the window or inline tray.", arguments: [true, false])
     func selectDisplayedText(windowed: Bool) async throws {
         _ = NSApplication.shared

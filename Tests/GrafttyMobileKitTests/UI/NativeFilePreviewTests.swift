@@ -1,13 +1,42 @@
 #if canImport(UIKit)
 import Foundation
+import GrafttyProtocol
 import QuickLook
 import Testing
 import UIKit
+import WebKit
 @testable import GrafttyMobileKit
 
 @MainActor
 @Suite("@spec IOS-12.7: When an offered file has a native Quick Look preview, the application shall show it with Quick Look; otherwise, it shall present the system sharing and Open In interface.")
 struct NativeFilePreviewTests {
+    @Test("@spec PREVIEW-2.15: When a mobile preview collection includes a Markdown file, the application shall render it as a selectable document using the host's Ghostty theme.")
+    func rendersThemedMarkdown() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".markdown")
+        try Data("# Mobile notes\n\n**Selectable** text.".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let theme = GhosttyThemeColors(parsingConfigText: "background = #fbf1c7\nforeground = #3c3836")
+        #expect(MobilePreviewCollection.canPreview(url))
+        let controller = NativeFilePreview.makeController(url: url, dataSource: NativeFilePreview.Coordinator(url: url),
+                                                          collectionTheme: theme)
+        let web = try #require(controller.view as? WKWebView)
+        let deadline = ContinuousClock.now + .seconds(45)
+        let expression = """
+        [document.querySelector('h1')?.textContent,
+         getComputedStyle(document.documentElement).backgroundColor,
+         document.body && getComputedStyle(document.body).color,
+         document.querySelector('strong') && getComputedStyle(document.querySelector('strong')).webkitUserSelect]
+        """
+        let expected = ["Mobile notes", "rgb(251, 241, 199)", "rgb(60, 56, 54)", "text"]
+        var result: [String]?
+        repeat {
+            result = try await web.evaluateJavaScript(expression) as? [String]
+            if result == expected { break }
+            try await Task.sleep(for: .milliseconds(20))
+        } while ContinuousClock.now < deadline
+        #expect(result == expected)
+    }
+
     @Test("@spec PREVIEW-2.4: When a mobile preview collection uses Quick Look for every file, the application shall provide all files to one native Quick Look controller in request order with a Done action.")
     func collectionUsesNativeNavigation() throws {
         let urls = ["one.png", "two.csv", "three.pdf"].map { URL(fileURLWithPath: "/tmp/" + $0) }

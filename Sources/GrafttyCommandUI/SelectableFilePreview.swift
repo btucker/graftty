@@ -1,3 +1,4 @@
+import GrafttyProtocol
 import UniformTypeIdentifiers
 import WebKit
 
@@ -18,6 +19,12 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
     }
 
     public static func rendersHTML(_ url: URL) -> Bool { mimeType(for: url) == "text/html" }
+
+    public static func rendersMarkdown(_ url: URL) -> Bool {
+        url.isFileURL && ["md", "markdown", "mdown", "mkd", "mkdn"].contains(url.pathExtension.lowercased())
+    }
+
+    public static func rendersRichText(_ url: URL) -> Bool { rendersMarkdown(url) || rendersHTML(url) }
 
     private init() {
         let configuration = WKWebViewConfiguration()
@@ -42,16 +49,29 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
         #endif
     }
 
-    public static func displaying(_ url: URL, reusing existing: SelectableFilePreview? = nil) -> SelectableFilePreview? {
-        guard let mime = mimeType(for: url), let bytes = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+    public static func displaying(_ url: URL, markdownTheme: GhosttyThemeColors = .fallback,
+                                  reusing existing: SelectableFilePreview? = nil) -> SelectableFilePreview? {
+        let isMarkdown = rendersMarkdown(url)
+        guard let mime = isMarkdown ? "text/html" : mimeType(for: url),
+              let bytes = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+        let contents: Data
+        let contentType: String
+        if isMarkdown {
+            guard let html = MarkdownPreview.document(from: bytes, theme: markdownTheme) else { return nil }
+            contents = html
+            contentType = "text/html; charset=utf-8"
+        } else {
+            contents = bytes
+            contentType = String(data: bytes, encoding: .utf8) == nil ? mime : mime + "; charset=utf-8"
+        }
         let document = documentURL
         let response = HTTPURLResponse(url: document, statusCode: 200, httpVersion: nil, headerFields: [
-            "Content-Type": String(data: bytes, encoding: .utf8) == nil ? mime : mime + "; charset=utf-8",
+            "Content-Type": contentType,
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; base-uri 'none'; form-action 'none'",
             "X-DNS-Prefetch-Control": "off"
         ])!
         let view = existing ?? SelectableFilePreview()
-        view.loadSimulatedRequest(URLRequest(url: document), response: response, responseData: bytes)
+        view.loadSimulatedRequest(URLRequest(url: document), response: response, responseData: contents)
         return view
     }
 
