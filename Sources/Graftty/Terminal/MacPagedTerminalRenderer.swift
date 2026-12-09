@@ -9,24 +9,82 @@ import GrafttyRemoteClient
 final class MacPagedSurface: @unchecked Sendable {
     typealias WriteBuffer = (ghostty_surface_t, Data) -> Void
     typealias MainScheduler = @Sendable (@escaping @Sendable () -> Void) -> Void
+    typealias SetSourceGrid = @Sendable (ghostty_surface_t, UInt16, UInt16) -> Bool
+    typealias ClearSourceGrid = @Sendable (ghostty_surface_t) -> Bool
+    typealias SnapshotReady = @Sendable (ghostty_surface_t, UInt64, UnsafePointer<UInt8>, Int) -> Bool
+
+    enum SnapshotInstallResult: Sendable {
+        case installed
+        case gridUnavailable
+        case invalidSnapshot
+    }
+
+    private struct SourceGridDimensions: Equatable {
+        let cols: UInt16
+        let rows: UInt16
+    }
+
+    private struct QueuedWork {
+        let onMainThread: Bool
+        let cancellation: Cancellation
+        let run: @Sendable () -> Void
+        let cancel: @Sendable () -> Void
+    }
+
     private let calls = NSRecursiveLock()
     private let condition = NSCondition()
+    private let queueLock = NSLock()
     private let queue = DispatchQueue(label: "com.graftty.paged-output", qos: .userInitiated)
+    private var pendingWork: [QueuedWork] = []
+    private var pendingHead = 0
+    private var workInFlight = false
     private var surface: ghostty_surface_t?
     private var retiringSurface: ghostty_surface_t?
     private var activeCalls = 0
+    private var pinnedSourceGrid: SourceGridDimensions?
     private let writeBuffer: WriteBuffer
     private let scheduleOnMain: MainScheduler
+    private let setSourceGridOp: SetSourceGrid
+    private let clearSourceGridOp: ClearSourceGrid
+    private let snapshotReadyOp: SnapshotReady
 
-    init(_ surface: ghostty_surface_t, writeBuffer: @escaping WriteBuffer = { surface, data in
-        data.withUnsafeBytes { bytes in
-            guard let base = bytes.baseAddress else { return }
-            ghostty_surface_write_buffer(surface, base.assumingMemoryBound(to: UInt8.self), UInt(bytes.count))
+    init(
+        _ surface: ghostty_surface_t,
+        writeBuffer: @escaping WriteBuffer = { surface, data in
+            data.withUnsafeBytes { bytes in
+                guard let base = bytes.baseAddress else { return }
+                ghostty_surface_write_buffer(surface, base.assumingMemoryBound(to: UInt8.self), UInt(bytes.count))
+            }
+        },
+        scheduleOnMain: @escaping MainScheduler = { DispatchQueue.main.async(execute: $0) },
+        setSourceGrid: @escaping SetSourceGrid = { surface, cols, rows in
+            #if GRAFTTY_PAGED_HISTORY
+            ghostty_surface_set_source_grid(surface, cols, rows)
+            #else
+            false
+            #endif
+        },
+        clearSourceGrid: @escaping ClearSourceGrid = { surface in
+            #if GRAFTTY_PAGED_HISTORY
+            ghostty_surface_clear_source_grid(surface)
+            #else
+            false
+            #endif
+        },
+        snapshotReady: @escaping SnapshotReady = { surface, generation, ptr, count in
+            #if GRAFTTY_PAGED_HISTORY
+            ghostty_surface_snapshot_ready(surface, generation, ptr, count)
+            #else
+            false
+            #endif
         }
-    }, scheduleOnMain: @escaping MainScheduler = { DispatchQueue.main.async(execute: $0) }) {
+    ) {
         self.surface = surface
         self.writeBuffer = writeBuffer
         self.scheduleOnMain = scheduleOnMain
+        self.setSourceGridOp = setSourceGrid
+        self.clearSourceGridOp = clearSourceGrid
+        self.snapshotReadyOp = snapshotReady
     }
 
     func withSurface<T>(_ body: (ghostty_surface_t) -> T) -> T? {
@@ -46,6 +104,7 @@ final class MacPagedSurface: @unchecked Sendable {
     }
 
     var isOpen: Bool { condition.withLock { surface != nil } }
+    var pendingCountForTesting: Int { queueLock.withLock { pendingWork.count - pendingHead } }
 
     /// Polls never wait on the writer's Swift lock or native renderer mutex.
     /// A later viewport poll retries when the current operation has finished.
@@ -67,23 +126,143 @@ final class MacPagedSurface: @unchecked Sendable {
         let cancellation = Cancellation()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                queue.async { [self] in
-                    let run = { @Sendable in
+                // Grid and READY APIs run on main while live writes run on the
+                // background queue. Serial FIFO draining preserves stream order
+                // without blocking a GCD worker thread on DispatchSemaphore.wait,
+                // and acquires the surface lease only on the target thread so
+                // close() never joins a worker waiting for main.
+                let item = QueuedWork(
+                    onMainThread: onMainThread,
+                    cancellation: cancellation,
+                    run: { [self] in
                         let result = cancellation.isCancelled ? nil : self.withSurface(body)
                         continuation.resume(returning: result)
+                    },
+                    cancel: {
+                        continuation.resume(returning: nil)
                     }
-                    if onMainThread {
-                        // Grid and READY APIs also update the native view.
-                        // Acquire the lease on main, so close never joins a
-                        // worker that is waiting for a queued main block.
-                        let finished = DispatchSemaphore(value: 0)
-                        scheduleOnMain { run(); finished.signal() }
-                        finished.wait()
-                    } else { run() }
-                }
+                )
+                enqueue(item)
             }
         } onCancel: {
             cancellation.cancel()
+        }
+    }
+
+    private func enqueue(_ item: QueuedWork) {
+        let toStart: QueuedWork? = queueLock.withLock {
+            if workInFlight {
+                pendingWork.append(item)
+                return nil
+            }
+            workInFlight = true
+            return item
+        }
+        if let toStart {
+            dispatch(toStart)
+        }
+    }
+
+    private func dispatch(_ initial: QueuedWork) {
+        var current: QueuedWork? = initial
+        while let item = current {
+            if item.cancellation.isCancelled {
+                item.cancel()
+                current = popNextWork()
+                continue
+            }
+            let execute: @Sendable () -> Void = { [self] in
+                item.run()
+                if let next = self.popNextWork() {
+                    self.dispatch(next)
+                }
+            }
+            if item.onMainThread {
+                scheduleOnMain(execute)
+            } else {
+                queue.async(execute: execute)
+            }
+            return
+        }
+    }
+
+    private func popNextWork() -> QueuedWork? {
+        queueLock.withLock {
+            guard pendingHead < pendingWork.count else {
+                pendingWork.removeAll(keepingCapacity: true)
+                pendingHead = 0
+                workInFlight = false
+                return nil
+            }
+            let next = pendingWork[pendingHead]
+            pendingHead += 1
+            if pendingHead == pendingWork.count {
+                pendingWork.removeAll(keepingCapacity: true)
+                pendingHead = 0
+            } else if pendingHead >= 64 {
+                pendingWork.removeFirst(pendingHead)
+                pendingHead = 0
+            }
+            return next
+        }
+    }
+
+    private func applySourceGridIfNeeded(_ surface: ghostty_surface_t, target: SourceGridDimensions) -> Bool {
+        if queueLock.withLock({ pinnedSourceGrid == target }) {
+            return true
+        }
+        guard setSourceGridOp(surface, target.cols, target.rows) else {
+            return false
+        }
+        queueLock.withLock { pinnedSourceGrid = target }
+        return true
+    }
+
+    func setSourceGrid(cols: UInt16, rows: UInt16) async -> Bool? {
+        guard !Task.isCancelled else { return nil }
+        let target = SourceGridDimensions(cols: cols, rows: rows)
+        let alreadyPinnedIdle = queueLock.withLock {
+            !workInFlight && pinnedSourceGrid == target
+        }
+        if alreadyPinnedIdle {
+            return isOpen ? true : nil
+        }
+        return await perform(onMainThread: true) { [self] surface in
+            self.applySourceGridIfNeeded(surface, target: target)
+        }
+    }
+
+    func installSnapshotReady(
+        cols: UInt16,
+        rows: UInt16,
+        generation: UInt64,
+        ready: Data
+    ) async -> SnapshotInstallResult? {
+        let target = SourceGridDimensions(cols: cols, rows: rows)
+        return await perform(onMainThread: true) { [self] surface in
+            guard self.applySourceGridIfNeeded(surface, target: target) else {
+                return .gridUnavailable
+            }
+            let installed = ready.withUnsafeBytes { bytes in
+                guard let base = bytes.baseAddress else { return false }
+                return self.snapshotReadyOp(
+                    surface,
+                    generation,
+                    base.assumingMemoryBound(to: UInt8.self),
+                    bytes.count
+                )
+            }
+            return installed ? .installed : .invalidSnapshot
+        }
+    }
+
+    func clearSourceGrid() async -> Bool? {
+        await perform(onMainThread: true) { [self] surface in
+            let cleared = self.clearSourceGridOp(surface)
+            if cleared {
+                self.queueLock.withLock { self.pinnedSourceGrid = nil }
+            }
+            return cleared
         }
     }
 
@@ -148,16 +327,23 @@ final class MacPagedTerminalRenderer: PagedTerminalRenderer {
 
     func install(_ checkpoint: PagedTerminalCheckpoint, generation: UInt64) async throws {
         #if GRAFTTY_PAGED_HISTORY
-        try await resize(cols: checkpoint.cols, rows: checkpoint.rows)
-        let installed = await surface.perform(onMainThread: true) { surface in
-            checkpoint.ready.withUnsafeBytes { bytes in
-                guard let base = bytes.baseAddress else { return false }
-                return ghostty_surface_snapshot_ready(surface, generation,
-                    base.assumingMemoryBound(to: UInt8.self), bytes.count)
-            }
-        }
+        try Task.checkCancellation()
+        let grid = try DisplayGrid(cols: checkpoint.cols, rows: checkpoint.rows)
+        let outcome = await surface.installSnapshotReady(
+            cols: checkpoint.cols,
+            rows: checkpoint.rows,
+            generation: generation,
+            ready: checkpoint.ready
+        )
         try checkActive()
-        guard installed == true else { throw Error.invalidSnapshot }
+        switch outcome {
+        case .installed:
+            prepareGrid(grid)
+        case .gridUnavailable:
+            throw Error.gridUnavailable
+        case .invalidSnapshot, nil:
+            throw Error.invalidSnapshot
+        }
         #else
         throw Error.invalidSnapshot
         #endif
@@ -173,7 +359,7 @@ final class MacPagedTerminalRenderer: PagedTerminalRenderer {
     func setSourceGrid(cols: UInt16, rows: UInt16) async throws {
         #if GRAFTTY_PAGED_HISTORY
         try Task.checkCancellation()
-        guard await surface.perform(onMainThread: true, { ghostty_surface_set_source_grid($0, cols, rows) }) == true else {
+        guard await surface.setSourceGrid(cols: cols, rows: rows) == true else {
             throw Error.gridUnavailable
         }
         // Live acknowledgments update parser dimensions only. Preparing a restore
@@ -187,7 +373,7 @@ final class MacPagedTerminalRenderer: PagedTerminalRenderer {
 
     func releaseSourceGrid() async throws {
         #if GRAFTTY_PAGED_HISTORY
-        guard await surface.perform(onMainThread: true, { ghostty_surface_clear_source_grid($0) }) == true else {
+        guard await surface.clearSourceGrid() == true else {
             throw Error.gridUnavailable
         }
         #endif
