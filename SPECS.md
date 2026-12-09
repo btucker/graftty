@@ -2926,6 +2926,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-7.11** When a retained pane is detached into the background cache or retained offscreen in a workspace, the mobile application shall report `hidden` visibility so live PTY streaming pauses; when attached on screen it shall report `visible`; and multi-pane preview tiles shall report `preview` while active and `hidden` when suspended.
 
+**IOS-7.12** While a paged mobile terminal's parser backlog gate holds live binary output, the application shall continue dispatching history page and control frames from the receive loop without waiting for the parser backlog to clear.
+
 ### IOS-8.x — Non-goals (recorded for future specs)
 
 **IOS-8.1** The v1 iOS app shall not support connecting to non-Graftty SSH/mosh hosts.

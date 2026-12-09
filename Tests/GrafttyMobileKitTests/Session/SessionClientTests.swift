@@ -3282,5 +3282,67 @@ struct SessionClientTests {
         }.count
         #expect(takeoverCount == 0)
     }
+
+    @Test("@spec IOS-7.12: While a paged mobile terminal's parser backlog gate holds live binary output, the application shall continue dispatching history page and control frames from the receive loop without waiting for the parser backlog to clear.")
+    func pagedControlAndPageDispatchDoNotWaitForParserBacklog() async throws {
+        let ws = DelayedReceiveWS(paged: true)
+        let renderer = PagingRenderer()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws }, pagedRenderer: renderer)
+        client.start()
+        defer {
+            client.outputBacklog.setBacklogged(false)
+            client.stop()
+            ws.fail(CancellationError())
+        }
+        try await waitUntil("initial paged receive") { ws.receiveCalls == 1 }
+        let checkpoint = PagedTerminalCheckpoint(
+            incarnation: 1,
+            id: 1,
+            cols: 80,
+            rows: 24,
+            ready: Data([1]),
+            hasPrimaryHistory: true,
+            hasAlternateHistory: false
+        )
+        ws.deliver(.paged(.checkpoint(checkpoint)))
+        try await waitUntil("checkpoint installed") { renderer.installed == [1] && ws.receiveCalls == 2 }
+
+        renderer.nearTop = true
+        await client.historyViewportDidChange()
+        let historyRequest = try #require(ws.sent.compactMap { frame -> PagedTerminalHistoryRequest? in
+            guard case .text(let text) = frame,
+                  let envelope = try? PagedTerminalEnvelope.parse(text),
+                  case .history(let request) = envelope.request else { return nil }
+            return request
+        }.first)
+
+        client.outputBacklog.setBacklogged(true)
+        let before = client.session.pendingOutputByteCount
+        ws.deliver(.binary(Data("held-live-output".utf8)))
+        try await waitUntil("receive loop decoupled from paged parser backlog") { ws.receiveCalls == 3 }
+        #expect(client.session.pendingOutputByteCount == before)
+
+        let page = PagedTerminalPage(
+            incarnation: historyRequest.incarnation,
+            checkpointID: historyRequest.checkpointID,
+            requestID: historyRequest.requestID,
+            ordinal: historyRequest.ordinal,
+            screen: historyRequest.screen,
+            data: Data([1]),
+            complete: true
+        )
+        ws.deliver(.paged(.page(page)))
+        try await waitUntil("page applied during parser backlog") { renderer.pages == 1 && ws.receiveCalls == 4 }
+
+        ws.deliver(.text(WebControlEnvelope.streamSync(incarnation: 1, mutationEpoch: 2, seq: 99).encoded()))
+        try await waitUntil("control frame dispatched during parser backlog") {
+            client.lastResumeCursorForTesting?.mutationEpoch == 2 && ws.receiveCalls == 5
+        }
+
+        client.outputBacklog.setBacklogged(false)
+        try await waitUntil("queued paged output delivered") {
+            client.session.pendingOutputByteCount > before
+        }
+    }
 }
 #endif
