@@ -104,12 +104,15 @@ final class HostService {
         let ownership = SessionDisplayOwnershipStore()
         runtime.displayOwnershipStore = ownership
         let attachment = RemoteAttachmentRegistry()
-        let panesFeed = HeadlessPanesStateFeed { runtime.panesMessage() }
+        let panesFeed = HeadlessPanesStateFeed(localDeviceID: id) { runtime.panesMessage() }
         let subscribeLegacy: PanesStateChannelHandler.Subscribe = { onChange in
             await panesFeed.subscribe(supportsResourceFrames: false, onChange)
         }
         let subscribeCompressed: PanesStateChannelHandler.Subscribe = { onChange in
             await panesFeed.subscribe(supportsResourceFrames: true, onChange)
+        }
+        let subscribeV3: PanesStateChannelHandler.V3Subscribe = { hello, onChange in
+            await panesFeed.subscribeV3(hello, onChange)
         }
         ssh = DirectSSHHostServer(hostKey: try identityStore.loadOrGenerateAndPersist(), trustedPeerStore: trusted,
             streamFactory: { target, initialGrid in
@@ -129,6 +132,7 @@ final class HostService {
                 return engine
             }, panesStateSubscribe: subscribeLegacy, panesStateV2Subscribe: subscribeLegacy,
             panesStateV2CompressedSubscribe: subscribeCompressed,
+            panesStateV3Subscribe: subscribeV3,
             paneControlMutator: { await runtime.control($0) }, worktreeManagementMutator: { await runtime.manage($0) },
             projectSetupMutator: { await runtime.handleProjectSetup($0, sessions: $1) },
             authenticatedPlacementMutator: { await runtime.place($0, owner: $1) },

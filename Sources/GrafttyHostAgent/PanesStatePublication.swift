@@ -8,8 +8,14 @@ public final class PanesStatePublication: Sendable {
     public let encoded: Data?
 
     public init(_ message: PanesStateMessage) {
-        self.message = message
-        encoded = try? JSONEncoder.shared.encode(message)
+        let wireMessage: PanesStateMessage
+        if case let .snapshot(worktrees, sidebar, revision) = message, revision == nil {
+            wireMessage = .snapshot(worktrees.map { $0.strippingHostInternalState() }, sidebar: sidebar, revision: nil)
+        } else {
+            wireMessage = message
+        }
+        self.message = wireMessage
+        encoded = try? JSONEncoder.shared.encode(wireMessage)
     }
 
     public static func snapshot(_ worktrees: [WorktreePanes], sidebar: SidebarSnapshot? = nil) -> PanesStatePublication {

@@ -190,4 +190,29 @@ struct PortScanObserverTrackerTests {
         }
         #expect(!tracker.hasRemoteObservers)
     }
+
+    @Test("SharedPanesStateV3Feed tracks active subscribers and clears observer count on deallocation")
+    func v3PanesFeedTracksAndClearsObserverCount() async throws {
+        let tracker = PortScanObserverTracker()
+        let changes = AppStateChanges()
+        var feed: SharedPanesStateV3Feed? = SharedPanesStateV3Feed(
+            localDeviceID: RemoteDeviceID(value: "local-mac"),
+            changes: changes,
+            settle: { _ in },
+            ticks: { AsyncStream { $0.finish() } },
+            onSubscriberCountChanged: { [weak tracker] count in
+                tracker?.setPanesFeedSubscribers(feed: .relayedV3, count: count)
+            },
+            snapshot: { _ in .snapshot([], sidebar: SidebarSnapshot(projects: [])) }
+        )
+        let handle = await feed!.subscribe(.init()) { _ in }
+        #expect(tracker.hasRemoteObservers)
+        feed = nil
+        handle.cancel()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while tracker.hasRemoteObservers && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!tracker.hasRemoteObservers)
+    }
 }

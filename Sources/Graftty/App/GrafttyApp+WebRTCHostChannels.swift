@@ -34,6 +34,7 @@ import GrafttyRemoteClient
         case .addAgent(let worktreeID, _, _), .agentConversation(let worktreeID, _, _), .worktreeAgentCompletions(let worktreeID), .openResource(let worktreeID, _), .open(let worktreeID),
              .delete(let worktreeID, _), .rename(let worktreeID, _),
              .acknowledge(let worktreeID, _), .acknowledgeOccurrence(let worktreeID, _, _), .worktreeIcon(let worktreeID, _, _),
+             .worktreeDetail(let worktreeID, _),
              .explainRequest(let worktreeID, _), .answerRequest(let worktreeID, _, _, _), .terminalText(let worktreeID, _, _):
             return worktreeID.hasPrefix("relay-worktree-")
         }
@@ -390,6 +391,20 @@ extension GrafttyApp {
                     return .worktreeDrawing(svg: drawing.svg, hue: drawing.hue)
                 }
                 return .icon(WorktreeDrawingRenderer.iconResponse(for: repos, worktreeID: worktreeID, revision: revision))
+            case let .worktreeDetail(worktreeID, knownRevision):
+                return await MainActor.run {
+                    guard let indices = appStateBinding.wrappedValue.indices(forWorktreePath: worktreeID) else {
+                        return .error(code: "not-found", message: "unknown worktree", forceAllowed: false, shortStatus: nil)
+                    }
+                    let repo = appStateBinding.wrappedValue.repos[indices.repo]
+                    let entry = repo.worktrees[indices.worktree]
+                    let row = WorktreePanes(entry: entry, repo: repo, inputs: WorktreeRowInputs(
+                        origin: localWorktreeOrigin,
+                        projectID: "\(localWorktreeOrigin.deviceID.value):\(repo.id.uuidString)",
+                        displayName: entry.branch
+                    ))
+                    return .worktreeDetail(row.worktreeDetailResult(knownRevision: knownRevision))
+                }
             case let .projectIcon(repositoryID, revision):
                 return await MainActor.run {
                     guard let repo = appStateBinding.wrappedValue.repos.first(where: { $0.path == repositoryID }),
@@ -685,26 +700,64 @@ extension GrafttyApp {
         )
         let panesStateSubscribe: PanesStateChannelHandler.Subscribe = { await localPanesFeed.subscribe($0) }
 
+        let buildRelayedSnapshot: @Sendable @MainActor (Set<RemoteDeviceID>, Bool) async -> PanesStateMessage = { excludedDeviceIDs, mutateAppState in
+            let remote = await services.remoteMacsModel.sidebarRelaySnapshot(excludingDeviceIDs: excludedDeviceIDs)
+            let savedOwners = Set(services.remoteMacsModel.savedRemoteMacs.map(\.id)).subtracting(excludedDeviceIDs)
+            let navigation: SidebarSnapshot
+            if mutateAppState && excludedDeviceIDs.isEmpty {
+                navigation = SidebarHostController.shared.snapshot(
+                    state: appStateBinding,
+                    owner: localWorktreeOrigin,
+                    remote: remote.projects,
+                    authoritativeRemoteOwners: remote.authoritativeOwnerIDs,
+                    savedRemoteOwners: savedOwners
+                )
+            } else {
+                // Read-only scratch copy so per-client directDeviceIDs exclusions never
+                // mutate live appState or trigger AppStateChanges oscillation loops.
+                var scratch = appStateBinding.wrappedValue
+                navigation = SidebarHostController.shared.snapshot(
+                    state: &scratch,
+                    owner: localWorktreeOrigin,
+                    remote: remote.projects,
+                    authoritativeRemoteOwners: remote.authoritativeOwnerIDs,
+                    savedRemoteOwners: savedOwners
+                )
+            }
+            let worktrees = buildWorktreePanesSnapshot() + remote.worktrees
+            let order = Dictionary(navigation.projects.enumerated().map { ($1.id, $0) }, uniquingKeysWith: min)
+            let sorted = worktrees.enumerated().sorted {
+                let a = order[SidebarProjection.projectID($0.element), default: .max]
+                let b = order[SidebarProjection.projectID($1.element), default: .max]
+                return a == b ? $0.offset < $1.offset : a < b
+            }.map(\.element)
+            return .snapshot(sorted, sidebar: navigation)
+        }
+
         let relayedPanesFeed = SharedPanesStateFeed(
             changes: services.appStateChanges,
             onSubscriberCountChanged: { [weak portScanObservers] count in
                 portScanObservers?.setPanesFeedSubscribers(feed: .relayed, count: count)
             },
             snapshot: {
-                let remote = await services.remoteMacsModel.sidebarRelaySnapshot()
-                let navigation = SidebarHostController.shared.snapshot(state: appStateBinding, owner: localWorktreeOrigin, remote: remote.projects,
-                    authoritativeRemoteOwners: remote.authoritativeOwnerIDs, savedRemoteOwners: Set(services.remoteMacsModel.savedRemoteMacs.map(\.id)))
-                let worktrees = buildWorktreePanesSnapshot() + remote.worktrees
-                let order = Dictionary(navigation.projects.enumerated().map { ($1.id, $0) }, uniquingKeysWith: min)
-                let sorted = worktrees.enumerated().sorted {
-                    let a = order[SidebarProjection.projectID($0.element), default: .max]
-                    let b = order[SidebarProjection.projectID($1.element), default: .max]
-                    return a == b ? $0.offset < $1.offset : a < b
-                }.map(\.element)
-                return .snapshot(sorted, sidebar: navigation)
+                await buildRelayedSnapshot([], true)
             }
         )
         let panesStateV2Subscribe: PanesStateChannelHandler.Subscribe = { await relayedPanesFeed.subscribe($0) }
+
+        let v3PanesFeed = SharedPanesStateV3Feed(
+            localDeviceID: localWorktreeOrigin.deviceID,
+            changes: services.appStateChanges,
+            onSubscriberCountChanged: { [weak portScanObservers] count in
+                portScanObservers?.setPanesFeedSubscribers(feed: .relayedV3, count: count)
+            },
+            snapshot: { excludedDeviceIDs in
+                await buildRelayedSnapshot(excludedDeviceIDs, false)
+            }
+        )
+        let panesStateV3Subscribe: PanesStateChannelHandler.V3Subscribe = { hello, onChange in
+            await v3PanesFeed.subscribe(hello, onChange)
+        }
 
         let paneControlMutator: PaneControlChannelHandler.Mutator = Self.makePaneControlMutator(
             appState: appStateBinding,
@@ -851,6 +904,7 @@ extension GrafttyApp {
                 pagedFactory: pagedFactory,
                 panesStateSubscribe: panesStateSubscribe,
                 panesStateV2Subscribe: panesStateV2Subscribe,
+                panesStateV3Subscribe: panesStateV3Subscribe,
                 paneControlMutator: paneControlMutator,
                 worktreeManagementMutator: worktreeManagementMutator,
                 projectSetupMutator: { action, sessions in

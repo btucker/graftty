@@ -26,8 +26,8 @@ public struct AgentSessionInfo: Codable, Sendable, Hashable, Identifiable {
     public var sessionName: String?
     public let assignmentID: String?
     public let completionID: String?
-    public let result: String?
-    public let previousResults: [String]?
+    public var result: String?
+    public var previousResults: [String]?
     public var retainedSessionName: String?
     public var retainedSlotID: String?
     public var canResume: Bool?

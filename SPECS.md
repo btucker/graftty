@@ -1618,7 +1618,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **KEY-2.2** When libghostty requests a clipboard read (e.g., from `Cmd+V` or the context menu Paste), the application shall read from `NSPasteboard.general` and return the text via `ghostty_surface_complete_clipboard_request`.
 
-**KEY-2.3** Selection clipboard requests (X11-style primary selection) shall route to the same general pasteboard, as macOS does not provide a distinct selection clipboard.
+**KEY-2.3** When libghostty requests a selection clipboard write or read (GHOSTTY_CLIPBOARD_SELECTION), the application shall not route it to NSPasteboard.general, so Ghostty's default macOS primary copy-on-select cannot overwrite the user's system clipboard.
 
 **KEY-2.4** OSC 52 read-confirmation prompts shall be declined by default for security; terminal programs requesting OSC 52 reads shall fail silently rather than succeeding without user consent.
 
@@ -5170,6 +5170,22 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-36.13** When a Mac relay forwards compressed `PagedTerminalBinary` checkpoints and pages between peers sharing the same binary paging version, `RelayedPagedTerminalStream` and `TerminalSessionHandler` shall forward the opaque compressed wire bytes without inflating or re-encoding the payload.
 
+### REMOTE-37.x
+
+**REMOTE-37.1** When panes-state-v3 projects a worktree for the wire, it shall omit cold detail fields and strip host-internal historyReceipts, consumedLaunchInputIDs, and launchExpectations from both hot frames and on-demand WorktreeDetail payloads, while applying the fetched detail shall restore full context and timeline state.
+
+**REMOTE-37.2** When panes-state-v3 diffs and applies snapshots, single-worktree updates, additions, removals, reorders, and unchanged resumes shall converge identically while mismatched base revisions are rejected and v3 wire envelopes round-trip cleanly.
+
+**REMOTE-37.3** When a panes-state-v3 client advertises directly-connected directDeviceIDs, RemoteRelayExclusion shall omit relayed worktrees and projects owned by those devices while preserving local relayDepth-zero rows and non-direct relayed origins.
+
+**REMOTE-37.4** When a worktree detail or context view displays a hot panes-state-v3 row, WorktreeDetailCache shall fetch cold detail on demand by detailRevision, skip redundant RPCs when the revision is already cached, retain prior detail while a newer revision loads, and hydrate the row without regressions.
+
+**REMOTE-37.5** While a headless runner serves panes-state-v3 viewers, HeadlessPanesStateFeed shall emit hot-projected snapshots, single-worktree delta frames on localized changes, 0-worktree deltas on matching revision resume, and resyncRequired followed by a full snapshot on unknown revisions.
+
+**REMOTE-37.6** When updated peers connect over SSH, panes-state-v3 shall negotiate with automatic fallback to panes-state-v2z, stream single-worktree deltas, resume unchanged reconnects from HostSnapshotCache with zero worktree bytes, resync on unknown revisions, serve on-demand WorktreeDetail RPCs, and exclude directly-connected peer origins from relayed feeds.
+
+**REMOTE-37.7** When RemoteWorktreeRelayRouter promotes snapshots with excludingDeviceIDs and updateRoutes disabled, it shall omit excluded remote Macs without clobbering existing alias routes, and MultiHostFeedState shall report live directly-connected device IDs.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership
@@ -6211,6 +6227,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.240** While an Antigravity response streams monotonically growing text, AntigravityChatSession shall emit incremental textDelta updates rather than resending the full accumulated item on every chunk.
 
 **AGENT-6.241** When a viewer reopens AgentChat with `sinceSequence` and `binding` matching an active host session whose update ring buffer still covers `sinceSequence`, the host shall reply with only missed updates rather than re-sending the full snapshot, and shall fall back to a full snapshot when the binding differs, the sequence was evicted, or the peer is older.
+
+**AGENT-6.242** When Graftty discovers or refreshes Codex plugin state from config.toml, the application shall parse enabled and disabled plugin switches consistently across macOS and Linux for quoted tables, dotted keys, comments, multiline strings, and LF or CRLF line endings while leaving config.toml untouched.
 
 ## CLI — CLI
 

@@ -11,6 +11,7 @@ final class PortScanObserverTracker {
     enum PanesFeed: Hashable {
         case local
         case relayed
+        case relayedV3
     }
 
     private let webLeaseDuration: Duration

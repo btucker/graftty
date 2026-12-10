@@ -306,7 +306,8 @@ final class GhosttyApp {
             let listOnly = count == 0 && includesAvailableTypes
             // Kitty paste events begin with a type-list request.
             let userPaste = GhosttyClipboardRead.isUserInput
-            guard let userdata,
+            guard let pasteboard = pasteboardForClipboard(clipboardEnum),
+                  let userdata,
                   GhosttyClipboardRead.accepts(mimes, count: count, listOnly: listOnly)
             else { return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED }
             let box = Unmanaged<SurfaceUserdataBox>.fromOpaque(userdata).takeUnretainedValue()
@@ -315,7 +316,6 @@ final class GhosttyApp {
             let manager = box.terminalManager
             DispatchQueue.main.async {
                 guard let handle = manager?.handle(for: terminalID), handle.ownsUserdata(box) else { return }
-                let pasteboard = pasteboardForClipboard(clipboardEnum)
                 let clipboardVersion = pasteboard.changeCount
                 let complete: @MainActor (Bool) -> Void = { [weak handle] permitted in
                     guard let handle, let state = box.takeClipboardRequest(requestID) else { return }
@@ -349,8 +349,7 @@ final class GhosttyApp {
             // libghostty hands us an array of `{mime, data}` pairs; we
             // currently honor the plain-text entry (UTF-8 in `data`) and
             // ignore other mime types. `count` is the array length.
-            guard count > 0 else { return }
-            let pasteboard = pasteboardForClipboard(clipboardEnum)
+            guard count > 0, let pasteboard = pasteboardForClipboard(clipboardEnum) else { return }
             var plainText: String?
             for i in 0..<Int(count) {
                 let entry = content[i]
@@ -488,12 +487,13 @@ enum GhosttyClipboardRead {
 /// callbacks (closures used as C function pointers can't reference
 /// `Self` or capture instance state).
 ///
-/// macOS doesn't ship a distinct selection clipboard (that's an X11
-/// concept), so we fall back to the general pasteboard for both — and
-/// our runtime config already advertises `supports_selection_clipboard
-/// = false`, so libghostty avoids routing SELECTION requests here.
-private func pasteboardForClipboard(_ clipboardEnum: ghostty_clipboard_e) -> NSPasteboard {
-    NSPasteboard.general
+/// Graftty on macOS does not expose a separate selection clipboard
+/// (`supports_selection_clipboard = false`). Ghostty's macOS default
+/// `copy-on-select = primary` still invokes `write_clipboard_cb` with
+/// `GHOSTTY_CLIPBOARD_SELECTION`, so only `GHOSTTY_CLIPBOARD_STANDARD`
+/// maps to `NSPasteboard.general`.
+func pasteboardForClipboard(_ clipboardEnum: ghostty_clipboard_e) -> NSPasteboard? {
+    clipboardEnum == GHOSTTY_CLIPBOARD_STANDARD ? .general : nil
 }
 
 // MARK: - Action trampoline

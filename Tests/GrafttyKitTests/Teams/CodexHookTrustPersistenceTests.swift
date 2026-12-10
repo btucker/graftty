@@ -108,6 +108,39 @@ struct CodexHookTrustPersistenceTests {
         #expect(try String(contentsOf: dst.appendingPathComponent("config.toml"), encoding: .utf8) == durableText)
     }
 
+    @Test("Config refresh with CRLF preserves comments, multiline strings, and plugin tables byte-for-byte outside the managed hook-state table.")
+    func crlfConfigRefreshPreservesContentOutsideManagedHookState() throws {
+        let (src, dst) = try makeMirrorSandbox()
+        defer { try? FileManager.default.removeItem(at: src.deletingLastPathComponent()) }
+        let durableConfig = src.appendingPathComponent("config.toml")
+        let managedConfig = dst.appendingPathComponent("config.toml")
+        let unaffectedPrefix = "# Durable header comment\r\nmodel = \"o3\" # keep model\r\ninstructions = \"\"\"\r\n[hooks.state.\"decoy\"]\r\nenabled = false\r\n\"\"\"\r\n\r\n[plugins.\"graftty@graftty\"] # keep plugin table\r\nenabled = false\r\n\r\n[desktop]\r\nnotifications = true\r\n\r\n"
+        let durableText = unaffectedPrefix + "[hooks.state.\"example\"]\r\nenabled = true\r\n"
+        try writeFile(durableConfig, durableText)
+        let mirror = CodexHomeMirror(sourceDirectory: src, mirrorDirectory: dst)
+        try mirror.rebuild()
+
+        let managedHookTable = "[hooks.state.\"example\"]\r\nenabled = false\r\n"
+        try writeFile(managedConfig, unaffectedPrefix + managedHookTable)
+        try mirror.rebuild()
+
+        #expect(try String(contentsOf: durableConfig, encoding: .utf8) == durableText)
+        #expect(try String(contentsOf: managedConfig, encoding: .utf8) == unaffectedPrefix + managedHookTable)
+
+        // Relocating a non-last CRLF hook-state table on a table-first durable config must neither
+        // prepend a spurious leading newline nor leave a bare CR at EOF.
+        let tableFirstDurable = "[plugins.\"graftty@graftty\"]\r\nenabled = false\r\n\r\n[hooks.state.\"example\"]\r\nenabled = true\r\n"
+        try writeFile(durableConfig, tableFirstDurable)
+        try writeFile(managedConfig, "[hooks.state.\"example\"]\r\nenabled = false\r\n[desktop]\r\nnotifications = true\r\n")
+        try mirror.rebuild()
+
+        let rebuiltTableFirst = try String(contentsOf: managedConfig, encoding: .utf8)
+        #expect(rebuiltTableFirst == "[plugins.\"graftty@graftty\"]\r\nenabled = false\r\n\r\n[hooks.state.\"example\"]\r\nenabled = false\r\n")
+        #expect(!rebuiltTableFirst.hasPrefix("\n"))
+        #expect(rebuiltTableFirst.utf8.last == 10)
+        #expect(try String(contentsOf: durableConfig, encoding: .utf8) == tableFirstDurable)
+    }
+
     private func makeMirrorSandbox() throws -> (URL, URL) {
         let root = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("graftty-codex-mirror-\(UUID().uuidString)", isDirectory: true)

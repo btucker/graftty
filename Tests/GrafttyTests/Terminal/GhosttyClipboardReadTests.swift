@@ -93,6 +93,12 @@ struct GhosttyClipboardReadTests {
             #expect(Data(bytes: content.data, count: content.len) == Data(text.utf8))
         }
     }
+
+    @Test("@spec KEY-2.3: When libghostty requests a selection clipboard write or read (GHOSTTY_CLIPBOARD_SELECTION), the application shall not route it to NSPasteboard.general, so Ghostty's default macOS primary copy-on-select cannot overwrite the user's system clipboard.")
+    func selectionClipboardDoesNotMapToGeneralPasteboard() {
+        #expect(pasteboardForClipboard(GHOSTTY_CLIPBOARD_STANDARD) === NSPasteboard.general)
+        #expect(pasteboardForClipboard(GHOSTTY_CLIPBOARD_SELECTION) == nil)
+    }
 }
 
 private final class ClipboardReadProbe: NSObject, NSPasteboardItemDataProvider {

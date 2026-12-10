@@ -17,7 +17,7 @@ index 39017151dfdb3060d2fe654e9335244e3627985a..67fbfd74690fa315633e2ae4cd0c6953
  GHOSTTY_API void ghostty_surface_set_focus(ghostty_surface_t, bool);
  GHOSTTY_API void ghostty_surface_set_occlusion(ghostty_surface_t, bool);
 diff --git a/src/Surface.zig b/src/Surface.zig
-index 22666391b3314d9c6e53993f3b30c4b33a6b5716..08c6368758449fac1d2cdfc71799bff5c6070ed4 100644
+index b0291a07cfd0264912b23ea76a9ccd59d25644f5..99612733faf6fdce0cdf825e2e5408907030e7d5 100644
 --- a/src/Surface.zig
 +++ b/src/Surface.zig
 @@ -938,6 +938,14 @@ pub fn draw(self: *Surface) !void {
