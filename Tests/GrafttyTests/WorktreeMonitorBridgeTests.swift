@@ -622,7 +622,8 @@ private final class CountingBridgeCLIExecutor: CLIExecutor, @unchecked Sendable 
     private var invocations: [[String]] = []
 
     var forEachRefCount: Int {
-        lock.withLock { invocations.filter { $0.first == "for-each-ref" }.count }
+        let prefix = GitRunner.arguments(["for-each-ref"])
+        return lock.withLock { invocations.filter { $0.starts(with: prefix) }.count }
     }
 
     func run(command: String, args: [String], at directory: String) async throws -> CLIOutput {
@@ -630,7 +631,7 @@ private final class CountingBridgeCLIExecutor: CLIExecutor, @unchecked Sendable 
     }
 
     func run(command: String, args: [String], at directory: String, timeout: Duration?) async throws -> CLIOutput {
-        lock.withLock { invocations.append(Self.normalizedArgs(command: command, args: args)) }
+        lock.withLock { invocations.append(args) }
         return try await underlying.run(command: command, args: args, at: directory, timeout: timeout)
     }
 
@@ -639,15 +640,7 @@ private final class CountingBridgeCLIExecutor: CLIExecutor, @unchecked Sendable 
     }
 
     func capture(command: String, args: [String], at directory: String, timeout: Duration?) async throws -> CLIOutput {
-        lock.withLock { invocations.append(Self.normalizedArgs(command: command, args: args)) }
+        lock.withLock { invocations.append(args) }
         return try await underlying.capture(command: command, args: args, at: directory, timeout: timeout)
-    }
-
-    private static func normalizedArgs(command: String, args: [String]) -> [String] {
-        guard command == "git" else { return args }
-        for prefix in [GitRunner.arguments([]), GitRunner.arguments([], allowSSH: true)] {
-            if args.starts(with: prefix) { return Array(args.dropFirst(prefix.count)) }
-        }
-        return args
     }
 }

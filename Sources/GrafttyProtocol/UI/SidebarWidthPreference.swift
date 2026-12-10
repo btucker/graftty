@@ -1,11 +1,8 @@
 import SwiftUI
 
-/// Published by a sidebar column via a background `GeometryReader` so the
-/// hosting view can observe the sidebar's rendered width and persist it.
-///
-/// SwiftUI's `NavigationSplitView` doesn't expose a binding for column
-/// width; this preference key + `publishSidebarWidth()` is the portable
-/// pattern. Used by the Mac main window and the iPad layout.
+/// Published by the regular-width split layout (`RegularSplitView`) so the
+/// hosting view can observe the sidebar's rendered width and persist it via
+/// `persistSidebarWidth(to:when:)`. Mac uses `trackSidebarWidth(to:when:)`.
 public struct SidebarWidthKey: PreferenceKey {
     public static let defaultValue: Double = 0
 
@@ -47,17 +44,6 @@ extension EnvironmentValues {
 }
 
 public extension View {
-    /// Publish the receiver's rendered width via `SidebarWidthKey`. Attach
-    /// this to the sidebar column root; pair with `persistSidebarWidth(to:)`
-    /// on an ancestor (or use the convenience modifier directly).
-    func publishSidebarWidth() -> some View {
-        background(
-            GeometryReader { proxy in
-                Color.clear.preference(key: SidebarWidthKey.self, value: proxy.size.width)
-            }
-        )
-    }
-
     /// Persist the published `SidebarWidthKey` value into the supplied
     /// binding, debounced by the environment's `sidebarWidthDebounce`
     /// (250ms by default) so a drag doesn't write on every layout pass.

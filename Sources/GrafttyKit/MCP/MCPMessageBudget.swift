@@ -1,23 +1,27 @@
 import Foundation
 import GrafttyProtocol
 
-/// Track only JSON-RPC IDs and ages, never params or results. The SDK owns MCP
-/// semantics; these transport limits apply equally to calls and callbacks.
+/// Retain the ID, deadline and whether a reply needs tool filtering. Never retain params or results.
 struct MCPMessageBudget {
     enum Direction { case worker, parent }
-    private var workerRequests: [Data: ContinuousClock.Instant] = [:]
+    private struct WorkerRequest {
+        let started: ContinuousClock.Instant
+        let listsTools: Bool
+    }
+    private var workerRequests: [Data: WorkerRequest] = [:]
     private var parentRequests: [Data: ContinuousClock.Instant] = [:]
 
-    mutating func record(_ bytes: Data, from direction: Direction, now: ContinuousClock.Instant = .now) throws {
-        guard let value = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw MCPProxyError.invalidRequest }
-        guard let id = value["id"], !(id is NSNull) else { return }
+    /// Returns the list-filter flag only for a reply to an outstanding worker request.
+    @discardableResult
+    mutating func record(_ value: [String: Any], from direction: Direction, now: ContinuousClock.Instant = .now) throws -> Bool? {
+        guard let id = value["id"], !(id is NSNull) else { return nil }
         let key = try JSONSerialization.data(withJSONObject: id, options: [.fragmentsAllowed, .sortedKeys])
         if value["method"] != nil {
             switch direction {
             case .worker:
                 guard workerRequests[key] == nil else { throw MCPProxyError.invalidRequest }
                 guard workerRequests.count < 64 else { throw MCPProxyError.overloaded }
-                workerRequests[key] = now
+                workerRequests[key] = WorkerRequest(started: now, listsTools: value["method"] as? String == "tools/list")
             case .parent:
                 guard parentRequests[key] == nil else { throw MCPProxyError.invalidRequest }
                 guard parentRequests.count < 64 else { throw MCPProxyError.overloaded }
@@ -26,13 +30,15 @@ struct MCPMessageBudget {
         } else {
             switch direction {
             case .worker: parentRequests[key] = nil
-            case .parent: workerRequests[key] = nil
+            case .parent:
+                return workerRequests.removeValue(forKey: key)?.listsTools
             }
         }
+        return nil
     }
 
     func hasExpired(at now: ContinuousClock.Instant = .now) -> Bool {
-        workerRequests.values.contains { $0.duration(to: now) >= .seconds(120) }
+        workerRequests.values.contains { $0.started.duration(to: now) >= .seconds(120) }
             || parentRequests.values.contains { $0.duration(to: now) >= .seconds(120) }
     }
 }

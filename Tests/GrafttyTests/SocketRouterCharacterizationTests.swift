@@ -237,6 +237,120 @@ struct SocketRouterCharacterizationTests {
         }
     }
 
+    @Test("@spec ATTN-2.30: When a local socket client changes a host MCP connection, enrolls a runner, creates a remote worktree, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.")
+    func socketMutationsRequireAuthority() async throws {
+        let fixture = try RequestRouter()
+        let (box, _, sessions) = Self.fixture()
+        let router = fixture.router(for: box)
+        var confirmations = 0
+        router.confirmSocketAction = { _ in confirmations += 1; return false }
+        let target = Self.worktreePath
+        let enrolled = LinuxHostIdentity(deviceID: "runner", displayName: "Runner", publicKey: "key", port: 8801)
+        let setup = LinuxHostSetupResult(identity: enrolled, openSSH: try .parse("hostname linux\nuser test\nport 22"),
+                                         destination: try .init("linux"), projectPaths: [])
+        let requests: [NotificationMessage] = [
+            .createWorktree(.init(callerWorktree: target, worktreeName: "new", branchName: "new", existing: false, base: nil,
+                                  command: "fixture", agentRuntime: nil, agentPrompt: nil, operationID: nil)),
+            .agent(.init(action: .add, callerWorktree: target, name: "new", provider: .codex)),
+            .remoteWorktree(target: "remote", request: .create(.init(callerWorktree: target, project: nil, worktreeName: "new",
+                branchName: "new", existing: false, base: nil, command: "fixture", agentRuntime: nil, agentPrompt: nil, operationID: "op"))),
+            .remoteWorktree(target: "remote", request: .createDefaultAgent(.init(callerWorktree: target, project: nil, worktreeName: "new",
+                branchName: "new", existing: false, base: nil, command: nil, agentRuntime: nil, agentPrompt: nil, operationID: "op"))),
+            .completeLinuxSetup(setup),
+            .addInvitedRunner(identity: enrolled, endpoint: .init(address: "fixture", port: 8801)),
+            .mcpConnection(.start(.init(provider: "test", operationID: UUID(), policyPath: "/test.json"))),
+            .mcpConnection(.stop(provider: "test", operationID: UUID())),
+            .addPane(.init(path: target, direction: .right, command: nil, sourcePaneSessionName: sessions[0])),
+            .sendPane(path: target, index: 1, text: "fixture", pressEnter: false)
+        ]
+        await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
+            for request in requests {
+                #expect(await router.handleRequest(request) == .error("Host approval required."))
+            }
+            _ = await router.handleRequest(.listPanes(path: target))
+        }
+        #expect(confirmations == requests.count)
+    }
+
+    @Test func onlyLiveShellAncestryGrantsWorktreeScope() async throws {
+        let fixture = try RequestRouter()
+        let (box, slots, sessions) = Self.fixture()
+        let listing = try ZmxListFixture()
+        defer { listing.remove() }
+        let session = try #require(box.worktree.paneSessions[slots[0]])
+        try listing.setListing([session: getppid()])
+        fixture.terminalManager.zmxLauncher = listing.launcher
+        let router = fixture.router(for: box)
+        var confirmations = 0
+        router.confirmSocketAction = { _ in confirmations += 1; return false }
+        // A harmless validation error lets the test observe dispatch without creating a pane.
+        let request = NotificationMessage.addPane(.init(path: Self.worktreePath, direction: .right, command: nil,
+                                                       agentPrompt: "fixture", sourcePaneSessionName: sessions[0]))
+        let start = try #require(ProcessIdentityReader.startTimeMicroseconds(ofPID: getpid()))
+        await SocketServer.$requestPeer.withValue(.init(pid: getpid(), startTime: start)) {
+            #expect(await router.handleRequest(request) == .error("an agent prompt requires an agent runtime"))
+        }
+        #expect(confirmations == 0)
+        try listing.setListing([PaneSessionID(): getppid()])
+        await SocketServer.$requestPeer.withValue(.init(pid: getpid(), startTime: start)) {
+            #expect(await router.handleRequest(request) == .error("Host approval required."))
+        }
+        #expect(confirmations == 1)
+    }
+
+    @Test func rejectsHostReservationsOnWire() async throws {
+        let (box, _, _) = Self.fixture()
+        let router = try RequestRouter().router(for: box)
+        var reserved = ManagedAgent(name: "fixture", provider: .codex, parent: nil, status: .starting)
+        reserved.paneSlotID = PaneSlotID()
+        reserved.paneSessionID = PaneSessionID()
+        let path = Self.worktreePath
+        let requests: [NotificationMessage] = [
+            .addPane(.init(path: path, direction: .right, command: nil, managedAgent: reserved)),
+            .createWorktree(.init(callerWorktree: path, worktreeName: "other", branchName: "other", existing: false,
+                                  base: nil, command: nil, agentRuntime: .codex, agentPrompt: nil, operationID: nil, managedAgent: reserved))
+        ]
+        let before = box.state
+        router.confirmSocketAction = { _ in Issue.record("Host reservations should be rejected immediately"); return false }
+        await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
+            for request in requests {
+                #expect(await router.handleRequest(request) == .error("Pane and session reservations are host-managed."))
+            }
+        }
+        #expect(box.state == before)
+    }
+
+    @Test func deniedManagedLaunchLeavesAgentStateAlone() async throws {
+        let (box, _, _) = Self.fixture()
+        let path = Self.worktreePath
+        let agent = ManagedAgent(name: "existing", provider: .codex, parent: nil, status: .failed)
+        box.state.repos[0].worktrees[0].agents = [agent]
+        let router = try RequestRouter().router(for: box)
+        router.confirmSocketAction = { _ in false }
+        let before = box.state
+        await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
+            for request in [AgentControlRequest(action: .resume, callerWorktree: path, agentID: agent.id),
+                            .init(action: .add, callerWorktree: path, name: "review", worktree: path, provider: .codex)] {
+                #expect(await router.handleRequest(.agent(request)) == .error("Host approval required."))
+            }
+        }
+        #expect(box.state == before)
+    }
+
+    @Test func confirmationBindsPaneSessionAndInput() async throws {
+        let (box, slots, _) = Self.fixture()
+        let router = try RequestRouter().router(for: box)
+        router.confirmSocketAction = { reason in
+            #expect(reason.contains("print fixture"))
+            box.state.repos[0].worktrees[0].paneSessions[slots[0]] = PaneSessionID()
+            return true
+        }
+        await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
+            let request = NotificationMessage.sendPane(path: Self.worktreePath, index: 1, text: "print fixture", pressEnter: true)
+            #expect(await router.handleRequest(request) == .error("The target pane changed. Retry the request."))
+        }
+    }
+
     private static let remoteWorktreeStatus = NotificationMessage.remoteWorktree(
         target: "mac", request: .status(operationID: "op")
     )

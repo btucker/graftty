@@ -207,7 +207,7 @@ struct WebSocketBridgeOwnershipTests {
     }
 
     @Test("""
-    @spec IOS-4.26: When a visible interactive iOS WebSocket client sends a hello without an active leader, the application shall return an ownership snapshot naming that client as leader without requiring a Take Control frame.
+    @spec IOS-4.26: When a visible interactive iOS terminal client sends a hello without an active leader, the application shall return an ownership snapshot naming that client as leader without requiring a Take Control frame.
     """)
     func iosHelloReturnsAutomaticLeadershipWithoutActiveLeader() throws {
         let store = SessionDisplayOwnershipStore()
