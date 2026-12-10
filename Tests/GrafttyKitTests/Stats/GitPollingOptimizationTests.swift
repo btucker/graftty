@@ -314,7 +314,7 @@ struct GitPollingOptimizationTests {
         await branchQueue.runBatch()
         await statsStore.pollTickForTesting(repos: [repo])
         await statsQueue.runBatch()
-        try await Task.sleep(for: .milliseconds(100))
+        await statsStore.waitForAutoTrackingForTesting(repoPath: clone.path)
         await statsQueue.runBatch()
 
         let symbolicAfterFirst = counter.commandCount("symbolic-ref")
@@ -328,7 +328,7 @@ struct GitPollingOptimizationTests {
             await statsStore.pollTickForTesting(repos: [repo])
             await statsQueue.runBatch()
         }
-        try await Task.sleep(for: .milliseconds(80))
+        await statsStore.waitForAutoTrackingForTesting(repoPath: clone.path)
         #expect(counter.commandCount("symbolic-ref") == symbolicAfterFirst, "auto-tracking must reuse cached default branch")
         #expect(counter.commandCount("rev-parse") == revParseAfterFirst, "auto-tracking must not poll every 5s")
 
@@ -346,6 +346,7 @@ struct GitPollingOptimizationTests {
             let roleHead = (try? await GitRunner.run(args: ["log", "-1", "--format=%s"], at: roleDir.path)) ?? ""
             return roleHead.contains("upstream-auto")
         }
+        await statsStore.waitForAutoTrackingForTesting(repoPath: clone.path)
         #expect(counter.commandCount("symbolic-ref") == symbolicAfterFirst, "post-fetch auto-tracking must keep reusing cached default branch")
     }
 

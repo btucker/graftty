@@ -235,6 +235,9 @@ public final class WorktreeStatsStore {
     private var lastAutoTrackingPollAt: [String: Date] = [:]
 
     @ObservationIgnored
+    private var inFlightAutoTrackingTasks: [String: [UUID: Task<Void, Never>]] = [:]
+
+    @ObservationIgnored
     public let autoTracking: GitAutoTracking
 
     @ObservationIgnored
@@ -449,6 +452,14 @@ public final class WorktreeStatsStore {
     /// to the per-worktree refresh branch.
     func seedLastRepoFetchForTesting(_ date: Date, forRepo repoPath: String) {
         fetchScheduler.seedLastCompletionForTesting(repoPath, at: date)
+    }
+
+    func waitForAutoTrackingForTesting(repoPath: String) async {
+        while let tasks = inFlightAutoTrackingTasks[repoPath]?.values, !tasks.isEmpty {
+            for task in Array(tasks) {
+                await task.value
+            }
+        }
     }
 
     public func refresh(worktreePath: String, repoPath: String, branch: String) {
@@ -814,10 +825,18 @@ public final class WorktreeStatsStore {
               repo.isGitTracked,
               repo.worktrees.contains(where: { $0.autoTrackEnabled && GitAutoTracking.menuTitle(worktree: $0, repo: repo) != nil }) else { return }
         lastAutoTrackingPollAt[repoPath] = now()
-        Task {
-            await autoTracking.refresh(repoPath: repoPath, getRepo: {
+        let taskID = UUID()
+        let task = Task { @MainActor [weak self] in
+            defer {
+                self?.inFlightAutoTrackingTasks[repoPath]?.removeValue(forKey: taskID)
+                if self?.inFlightAutoTrackingTasks[repoPath]?.isEmpty == true {
+                    self?.inFlightAutoTrackingTasks.removeValue(forKey: repoPath)
+                }
+            }
+            guard let self else { return }
+            await self.autoTracking.refresh(repoPath: repoPath, getRepo: {
                 self.getRepos().first(where: { $0.path == repoPath })
-            }, recordAttempt: recordAutoTrackingAttempt, onAttempt: { path in
+            }, recordAttempt: self.recordAutoTrackingAttempt, onAttempt: { path in
                 if path == repoPath {
                     self.forceDirectAutoTrackingTipRead.insert(repoPath)
                     self.invalidateRepoRefs(forRepo: repoPath)
@@ -828,8 +847,9 @@ public final class WorktreeStatsStore {
                     && (worktree.path == path || (path == repoPath && (worktree.state == .running || worktree.autoTrackEnabled))) {
                     self.enqueueRefresh(worktreePath: worktree.path, repoPath: repoPath, branch: worktree.branch)
                 }
-            }, onHandoff: handOffAutoTrackingPull)
+            }, onHandoff: self.handOffAutoTrackingPull)
         }
+        inFlightAutoTrackingTasks[repoPath, default: [:]][taskID] = task
     }
 
     private func makeSharedRefSource(forRepo repoPath: String) -> GitStatsRefBatch.SharedRefSource? {
