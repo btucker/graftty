@@ -65,7 +65,7 @@ struct GitDefaultBranchPullTests {
                   error: .timedOut(command: "git", seconds: 20))
 
         await #expect(throws: GitDefaultBranchPull.Error.gitFailed(
-            exitCode: 124, stderr: "git pull --ff-only -- origin refs/heads/main timed out after 20 seconds"
+            exitCode: 124, stderr: "git pull --ff-only origin main timed out after 20 seconds"
         )) {
             try await GitDefaultBranchPull.pull(repoPath: "/tmp/repo", branchName: "main", using: fake)
         }

@@ -911,7 +911,7 @@ private final class CountingCLIExecutor: CLIExecutor, @unchecked Sendable {
     }
 
     func run(command: String, args: [String], at directory: String, timeout: Duration?) async throws -> CLIOutput {
-        lock.withLock { invocations.append(args) }
+        lock.withLock { invocations.append(gitCommandArguments(args)) }
         return try await underlying.run(command: command, args: args, at: directory, timeout: timeout)
     }
 
@@ -920,7 +920,7 @@ private final class CountingCLIExecutor: CLIExecutor, @unchecked Sendable {
     }
 
     func capture(command: String, args: [String], at directory: String, timeout: Duration?) async throws -> CLIOutput {
-        lock.withLock { invocations.append(args) }
+        lock.withLock { invocations.append(gitCommandArguments(args)) }
         return try await underlying.capture(command: command, args: args, at: directory, timeout: timeout)
     }
 }
