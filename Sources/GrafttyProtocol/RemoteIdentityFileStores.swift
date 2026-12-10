@@ -141,10 +141,8 @@ public final class RemoteIdentityKeyStore<Location: RemoteIdentityFileLocation>:
     private static var currentVersion: Int { 2 }
 
     private let file: JSONFileStore<StoredKey>
-    private let readData: @Sendable (URL) throws -> Data
-    let lock: NSLock
-
     private let keychain: (any IdentityKeychain)?
+    let lock: NSLock
 
     public convenience init(directory: URL) {
         #if canImport(Security)
@@ -160,19 +158,20 @@ public final class RemoteIdentityKeyStore<Location: RemoteIdentityFileLocation>:
     init(
         directory: URL,
         keychain: (any IdentityKeychain)? = nil,
-        readData: @escaping @Sendable (URL) throws -> Data = { try readIdentityData(at: $0) },
+        readData: @escaping @Sendable (URL) throws -> Data = { try PrivateFile.read(from: $0) },
         moveCorruptFile: @escaping @Sendable (URL, URL) throws -> Void = {
             try FileManager.default.moveItem(at: $0, to: $1)
         }
     ) {
         self.keychain = keychain
-        self.readData = readData
-        let fileURL = directory.appendingPathComponent(Location.fileName)
+        // A caller may select a custom identity directory through a symlink.
+        let fileURL = directory.resolvingSymlinksInPath().appendingPathComponent(Location.fileName)
         lock = RemoteIdentityFileLocks.shared.lock(for: fileURL)
         var file = JSONFileStore<StoredKey>(
             fileURL: fileURL,
-            posixPermissions: 0o600,
-            backupNaming: .dashSeconds
+            ownsDirectory: true,
+            backupNaming: .dashSeconds,
+            readData: readData
         )
         file.moveItem = moveCorruptFile
         self.file = file
@@ -254,7 +253,7 @@ public final class RemoteIdentityKeyStore<Location: RemoteIdentityFileLocation>:
 
     private func _loadFile() throws -> Curve25519.Signing.PrivateKey? {
         do {
-            guard let stored = try file.load(readData: readData) else {
+            guard let stored = try file.load() else {
                 return nil
             }
             guard stored.version == Self.currentVersion else {
@@ -277,7 +276,6 @@ public final class RemoteIdentityKeyStore<Location: RemoteIdentityFileLocation>:
             guard let existing = try keychain.read() else { throw IdentityMigrationError.conflictingKey }
             return try Curve25519.Signing.PrivateKey(rawRepresentation: existing)
         }
-        try PrivateFile.ensureDirectory(at: file.fileURL.deletingLastPathComponent())
         try file.save(StoredKey(version: Self.currentVersion, privateKeyData: key.rawRepresentation))
         return key
     }
@@ -286,23 +284,6 @@ public final class RemoteIdentityKeyStore<Location: RemoteIdentityFileLocation>:
 private enum IdentityMigrationError: LocalizedError {
     case conflictingKey
     var errorDescription: String? { "The SSH identity in Keychain differs from the identity being saved." }
-}
-
-private func readIdentityData(at url: URL) throws -> Data {
-    let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
-    guard fd >= 0 else {
-        if errno == ENOENT { throw CocoaError(.fileReadNoSuchFile) }
-        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-    }
-    let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-    defer { try? handle.close() }
-    var info = stat()
-    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-          info.st_uid == geteuid(), info.st_nlink == 1 else { throw POSIXError(.EACCES) }
-    if info.st_mode & 0o7777 != 0o600, fchmod(fd, 0o600) != 0 {
-        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-    }
-    return try handle.readToEnd() ?? Data()
 }
 
 // MARK: - RemoteDeviceIDStore

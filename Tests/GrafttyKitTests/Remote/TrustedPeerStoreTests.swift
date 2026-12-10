@@ -35,6 +35,21 @@ struct TrustedPeerStoreTests {
         #expect(Set(try store.list().map(\.id)) == [saved.id, added.id])
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).allSatisfy { !$0.contains(".corrupt") })
     }
+    @Test("Opening an existing peer store restricts its legacy directory")
+    func legacyDirectoryPermissions() throws {
+        let directory = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = TrustedPeerStore(directory: directory)
+        let peer = makePeer()
+        try store.add(peer)
+        let fileURL = directory.appendingPathComponent("trusted-peers.json")
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: fileURL.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+        #expect(try store.list().map(\.id) == [peer.id])
+        #expect(try FileManager.default.attributesOfItem(atPath: fileURL.path)[.posixPermissions] as? Int == 0o600)
+        #expect(try FileManager.default.attributesOfItem(atPath: directory.path)[.posixPermissions] as? Int == 0o700)
+    }
+
     @Test
     func omittedWorktreeManagementFollowsTerminalControl() {
         let disabled = PairedDeviceCapabilities(

@@ -61,6 +61,25 @@ struct RemoteIdentityFileStoreTests {
         #expect(keychain.bytes == first.rawRepresentation)
     }
 
+    @Test("File-backed identities tighten legacy permissions and accept a custom directory alias")
+    func repairsFileBackedIdentity() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("Remote")
+        let alias = root.appendingPathComponent("alias")
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+        try fm.createSymbolicLink(at: alias, withDestinationURL: directory)
+        let key = try RemoteIdentityKeyStore<DeviceFile>(directory: alias).generateAndPersist()
+        let file = directory.appendingPathComponent(DeviceFile.fileName)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        let loaded = try RemoteIdentityKeyStore<DeviceFile>(directory: directory).load()
+        #expect(loaded?.rawRepresentation == key.rawRepresentation)
+        #expect(try fm.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
+        #expect(try fm.attributesOfItem(atPath: directory.path)[.posixPermissions] as? Int == 0o700)
+    }
+
     @Test("@spec PERSIST-5.8: If a remote device ID file cannot be read for a reason other than absence or malformed contents, then the application shall throw the read error and preserve the persisted identity.")
     func unreadableDeviceIDIsPreserved() throws {
         let dir = try makeTempDir()

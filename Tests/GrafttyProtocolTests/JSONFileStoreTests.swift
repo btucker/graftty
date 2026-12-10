@@ -67,7 +67,7 @@ struct JSONFileStoreTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let outer = root.appendingPathComponent("Remote")
         let inner = outer.appendingPathComponent("snapshots")
-        let url = inner.appendingPathComponent("state.json")
+        let url = inner.appendingPathComponent(String(repeating: "a", count: 255))
         let store = JSONFileStore<Record>(fileURL: url)
         func mode(_ url: URL) throws -> Int? {
             try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
@@ -75,7 +75,8 @@ struct JSONFileStoreTests {
         var staged = false
         try store.write(Data(), beforeReplacing: { temporary in
             staged = true
-            #expect(try mode(temporary) == 0o600)
+            let stagedMode = try mode(temporary)
+            #expect(stagedMode == 0o600)
         })
         #expect(staged)
         #expect(try mode(url) == 0o600)

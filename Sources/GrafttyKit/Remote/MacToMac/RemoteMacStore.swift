@@ -26,7 +26,9 @@ public final class RemoteMacStore {
             file: JSONFileStore(
                 fileURL: storeURL,
                 dates: .iso8601,
-                outputFormatting: [.prettyPrinted, .sortedKeys]
+                outputFormatting: [.prettyPrinted, .sortedKeys],
+                ownsDirectory: storeURL.deletingLastPathComponent().standardizedFileURL.path
+                    == Self.defaultStoreURL().deletingLastPathComponent().standardizedFileURL.path
             ),
             // Preserve an unreadable file before a later pairing/save creates a
             // fresh one, so the user's prior entries are not destroyed.

@@ -819,20 +819,11 @@ public final class TeamInbox {
         #endif
         guard fd >= 0 else { throw currentPOSIXError() }
         do {
-            try Self.restrictInboxFile(fd)
+            try PrivateFile.restrictRegularFile(fd)
             return fd
         } catch {
             close(fd)
             throw error
-        }
-    }
-
-    private static func restrictInboxFile(_ fd: Int32) throws {
-        var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-              info.st_uid == geteuid(), info.st_nlink == 1 else { throw POSIXError(.EACCES) }
-        if info.st_mode & 0o7777 != 0o600, fchmod(fd, 0o600) != 0 {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }
 
@@ -861,7 +852,7 @@ public final class TeamInbox {
         guard fd >= 0 else { throw currentPOSIXError() }
         defer { close(fd) }
 
-        try Self.restrictInboxFile(fd)
+        try PrivateFile.restrictRegularFile(fd)
         try acquireRecordLock(fd: fd, deadline: deadline)
         #if canImport(Darwin)
         defer { _ = GrafttyPOSIX.lockf(fd, F_ULOCK, 0) }

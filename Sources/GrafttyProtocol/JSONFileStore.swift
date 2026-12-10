@@ -51,6 +51,7 @@ public struct JSONFileStore<Value: Codable>: Sendable {
     private let dates: DateCoding
     private let outputFormatting: JSONEncoder.OutputFormatting
     private let createsDirectory: Bool
+    private let ownsDirectory: Bool
     private let posixPermissions: Int16?
     private let backupNaming: CorruptBackupNaming
     private let readData: @Sendable (URL) throws -> Data
@@ -63,6 +64,7 @@ public struct JSONFileStore<Value: Codable>: Sendable {
         dates: DateCoding = .deferredToDate,
         outputFormatting: JSONEncoder.OutputFormatting = [],
         createsDirectory: Bool = true,
+        ownsDirectory: Bool = false,
         posixPermissions: Int16? = nil,
         backupNaming: CorruptBackupNaming = .dotMilliseconds,
         readData: @escaping @Sendable (URL) throws -> Data = { try Data(contentsOf: $0) }
@@ -70,6 +72,7 @@ public struct JSONFileStore<Value: Codable>: Sendable {
         self.fileURL = fileURL
         self.dates = dates
         self.outputFormatting = outputFormatting
+        self.ownsDirectory = ownsDirectory
         self.createsDirectory = createsDirectory
         self.posixPermissions = posixPermissions
         self.backupNaming = backupNaming
@@ -84,6 +87,9 @@ public struct JSONFileStore<Value: Codable>: Sendable {
     }
 
     func load(readData: (URL) throws -> Data) throws -> Value? {
+        if ownsDirectory {
+            try PrivateFile.secureExistingDirectory(at: fileURL.deletingLastPathComponent())
+        }
         let data: Data
         do {
             data = try readData(fileURL)
@@ -164,7 +170,10 @@ public struct JSONFileStore<Value: Codable>: Sendable {
         beforeReplacing: (URL) throws -> Void,
         synchronizeDirectory: (Int32) -> Int32 = { fsync($0) }
     ) throws {
-        try PrivateFile.write(data, to: fileURL, createsDirectory: createsDirectory,
+        if ownsDirectory, createsDirectory {
+            try PrivateFile.ensureDirectory(at: fileURL.deletingLastPathComponent())
+        }
+        try PrivateFile.write(data, to: fileURL, createsDirectory: createsDirectory && !ownsDirectory,
                               permissions: posixPermissions ?? 0o600, beforeReplacing: beforeReplacing,
                               synchronizeDirectory: synchronizeDirectory)
     }
@@ -196,6 +205,27 @@ public struct JSONFileStore<Value: Codable>: Sendable {
 
 /// Atomic publication for both JSON stores and pre-encoded local state.
 package enum PrivateFile {
+    package static func read(from url: URL) throws -> Data {
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else {
+            if errno == ENOENT { throw CocoaError(.fileReadNoSuchFile) }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        try restrictRegularFile(fd)
+        return try handle.readToEnd() ?? Data()
+    }
+
+    package static func restrictRegularFile(_ fd: Int32) throws {
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_uid == geteuid(), info.st_nlink == 1 else { throw POSIXError(.EACCES) }
+        if info.st_mode & 0o7777 != 0o600, fchmod(fd, 0o600) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
     /// Create each missing component privately, leaving existing ancestors alone.
     package static func createDirectories(at directory: URL) throws {
         if mkdir(directory.path, 0o700) == 0 { return }
@@ -215,11 +245,18 @@ package enum PrivateFile {
     /// Tighten only a directory dedicated to application data, never its existing ancestors.
     package static func ensureDirectory(at directory: URL) throws {
         try createDirectories(at: directory)
+        try secureExistingDirectory(at: directory, allowMissing: false)
+    }
+
+    package static func secureExistingDirectory(at directory: URL, allowMissing: Bool = true) throws {
         let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        if fd < 0, errno == ENOENT, allowMissing { return }
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { close(fd) }
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_uid == geteuid() else { throw POSIXError(.EACCES) }
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o7000 == 0 else {
+            throw POSIXError(.EACCES)
+        }
         if info.st_mode & 0o7777 != 0o700, fchmod(fd, 0o700) != 0 {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
@@ -255,7 +292,7 @@ package enum PrivateFile {
         // mkstemp creates the file as 0600 before any secret bytes are written.
         // Keep it beside the destination so rename is an atomic replacement.
         var template = Array(fileURL.deletingLastPathComponent()
-            .appendingPathComponent(".\(fileURL.lastPathComponent).XXXXXX").path.utf8CString)
+            .appendingPathComponent(".graftty-XXXXXX").path.utf8CString)
         let descriptor = mkstemp(&template)
         guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let temporaryURL = URL(fileURLWithPath: String(cString: template))
@@ -277,5 +314,4 @@ package enum PrivateFile {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }
-
 }

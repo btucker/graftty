@@ -44,6 +44,13 @@ struct TeamInboxTests {
             now: { Date(timeIntervalSince1970: 1_800) }
         )
 
+        let url = TeamInbox.messagesURLFor(rootDirectory: inbox.rootDirectory, teamID: "acme")
+        defer { try? FileManager.default.removeItem(at: inbox.rootDirectory) }
+        // Earlier releases opened the append-only log at 0644.
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+
         let message = try inbox.appendMessage(
             teamID: "acme",
             teamName: "acme-web",
@@ -54,6 +61,8 @@ struct TeamInboxTests {
             body: "please review"
         )
 
+        #expect(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o600)
+        #expect(try FileManager.default.attributesOfItem(atPath: inbox.rootDirectory.path)[.posixPermissions] as? Int == 0o700)
         let stored = try inbox.messages(teamID: "acme")
         #expect(stored == [message])
         #expect(message.id == "m0001")
