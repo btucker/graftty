@@ -1270,8 +1270,8 @@ struct GrafttyApp: App {
         webController.setSessionSpawnProvider { [terminalManager = tm] sessionName in
             try await terminalManager.remoteSpawnConfiguration(forSessionName: sessionName)
         }
-        webController.setSessionWorktreeProvider { sessionName in
-            await MainActor.run { worktreeManagement.worktreePath(forSessionName: sessionName) }
+        webController.setRegisteredSessionProvider { sessionName in
+            await MainActor.run { worktreeManagement.registeredWebSession(named: sessionName) }
         }
 
         // IOS-4.10: per-worktree pane trees + titles for the mobile

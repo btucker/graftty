@@ -253,9 +253,7 @@ struct WebServerWorktreeEndpointTests {
             worktreeName: "feature-x",
             branchName: "feature-x"
         ))
-        var req = URLRequest(url: URL(string: "https://localhost:\(port)/worktrees")!)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/worktrees")!)
         req.httpBody = body
 
         let (data, response) = try await trustAllData(for: req)
@@ -281,9 +279,7 @@ struct WebServerWorktreeEndpointTests {
         defer { server.stop() }
 
         let body = try JSONEncoder().encode(WebServer.PullDefaultBranchRequest(repoPath: "/tmp/repo"))
-        var req = URLRequest(url: URL(string: "https://localhost:\(port)/repos/default-branch/pull")!)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/repos/default-branch/pull")!)
         req.httpBody = body
 
         let (data, response) = try await trustAllData(for: req)
@@ -301,9 +297,7 @@ struct WebServerWorktreeEndpointTests {
         defer { server.stop() }
 
         let body = try JSONEncoder().encode(WebServer.PullDefaultBranchRequest(repoPath: "/tmp/repo"))
-        var req = URLRequest(url: URL(string: "https://localhost:\(port)/repos/default-branch/pull")!)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/repos/default-branch/pull")!)
         req.httpBody = body
 
         let (data, response) = try await trustAllData(for: req)
@@ -324,9 +318,7 @@ struct WebServerWorktreeEndpointTests {
         defer { server.stop() }
 
         let body = try JSONEncoder().encode(WebServer.PullDefaultBranchRequest(repoPath: "/tmp/repo"))
-        var req = URLRequest(url: URL(string: "https://localhost:\(port)/repos/default-branch/pull")!)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/repos/default-branch/pull")!)
         req.httpBody = body
 
         let (data, response) = try await trustAllData(for: req)
@@ -347,18 +339,14 @@ struct WebServerWorktreeEndpointTests {
         let (server, port) = try Self.startServer(config: Self.makeConfig(defaultBranchPuller: puller))
         defer { server.stop() }
 
-        var invalidJSON = URLRequest(url: URL(string: "https://localhost:\(port)/repos/default-branch/pull")!)
-        invalidJSON.httpMethod = "POST"
-        invalidJSON.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var invalidJSON = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/repos/default-branch/pull")!)
         invalidJSON.httpBody = Data("not json".utf8)
 
         let (_, invalidJSONResponse) = try await trustAllData(for: invalidJSON)
         #expect((invalidJSONResponse as! HTTPURLResponse).statusCode == 400)
 
         let body = try JSONEncoder().encode(WebServer.PullDefaultBranchRequest(repoPath: "   "))
-        var emptyPath = URLRequest(url: URL(string: "https://localhost:\(port)/repos/default-branch/pull")!)
-        emptyPath.httpMethod = "POST"
-        emptyPath.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var emptyPath = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/repos/default-branch/pull")!)
         emptyPath.httpBody = body
 
         let (_, emptyPathResponse) = try await trustAllData(for: emptyPath)
@@ -377,8 +365,7 @@ struct WebServerWorktreeEndpointTests {
         let body = try JSONEncoder().encode(WebServer.CreateWorktreeRequest(
             repoPath: "/tmp/repo", worktreeName: "foo", branchName: "foo"
         ))
-        var req = URLRequest(url: URL(string: "https://localhost:\(port)/worktrees")!)
-        req.httpMethod = "POST"
+        var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/worktrees")!)
         req.httpBody = body
 
         let (data, response) = try await trustAllData(for: req)
@@ -399,8 +386,7 @@ struct WebServerWorktreeEndpointTests {
         let (server, port) = try Self.startServer(config: Self.makeConfig(creator: creator))
         defer { server.stop() }
 
-        var req = URLRequest(url: URL(string: "https://localhost:\(port)/worktrees")!)
-        req.httpMethod = "POST"
+        var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/worktrees")!)
         req.httpBody = Data("not json at all".utf8)
 
         let (_, response) = try await trustAllData(for: req)
@@ -418,9 +404,7 @@ struct WebServerWorktreeEndpointTests {
         let (server, port) = try Self.startServer(config: Self.makeConfig(creator: creator))
         defer { server.stop() }
 
-        var req = URLRequest(url: URL(string: "https://localhost:\(port)/worktrees")!)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/worktrees")!)
         req.httpBody = Data(#"{"repoPath":"/tmp/repo","worktreeName":"feature-x"}"#.utf8)
 
         let (_, response) = try await trustAllData(for: req)
@@ -441,8 +425,7 @@ struct WebServerWorktreeEndpointTests {
         let body = try JSONEncoder().encode(WebServer.CreateWorktreeRequest(
             repoPath: "/tmp/repo", worktreeName: "   ", branchName: "feature-x"
         ))
-        var req = URLRequest(url: URL(string: "https://localhost:\(port)/worktrees")!)
-        req.httpMethod = "POST"
+        var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/worktrees")!)
         req.httpBody = body
 
         let (_, response) = try await trustAllData(for: req)
@@ -463,8 +446,7 @@ struct WebServerWorktreeEndpointTests {
         let body = try JSONEncoder().encode(WebServer.CreateWorktreeRequest(
             repoPath: "/tmp/repo", worktreeName: "feature-x", branchName: "   "
         ))
-        var req = URLRequest(url: URL(string: "https://localhost:\(port)/worktrees")!)
-        req.httpMethod = "POST"
+        var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/worktrees")!)
         req.httpBody = body
 
         let (_, response) = try await trustAllData(for: req)
@@ -513,9 +495,7 @@ struct WebServerWorktreeEndpointTests {
         let (server, port) = try Self.startServer(config: Self.makeConfig(creator: creator))
         defer { server.stop() }
 
-        var req = URLRequest(url: URL(string: "https://localhost:\(port)/worktrees")!)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/worktrees")!)
         req.httpBody = Data(repeating: UInt8(ascii: "x"), count: 64 * 1024 + 1)
 
         let (data, response) = try await trustAllData(for: req)
@@ -540,8 +520,7 @@ struct WebServerWorktreeEndpointTests {
         let body = try JSONEncoder().encode(WebServer.CreateWorktreeRequest(
             repoPath: "/tmp/repo", worktreeName: "feature-x", branchName: "feature-x"
         ))
-        var req = URLRequest(url: URL(string: "https://localhost:\(port)/worktrees")!)
-        req.httpMethod = "POST"
+        var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/worktrees")!)
         req.httpBody = body
 
         let (_, response) = try await trustAllData(for: req)
@@ -569,9 +548,7 @@ struct WebServerWorktreeEndpointTests {
         defer { server.stop() }
 
         let body = Data(#"{"repoPath":"/r","worktreeName":"x","branchName":"feat","existing":true}"#.utf8)
-        var req = URLRequest(url: URL(string: "https://localhost:\(port)/worktrees")!)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/worktrees")!)
         req.httpBody = body
 
         let (_, response) = try await trustAllData(for: req)
@@ -603,9 +580,7 @@ struct WebServerWorktreeEndpointTests {
 
         // No `existing` key in the payload.
         let body = Data(#"{"repoPath":"/r","worktreeName":"x","branchName":"feat"}"#.utf8)
-        var req = URLRequest(url: URL(string: "https://localhost:\(port)/worktrees")!)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/worktrees")!)
         req.httpBody = body
 
         let (_, response) = try await trustAllData(for: req)
@@ -631,9 +606,7 @@ struct WebServerWorktreeEndpointTests {
         let body = try JSONEncoder().encode(WebServer.CreateWorktreeRequest(
             repoPath: "/tmp/repo", worktreeName: "feat", branchName: "feat", existing: true
         ))
-        var req = URLRequest(url: URL(string: "https://localhost:\(port)/worktrees")!)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/worktrees")!)
         req.httpBody = body
 
         let (data, response) = try await trustAllData(for: req)

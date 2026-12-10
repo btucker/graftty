@@ -69,6 +69,8 @@ vi.mock('ghostty-web', () => ({
   Terminal: ghosttyMock.Terminal,
 }));
 
+const wsToken = 'test-websocket-credential';
+
 class MockWebSocket {
   static CONNECTING = 0;
   static OPEN = 1;
@@ -84,7 +86,7 @@ class MockWebSocket {
   onclose: (() => void) | null = null;
   onerror: (() => void) | null = null;
 
-  constructor(readonly url: string) {
+  constructor(readonly url: string, readonly protocols?: string[]) {
     MockWebSocket.instances.push(this);
   }
 
@@ -128,6 +130,7 @@ beforeEach(() => {
   ghosttyMock.Terminal.mockClear();
   MockWebSocket.instances.length = 0;
   vi.stubGlobal('WebSocket', MockWebSocket);
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => wsToken })));
   vi.stubGlobal('ResizeObserver', MockResizeObserver);
   Object.defineProperty(Element.prototype, 'clientWidth', {
     configurable: true,
@@ -272,6 +275,7 @@ test('terminal pane constructs ghostty-web and connects to the encoded session w
   }));
   expect(term.open).toHaveBeenCalledWith(document.querySelector('.term-host'));
   expect(ws.url).toBe('ws://localhost:3000/ws?session=demo%20session');
+  expect(ws.protocols).toEqual(['graftty', `graftty-auth.${wsToken}`]);
   expect(ws.binaryType).toBe('arraybuffer');
 });
 
@@ -326,6 +330,23 @@ test('reconnects use a fresh browser client id per websocket connection', async 
 
   expect(textFrames(secondWs)[0].clientID).toMatch(/^web-/);
   expect(textFrames(secondWs)[0].clientID).not.toBe(firstClientID);
+});
+
+test('foregrounding replaces an unfinished credential request', async () => {
+  const fetchMock = vi.mocked(fetch);
+  let finishFirstRequest: (response: Response) => void = () => {};
+  fetchMock.mockImplementationOnce(() => new Promise(resolve => { finishFirstRequest = resolve; }));
+
+  render(<TerminalPane sessionName="demo" />);
+  expect(MockWebSocket.instances).toHaveLength(0);
+  const firstSignal = fetchMock.mock.calls[0][1]?.signal;
+  await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+  expect(firstSignal?.aborted).toBe(true);
+  expect(MockWebSocket.instances).toHaveLength(1);
+  expect(MockWebSocket.instances[0].protocols).toEqual(['graftty', `graftty-auth.${wsToken}`]);
+
+  await act(async () => finishFirstRequest(new Response('superseded-credential')));
+  expect(MockWebSocket.instances).toHaveLength(1);
 });
 
 // @spec WEB-5.12: When a WebSocket reconnects, the web client shall accept ownership snapshots relative to the new connection.
