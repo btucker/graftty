@@ -160,7 +160,7 @@ public final class WorktreeManagementV2ChannelClient: @unchecked Sendable {
             for await frame in frames {
                 guard let self, lock.withLock({ self.session === session }) else { break }
                 await session.receive(frame)
-                lock.withLock { inboundBytes -= frame.count }
+                lock.withLock { self.inboundBytes -= frame.count }
             }
         }
         do {
