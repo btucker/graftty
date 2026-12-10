@@ -1,5 +1,5 @@
 import CryptoKit
-import GrafttyHostAgent
+@testable import GrafttyHostAgent
 import GrafttyKit
 import GrafttyProtocol
 import NIO
@@ -70,6 +70,16 @@ final class SSHUserAuthCapabilityTests: XCTestCase {
         XCTAssertTrue(SSHUserAuthTestSupport.isFailure(outcome), "expected .failure, got \(outcome)")
     }
 
+    func testCapacityRefusalPrecedesRegistration() throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let store = makeStore()
+        try store.add(makePeer(key: key, terminalControl: .allowed))
+        let registry = ActiveRemotePeerRegistry()
+        let outcome = try runUserAuth(key: key, store: store, activePeerRegistry: registry, admitAuthenticated: { false })
+        XCTAssertTrue(isFailure(outcome))
+        XCTAssertTrue(registry.entries.isEmpty)
+    }
+
     func testUnpairedKeyDoesNotRegisterActivePeer() throws {
         let key = Curve25519.Signing.PrivateKey()
         let store = makeStore()
@@ -104,6 +114,45 @@ final class SSHUserAuthCapabilityTests: XCTestCase {
 
         XCTAssertTrue(isFailure(outcome), "expected .failure, got \(outcome)")
         XCTAssertTrue(registry.entries.isEmpty)
+    }
+
+    /// @spec REMOTE-8.7: When a connection reaches five authentication attempts rejected by the Graftty delegate, the host shall terminate its sign-in and reject subsequent requests.
+    func testAuthenticationFailureLimit() throws {
+        let loop = EmbeddedEventLoop()
+        defer { try! loop.syncShutdownGracefully() }
+        let delegate = SSHUserAuthDelegate(store: makeStore())
+        let request = NIOSSHUserAuthenticationRequest(username: "graftty", serviceName: "ssh-connection", request: .none)
+        for attempt in 1...6 {
+            let promise = loop.makePromise(of: NIOSSHUserAuthenticationOutcome.self)
+            delegate.requestReceived(request: request, responsePromise: promise)
+            if attempt < 5 {
+                XCTAssertTrue(try isFailure(promise.futureResult.wait()))
+            } else {
+                XCTAssertThrowsError(try promise.futureResult.wait())
+            }
+        }
+    }
+
+    /// @spec REMOTE-8.8: While SSH connections await authentication, the host shall track them under a separate limit and release a pending slot on authentication or disconnect.
+    func testIndependentAdmissionLimits() {
+        let connections = DirectSSHConnections(maximumPending: 1, maximumAuthenticated: 1)
+        let first = EmbeddedChannel()
+        let next = EmbeddedChannel()
+        XCTAssertTrue(connections.insert(first))
+        XCTAssertFalse(connections.insert(next))
+        XCTAssertTrue(connections.authenticate(first))
+        XCTAssertTrue(connections.insert(next))
+        XCTAssertFalse(connections.authenticate(next))
+        connections.remove(first)
+        XCTAssertTrue(connections.authenticate(next))
+        connections.remove(next)
+        XCTAssertTrue(connections.insert(first))
+        connections.remove(first)
+        XCTAssertTrue(connections.insert(next))
+        XCTAssertEqual(connections.stop().count, 1)
+        XCTAssertFalse(connections.insert(first))
+        _ = try? first.finish()
+        _ = try? next.finish()
     }
 
     // MARK: - helpers
@@ -141,7 +190,8 @@ final class SSHUserAuthCapabilityTests: XCTestCase {
         key: Curve25519.Signing.PrivateKey,
         store: TrustedPeerStore,
         activePeerRegistry: ActiveRemotePeerRegistry? = nil,
-        expectedDeviceID: RemoteDeviceID? = nil
+        expectedDeviceID: RemoteDeviceID? = nil,
+        admitAuthenticated: (@Sendable () -> Bool)? = nil
     ) throws -> NIOSSHUserAuthenticationOutcome {
         let loop = EmbeddedEventLoop()
         defer { try! loop.syncShutdownGracefully() }
@@ -149,6 +199,7 @@ final class SSHUserAuthCapabilityTests: XCTestCase {
             store: store,
             expectedDeviceID: expectedDeviceID,
             activePeerRegistry: activePeerRegistry,
+            admitAuthenticated: admitAuthenticated,
             closeActiveTransport: {}
         )
         let publicKey = NIOSSHPrivateKey(ed25519Key: key).publicKey

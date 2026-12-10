@@ -74,6 +74,7 @@ public final class PanesStateChannelHandler: ChannelInboundHandler, @unchecked S
     private let v3Subscribe: V3Subscribe?
     private let supportsKeepalive: Bool
     private static let encodedPong: Data = (try? JSONEncoder.shared.encode(PanesStateMessage.pong)) ?? Data(#"{"type":"pong"}"#.utf8)
+    private var pendingPong = false  // Event-loop confined.
     private let lock = NIOLock()
     private var isInactive = false
     private var started = false
@@ -168,6 +169,8 @@ public final class PanesStateChannelHandler: ChannelInboundHandler, @unchecked S
                         return
                     }
                     while !Task.isCancelled {
+                        // Collect topology changes in the pending slot between deliveries.
+                        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
                         guard let nextHello = await self.nextPendingV3Hello() else { return }
                         guard !Task.isCancelled else { return }
                         await handle.updateHello(nextHello)
@@ -229,14 +232,26 @@ public final class PanesStateChannelHandler: ChannelInboundHandler, @unchecked S
         }
         switch message {
         case .ping:
-            let reply = context.channel.allocator.buffer(bytes: Self.encodedPong)
-            context.writeAndFlush(wrapOutboundOut(reply), promise: nil)
+            pendingPong = true
+            flushPongIfWritable(context)
         case let .hello(lastRevision, directDeviceIDs) where v3Subscribe != nil:
             let capped = Array(directDeviceIDs.prefix(Self.maxDirectDeviceIDs))
             handleV3Hello(V3ClientHello(lastRevision: lastRevision, directDeviceIDs: capped), context: context)
         default:
             break
         }
+    }
+
+    public func channelWritabilityChanged(context: ChannelHandlerContext) {
+        flushPongIfWritable(context)
+        context.fireChannelWritabilityChanged()
+    }
+
+    private func flushPongIfWritable(_ context: ChannelHandlerContext) {
+        guard pendingPong, context.channel.isWritable else { return }
+        pendingPong = false
+        let reply = context.channel.allocator.buffer(bytes: Self.encodedPong)
+        context.writeAndFlush(wrapOutboundOut(reply), promise: nil)
     }
 
     public func errorCaught(context: ChannelHandlerContext, error: any Error) {
