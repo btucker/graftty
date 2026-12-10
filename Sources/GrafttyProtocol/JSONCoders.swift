@@ -11,6 +11,18 @@ extension JSONEncoder {
         return encoder
     }()
 
+    /// Deterministic encoder with sorted keys for stable revision hashing.
+    package static let canonical: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        encoder.nonConformingFloatEncodingStrategy = .convertToString(
+            positiveInfinity: "Infinity",
+            negativeInfinity: "-Infinity",
+            nan: "NaN"
+        )
+        return encoder
+    }()
+
     /// Encoder preconfigured with the iso8601 date strategy that every
     /// Graftty wire shape uses for `Date` fields.
     public static func iso8601() -> JSONEncoder {

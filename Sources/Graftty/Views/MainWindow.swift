@@ -138,6 +138,9 @@ struct MainWindow: View {
                         worktreePath: snapshot.path, agentID: agentID)
                 })
                 .id(RemoteWorktreeViewerController.WorktreeKey(identity: RemoteMacIdentity(remote), worktreePath: snapshot.path))
+                .task(id: "\(remote.id.value)\u{0}\(snapshot.path)\u{0}\(snapshot.sidebar?.detailRevision ?? "")") {
+                    await remoteMacsModel.ensureDetailLoaded(for: snapshot, identity: RemoteMacIdentity(remote))
+                }
         }
     }
 
@@ -218,6 +221,9 @@ struct MainWindow: View {
                                 remoteViewer.selectRemoteWorktree(selectedRemoteMac, worktreePath: row.path,
                                     acknowledging: false, inspectingCreation: false)
                             } : nil)
+                            .task(id: "\(selectedRemoteMac.id.value)\u{0}\(row.path)\u{0}\(row.sidebar?.detailRevision ?? "")") {
+                                await remoteMacsModel.ensureDetailLoaded(for: row, identity: RemoteMacIdentity(selectedRemoteMac))
+                            }
                     } else if selectedRemoteWorktreePath != nil, selectedRemoteWorktreeSnapshot != nil {
                         remoteWorkspaceContent(for: selectedRemoteMac)
                     } else if remoteViewer.isOpeningSelectedWorktree {
@@ -769,7 +775,11 @@ struct MainWindow: View {
     private var selectedRemoteWorktreePath: String? { remoteViewer.selectedRemoteWorktreePath }
     private var selectedRemotePaneSessionName: String? { remoteViewer.selectedRemotePaneSessionName }
     private var selectedRemoteMac: RemoteMac? { remoteViewer.selectedRemoteMac }
-    private var selectedRemoteWorktreeSnapshot: WorktreePanes? { remoteViewer.selectedWorktreeSnapshot }
+    private var selectedRemoteWorktreeSnapshot: WorktreePanes? {
+        guard let raw = remoteViewer.selectedWorktreeSnapshot else { return nil }
+        guard let remote = remoteViewer.selectedRemoteMac else { return raw }
+        return remoteMacsModel.hydrated(raw, identity: RemoteMacIdentity(remote))
+    }
     private var focusedRemoteTerminalID: PaneSlotID? { remoteViewer.focusedTerminalID }
 
     private func openContextWorktree(_ path: String, remoteIdentity: RemoteMacIdentity?) -> Bool {

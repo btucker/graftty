@@ -36,6 +36,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
     private let panesStateSubscribe: PanesStateChannelHandler.Subscribe
     private let panesStateV2Subscribe: PanesStateChannelHandler.Subscribe
     private let panesStateV2CompressedSubscribe: PanesStateChannelHandler.Subscribe
+    private let panesStateV3Subscribe: PanesStateChannelHandler.V3Subscribe?
     private let chromeTabMutator: ChromeTabChannelHandler.Mutator?
     private let chromeTabOnDisconnect: ChromeTabChannelHandler.OnDisconnect
     private let chromeTabRegisterFrameSink: ChromeTabChannelHandler.RegisterFrameSink?
@@ -79,6 +80,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
         panesStateSubscribe: @escaping PanesStateChannelHandler.Subscribe,
         panesStateV2Subscribe: PanesStateChannelHandler.Subscribe? = nil,
         panesStateV2CompressedSubscribe: PanesStateChannelHandler.Subscribe? = nil,
+        panesStateV3Subscribe: PanesStateChannelHandler.V3Subscribe? = nil,
         paneControlMutator: @escaping PaneControlChannelHandler.Mutator,
         worktreeManagementMutator: WorktreeManagementChannelHandler.Mutator? = nil,
         chromeTabMutator: ChromeTabChannelHandler.Mutator? = nil,
@@ -118,6 +120,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
         self.panesStateSubscribe = panesStateSubscribe
         self.panesStateV2Subscribe = panesStateV2Subscribe ?? panesStateSubscribe
         self.panesStateV2CompressedSubscribe = panesStateV2CompressedSubscribe ?? panesStateV2Subscribe ?? panesStateSubscribe
+        self.panesStateV3Subscribe = panesStateV3Subscribe
         self.chromeTabMutator = chromeTabMutator
         self.chromeTabOnDisconnect = chromeTabOnDisconnect
         self.chromeTabRegisterFrameSink = chromeTabRegisterFrameSink
@@ -397,6 +400,14 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
                 subscribe: dispatcher.panesStateV2CompressedSubscribe,
                 supportsKeepalive: true
             )
+        },
+        SSHChannelTypeNames.panesStateV3: SubsystemSpec(
+            maximumBufferSize: PanesStateChannelHandler.maximumV3InboundBytes + 16,
+            compressed: true,
+            maxDecompressedBytes: PanesStateChannelHandler.maximumV3InboundBytes
+        ) { dispatcher in
+            guard let v3Subscribe = dispatcher.panesStateV3Subscribe else { return nil }
+            return PanesStateChannelHandler(v3Subscribe: v3Subscribe)
         },
         SSHChannelTypeNames.paneControl: SubsystemSpec { dispatcher in
             PaneControlChannelHandler(mutator: dispatcher.paneControlMutator)

@@ -34,7 +34,7 @@ struct HostResourceSamplerTests {
             runtimeDirectory: root.appendingPathComponent("run"), zmxExecutable: URL(fileURLWithPath: "/bin/true")), initialState: AppState())
         let sample = HostResourceSnapshot(sampledAt: 100, cpuCount: 4, diskPath: root.path)
         runtime.hostResources = sample
-        guard case .snapshot(_, let sidebar) = runtime.panesMessage() else { return }
+        guard case .snapshot(_, let sidebar, _) = runtime.panesMessage() else { return }
         #expect(sidebar?.hostResources == sample)
     }
 

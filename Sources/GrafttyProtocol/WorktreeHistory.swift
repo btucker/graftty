@@ -294,6 +294,26 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
         consumedLaunchInputIDs?.contains(id) == true
     }
 
+    /// Whether this history contains any viewer-visible timeline data once
+    /// host-internal deduplication/baseline fields are excluded.
+    public var hasVisibleContent: Bool {
+        origin != nil
+            || !inputs.isEmpty
+            || !responses.isEmpty
+            || (forgeEvents?.isEmpty == false)
+    }
+
+    /// Removes host-internal launch deduplication and forge baseline state
+    /// before serializing history onto the wire.
+    public func strippingHostInternalState() -> WorktreeHistory {
+        var copy = self
+        copy.consumedLaunchInputIDs = nil
+        copy.launchExpectations = nil
+        copy.forgeBaseline = nil
+        copy.forgeSawNoPullRequest = nil
+        return copy
+    }
+
     @discardableResult
     public mutating func record(_ input: UserInput, paneSessionName: String? = nil) -> Bool {
         guard !suppressedLaunchInput(input.id),

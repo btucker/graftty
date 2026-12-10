@@ -1040,7 +1040,7 @@ struct HeadlessHostRuntimeTests {
         #expect(runtime.state.repos[0].worktrees == state.repos[0].worktrees)
         #expect(try AppState.load(from: root).repos[0].worktreeOrderMode == .recentActivity)
         #expect(runtime.snapshot().map(\.path) == [root.path, pinned.path, newer.path, older.path])
-        guard case .snapshot(_, let sidebar) = runtime.panesMessage() else { Issue.record("Missing snapshot"); return }
+        guard case .snapshot(_, let sidebar, _) = runtime.panesMessage() else { Issue.record("Missing snapshot"); return }
         let metadata = try #require(sidebar?.projects.first)
         let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(metadata)) as? [String: Any])
         #expect(json["worktreeOrderMode"] as? String == "recentActivity")
@@ -1058,7 +1058,7 @@ struct HeadlessHostRuntimeTests {
         let (root, config, state) = try fixture()
         let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
         runtime.origin = WorktreeOrigin(deviceID: .init(value: "box"), deviceLabel: "box", relayDepth: 0)
-        guard case .snapshot(let rows, let sidebar) = runtime.panesMessage() else { Issue.record("Missing snapshot"); return }
+        guard case .snapshot(let rows, let sidebar, _) = runtime.panesMessage() else { Issue.record("Missing snapshot"); return }
         let project = try #require(sidebar?.projects.first)
         #expect(project.id == "box:\(root.path)")
         #expect(project.repositoryID == root.path)
@@ -1088,7 +1088,7 @@ struct HeadlessHostRuntimeTests {
             Issue.record("Expected persistence failure"); return
         }
         #expect(runtime.state == state)
-        guard case .snapshot(_, let sidebar) = runtime.panesMessage() else { Issue.record("Missing snapshot"); return }
+        guard case .snapshot(_, let sidebar, _) = runtime.panesMessage() else { Issue.record("Missing snapshot"); return }
         #expect(sidebar?.projects.first?.worktreeOrderMode == .manual)
     }
 
@@ -1105,10 +1105,10 @@ struct HeadlessHostRuntimeTests {
         #expect(await runtime.manage(.projectIcon(repositoryID: root.path, revision: revision)) == .icon(image))
         #expect(await runtime.manage(.projectIcon(repositoryID: root.path, revision: "stale")) == .icon(nil))
         #expect(await runtime.manage(.projectIcon(repositoryID: root.deletingLastPathComponent().path, revision: revision)) == .icon(nil))
-        guard case .snapshot(_, let sidebar) = runtime.panesMessage() else { Issue.record("Missing snapshot"); return }
+        guard case .snapshot(_, let sidebar, _) = runtime.panesMessage() else { Issue.record("Missing snapshot"); return }
         #expect(sidebar?.projects.first?.iconRevision == revision)
         runtime.state.repos[0].iconOverride = .initials("AB")
-        guard case .snapshot(_, let initials) = runtime.panesMessage() else { Issue.record("Missing snapshot"); return }
+        guard case .snapshot(_, let initials, _) = runtime.panesMessage() else { Issue.record("Missing snapshot"); return }
         #expect(initials?.projects.first?.initials == "AB")
         #expect(initials?.projects.first?.iconRevision == nil)
         #expect(await runtime.manage(.projectIcon(repositoryID: root.path, revision: revision)) == .icon(nil))
@@ -1735,7 +1735,7 @@ struct HeadlessHostRuntimeTests {
         while runtime.prStatusStore.infos[repo.path] == nil, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        guard case .snapshot(let worktrees, _) = runtime.panesMessage() else {
+        guard case .snapshot(let worktrees, _, _) = runtime.panesMessage() else {
             Issue.record("Expected the runner's pane snapshot")
             return
         }

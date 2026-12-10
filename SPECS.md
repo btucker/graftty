@@ -5170,6 +5170,22 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-36.13** When a Mac relay forwards compressed `PagedTerminalBinary` checkpoints and pages between peers sharing the same binary paging version, `RelayedPagedTerminalStream` and `TerminalSessionHandler` shall forward the opaque compressed wire bytes without inflating or re-encoding the payload.
 
+### REMOTE-37.x
+
+**REMOTE-37.1** When panes-state-v3 projects a worktree for the wire, it shall omit cold detail fields and strip host-internal historyReceipts, consumedLaunchInputIDs, and launchExpectations from both hot frames and on-demand WorktreeDetail payloads, while applying the fetched detail shall restore full context and timeline state.
+
+**REMOTE-37.2** When panes-state-v3 diffs and applies snapshots, single-worktree updates, additions, removals, reorders, and unchanged resumes shall converge identically while mismatched base revisions are rejected and v3 wire envelopes round-trip cleanly.
+
+**REMOTE-37.3** When a panes-state-v3 client advertises directly-connected directDeviceIDs, RemoteRelayExclusion shall omit relayed worktrees and projects owned by those devices while preserving local relayDepth-zero rows and non-direct relayed origins.
+
+**REMOTE-37.4** When a worktree detail or context view displays a hot panes-state-v3 row, WorktreeDetailCache shall fetch cold detail on demand by detailRevision, skip redundant RPCs when the revision is already cached, retain prior detail while a newer revision loads, and hydrate the row without regressions.
+
+**REMOTE-37.5** While a headless runner serves panes-state-v3 viewers, HeadlessPanesStateFeed shall emit hot-projected snapshots, single-worktree delta frames on localized changes, 0-worktree deltas on matching revision resume, and resyncRequired followed by a full snapshot on unknown revisions.
+
+**REMOTE-37.6** When updated peers connect over SSH, panes-state-v3 shall negotiate with automatic fallback to panes-state-v2z, stream single-worktree deltas, resume unchanged reconnects from HostSnapshotCache with zero worktree bytes, resync on unknown revisions, serve on-demand WorktreeDetail RPCs, and exclude directly-connected peer origins from relayed feeds.
+
+**REMOTE-37.7** When RemoteWorktreeRelayRouter promotes snapshots with excludingDeviceIDs and updateRoutes disabled, it shall omit excluded remote Macs without clobbering existing alias routes, and MultiHostFeedState shall report live directly-connected device IDs.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership
