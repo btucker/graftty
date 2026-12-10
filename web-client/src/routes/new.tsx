@@ -112,7 +112,7 @@ export function NewWorktreePage() {
       const res = await fetch('/worktrees', {
         method: 'POST',
         credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Graftty-Request': '1' },
         body: JSON.stringify(body),
       });
       if (!res.ok) {
@@ -147,7 +147,7 @@ export function NewWorktreePage() {
       const res = await fetch('/repos/default-branch/pull', {
         method: 'POST',
         credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Graftty-Request': '1' },
         body: JSON.stringify({ repoPath: selectedRepo }),
       });
       if (!res.ok) {
