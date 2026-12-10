@@ -160,6 +160,7 @@ struct FilePasteHostTests {
             // The phone gives up (IOS-11.34 timeout) before the host types.
             if let id = pending.id { box.coordinator?.handleControl(.imagePaste(.cancel(id: id))) }
             action()
+            recorder.record("commit-finished")
         })
         box.coordinator = coordinator
         let id = UUID()
@@ -167,8 +168,8 @@ struct FilePasteHostTests {
         coordinator.handleControl(.imagePaste(.begin(id: id, byteCount: 3, fileName: "a.pdf")))
         coordinator.handleControl(.imagePaste(.chunk(id: id, offset: 0, data: Data([1, 2, 3]))))
         coordinator.handleControl(.imagePaste(.commit(id: id)))
-        try await waitFor(recorder, events: 2)
-        #expect(recorder.snapshot == ["file-available", "error"])
+        try await waitFor(recorder, events: 3)
+        #expect(recorder.snapshot == ["file-available", "error", "commit-finished"])
         #expect(recorder.typed.isEmpty)
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
         #expect(recorder.errors.allSatisfy { !$0.localizedCaseInsensitiveContains("image") })

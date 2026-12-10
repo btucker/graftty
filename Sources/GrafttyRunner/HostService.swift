@@ -150,7 +150,7 @@ final class HostService {
             send: { await mcpBridge.handle($0) })
         socket = SocketServer(socketPath: configuration.socketPath)
         socket.onAsyncRequest = { message in
-            if case .mcpBridge(let request) = message { return .mcpProxy(await mcpBridge.handle(request)) }
+            if case .mcpBridge = message { return .error("Use the MCP socket for this profile.") }
             return await runtime.handle(message)
         }
         socket.onMessage = { message in
