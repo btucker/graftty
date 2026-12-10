@@ -171,6 +171,12 @@ public final class ZmxAttachEngine: TerminalByteStream, TerminalSizeReporting, T
     }
     private var _streamYieldCountForTesting = 0
 
+    var sizePollerStartedForTesting: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return sizePoller != nil
+    }
+
     /// Per-session typed-but-uncommitted-byte tracker (TEAM-IDLE-2.2). Optional
     /// because not all callers need it (tests, future non-Codex uses); set by
     /// the caller that owns the shared instance. When non-nil, each
@@ -260,7 +266,6 @@ public final class ZmxAttachEngine: TerminalByteStream, TerminalSizeReporting, T
         // fires no observer (unlike detach, which close() calls unlocked).
         attachmentRegistry?.attach(sessionName: config.sessionName)
         startReaderThread()
-        startSizePoller()
     }
 
     public func write(_ data: Data) {
@@ -410,7 +415,7 @@ public final class ZmxAttachEngine: TerminalByteStream, TerminalSizeReporting, T
                 if n <= 0 { break }
                 self?.dispatchDecodedOutput(decoder.consume(Data(buf[0..<n])))
             }
-            self?.dispatchDecodedOutput(decoder.consume(Data(), endOfStream: true))
+            self?.dispatchDecodedOutput(decoder.consume(Data(), endOfStream: true), endOfStream: true)
             self?.dispatchExit()
         }
         thread.name = "ZmxAttachEngine.reader(\(config.sessionName))"
@@ -418,19 +423,22 @@ public final class ZmxAttachEngine: TerminalByteStream, TerminalSizeReporting, T
         readerThread = thread
     }
 
-    private func dispatchDecodedOutput(_ output: ZmxReplayGridDecoder.Output) {
+    private func dispatchDecodedOutput(_ output: ZmxReplayGridDecoder.Output, endOfStream: Bool = false) {
         if output.started {
             stateLock.lock()
             guard !isClosed else { stateLock.unlock(); return }
-            allowsLegacySizePolling = output.grid == nil
+            allowsLegacySizePolling = !endOfStream && output.grid == nil
             if let grid = output.grid {
                 lastKnownSize = (grid.cols, grid.rows)
-            } else if let fd = spawned?.masterFD {
+            } else if !endOfStream, let fd = spawned?.masterFD {
                 // Explicit compatibility fallback for pre-snapshot daemons.
                 lastKnownSize = PtyProcess.currentSize(masterFD: fd)
             }
             let size = lastKnownSize
             let callback = _onPTYSize
+            if allowsLegacySizePolling, sizePoller == nil {
+                startSizePoller()
+            }
             stateLock.unlock()
             if let size { callback?(size.cols, size.rows) }
         }

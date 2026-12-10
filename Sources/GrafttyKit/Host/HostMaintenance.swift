@@ -113,6 +113,7 @@ public extension HeadlessHostRuntime {
         // Reconcile against the latest state, preserving pane and attention
         // mutations accepted while the read-only Git scans were suspended.
         let previousWorktrees = state.repos[ri].worktrees
+        let previousDefaultBranchHint = state.repos[ri].defaultBranchHint
         let reconciled = WorktreeReconciler.reconcile(existing: previousWorktrees, discovered: discovered)
         state.repos[ri].worktrees = reconciled.merged
         state.repos[ri].defaultBranchHint = branches.defaultBranch ?? state.repos[ri].defaultBranchHint
@@ -129,50 +130,65 @@ public extension HeadlessHostRuntime {
             || !branches.changedRemoteBranches(since: previousRefs).isEmpty {
             prStatusStore.pulse(repoPath: path)
         }
-        try save()
+        if state.repos[ri].worktrees != previousWorktrees
+            || state.repos[ri].defaultBranchHint != previousDefaultBranchHint {
+            try save()
+        }
         let refreshed = state.repos[ri]
         if let defaultBranch = refreshed.defaultBranchHint {
-            let knownNoOriginRefs = branches.defaultBranch == nil
-                && branches.remoteTips.isEmpty
-                && !branches.localTips.isEmpty
-            if !knownNoOriginRefs {
-                let isShallow = OriginMetadataInspector.isShallowRepository(repoPath: path)
+            let defaultIsASCII = defaultBranch.utf8.allSatisfy { $0 < 128 }
+            let defaultRef = "origin/\(defaultBranch)"
+            let defaultTip = defaultIsASCII ? branches.remoteTips[defaultBranch] : nil
+            let hasSnapshotRefs = !branches.localBranches.isEmpty || !branches.remoteBranches.isEmpty
+            // When for-each-ref succeeded and ASCII origin/<defaultBranch> is absent,
+            // every per-worktree rev-list against origin/<defaultBranch> would fail.
+            if !(defaultIsASCII && defaultTip == nil && hasSnapshotRefs) {
+                let isShallow = await OffMainIO.run {
+                    OriginMetadataInspector.isShallowRepository(repoPath: path)
+                }
                 let statsCache = (isShallow == false) ? commitStatsCache : nil
-                let defaultIsASCII = defaultBranch.utf8.allSatisfy { $0 < 128 }
                 for worktree in refreshed.worktrees where worktree.state.hasOnDiskWorktree {
-                    let computedStats: WorktreeStats?
-                    if defaultIsASCII,
-                       worktree.branch.utf8.allSatisfy({ $0 < 128 }),
-                       !branches.remoteTips.isEmpty {
-                        guard let base = branches.remoteTips[defaultBranch],
-                              GitWorktreeStats.isObjectID(base) else {
-                            continue
+                    let branchIsASCII = worktree.branch.utf8.allSatisfy { $0 < 128 }
+                    let refs: UpstreamRefs
+                    let resolvedRefs: UpstreamRefs?
+                    if defaultIsASCII, branchIsASCII {
+                        let hasBranchRemote = RemoteBranchStore.isEligibleLocalBranch(worktree.branch)
+                            && worktree.branch != defaultBranch
+                            && branches.branches.contains(worktree.branch)
+                        let branchRef = hasBranchRemote ? "origin/\(worktree.branch)" : nil
+                        refs = UpstreamRefs(defaultRef: defaultRef, branchRef: branchRef)
+                        if let defaultTip, GitWorktreeStats.isObjectID(defaultTip) {
+                            if branchRef != nil {
+                                if let branchTip = branches.remoteTips[worktree.branch], GitWorktreeStats.isObjectID(branchTip) {
+                                    resolvedRefs = UpstreamRefs(defaultRef: defaultTip, branchRef: branchTip)
+                                } else {
+                                    resolvedRefs = nil
+                                }
+                            } else {
+                                resolvedRefs = UpstreamRefs(defaultRef: defaultTip)
+                            }
+                        } else {
+                            resolvedRefs = nil
                         }
-                        let branchRef = (!worktree.branch.isEmpty && worktree.branch != defaultBranch)
-                            ? "origin/\(worktree.branch)"
-                            : nil
-                        let pushed = branchRef.flatMap { _ in branches.remoteTips[worktree.branch] }
-                            .flatMap { GitWorktreeStats.isObjectID($0) ? $0 : nil }
-                        let upstreamRefs = UpstreamRefs(
-                            defaultRef: "origin/\(defaultBranch)",
-                            branchRef: pushed != nil ? branchRef : nil
-                        )
-                        let resolvedRefs = UpstreamRefs(defaultRef: base, branchRef: pushed)
-                        computedStats = try? await GitWorktreeStats.compute(
-                            worktreePath: worktree.path,
-                            upstreamRefs: upstreamRefs,
-                            deadline: GitCommandDeadline(timeout: .seconds(5)),
-                            using: gitExecutor,
-                            resolvedRefs: resolvedRefs,
-                            cache: statsCache
-                        )
                     } else {
-                        let refs = await GitWorktreeStats.resolveUpstreamRefs(worktreePath: worktree.path, branch: worktree.branch,
-                            defaultBranch: defaultBranch, deadline: GitCommandDeadline(timeout: .seconds(5)), using: gitExecutor)
-                        computedStats = try? await GitWorktreeStats.compute(worktreePath: worktree.path, upstreamRefs: refs,
-                            deadline: GitCommandDeadline(timeout: .seconds(5)), using: gitExecutor)
+                        refs = await GitWorktreeStats.resolveUpstreamRefs(
+                            worktreePath: worktree.path,
+                            branch: worktree.branch,
+                            defaultBranch: defaultBranch,
+                            deadline: GitCommandDeadline(timeout: .seconds(5)),
+                            using: gitExecutor
+                        )
+                        resolvedRefs = nil
                     }
-                    if let stats = computedStats {
+                    let deadline = GitCommandDeadline(timeout: .seconds(5))
+                    if let stats = try? await GitWorktreeStats.compute(
+                        worktreePath: worktree.path,
+                        upstreamRefs: refs,
+                        deadline: deadline,
+                        using: gitExecutor,
+                        resolvedRefs: resolvedRefs,
+                        cache: statsCache
+                    ) {
                         if state.worktree(forPath: worktree.path)?.state.hasOnDiskWorktree == true {
                             worktreeStats[worktree.path] = stats.toWire()
                         } else {

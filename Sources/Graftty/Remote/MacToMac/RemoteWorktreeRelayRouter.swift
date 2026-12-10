@@ -65,36 +65,69 @@ final class RemoteWorktreeRelayRouter {
         snapshots: [RemoteMacIdentity: [WorktreePanes]],
         remoteMacs: [RemoteMac],
         includeRelayed: Bool = false,
+        excludingDeviceIDs: Set<RemoteDeviceID> = [],
+        updateRoutes: Bool = true,
         recordSource: ((WorktreePanes, WorktreePanes) -> Void)? = nil
     ) -> [WorktreePanes] {
-        pruneExpiredPendingRoutes()
-        let activeIdentities = Set(snapshots.keys)
-        pendingPanesByAlias = pendingPanesByAlias.filter {
-            activeIdentities.contains($0.value.target.identity)
+        if updateRoutes {
+            pruneExpiredPendingRoutes()
+            let activeIdentities = Set(snapshots.keys)
+            pendingPanesByAlias = pendingPanesByAlias.filter {
+                activeIdentities.contains($0.value.target.identity)
+            }
+            pendingWorktreesByAlias = pendingWorktreesByAlias.filter {
+                activeIdentities.contains($0.value.target.identity)
+            }
+            repositoriesByAlias = repositoriesByAlias.filter {
+                activeIdentities.contains($0.value.identity)
+            }
+            mountedWorktreesByAlias = mountedWorktreesByAlias.filter {
+                activeIdentities.contains($0.value.identity)
+            }
         }
-        pendingWorktreesByAlias = pendingWorktreesByAlias.filter {
-            activeIdentities.contains($0.value.target.identity)
+        var nextPanes = updateRoutes ? pendingPanesByAlias.mapValues(\.target) : [:]
+        var nextWorktrees = updateRoutes ? mountedWorktreesByAlias : [:]
+        if updateRoutes {
+            nextWorktrees.merge(
+                pendingWorktreesByAlias.mapValues(\.target),
+                uniquingKeysWith: { _, pending in pending }
+            )
+            // When excluding directly-connected peers from this projection, preserve
+            // existing alias routes for skipped identities so other viewers/local lookups
+            // stay valid while still registering fresh aliases for non-excluded peers.
+            if !includeRelayed && !excludingDeviceIDs.isEmpty {
+                let activeIdentities = Set(snapshots.keys)
+                let skippedIdentities = Set(
+                    remoteMacs
+                        .filter { excludingDeviceIDs.contains($0.id) }
+                        .map(RemoteMacIdentity.init)
+                ).intersection(activeIdentities)
+                if !skippedIdentities.isEmpty {
+                    for (alias, target) in panesByAlias where skippedIdentities.contains(target.identity) {
+                        nextPanes[alias] = target
+                    }
+                    for (alias, target) in worktreesByAlias where skippedIdentities.contains(target.identity) {
+                        nextWorktrees[alias] = target
+                    }
+                }
+            }
         }
-        repositoriesByAlias = repositoriesByAlias.filter {
-            activeIdentities.contains($0.value.identity)
-        }
-        mountedWorktreesByAlias = mountedWorktreesByAlias.filter {
-            activeIdentities.contains($0.value.identity)
-        }
-        var nextPanes = pendingPanesByAlias.mapValues(\.target)
-        var nextWorktrees = mountedWorktreesByAlias
-        nextWorktrees.merge(
-            pendingWorktreesByAlias.mapValues(\.target),
-            uniquingKeysWith: { _, pending in pending }
-        )
         var promoted: [WorktreePanes] = []
 
         for remoteMac in remoteMacs {
+            // Skip SHA-256 alias work for remote Macs already directly connected to the viewer.
+            if !includeRelayed, excludingDeviceIDs.contains(remoteMac.id) {
+                continue
+            }
             let identity = RemoteMacIdentity(remoteMac)
             for original in snapshots[identity] ?? [] {
                 let worktree = Self.normalizingSidebarIdentity(original, ownerID: remoteMac.id, ownerLabel: remoteMac.label)
                 let depth = worktree.origin?.relayDepth ?? 0
                 guard depth <= 1 else { continue }
+                let ownerID = depth == 0 ? remoteMac.id : worktree.origin!.deviceID
+                if excludingDeviceIDs.contains(ownerID) {
+                    continue
+                }
                 // Keep local viewer aliases valid even when building an outward
                 // snapshot, which must omit these rows to avoid relay loops.
 
@@ -103,18 +136,21 @@ final class RemoteWorktreeRelayRouter {
                     identity: identity,
                     value: worktree.path
                 )
-                nextWorktrees[worktreeAlias] = RelayedWorktreeTarget(
-                    identity: identity,
-                    path: worktree.path
-                )
-                pendingWorktreesByAlias[worktreeAlias] = nil
+                if updateRoutes {
+                    nextWorktrees[worktreeAlias] = RelayedWorktreeTarget(
+                        identity: identity,
+                        path: worktree.path
+                    )
+                    pendingWorktreesByAlias[worktreeAlias] = nil
+                }
 
                 let layout = worktree.layout.map {
                     promoteLayout(
                         $0,
                         identity: identity,
                         worktreePath: worktree.path,
-                        nextPanes: &nextPanes
+                        nextPanes: &nextPanes,
+                        updatePending: updateRoutes
                     )
                 }
                 guard depth == 0 || includeRelayed else { continue }
@@ -143,7 +179,7 @@ final class RemoteWorktreeRelayRouter {
                     repositoryID: repositoryAlias,
                     layout: layout,
                     origin: WorktreeOrigin(
-                        deviceID: depth == 0 ? remoteMac.id : worktree.origin!.deviceID,
+                        deviceID: ownerID,
                         deviceLabel: depth == 0 ? remoteMac.label : worktree.origin!.deviceLabel,
                         relayDepth: depth + 1,
                         pushDelivery: worktree.origin?.pushDelivery
@@ -160,22 +196,37 @@ final class RemoteWorktreeRelayRouter {
             }
         }
 
-        panesByAlias = nextPanes
-        worktreesByAlias = nextWorktrees
+        if updateRoutes {
+            panesByAlias = nextPanes
+            worktreesByAlias = nextWorktrees
+        }
         return promoted
     }
 
-    func promoteProjects(_ projects: [SidebarProject], from remoteMac: RemoteMac, includeRelayed: Bool = false) -> [SidebarProject] {
+    func promoteProjects(
+        _ projects: [SidebarProject],
+        from remoteMac: RemoteMac,
+        includeRelayed: Bool = false,
+        excludingDeviceIDs: Set<RemoteDeviceID> = [],
+        updateRoutes: Bool = true
+    ) -> [SidebarProject] {
+        if !includeRelayed, excludingDeviceIDs.contains(remoteMac.id) {
+            return []
+        }
         let identity = RemoteMacIdentity(remoteMac)
         return projects.compactMap { project in
             let depth = project.owner?.relayDepth ?? 0
             guard depth <= 1 else { return nil }
+            let ownerID = depth == 0 ? remoteMac.id : project.owner!.deviceID
+            if excludingDeviceIDs.contains(ownerID) { return nil }
             var result = project
             let alias = Self.alias(kind: "repository", identity: identity, value: project.repositoryID)
-            repositoriesByAlias[alias] = .init(identity: identity, repositoryID: project.repositoryID,
-                downstreamOwnerID: depth == 0 ? nil : project.owner?.deviceID)
+            if updateRoutes {
+                repositoriesByAlias[alias] = .init(identity: identity, repositoryID: project.repositoryID,
+                    downstreamOwnerID: depth == 0 ? nil : project.owner?.deviceID)
+            }
             result.repositoryID = alias
-            result.owner = WorktreeOrigin(deviceID: depth == 0 ? remoteMac.id : project.owner!.deviceID,
+            result.owner = WorktreeOrigin(deviceID: ownerID,
                 deviceLabel: depth == 0 ? remoteMac.label : project.owner!.deviceLabel, relayDepth: depth + 1)
             return depth == 0 || includeRelayed ? result : nil
         }
@@ -324,7 +375,8 @@ final class RemoteWorktreeRelayRouter {
         _ layout: PaneLayoutNode,
         identity: RemoteMacIdentity,
         worktreePath: String,
-        nextPanes: inout [String: RelayedPaneTarget]
+        nextPanes: inout [String: RelayedPaneTarget],
+        updatePending: Bool = true
     ) -> PaneLayoutNode {
         switch layout {
         case let .leaf(
@@ -336,12 +388,14 @@ final class RemoteWorktreeRelayRouter {
             attentionTimestamp
         ):
             let alias = Self.paneAlias(identity: identity, worktreePath: worktreePath, sessionName: sessionName)
-            nextPanes[alias] = RelayedPaneTarget(
-                identity: identity,
-                worktreePath: worktreePath,
-                sessionName: sessionName
-            )
-            pendingPanesByAlias[alias] = nil
+            if updatePending {
+                nextPanes[alias] = RelayedPaneTarget(
+                    identity: identity,
+                    worktreePath: worktreePath,
+                    sessionName: sessionName
+                )
+                pendingPanesByAlias[alias] = nil
+            }
             return .leaf(
                 sessionName: alias,
                 title: title,
@@ -358,13 +412,15 @@ final class RemoteWorktreeRelayRouter {
                     left,
                     identity: identity,
                     worktreePath: worktreePath,
-                    nextPanes: &nextPanes
+                    nextPanes: &nextPanes,
+                    updatePending: updatePending
                 ),
                 right: promoteLayout(
                     right,
                     identity: identity,
                     worktreePath: worktreePath,
-                    nextPanes: &nextPanes
+                    nextPanes: &nextPanes,
+                    updatePending: updatePending
                 )
             )
         }

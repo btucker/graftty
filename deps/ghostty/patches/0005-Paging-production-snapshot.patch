@@ -47,10 +47,10 @@ index de987294d9cc765b2ae24262cc81f9d5a707075d..ae77777059583110d25219677c0f6cba
  GHOSTTY_API void ghostty_surface_draw(ghostty_surface_t);
  GHOSTTY_API void ghostty_surface_set_content_scale(ghostty_surface_t, double, double);
 diff --git a/src/Surface.zig b/src/Surface.zig
-index f7aa2b09a63ac352471374dca154a4c637926331..23bd4f61ed03e7012af2bd21c2d4b487b4a92a73 100644
+index 0bc8aeb25803ee245deee422979252bf4af2181d..6cea7661e4353443b1fdf03131b25c9e8e0a8e48 100644
 --- a/src/Surface.zig
 +++ b/src/Surface.zig
-@@ -3654,7 +3654,7 @@ pub fn scrollCallback(
+@@ -3657,7 +3657,7 @@ pub fn scrollCallback(
          }
  
          // We scroll by the number of rows in the offset and save the remainder
@@ -59,7 +59,7 @@ index f7aa2b09a63ac352471374dca154a4c637926331..23bd4f61ed03e7012af2bd21c2d4b487
          assert(@abs(amount) >= 1);
          self.mouse.pending_scroll_y = poff - (amount * cell_size);
  
-@@ -3679,7 +3679,7 @@ pub fn scrollCallback(
+@@ -3682,7 +3682,7 @@ pub fn scrollCallback(
              break :x .{};
          }
  
@@ -68,7 +68,7 @@ index f7aa2b09a63ac352471374dca154a4c637926331..23bd4f61ed03e7012af2bd21c2d4b487
          assert(@abs(amount) >= 1);
          self.mouse.pending_scroll_x = poff - (amount * cell_size);
          const delta: isize = @intFromFloat(@trunc(amount));
-@@ -4122,11 +4122,9 @@ pub fn mouseButtonCallback(
+@@ -4125,11 +4125,9 @@ pub fn mouseButtonCallback(
                      .y = pt_viewport.y,
                  },
              }) orelse {
@@ -83,7 +83,7 @@ index f7aa2b09a63ac352471374dca154a4c637926331..23bd4f61ed03e7012af2bd21c2d4b487
                  break :click;
              };
  
-@@ -4222,7 +4220,7 @@ pub fn mouseButtonCallback(
+@@ -4225,7 +4223,7 @@ pub fn mouseButtonCallback(
                      .y = pt_viewport.y,
                  },
              }) orelse {
@@ -92,7 +92,7 @@ index f7aa2b09a63ac352471374dca154a4c637926331..23bd4f61ed03e7012af2bd21c2d4b487
                  break :sel;
              };
  
-@@ -4346,8 +4344,7 @@ fn maybePromptClick(self: *Surface) !bool {
+@@ -4349,8 +4347,7 @@ fn maybePromptClick(self: *Surface) !bool {
                  .y = pos_vp.y,
              },
          }) orelse {
@@ -102,7 +102,7 @@ index f7aa2b09a63ac352471374dca154a4c637926331..23bd4f61ed03e7012af2bd21c2d4b487
              return false;
          };
  
-@@ -4838,7 +4835,7 @@ pub fn cursorPosCallback(
+@@ -4841,7 +4838,7 @@ pub fn cursorPosCallback(
                  .y = pos_vp.y,
              },
          }) orelse {
@@ -111,7 +111,7 @@ index f7aa2b09a63ac352471374dca154a4c637926331..23bd4f61ed03e7012af2bd21c2d4b487
              return;
          };
  
-@@ -5644,6 +5641,14 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool
+@@ -5647,6 +5644,14 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool
              {},
          ),
  

@@ -8,6 +8,13 @@ private final class HostDeliveryLiveness: TeamDeliveryLivenessChecking, @uncheck
     func processStartTimeMicroseconds(ofPID pid: Int32) -> Int64? { ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) }
 }
 
+private final class HostPresenceSnapshot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var records: [TeamPresenceRecord] = []
+    func replace(_ records: [TeamPresenceRecord]) { lock.withLock { self.records = records } }
+    func current() -> [TeamPresenceRecord] { lock.withLock { records } }
+}
+
 public extension HeadlessHostRuntime {
     /// Retries pending native messages after provider registration and host
     /// restart. The existing services own ordering, watermarks, and retries.
@@ -15,8 +22,9 @@ public extension HeadlessHostRuntime {
         guard deliveryTask == nil else { return }
         let storage = presence
         let liveness = HostDeliveryLiveness()
+        let presenceSnapshot = HostPresenceSnapshot()
         let codex = CodexAppServerDeliveryService(inbox: inbox,
-            presenceRecords: { (try? storage.listAll()) ?? [] },
+            presenceRecords: { presenceSnapshot.current() },
             sessionStorage: CodexAppServerSessionStorage(rootDirectory: storage.rootDirectory),
             liveness: liveness, client: CodexAppServerClient(), eventLog: nil)
         let bridge = ClaudePeerReplyBridge(directoryParent: configuration.runtimeDirectory) { [weak self] message, agent, reply in
@@ -25,21 +33,34 @@ public extension HeadlessHostRuntime {
                 messageID: message.id, text: reply.body, priority: reply.priority == .now ? .urgent : .normal))
         }
         let claude = ClaudePeerDeliveryService(inbox: inbox,
-            presenceRecords: { (try? storage.listAll()) ?? [] },
+            presenceRecords: { presenceSnapshot.current() },
             agentReachability: { TeamAgentReachability.isReachableForNativeDelivery($0, liveness: liveness) },
             eventLog: nil, replyBridge: bridge)
         let antigravity = AntigravityDeliveryService(inbox: inbox,
-            presenceRecords: { (try? storage.listAll()) ?? [] },
+            presenceRecords: { presenceSnapshot.current() },
             agentReachability: { TeamAgentReachability.isReachableForNativeDelivery($0, liveness: liveness) },
             eventLog: nil)
         deliveryTask = Task { [weak self] in
             defer { Task { await bridge.close() } }
             while !Task.isCancelled {
                 guard let self else { return }
-                await AgentControl.reconcileOutbox(platform: self.controlPlatform)
-                if let names = try? await self.terminals.sessions() { liveness.replace(names) }
-                let records = await Task.detached { (try? storage.listAll()) ?? [] }.value
-                let targets = Dictionary(grouping: records.filter { $0.isSubagent != true }, by: \.worktree)
+                let records = await Task.detached(priority: .utility) { (try? storage.listAll()) ?? [] }.value
+                presenceSnapshot.replace(records)
+                let topLevel = records.filter { $0.isSubagent != true }
+                let needsSessions = !topLevel.isEmpty || self.hasActiveManagedAgents()
+                let names: Set<String>?
+                if needsSessions {
+                    names = try? await self.terminals.sessions()
+                    if let names { liveness.replace(names) }
+                } else {
+                    names = nil
+                }
+                await AgentControl.reconcileOutbox(
+                    platform: self.controlPlatform,
+                    liveSessions: names,
+                    presenceRecords: records
+                )
+                let targets = Dictionary(grouping: topLevel, by: \.worktree)
                 for (path, records) in targets {
                     guard let team = records.first?.teamID else { continue }
                     await codex.onMessageArrival(team: team, worktree: path)
@@ -47,6 +68,17 @@ public extension HeadlessHostRuntime {
                     await antigravity.onMessageArrival(team: team, worktree: path)
                 }
                 try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    internal func hasActiveManagedAgents() -> Bool {
+        state.repos.contains { repo in
+            repo.worktrees.contains { worktree in
+                worktree.agents.contains { agent in
+                    agent.status != .closed && agent.status != .starting
+                        && agent.paneSlotID.flatMap { worktree.paneSessions[$0] } != nil
+                }
             }
         }
     }

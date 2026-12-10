@@ -95,6 +95,9 @@ public final class RemoteConnectionCoordinator {
                                      canPresent: canPresent)
     }
     private let pinnedHostStore: PinnedHostStore
+    private let snapshotCache: HostSnapshotCache
+    private var hostDeviceIDs: [UUID: RemoteDeviceID] = [:]
+    private var resumeSeeds: [RemoteDeviceID: PanesStateResumeSeed] = [:]
     private let connectionFactory: @Sendable (Curve25519.Signing.PrivateKey, RemoteIdentityFingerprint) -> DirectSSHHostConnection
     private let tailcatEndpoint: TailcatHostDialer.EndpointLookup
     private let dialEndpoint: @Sendable (DirectSSHHostConnection, TailcatEndpoint) async throws -> Void
@@ -238,6 +241,7 @@ public final class RemoteConnectionCoordinator {
         self.identityStore = stores.identityStore
         self.deviceIDStore = stores.deviceIDStore
         self.pinnedHostStore = stores.pinnedHostStore
+        self.snapshotCache = HostSnapshotCache(directory: directory.appendingPathComponent("HostSnapshots"))
         self.connectionFactory = connectionFactory ?? { clientKey, expectedHostFingerprint in
             DirectSSHHostConnection(clientKey: clientKey, expectedHostFingerprint: expectedHostFingerprint)
         }
@@ -373,6 +377,10 @@ public final class RemoteConnectionCoordinator {
     /// and makes `negotiate(host:pinnedHost:attemptID:)` self-evict if
     /// cancellation-unaware work still reaches completion.
     public func invalidate(host: Host) async {
+        await invalidate(host: host, persistResumeSeed: true)
+    }
+
+    private func invalidate(host: Host, persistResumeSeed: Bool) async {
         failureCooldowns[host.id] = nil
         presentations[host.id] = nil
         panesStoreAttempts[host.id]?.task.cancel()
@@ -384,6 +392,12 @@ public final class RemoteConnectionCoordinator {
             inFlightAttempts[host.id] = nil
         }
         let connection = liveConnections.byHost.removeValue(forKey: host.id)
+        if persistResumeSeed, let panesStore, let deviceID = host.remoteDeviceID, let seed = await panesStore.currentResumeSeed {
+            resumeSeeds[deviceID] = seed
+            let cache = snapshotCache
+            Task.detached(priority: .utility) { try? cache.saveResumeState(seed, for: deviceID) }
+        }
+        notifyDirectDeviceIDsChanged()
         await panesStore?.unsubscribe()
         guard let connection else { return }
         // Detach the observer BEFORE closing: this is an intentional,
@@ -414,7 +428,7 @@ public final class RemoteConnectionCoordinator {
     }
 
     private struct DetachedConnections {
-        let stores: [WorktreePanesStore]
+        let stores: [(UUID, WorktreePanesStore)]
         let connections: [DirectSSHHostConnection]
     }
 
@@ -427,7 +441,7 @@ public final class RemoteConnectionCoordinator {
             attempt.task.cancel()
         }
         panesStoreAttempts.removeAll()
-        let stores = Array(panesStores.values)
+        let stores = Array(panesStores)
         panesStores.removeAll()
         for attempt in inFlightAttempts.values {
             invalidatedAttempts.insert(attempt.id)
@@ -440,7 +454,12 @@ public final class RemoteConnectionCoordinator {
     }
 
     private func closeDetachedConnections(_ teardown: DetachedConnections) async {
-        for store in teardown.stores {
+        for (hostID, store) in teardown.stores {
+            if let deviceID = hostDeviceIDs[hostID], let seed = await store.currentResumeSeed {
+                resumeSeeds[deviceID] = seed
+                let cache = snapshotCache
+                Task.detached(priority: .utility) { try? cache.saveResumeState(seed, for: deviceID) }
+            }
             await store.unsubscribe()
         }
         for connection in teardown.connections {
@@ -631,10 +650,13 @@ public final class RemoteConnectionCoordinator {
     /// continues to trust this device until the user also removes it from the
     /// host's paired-device list.
     public func forget(_ host: Host) async throws {
-        await invalidate(host: host)
+        await invalidate(host: host, persistResumeSeed: false)
         previewHistory.remove(hostID: host.id)
         guard let deviceID = host.remoteDeviceID else { return }
+        resumeSeeds[deviceID] = nil
+        hostDeviceIDs[host.id] = nil
         let existingPin = try? pinnedHostStore.get(id: deviceID)
+        snapshotCache.remove(hostID: deviceID)
         HostSnapshotCache().remove(hostID: deviceID)
         if let fingerprint = existingPin?.fingerprint {
             if let endpoint = try? tailcatEndpoint(fingerprint) {
@@ -668,6 +690,7 @@ public final class RemoteConnectionCoordinator {
             if case .closed = await existing.connectionState {
                 if panesStores[host.id] === existing {
                     panesStores[host.id] = nil
+                    notifyDirectDeviceIDsChanged()
                 }
                 await existing.unsubscribe()
             } else {
@@ -691,8 +714,23 @@ public final class RemoteConnectionCoordinator {
             return store
         }
 
-        let attempt = Task<WorktreePanesStore?, Never> {
-            await Self.makePanesStore(connection: connection, hostID: host.id)
+        if let deviceID = host.remoteDeviceID {
+            hostDeviceIDs[host.id] = deviceID
+        }
+        let hostID = host.id
+        let deviceID = host.remoteDeviceID
+        let attempt = Task<WorktreePanesStore?, Never> { [weak self] in
+            await Self.makePanesStore(
+                connection: connection,
+                hostID: hostID,
+                resumeSeed: { [weak self] in
+                    guard let deviceID else { return nil }
+                    return await self?.resumeSeed(for: deviceID)
+                },
+                directDeviceIDs: { [weak self] in
+                    await self?.currentDirectDeviceIDs(excluding: hostID) ?? []
+                }
+            )
         }
         let attemptID = UUID()
         panesStoreAttempts[host.id] = PanesAttempt(
@@ -713,15 +751,47 @@ public final class RemoteConnectionCoordinator {
             throw ConnectionError.unavailable
         }
         panesStores[host.id] = built
+        notifyDirectDeviceIDsChanged()
         return built
     }
 
+    /// Records the latest `panes-state-v3` revision state for instant reconnect resume.
+    func recordResumeSeed(_ seed: PanesStateResumeSeed, for deviceID: RemoteDeviceID) {
+        resumeSeeds[deviceID] = seed
+    }
+
+    func resumeSeed(for deviceID: RemoteDeviceID) -> PanesStateResumeSeed? {
+        resumeSeeds[deviceID] ?? snapshotCache.loadResumeState(for: deviceID)
+    }
+
+    func currentDirectDeviceIDs(excluding hostID: UUID) -> [RemoteDeviceID] {
+        panesStores.keys.compactMap { id in
+            guard id != hostID else { return nil }
+            return hostDeviceIDs[id]
+        }
+    }
+
+    private func notifyDirectDeviceIDsChanged() {
+        for (hostID, store) in panesStores {
+            let directIDs = currentDirectDeviceIDs(excluding: hostID)
+            Task { await store.updateDirectDeviceIDs(directIDs) }
+        }
+    }
+
     private nonisolated static func makePanesStore(
-        connection: DirectSSHHostConnection, hostID: UUID
+        connection: DirectSSHHostConnection,
+        hostID: UUID,
+        resumeSeed: @escaping @Sendable () async -> PanesStateResumeSeed?,
+        directDeviceIDs: @escaping @Sendable () async -> [RemoteDeviceID]
     ) async -> WorktreePanesStore? {
-        try? await PanesStateSubscription.open(on: connection, onSnapshot: { snapshot in
-            await MobileAgentNotifications.shared.receive(snapshot, hostID: hostID)
-        })
+        try? await PanesStateSubscription.open(
+            on: connection,
+            resumeSeed: resumeSeed,
+            directDeviceIDs: directDeviceIDs,
+            onSnapshot: { snapshot in
+                await MobileAgentNotifications.shared.receive(snapshot, hostID: hostID)
+            }
+        )
     }
 
     private func negotiate(
@@ -784,6 +854,9 @@ public final class RemoteConnectionCoordinator {
         }
 
         liveConnections.byHost[host.id] = connection
+        if let deviceID = host.remoteDeviceID {
+            hostDeviceIDs[host.id] = deviceID
+        }
 
         let state = await stateAfterRegistration(connection)
         if state.isTerminal {
@@ -846,6 +919,7 @@ public final class RemoteConnectionCoordinator {
         if let current = panesStores[hostID],
            ObjectIdentifier(current) == ObjectIdentifier(store) {
             panesStores[hostID] = nil
+            notifyDirectDeviceIDsChanged()
         }
         await store.unsubscribe()
     }
@@ -881,8 +955,15 @@ public final class RemoteConnectionCoordinator {
             attempt.task.cancel()
         }
         if let store = panesStores.removeValue(forKey: hostID) {
-            Task { await store.unsubscribe() }
+            let deviceID = hostDeviceIDs[hostID]
+            Task { [weak self] in
+                if let deviceID, let seed = await store.currentResumeSeed {
+                    self?.recordResumeSeed(seed, for: deviceID)
+                }
+                await store.unsubscribe()
+            }
         }
+        notifyDirectDeviceIDsChanged()
     }
 
     /// Test-only seam: seeds the registry directly, bypassing a real

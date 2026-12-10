@@ -56,21 +56,51 @@ extension HeadlessHostRuntime {
     /// An origin rarely changes, so look again every few minutes. Ranks are cheap
     /// and a new pin can't be dragged without one, so those are seeded each pass.
     private func refreshOriginKeys() async {
+        let now = Date()
+        let trackedPaths = Set(state.repos.lazy.filter(\.isGitTracked).map(\.path))
+        originKeysCheckedAtByRepo = originKeysCheckedAtByRepo.filter { trackedPaths.contains($0.key) }
         var keys: [String: String] = [:]
-        let isDue = originKeysCheckedAt.map { Date().timeIntervalSince($0) >= 300 } ?? true
-            || state.repos.contains { $0.isGitTracked && $0.originKey == nil && $0.projectRank == nil }
-        if isDue {
-            originKeysCheckedAt = Date()
-            for repo in state.repos where repo.isGitTracked {
-                if let origin = try? await GitRepositoryOrigin.advertised(repoPath: repo.path) { keys[repo.path] = origin.identityKey }
-            }
+        let dueRepos = state.repos.filter { repo in
+            guard repo.isGitTracked else { return false }
+            return originKeysCheckedAtByRepo[repo.path].map { now.timeIntervalSince($0) >= 300 } ?? true
         }
+        for repo in dueRepos {
+            originKeysCheckedAtByRepo[repo.path] = now
+            if let origin = try? await GitRepositoryOrigin.advertised(repoPath: repo.path) { keys[repo.path] = origin.identityKey }
+        }
+        guard !keys.isEmpty || needsRankSeed() else { return }
         var candidate = state
         SidebarHostNavigation.applyOriginKeys(keys, in: &candidate.repos)
         SidebarHostNavigation.seedRanks(in: &candidate.repos, projectOrder: candidate.repos.map(\.id))
         guard candidate != state else { return }
         state = candidate
-        try? state.save(to: configuration.stateDirectory)
+        try? save()
+    }
+
+    private func needsRankSeed() -> Bool {
+        state.repos.contains { repo in
+            repo.projectRank == nil
+                || repo.worktrees.contains { $0.path != repo.path && $0.isPinned && $0.pinnedRank == nil }
+        }
+    }
+
+    private func originKeysCheckDue(now: Date = Date()) -> Bool {
+        state.repos.contains { repo in
+            guard repo.isGitTracked else { return false }
+            return originKeysCheckedAtByRepo[repo.path].map { now.timeIntervalSince($0) >= 300 } ?? true
+        }
+    }
+
+    private func needsProjectIconOrOriginRefresh(now: Date = Date()) -> Bool {
+        if originKeysCheckDue(now: now) || needsRankSeed() { return true }
+        if projectIcons.count > state.repos.count { return true }
+        for repo in state.repos {
+            guard let cached = projectIcons[repo.id],
+                  cached.path == repo.path,
+                  cached.override == repo.iconOverride,
+                  now.timeIntervalSince(cached.checked) < 30 else { return true }
+        }
+        return false
     }
 
     /// Clients merge projects from several hosts, so one host's id can't equal
@@ -86,7 +116,7 @@ extension HeadlessHostRuntime {
 
     public func panesMessage() -> PanesStateMessage {
         // Filesystem discovery must not delay pane updates or initial subscriptions.
-        if projectIconRefreshTask == nil {
+        if projectIconRefreshTask == nil, needsProjectIconOrOriginRefresh() {
             projectIconRefreshTask = Task { [weak self] in
                 guard let self else { return }
                 await self.refreshProjectIcons()

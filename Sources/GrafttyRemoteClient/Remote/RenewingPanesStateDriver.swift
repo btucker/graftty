@@ -5,7 +5,7 @@ import NIOConcurrencyHelpers
 /// Keeps one observable store across pane-only channel renewals. Each generation
 /// has its own store and queue. Its drain must finish before the next generation
 /// can publish, so late frames and closes cannot affect the replacement.
-final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnapshotProviding, PanesStateResourcesConfigurable, @unchecked Sendable {
+final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnapshotProviding, PanesStateRevisionProviding, PanesStateV3SessionControlling, PanesStateResourcesConfigurable, @unchecked Sendable {
     typealias MakeFeed = @Sendable (AsyncStream<PanesStateMessage>.Continuation) async throws -> WorktreePanesStore
 
     private struct Feed: Sendable {
@@ -28,8 +28,11 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
     private var onResources: PanesStateChannelClient.OnResources = { _ in }
     private var onClosed: PanesStateChannelClient.OnClosed = { _ in }
     private var sidebar: SidebarSnapshot?
+    private var revision: String?
+    private var latestDirectDeviceIDs: [RemoteDeviceID]?
 
     var sidebarSnapshot: SidebarSnapshot? { lock.withLock { sidebar } }
+    var currentRevision: String? { lock.withLock { revision } }
     var observedCloseReason: String? {
         lock.withLock { stopReason ?? (replacingFeed ? nil : activeStore?.observedCloseReason) }
     }
@@ -46,6 +49,14 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
 
     func setOnResources(_ onResources: @escaping PanesStateChannelClient.OnResources) {
         lock.withLock { self.onResources = onResources }
+    }
+
+    func updateDirectDeviceIDs(_ ids: [RemoteDeviceID]) async {
+        let store = lock.withLock { () -> WorktreePanesStore? in
+            latestDirectDeviceIDs = ids
+            return activeStore
+        }
+        await store?.updateDirectDeviceIDs(ids)
     }
 
     func open() async throws {
@@ -86,13 +97,16 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
         let (frames, continuation) = AsyncStream<PanesStateMessage>.makeStream()
         do {
             let store = try await makeFeed(continuation)
-            let accepted = lock.withLock {
-                guard stopReason == nil, !Task.isCancelled else { return false }
+            let (accepted, replayDirectIDs) = lock.withLock { () -> (Bool, [RemoteDeviceID]?) in
+                guard stopReason == nil, !Task.isCancelled else { return (false, nil) }
                 activeStore = store
                 replacingFeed = false
-                return true
+                return (true, latestDirectDeviceIDs)
             }
             guard accepted else { await store.unsubscribe(); throw CancellationError() }
+            if let replayDirectIDs {
+                await store.updateDirectDeviceIDs(replayDirectIDs)
+            }
             return Feed(store: store, frames: frames)
         } catch { continuation.finish(); throw error }
     }
@@ -136,10 +150,11 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
                 for await frame in feed.frames {
                     guard !Task.isCancelled else { return .cancelled }
                     switch frame {
-                    case .snapshot(let rows, let sidebar):
+                    case let .snapshot(rows, sidebar, rev):
                         let callback = self.lock.withLock { () -> PanesStateChannelClient.OnSnapshot? in
                             guard self.stopReason == nil else { return nil }
                             self.sidebar = sidebar
+                            self.revision = rev
                             return self.onSnapshot
                         }
                         guard let callback else { return .cancelled }
@@ -155,7 +170,7 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
                         }
                         guard let callback else { return .cancelled }
                         await callback(sample)
-                    case .ping, .pong:
+                    case .ping, .pong, .hello, .delta, .resyncRequired:
                         break
                     }
                 }

@@ -10,6 +10,7 @@ struct MobileWorktreeReportContent: View {
     let onClose: () -> Void
     var host: Host? = nil
     var remoteConnectionProvider: RemoteConnectionProvider? = nil
+    @Environment(\.multiHostFeed) private var feed
     @State private var browserURL: PortPreview?
     @State private var openingPort = false
     @State private var portError: String?
@@ -31,11 +32,21 @@ struct MobileWorktreeReportContent: View {
         let url: URL
     }
 
+    private var hydratedContext: SidebarWorktreeContext {
+        guard let host, let feed else { return context }
+        let hydrated = feed.hydrated(context.worktree, on: host.id)
+        return context.replacingWorktree(hydrated)
+    }
+
     var body: some View {
-        SidebarWorktreeReport(context: context, onOpen: onOpen, onDismiss: onDismiss, onClose: onClose,
+        SidebarWorktreeReport(context: hydratedContext, onOpen: onOpen, onDismiss: onDismiss, onClose: onClose,
             onOpenPort: host != nil && remoteConnectionProvider != nil ? openPort : nil)
             .frame(idealWidth: 380, idealHeight: 440)
             .frame(maxHeight: 600)
+            .task(id: "\(host?.id.uuidString ?? "")\u{0}\(context.worktree.path)\u{0}\(context.worktree.sidebar?.detailRevision ?? "")\u{0}\(host.map { feed?.state.isLive($0.id) == true } ?? false)") {
+                guard let host, feed?.state.isLive(host.id) == true else { return }
+                await feed?.ensureDetailLoaded(for: context.worktree, on: host)
+            }
             .overlay { if openingPort { ProgressView("Opening port…").padding().background(.regularMaterial, in: Capsule()) } }
             .sheet(item: $browserURL) { preview in
                 if let host, let remoteConnectionProvider {

@@ -72,7 +72,9 @@ private actor SubscriberMailbox {
 ///
 /// Replaces per-subscriber 1s polling loops with a single shared producer:
 /// - Encodes each structural snapshot once across all connected viewers.
-/// - Emits tiny `.resources(HostResourceSnapshot)` frames (~180 B) on v2z
+/// - Emits hot-projected incremental `.delta` frames and revision resumes to
+///   `panes-state-v3` subscribers via `PanesStateV3Broker`.
+/// - Emits tiny `.resources(HostResourceSnapshot)` frames (~180 B) on v2z/v3
 ///   channels when only `hostResources` changes, instead of re-sending all
 ///   worktrees every 5 seconds.
 /// - Throttles resource-only full snapshots for legacy v1/v2 viewers to
@@ -88,23 +90,58 @@ final class HeadlessPanesStateFeed {
     private let legacyResourceRefreshInterval: Duration
     private let ticks: (@Sendable () -> AsyncStream<Void>)?
     private let snapshot: @Sendable @MainActor () async -> PanesStateMessage
+    private let localDeviceID: RemoteDeviceID?
     private var subscribers: [UUID: Subscriber] = [:]
+    private var v3SubscriberCount = 0
+    private var v3Broker: PanesStateV3Broker?
     private var pollTask: Task<Void, Never>?
     private var latestSnapshot: PanesStatePublication?
     private var lastStructuralMessage: PanesStateMessage?
     private var lastResources: HostResourceSnapshot?
     private var lastLegacyFullBroadcast: ContinuousClock.Instant?
 
+    private var hasAnySubscribers: Bool {
+        !subscribers.isEmpty || v3SubscriberCount > 0
+    }
+
     init(
+        localDeviceID: RemoteDeviceID? = nil,
         pollInterval: Duration = .seconds(1),
         legacyResourceRefreshInterval: Duration = .seconds(15),
         ticks: (@Sendable () -> AsyncStream<Void>)? = nil,
         snapshot: @escaping @Sendable @MainActor () async -> PanesStateMessage
     ) {
+        self.localDeviceID = localDeviceID
         self.pollInterval = pollInterval
         self.legacyResourceRefreshInterval = legacyResourceRefreshInterval
         self.ticks = ticks
         self.snapshot = snapshot
+    }
+
+    private func ensureV3Broker() -> PanesStateV3Broker {
+        if let existing = v3Broker { return existing }
+        let snapshot = self.snapshot
+        let broker = PanesStateV3Broker(
+            localDeviceID: localDeviceID,
+            onSubscriberCountChanged: { [weak self] _ in
+                await self?.reconcileV3SubscriberCount()
+            },
+            fetchSnapshot: { _ in
+                await snapshot()
+            }
+        )
+        v3Broker = broker
+        return broker
+    }
+
+    func subscribeV3(
+        _ hello: PanesStateChannelHandler.V3ClientHello,
+        _ onChange: @escaping @Sendable (PanesStatePublication) async -> Void
+    ) async -> PanesStateChannelHandler.V3SubscriptionHandle {
+        let broker = ensureV3Broker()
+        let handle = await broker.subscribe(hello, onChange: onChange)
+        await reconcileV3SubscriberCount()
+        return handle
     }
 
     func subscribe(
@@ -143,11 +180,7 @@ final class HeadlessPanesStateFeed {
             }
         }
 
-        if pollTask == nil {
-            pollTask = Task { [weak self] in
-                await self?.runPollLoop()
-            }
-        }
+        startPollLoopIfNeeded()
 
         let cancellation = PanesStateChannelHandler.Cancellable { [weak self] in
             Task { await mailbox.finish() }
@@ -159,24 +192,47 @@ final class HeadlessPanesStateFeed {
         return cancellation
     }
 
+    private func reconcileV3SubscriberCount() async {
+        let count = await v3Broker?.subscriberCount ?? 0
+        v3SubscriberCount = count
+        if hasAnySubscribers {
+            startPollLoopIfNeeded()
+        } else {
+            stopPollLoopIfIdle()
+        }
+    }
+
+    private func startPollLoopIfNeeded() {
+        guard pollTask == nil, hasAnySubscribers else { return }
+        pollTask = Task { [weak self] in
+            await self?.runPollLoop()
+        }
+    }
+
     private func runPollLoop() async {
         if let ticks {
             for await _ in ticks() {
-                guard !Task.isCancelled, !subscribers.isEmpty else { return }
+                guard !Task.isCancelled, hasAnySubscribers else { return }
                 await pollOnce()
             }
             return
         }
         while !Task.isCancelled {
             try? await Task.sleep(for: pollInterval)
-            guard !Task.isCancelled, !subscribers.isEmpty else { return }
+            guard !Task.isCancelled, hasAnySubscribers else { return }
             await pollOnce()
         }
     }
 
     private func pollOnce() async {
         let next = await snapshot()
-        guard !Task.isCancelled, !subscribers.isEmpty else { return }
+        guard !Task.isCancelled, hasAnySubscribers else { return }
+
+        if v3SubscriberCount > 0, let broker = v3Broker {
+            await broker.publish(next)
+        }
+
+        guard !subscribers.isEmpty else { return }
 
         let nextStructural = Self.strippingResources(next)
         let nextResources = Self.extractResources(next)
@@ -219,24 +275,30 @@ final class HeadlessPanesStateFeed {
 
     private func removeSubscriber(_ id: UUID) {
         subscribers.removeValue(forKey: id)
-        guard subscribers.isEmpty else { return }
+        if subscribers.isEmpty {
+            latestSnapshot = nil
+            lastStructuralMessage = nil
+            lastResources = nil
+            lastLegacyFullBroadcast = nil
+        }
+        stopPollLoopIfIdle()
+    }
+
+    private func stopPollLoopIfIdle() {
+        guard !hasAnySubscribers else { return }
         pollTask?.cancel()
         pollTask = nil
-        latestSnapshot = nil
-        lastStructuralMessage = nil
-        lastResources = nil
-        lastLegacyFullBroadcast = nil
     }
 
     static func strippingResources(_ message: PanesStateMessage) -> PanesStateMessage {
-        guard case .snapshot(let worktrees, let sidebar) = message else { return message }
+        guard case .snapshot(let worktrees, let sidebar, let revision) = message else { return message }
         guard var stripped = sidebar else { return message }
         stripped.hostResources = nil
-        return .snapshot(worktrees, sidebar: stripped)
+        return .snapshot(worktrees, sidebar: stripped, revision: revision)
     }
 
     static func extractResources(_ message: PanesStateMessage) -> HostResourceSnapshot? {
-        guard case .snapshot(_, let sidebar) = message else { return nil }
+        guard case .snapshot(_, let sidebar, _) = message else { return nil }
         return sidebar?.hostResources
     }
 

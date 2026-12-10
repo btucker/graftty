@@ -88,15 +88,122 @@ struct HeadlessPanesStateFeedTests {
         tickContinuation.yield()
         let finalV2Z = await v2zIterator.next()
         let finalLegacy = await legacyIterator.next()
-        if case .snapshot(let updatedV2Z, _) = finalV2Z {
+        if case .snapshot(let updatedV2Z, _, _) = finalV2Z {
             #expect(updatedV2Z.first?.displayBranch == "feat/optimized")
         } else {
             Issue.record("Expected final v2z frame to be a structural snapshot")
         }
-        if case .snapshot(let updatedLegacy, _) = finalLegacy {
+        if case .snapshot(let updatedLegacy, _, _) = finalLegacy {
             #expect(updatedLegacy.first?.displayBranch == "feat/optimized")
         } else {
             Issue.record("Expected legacy viewer's second frame to be the structural snapshot (resource ticks throttled)")
         }
+    }
+
+    @MainActor
+    @Test("@spec REMOTE-37.5: While a headless runner serves panes-state-v3 viewers, HeadlessPanesStateFeed shall emit hot-projected snapshots, single-worktree delta frames on localized changes, 0-worktree deltas on matching revision resume, and resyncRequired followed by a full snapshot on unknown revisions.", .timeLimit(.minutes(1)))
+    func v3DeltasResumeAndResync() async throws {
+        @MainActor final class State {
+            var title0 = "shell"
+            var resourceTick: Double = 1_750_000_000
+        }
+        let state = State()
+        let makeRows: @Sendable (String) -> [WorktreePanes] = { title0 in
+            (0..<4).map { i in
+                var history = WorktreeHistory(origin: .init(date: Date(timeIntervalSince1970: 1_750_000_000), source: .user))
+                history.record(.init(id: "r-\(i)", text: "Cold response \(i)", at: Date(timeIntervalSince1970: 1_750_000_010), runtime: "codex", isFinal: true))
+                let meta = SidebarWorktreeMetadata(id: "linux:repo:/repo/wt-\(i)", projectID: "linux:repo", history: history)
+                return WorktreePanes(
+                    path: "/repo/wt-\(i)", displayName: "wt-\(i)", repoDisplayName: "repo",
+                    displayBranch: "branch-\(i)", state: .running, isMainCheckout: i == 0,
+                    prBadge: nil, stats: nil, attentionText: nil,
+                    layout: .leaf(sessionName: "s-\(i)", title: i == 0 ? title0 : "idle", attentionText: nil, isBusy: false, attentionSource: nil),
+                    sidebar: meta
+                )
+            }
+        }
+        let (tickStream, tickContinuation) = AsyncStream<Void>.makeStream()
+        let feed = HeadlessPanesStateFeed(
+            localDeviceID: RemoteDeviceID(value: "linux-1"),
+            pollInterval: .seconds(60),
+            ticks: { tickStream }
+        ) {
+            let sample = HostResourceSnapshot(sampledAt: state.resourceTick, cpuCount: 4, cpuUtilization: 0.2, diskPath: "/repo", activeWorktrees: 4)
+            return .snapshot(makeRows(state.title0), sidebar: SidebarSnapshot(projects: [], hostResources: sample))
+        }
+
+        let (v3Stream, v3Cont) = AsyncStream<PanesStateMessage>.makeStream()
+        var v3Iter = v3Stream.makeAsyncIterator()
+        let handle = await feed.subscribeV3(.init(lastRevision: nil, directDeviceIDs: [])) { pub in
+            v3Cont.yield(pub.message)
+        }
+        defer {
+            tickContinuation.finish()
+            handle.cancel()
+            v3Cont.finish()
+        }
+
+        // 1. Initial snapshot is hot-projected (history stripped, detailRevision set).
+        let first = await v3Iter.next()
+        guard case .snapshot(let initialRows, _, let initialRev?) = first else {
+            Issue.record("Expected initial v3 snapshot with revision, got \(String(describing: first))")
+            return
+        }
+        #expect(initialRows.count == 4)
+        #expect(initialRows.allSatisfy { $0.sidebar?.history == nil && $0.sidebar?.detailRevision != nil })
+
+        // 2. Resource-only tick emits compact .resources frame.
+        state.resourceTick += 5
+        tickContinuation.yield()
+        let resMsg = await v3Iter.next()
+        guard case .resources(let sample) = resMsg else {
+            Issue.record("Expected .resources frame, got \(String(describing: resMsg))")
+            return
+        }
+        #expect(sample.sampledAt == 1_750_000_005)
+
+        // 3. Single-pane title tick emits a 1-worktree .delta frame.
+        state.title0 = "swift build"
+        tickContinuation.yield()
+        let deltaMsg = await v3Iter.next()
+        guard case let .delta(baseRev, newRev, upserted, removed, sidebar, _) = deltaMsg else {
+            Issue.record("Expected .delta frame, got \(String(describing: deltaMsg))")
+            return
+        }
+        #expect(baseRev == initialRev)
+        #expect(newRev != initialRev)
+        #expect(upserted.map(\.path) == ["/repo/wt-0"])
+        #expect(removed.isEmpty)
+        #expect(sidebar == nil)
+
+        // 4. Reconnect with matching lastRevision gets 0-worktree .delta.
+        let (resumeStream, resumeCont) = AsyncStream<PanesStateMessage>.makeStream()
+        var resumeIter = resumeStream.makeAsyncIterator()
+        let resumeHandle = await feed.subscribeV3(.init(lastRevision: newRev, directDeviceIDs: [])) { pub in
+            resumeCont.yield(pub.message)
+        }
+        defer { resumeHandle.cancel(); resumeCont.finish() }
+        let resumeMsg = await resumeIter.next()
+        guard case let .delta(rBase, rNew, rUpserted, rRemoved, _, _) = resumeMsg else {
+            Issue.record("Expected 0-worktree resume .delta, got \(String(describing: resumeMsg))")
+            return
+        }
+        #expect(rBase == newRev && rNew == newRev)
+        #expect(rUpserted.isEmpty && rRemoved.isEmpty)
+
+        // 5. Reconnect with unknown lastRevision gets .resyncRequired + .snapshot.
+        let (resyncStream, resyncCont) = AsyncStream<PanesStateMessage>.makeStream()
+        var resyncIter = resyncStream.makeAsyncIterator()
+        let resyncHandle = await feed.subscribeV3(.init(lastRevision: "v3-stale-unknown", directDeviceIDs: [])) { pub in
+            resyncCont.yield(pub.message)
+        }
+        defer { resyncHandle.cancel(); resyncCont.finish() }
+        #expect(await resyncIter.next() == .resyncRequired)
+        guard case .snapshot(let resyncRows, _, let resyncRev) = await resyncIter.next() else {
+            Issue.record("Expected full snapshot after resyncRequired")
+            return
+        }
+        #expect(resyncRows.count == 4)
+        #expect(resyncRev == newRev)
     }
 }

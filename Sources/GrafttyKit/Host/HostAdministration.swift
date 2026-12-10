@@ -1,6 +1,11 @@
 import Foundation
 import GrafttyProtocol
 import NIO
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 public enum HostAdminRequest: Codable, Sendable, Equatable {
     case status
@@ -86,87 +91,159 @@ public final class HostAdministrationServer {
         try? FileManager.default.removeItem(atPath: socketPath)
     }
     public static func request(_ request: HostAdminRequest, configuration: HostConfiguration) async throws -> HostAdminResponse {
-        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        let response = group.next().makePromise(of: HostAdminResponse.self)
-        var channel: Channel?
+        let path = socketPath(configuration: configuration)
+        let encoded = try JSONEncoder().encode(request)
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result {
+                    try Self.performPOSIXRequest(encoded: encoded, socketPath: path)
+                })
+            }
+        }
+    }
+
+    private static func performPOSIXRequest(encoded: Data, socketPath path: String) throws -> HostAdminResponse {
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = Array(path.utf8) + [0]
+        guard pathBytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
+            throw HostRuntimeError.invalid("Unix socket path is too long")
+        }
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: pathBytes) }
+        #if !os(Linux)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        #endif
+        let fd = GrafttyPOSIX.socket(AF_UNIX, GrafttyPOSIX.streamSocket, 0)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { _ = GrafttyPOSIX.close(fd) }
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        _ = GrafttyPOSIX.configureNoSigPipe(fd)
+        var sendTimeout = timeval(tv_sec: 5, tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, socklen_t(MemoryLayout<timeval>.size))
+        var receiveTimeout = timeval(tv_sec: 35, tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &receiveTimeout, socklen_t(MemoryLayout<timeval>.size))
+        while true {
+            let rc = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    GrafttyPOSIX.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            if rc == 0 { break }
+            if errno == EINTR { continue }
+            if errno == EAGAIN || errno == EWOULDBLOCK {
+                throw HostRuntimeError.invalid("host administration timed out")
+            }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ECONNREFUSED)
+        }
+        var payload = encoded
+        payload.append(10)
         do {
-            channel = try await ClientBootstrap(group: group)
-                .connectTimeout(.seconds(5))
-                .channelInitializer { channel in
-                    channel.eventLoop.makeCompletedFuture {
-                        try channel.pipeline.syncOperations.addHandler(ByteToMessageHandler(HostLineDecoder(maxLength: 1048576)))
-                        try channel.pipeline.syncOperations.addHandler(ResponseHandler(response: response))
-                    }
-                }.connect(unixDomainSocketPath: socketPath(configuration: configuration)).get()
-            var data = try JSONEncoder().encode(request); data.append(10)
-            try await channel?.writeAndFlush(channel!.allocator.buffer(bytes: data)).get()
-            let result = try await response.futureResult.get()
-            // The server closes after writing its response. A peer close
-            // racing cleanup does not invalidate the decoded response.
-            try? await channel?.close().get()
-            try await group.shutdownGracefully()
-            return result
+            try payload.withUnsafeBytes { bytes in
+                guard let base = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                try SocketIO.writeAll(fd: fd, bytes: base, count: bytes.count)
+            }
+        } catch let error as POSIXError where error.code == .EAGAIN || error.code == .EWOULDBLOCK {
+            throw HostRuntimeError.invalid("host administration timed out")
         } catch {
-            try? await channel?.close().get()
-            try? await group.shutdownGracefully()
+            if errno == EAGAIN || errno == EWOULDBLOCK {
+                throw HostRuntimeError.invalid("host administration timed out")
+            }
             throw error
+        }
+        let maxLength = 1_048_576
+        var responseBytes = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = chunk.withUnsafeMutableBytes { GrafttyPOSIX.read(fd, $0.baseAddress, $0.count) }
+            if count < 0 {
+                if errno == EINTR { continue }
+                if errno == EAGAIN || errno == EWOULDBLOCK {
+                    throw HostRuntimeError.invalid("host administration timed out")
+                }
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            if count == 0 {
+                throw HostRuntimeError.invalid("host closed administration socket")
+            }
+            if let newline = chunk[0..<count].firstIndex(of: 10) {
+                responseBytes.append(contentsOf: chunk[0..<newline])
+                guard responseBytes.count <= maxLength else {
+                    throw HostRuntimeError.invalid("administration frame too large")
+                }
+                return try JSONDecoder().decode(HostAdminResponse.self, from: responseBytes)
+            }
+            responseBytes.append(contentsOf: chunk[0..<count])
+            guard responseBytes.count <= maxLength else {
+                throw HostRuntimeError.invalid("administration frame too large")
+            }
         }
     }
 
     private final class RequestHandler: ChannelInboundHandler {
         typealias InboundIn = ByteBuffer
+        private enum Mode { case initial, awaitingHTTPHeaders(count: Int), dispatched }
         private let handler: Handler
-        private var received = false
+        private var mode: Mode = .initial
         init(handler: @escaping Handler) { self.handler = handler }
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-            guard !received else { return }
-            received = true
             let payload = Data(unwrapInboundIn(data).readableBytesView)
-            guard let request = try? JSONDecoder().decode(HostAdminRequest.self, from: payload) else {
-                context.close(promise: nil); return
-            }
-            let channel = context.channel
-            Task { [handler] in
-                let response = await handler(request)
-                guard var bytes = try? JSONEncoder().encode(response) else { channel.close(promise: nil); return }
-                bytes.append(10)
-                try? await channel.writeAndFlush(channel.allocator.buffer(bytes: bytes)).get()
-                try? await channel.close().get()
+            switch mode {
+            case .dispatched:
+                return
+            case .awaitingHTTPHeaders(let count):
+                if payload.isEmpty || payload == Data([0x0D]) {
+                    mode = .dispatched
+                    respondToHealthProbe(context: context)
+                } else if count >= 64 {
+                    context.close(promise: nil)
+                } else {
+                    mode = .awaitingHTTPHeaders(count: count + 1)
+                }
+                return
+            case .initial:
+                if Self.isHTTPHealthProbe(payload) {
+                    // Wait for the blank line ending HTTP headers so closing the
+                    // Unix socket does not race the client's remaining header writes.
+                    mode = .awaitingHTTPHeaders(count: 0)
+                    return
+                }
+                if payload == Data("GET /health".utf8) || payload == Data("GET /health\r".utf8) {
+                    mode = .dispatched
+                    respondToHealthProbe(context: context)
+                    return
+                }
+                mode = .dispatched
+                guard let request = try? JSONDecoder().decode(HostAdminRequest.self, from: payload) else {
+                    context.close(promise: nil); return
+                }
+                let channel = context.channel
+                Task { [handler] in
+                    let response = await handler(request)
+                    guard var bytes = try? JSONEncoder().encode(response) else { channel.close(promise: nil); return }
+                    bytes.append(10)
+                    try? await channel.writeAndFlush(channel.allocator.buffer(bytes: bytes)).get()
+                    try? await channel.close().get()
+                }
             }
         }
         func errorCaught(context: ChannelHandlerContext, error: Error) { context.close(promise: nil) }
-    }
 
-    private final class ResponseHandler: ChannelInboundHandler {
-        typealias InboundIn = ByteBuffer
-        private let response: EventLoopPromise<HostAdminResponse>
-        private var completed = false
-        private var timeout: Scheduled<Void>?
-        init(response: EventLoopPromise<HostAdminResponse>) { self.response = response }
-        func handlerAdded(context: ChannelHandlerContext) {
+        private func respondToHealthProbe(context: ChannelHandlerContext) {
             let channel = context.channel
-            timeout = context.eventLoop.scheduleTask(in: .seconds(35)) { [weak self] in
-                guard let self, !self.completed else { return }
-                self.completed = true
-                self.response.fail(HostRuntimeError.invalid("host administration timed out"))
-                channel.close(promise: nil)
+            Task { [handler] in
+                let response = await handler(.status)
+                let running: Bool
+                if case .status(let status) = response { running = status.running } else { running = false }
+                let reply = running
+                    ? "HTTP/1.0 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    : "HTTP/1.0 503 Service Unavailable\r\nContent-Length: 11\r\nConnection: close\r\n\r\nunavailable"
+                try? await channel.writeAndFlush(channel.allocator.buffer(string: reply)).get()
+                try? await channel.close().get()
             }
         }
-        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-            guard !completed else { return }
-            completed = true
-            timeout?.cancel()
-            do { response.succeed(try JSONDecoder().decode(HostAdminResponse.self, from: Data(unwrapInboundIn(data).readableBytesView))) }
-            catch { response.fail(error) }
-        }
-        func channelInactive(context: ChannelHandlerContext) {
-            timeout?.cancel()
-            if !completed { completed = true; response.fail(HostRuntimeError.invalid("host closed administration socket")) }
-        }
-        func errorCaught(context: ChannelHandlerContext, error: Error) {
-            timeout?.cancel()
-            if !completed { completed = true; response.fail(error) }
-            context.close(promise: nil)
+
+        private static func isHTTPHealthProbe(_ payload: Data) -> Bool {
+            payload.starts(with: Data("GET /health HTTP/".utf8))
         }
     }
 }

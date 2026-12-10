@@ -2,7 +2,9 @@ import ArgumentParser
 import Foundation
 import GrafttyKit
 import GrafttyProtocol
+#if os(macOS)
 import GrafttyRemoteClient
+#endif
 
 struct ProviderProbe: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "probe", abstract: "Authenticate an enrolled AWS host and read its current load",
@@ -32,6 +34,7 @@ struct ProviderProbe: AsyncParsableCommand {
         #endif
     }
 
+    #if os(macOS)
     private func probe() async throws -> ProbeResult {
         guard let operationID = UUID(uuidString: operationId) else { throw ValidationError("--operation-id must be a UUID") }
         let parent: LinuxHostTrustRequest
@@ -82,4 +85,5 @@ struct ProviderProbe: AsyncParsableCommand {
         let host: RemoteMacConnectionSummary.ID
         let resources: HostResourceObservation?
     }
+    #endif
 }

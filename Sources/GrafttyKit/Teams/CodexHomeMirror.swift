@@ -216,17 +216,16 @@ public struct CodexHomeMirror: Sendable {
 
     private static func tomlAssignmentValue(in block: TOMLAssignmentBlock) -> String? {
         let assignmentLines = splitAssignmentTrivia(in: block.lines).assignment
-        guard let firstLine = assignmentLines.first,
-              let equalsOffset = tomlAssignmentEqualsOffset(in: firstLine) else { return nil }
+        guard let firstLine = assignmentLines.first else { return nil }
         let firstBytes = Array(firstLine.utf8)
+        guard let equalsOffset = tomlAssignmentEqualsOffset(in: firstBytes) else { return nil }
         let firstRHS = String(decoding: firstBytes[(equalsOffset + 1)...], as: UTF8.self)
         let combined = ([firstRHS] + assignmentLines.dropFirst()).joined(separator: "\n")
         let raw = stripTrailingTOMLComment(from: combined).trimmingCharacters(in: .whitespacesAndNewlines)
         return decodeTOMLStringValue(raw) ?? raw
     }
 
-    private static func tomlAssignmentEqualsOffset(in line: String) -> Int? {
-        let bytes = Array(line.utf8)
+    private static func tomlAssignmentEqualsOffset(in bytes: [UInt8]) -> Int? {
         var quote: UInt8?
         for index in bytes.indices {
             if let activeQuote = quote {
@@ -245,6 +244,16 @@ public struct CodexHomeMirror: Sendable {
         return nil
     }
 
+    private static func tomlAssignment(in line: String) -> (key: [String], rhs: String)? {
+        let bytes = Array(line.utf8)
+        guard let equalsOffset = tomlAssignmentEqualsOffset(in: bytes),
+              let key = tomlDottedKeyComponents(in: bytes[..<equalsOffset]) else {
+            return nil
+        }
+        let rhs = String(decoding: bytes[(equalsOffset + 1)...], as: UTF8.self)
+        return (key, rhs)
+    }
+
     private static func stripTrailingTOMLComment(from value: String) -> String {
         let bytes = Array(value.utf8)
         var multilineQuote: UInt8?
@@ -255,7 +264,7 @@ public struct CodexHomeMirror: Sendable {
                 if hasTripleQuote(bytes, at: index, quote: quote),
                    quote == literalQuote || !isEscaped(bytes, at: index) {
                     multilineQuote = nil
-                    index += 3
+                    index += closingMultilineQuoteAdvance(in: bytes, at: index, quote: quote)
                 } else {
                     index += 1
                 }
@@ -291,10 +300,8 @@ public struct CodexHomeMirror: Sendable {
         }
         if bytes.count >= 6, hasTripleQuote(bytes, at: 0, quote: literalQuote),
            hasTripleQuote(bytes, at: bytes.count - 3, quote: literalQuote) {
-            var interior = String(decoding: bytes[3..<(bytes.count - 3)], as: UTF8.self)
-            if interior.hasPrefix("\r\n") { interior.removeFirst(2) }
-            else if interior.hasPrefix("\n") { interior.removeFirst() }
-            return interior.replacingOccurrences(of: "\r\n", with: "\n")
+            let interior = strippingLeadingTOMLNewline(from: bytes[3..<(bytes.count - 3)])
+            return String(decoding: interior, as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
         }
         if bytes.first == basicQuote {
             var index = 0
@@ -309,10 +316,19 @@ public struct CodexHomeMirror: Sendable {
         return nil
     }
 
+    private static func strippingLeadingTOMLNewline(from bytes: ArraySlice<UInt8>) -> ArraySlice<UInt8> {
+        if bytes.starts(with: [13, 10]) {
+            return bytes.dropFirst(2)
+        }
+        if bytes.first == 10 {
+            return bytes.dropFirst()
+        }
+        return bytes
+    }
+
     private static func decodeMultilineBasicTOMLString(in bytes: [UInt8]) -> String? {
-        var index = 0
-        if bytes.count >= 2, bytes[0] == 13, bytes[1] == 10 { index = 2 }
-        else if bytes.first == 10 { index = 1 }
+        let stripped = strippingLeadingTOMLNewline(from: bytes[...])
+        var index = stripped.startIndex
         var result = ""
         while index < bytes.count {
             if bytes[index] == backslash {
@@ -350,7 +366,8 @@ public struct CodexHomeMirror: Sendable {
                 index += 1
                 continue
             }
-            if bytes[index] == 13, index + 1 < bytes.count, bytes[index + 1] == 10 {
+            if bytes[index] == 13 {
+                guard index + 1 < bytes.count, bytes[index + 1] == 10 else { return nil }
                 result.append("\n")
                 index += 2
                 continue
@@ -384,9 +401,9 @@ public struct CodexHomeMirror: Sendable {
         guard !selectionLines.isEmpty else { return durableData }
         let sections = tomlSections(in: durable)
         var lines: [String]
-        if sections[0].lines.isEmpty {
+        if durable.isEmpty || sections[0].lines.isEmpty {
             lines = selectionLines
-            if sections.count == 1, managed.hasSuffix("\n") { lines.append("") }
+            if durable.isEmpty, managed.utf8.last == 10 { lines.append("") }
         } else {
             let root = tomlAssignmentLayout(in: sections[0].lines)
             lines = root.prefixLines
@@ -404,14 +421,11 @@ public struct CodexHomeMirror: Sendable {
                 }
             }
             if !insertedSelection {
-                var trailingBlanks: [String] = []
-                while lines.last == "" { trailingBlanks.append(lines.removeLast()) }
-                lines.append(contentsOf: selectionLines)
-                lines.append(contentsOf: trailingBlanks)
+                insertBeforeTrailingBlanks(selectionLines, into: &lines)
             }
         }
         for section in sections.dropFirst() { appendSection(section, to: &lines) }
-        return Data(lines.joined(separator: "\n").utf8)
+        return Data(joinTOMLLines(lines).utf8)
     }
 
     /// Codex saves `/hooks` decisions in its active config. Keep those exact
@@ -438,7 +452,7 @@ public struct CodexHomeMirror: Sendable {
             lines.append(contentsOf: layout.prefixLines + blocks.flatMap(\.lines))
         }
         for section in local { appendSection(section, to: &lines) }
-        return Data(lines.joined(separator: "\n").utf8)
+        return Data(joinTOMLLines(lines).utf8)
     }
 
     private func acquireRebuildLock() throws -> Int32 {
@@ -701,17 +715,18 @@ public struct CodexHomeMirror: Sendable {
         var table: [String] = []
         var result: [String: Bool] = [:]
         for scanned in scanningTOMLLines(in: config) where scanned.isStructural {
-            let line = tomlContentBeforeComment(in: scanned.text)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if let name = tomlTableName(in: line) {
+            if let name = tomlTableName(in: scanned.text) {
                 table = name
-            } else if let key = tomlAssignmentKey(in: line) {
+            } else if let (key, rhs) = tomlAssignment(in: scanned.text) {
                 let path = table + key
                 guard path.count == 3, path[0] == "plugins", path[2] == "enabled" else { continue }
-                let value = line.split(separator: "=", omittingEmptySubsequences: false).last?
-                    .trimmingCharacters(in: .whitespaces)
-                if value == "true" { result[path[1]] = true }
-                if value == "false" { result[path[1]] = false }
+                let value = tomlContentBeforeComment(in: rhs)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if value == "true" {
+                    result[path[1]] = true
+                } else if value == "false" {
+                    result[path[1]] = false
+                }
             }
         }
         return result
@@ -722,10 +737,9 @@ public struct CodexHomeMirror: Sendable {
         for scannedLine in scanningTOMLLines(in: config) {
             guard scannedLine.isStructural else { continue }
             let line = scannedLine.text
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
             if let table = tomlTableName(in: line) {
                 inFeatures = table == ["features"]
-            } else if inFeatures, isHooksSetting(trimmed) {
+            } else if inFeatures, isHooksSetting(line) {
                 return line
             }
         }
@@ -742,22 +756,28 @@ public struct CodexHomeMirror: Sendable {
                 output.append(line)
                 continue
             }
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
             if let table = tomlTableName(in: line) {
                 inFeatures = table == ["features"]
                 output.append(line)
                 continue
             }
-            if inFeatures, isHooksSetting(trimmed) {
+            if inFeatures, isHooksSetting(line) {
                 if let replacement, !didRestore {
-                    output.append(replacement)
+                    output.append(aligningTrailingCR(of: replacement, toMatch: line))
                     didRestore = true
                 }
                 continue
             }
             output.append(line)
         }
-        return output.joined(separator: "\n")
+        return joinTOMLLines(output)
+    }
+
+    private static func aligningTrailingCR(of replacement: String, toMatch template: String) -> String {
+        let stripped = replacement.utf8.last == 13
+            ? String(decoding: replacement.utf8.dropLast(), as: UTF8.self)
+            : replacement
+        return template.utf8.last == 13 ? stripped + "\r" : stripped
     }
 
     private static func isHooksSetting(_ line: String) -> Bool {
@@ -804,7 +824,7 @@ public struct CodexHomeMirror: Sendable {
         for section in administration {
             appendSection(section, to: &lines)
         }
-        return Data(lines.joined(separator: "\n").utf8)
+        return Data(joinTOMLLines(lines).utf8)
     }
 
     /// Root dotted-key and inline-table assignments are semantically the same
@@ -853,40 +873,21 @@ public struct CodexHomeMirror: Sendable {
         guard !durableOnly.isEmpty else { return legacy }
 
         var lines = legacy.lines
-        let endedWithBlankLine = lines.last == ""
-        while lines.last == "" {
-            lines.removeLast()
-        }
-        lines.append(contentsOf: durableOnly)
-        if endedWithBlankLine {
-            lines.append("")
-        }
+        insertBeforeTrailingBlanks(durableOnly, into: &lines)
         return TOMLSection(table: legacy.table, lines: lines)
     }
 
+    private static func insertBeforeTrailingBlanks(_ newLines: [String], into lines: inout [String]) {
+        var trailingBlanks: [String] = []
+        while let last = lines.last, isBlankTOMLLine(last) {
+            trailingBlanks.append(lines.removeLast())
+        }
+        lines.append(contentsOf: newLines)
+        lines.append(contentsOf: trailingBlanks.reversed())
+    }
+
     private static func tomlAssignmentKey(in line: String) -> [String]? {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty,
-              !trimmed.hasPrefix("#") else {
-            return nil
-        }
-        let bytes = Array(trimmed.utf8)
-        var quote: UInt8?
-        for index in bytes.indices {
-            if let activeQuote = quote {
-                if bytes[index] == activeQuote,
-                   activeQuote == literalQuote || !isEscaped(bytes, at: index) {
-                    quote = nil
-                }
-            } else if bytes[index] == basicQuote || bytes[index] == literalQuote {
-                quote = bytes[index]
-            } else if bytes[index] == 61 {
-                return tomlDottedKeyComponents(in: bytes[..<index])
-            } else if bytes[index] == commentMarker {
-                return nil
-            }
-        }
-        return nil
+        tomlAssignment(in: line)?.key
     }
 
     private struct TOMLAssignmentBlock {
@@ -907,6 +908,9 @@ public struct CodexHomeMirror: Sendable {
     }
 
     private static func tomlAssignmentLayout(in lines: [String]) -> TOMLAssignmentLayout {
+        guard !lines.isEmpty else {
+            return TOMLAssignmentLayout(prefixLines: [], blocks: [])
+        }
         let scannedLines = scanningTOMLLines(in: lines.joined(separator: "\n"))
         var prefixLines: [String] = []
         var blocks: [TOMLAssignmentBlock] = []
@@ -930,10 +934,29 @@ public struct CodexHomeMirror: Sendable {
     }
 
     private static func appendSection(_ section: TOMLSection, to lines: inout [String]) {
-        if !lines.isEmpty, lines.last != "" {
-            lines.append("")
+        if let last = lines.last {
+            let usesCRLF = lines.contains { $0.utf8.last == 13 }
+                || section.lines.contains { $0.utf8.last == 13 }
+            if !isBlankTOMLLine(last) {
+                lines.append(usesCRLF ? "\r" : "")
+            } else if usesCRLF, last.isEmpty, lines.count >= 2, lines[lines.count - 2].utf8.last == 13 {
+                lines[lines.count - 1] = "\r"
+            }
         }
         lines.append(contentsOf: section.lines)
+    }
+
+    private static func isBlankTOMLLine(_ line: String) -> Bool {
+        line.isEmpty || line == "\r"
+    }
+
+    /// Joins LF-split lines back into a valid TOML document, ensuring a
+    /// relocated CRLF line at EOF ends in `\r\n` rather than a bare `\r`.
+    private static func joinTOMLLines(_ lines: [String]) -> String {
+        if lines.last?.utf8.last == 13 {
+            return (lines + [""]).joined(separator: "\n")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private struct TOMLSection {
@@ -969,10 +992,20 @@ public struct CodexHomeMirror: Sendable {
     /// representation intact.
     private static func scanningTOMLLines(in config: String) -> [TOMLScannedLine] {
         var multilineQuote: UInt8?
-        return config.components(separatedBy: "\n").map { line in
+        return splitTOMLLines(in: config).map { line in
             let scanned = TOMLScannedLine(text: line, isStructural: multilineQuote == nil)
             updateMultilineQuoteState(in: line, multilineQuote: &multilineQuote)
             return scanned
+        }
+    }
+
+    /// Splits strictly on LF (`0x0A`) bytes so CRLF (`\r\n`) is split identically
+    /// on macOS and Linux while preserving each line's trailing `\r`.
+    /// Foundation's `components(separatedBy: "\n")` treats `\r\n` as one Swift
+    /// extended grapheme cluster on Linux and does not split CRLF lines.
+    private static func splitTOMLLines(in text: String) -> [String] {
+        text.utf8.split(separator: 10, omittingEmptySubsequences: false).map {
+            String(decoding: $0, as: UTF8.self)
         }
     }
 
@@ -988,7 +1021,7 @@ public struct CodexHomeMirror: Sendable {
                 if hasTripleQuote(bytes, at: index, quote: quote),
                    quote == literalQuote || !isEscaped(bytes, at: index) {
                     multilineQuote = nil
-                    index += 3
+                    index += closingMultilineQuoteAdvance(in: bytes, at: index, quote: quote)
                 } else {
                     index += 1
                 }
@@ -1029,6 +1062,17 @@ public struct CodexHomeMirror: Sendable {
             && bytes[index + 2] == quote
     }
 
+    /// TOML allows 1 or 2 trailing quotes immediately before a closing triple
+    /// quote (4 or 5 quotes in a row). Consume those extra quotes so they do
+    /// not open a phantom single-line string on the rest of the line.
+    private static func closingMultilineQuoteAdvance(in bytes: [UInt8], at index: Int, quote: UInt8) -> Int {
+        var advance = 3
+        while advance < 5, index + advance < bytes.count, bytes[index + advance] == quote {
+            advance += 1
+        }
+        return advance
+    }
+
     private static func isEscaped(_ bytes: [UInt8], at index: Int) -> Bool {
         var backslashCount = 0
         var cursor = index
@@ -1041,7 +1085,7 @@ public struct CodexHomeMirror: Sendable {
 
     private static func tomlTableName(in line: String) -> [String]? {
         let trimmed = tomlContentBeforeComment(in: line)
-            .trimmingCharacters(in: .whitespaces)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("[["), trimmed.hasSuffix("]]"), trimmed.count > 4 {
             return tomlDottedKeyComponents(in: trimmed.dropFirst(2).dropLast(2).utf8)
         }

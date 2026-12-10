@@ -23,9 +23,17 @@ struct MultiPaneDetailView: View {
     var drawerToggleRequests = 0
     /// IPAD-1.41: each increment toggles the agent sidebar from the iPad toolbar.
     var sidebarToggleRequests = 0
-    private var context: SidebarWorktreeContext { attentionContext ?? SidebarWorktreeContext(worktree: worktree) }
+    private var hydratedWorktree: WorktreePanes {
+        feed?.hydrated(worktree, on: host.id) ?? worktree
+    }
+    private var context: SidebarWorktreeContext {
+        let row = hydratedWorktree
+        if let attentionContext { return attentionContext.replacingWorktree(row) }
+        return SidebarWorktreeContext(worktree: row)
+    }
 
     @Environment(\.retainedMobilePanes) private var retainedPanes
+    @Environment(\.multiHostFeed) private var feed
     @State private var drawerResize = WorkspaceDrawerResize()
     /// One Chat model per tab, so a draft survives a tab change.
     @State private var chatModels = AgentChatModelStore<String>()
@@ -38,8 +46,8 @@ struct MultiPaneDetailView: View {
         HStack(spacing: 0) {
             stage
                 .worktreeHeaderWatermarkOverflow()
-            if showsGallery && !worktree.showsCreationProgress {
-                MobileAgentGalleryColumn(host: host, worktree: worktree, context: context, agents: galleryAgents,
+            if showsGallery && !hydratedWorktree.showsCreationProgress {
+                MobileAgentGalleryColumn(host: host, worktree: hydratedWorktree, context: context, agents: galleryAgents,
                     onStage: Set(currentWorkspace.gallerySessions.filter(currentWorkspace.isOnStage)), theme: theme,
                     onSelect: stageSession,
                     onNewAgent: onSelectPane,
@@ -54,10 +62,14 @@ struct MultiPaneDetailView: View {
             }
         }
         .clipped()
+        .task(id: "\(host.id.uuidString)\u{0}\(worktree.path)\u{0}\(worktree.sidebar?.detailRevision ?? "")\u{0}\(feed?.state.isLive(host.id) == true)") {
+            guard feed?.state.isLive(host.id) == true else { return }
+            await feed?.ensureDetailLoaded(for: worktree, on: host)
+        }
     }
 
     private var galleryAgents: [MobileGalleryAgent] {
-        MobileGalleryAgent.agents(in: worktree, context: context, order: currentWorkspace.gallerySessions)
+        MobileGalleryAgent.agents(in: hydratedWorktree, context: context, order: currentWorkspace.gallerySessions)
             .filter { currentWorkspace.sessions.contains($0.id) }
     }
     private var showsGallery: Bool { currentWorkspace.showsGallery(agentCount: galleryAgents.count) }
@@ -75,8 +87,8 @@ struct MultiPaneDetailView: View {
 
     private var stage: some View {
         GeometryReader { geometry in
-            if worktree.showsCreationProgress {
-                MobileCreationDetailView(host: host, worktree: worktree, theme: theme)
+            if hydratedWorktree.showsCreationProgress {
+                MobileCreationDetailView(host: host, worktree: hydratedWorktree, theme: theme)
             } else if worktree.layout != nil || currentWorkspace.root != nil {
                 VStack(spacing: 0) {
                     if let visible = currentWorkspace.visiblePaneLayout(in: worktree.layout, retainedAgents: worktree.agents ?? []) {
@@ -150,7 +162,7 @@ struct MultiPaneDetailView: View {
             return AnyView(
                 GeometryReader { geometry in
                     VStack(spacing: 0) {
-                        if let agent = worktree.agents?.first(where: { $0.presentationSessionName == sessionName && $0.isCompleted }) {
+                        if let agent = hydratedWorktree.agents?.first(where: { $0.presentationSessionName == sessionName && $0.isCompleted }) {
                             if let group = currentWorkspace.group(containing: sessionName) { stagePaneHeader(group) }
                             MobileAgentConversationView(host: host, worktreePath: worktree.path, agent: agent)
                                 .onTapGesture { onSelectPane(sessionName) }

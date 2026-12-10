@@ -392,7 +392,10 @@ struct SingleSessionView: View {
             if let path = step.worktreePath { return row.path == path }
             return row.layout?.leaves.contains(where: { $0.sessionName == step.sessionName }) == true
         }
-        return attentionWorktrees.first(where: matches) ?? terminalSheetWorktree.flatMap { matches($0) ? $0 : nil }
+        guard let raw = attentionWorktrees.first(where: matches) ?? terminalSheetWorktree.flatMap({ matches($0) ? $0 : nil }) else {
+            return nil
+        }
+        return multiHostFeed?.hydrated(raw, on: step.host.id) ?? raw
     }
 
     private var paneWorktreeContext: SidebarWorktreeContext? {
@@ -416,7 +419,10 @@ struct SingleSessionView: View {
 
     private var compactWorkspace: WorktreePanes? {
         guard isFullScreen else { return nil }
-        return CompactTerminalPresentation.agentWorkspace(path: step.worktreePath, rows: attentionWorktrees, fallback: terminalSheetWorktree)
+        guard let raw = CompactTerminalPresentation.agentWorkspace(path: step.worktreePath, rows: attentionWorktrees, fallback: terminalSheetWorktree) else {
+            return nil
+        }
+        return multiHostFeed?.hydrated(raw, on: step.host.id) ?? raw
     }
     private var sessionAgent: AgentSessionInfo? {
         paneWorktree?.agents?.first {
@@ -584,6 +590,10 @@ struct SingleSessionView: View {
                 if isEmbeddedPane, let embeddedPaneBanner { embeddedPaneBanner }
             }
             .clipped()
+        }
+        .task(id: "\(step.host.id.uuidString)\u{0}\(paneWorktree?.path ?? "")\u{0}\(paneWorktree?.sidebar?.detailRevision ?? "")\u{0}\(multiHostFeed?.state.isLive(step.host.id) == true)") {
+            guard let row = paneWorktree, multiHostFeed?.state.isLive(step.host.id) == true else { return }
+            await multiHostFeed?.ensureDetailLoaded(for: row, on: step.host)
         }
         // IOS-6.9: explicit bottom padding lifts the terminal above
         // the keyboard. SwiftUI's automatic `.keyboard` safe-area
@@ -856,6 +866,10 @@ struct SingleSessionView: View {
             onNewAgent: { session in close(); selectCreatedAgent(session, generation: generation) },
             onOpenTerminal: { close(); openCompactTerminal(in: workspace) },
             onClose: close)
+            .task(id: "\(step.host.id.uuidString)\u{0}\(workspace.path)\u{0}\(workspace.sidebar?.detailRevision ?? "")\u{0}\(multiHostFeed?.state.isLive(step.host.id) == true)") {
+                guard multiHostFeed?.state.isLive(step.host.id) == true else { return }
+                await multiHostFeed?.ensureDetailLoaded(for: workspace, on: step.host)
+            }
     }
 
     private func compactFloatingHeader(_ workspace: WorktreePanes) -> some View {

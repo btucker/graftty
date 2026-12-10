@@ -2,7 +2,9 @@ import ArgumentParser
 import Foundation
 import GrafttyKit
 import GrafttyProtocol
+#if os(macOS)
 import GrafttyRemoteClient
+#endif
 
 struct RemoteMCP: ParsableCommand {
     static let configuration = CommandConfiguration(commandName: "mcp", abstract: "Use granted MCP servers on the parent without copying credentials",
@@ -69,6 +71,7 @@ struct RemoteMCP: ParsableCommand {
         @Option(help: "Parent-local JSON MCP policy file") var policy: String
 
         func run() async throws {
+            #if os(macOS)
             guard let operation = UUID(uuidString: operationId) else { throw ValidationError("Invalid enrollment UUID") }
             let file = URL(fileURLWithPath: policy)
             _ = try MCPProxyPolicy.load(from: file)
@@ -121,6 +124,9 @@ struct RemoteMCP: ParsableCommand {
                 }
                 await broker.close(); await connection.close(); await proxy?.stop()
             }
+            #else
+            throw ValidationError("Run remote mcp connect on the parent Mac with Graftty running.")
+            #endif
         }
     }
 

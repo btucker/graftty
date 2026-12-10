@@ -35,14 +35,18 @@ public struct WorktreeDetailView: View {
     /// so pane previews ride SSH-over-WebRTC when `host` is paired,
     /// failing closed when no authenticated channel is available.
     @Environment(\.remoteConnectionCoordinator) private var coordinator
+    @Environment(\.multiHostFeed) private var feed
 
     @State private var liveCreation: CreationSnapshot?
     private var creationIdentity: CreationIdentity {
         .init(hostID: host.id, path: worktree.path, operationID: worktree.creationProgress?.operationID)
     }
-    private var currentWorktree: WorktreePanes {
+    private var baseWorktree: WorktreePanes {
         if let liveCreation, liveCreation.identity == creationIdentity { return liveCreation.worktree }
         return worktree
+    }
+    private var currentWorktree: WorktreePanes {
+        feed?.hydrated(baseWorktree, on: host.id) ?? baseWorktree
     }
 
     @State private var baseConfig: String?
@@ -92,6 +96,17 @@ public struct WorktreeDetailView: View {
             isFollowing: LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked),
             read: { [hostID = host.id, path = worktree.path] in $0.state.presentedRows(of: hostID).first { $0.path == path } },
             apply: { applyObservedRow($0 ?? nil) }))
+        .task(id: DetailFetchKey(
+            hostID: host.id,
+            worktreePath: baseWorktree.path,
+            detailRevision: baseWorktree.sidebar?.detailRevision,
+            isReady: LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked),
+            isLive: feed?.state.isLive(host.id) == true
+        )) {
+            guard LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked),
+                  feed?.state.isLive(host.id) == true else { return }
+            await feed?.ensureDetailLoaded(for: baseWorktree, on: host)
+        }
         .task(id: ConfigurationKey(
             hostID: host.id,
             isReady: LiveSessionReadiness.isActive(
@@ -226,6 +241,14 @@ public struct WorktreeDetailView: View {
     private struct ConfigurationKey: Hashable {
         let hostID: UUID
         let isReady: Bool
+    }
+
+    private struct DetailFetchKey: Equatable {
+        let hostID: UUID
+        let worktreePath: String
+        let detailRevision: String?
+        let isReady: Bool
+        let isLive: Bool
     }
 
     private func driveLifecycle() async {
