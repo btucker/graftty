@@ -160,4 +160,28 @@ struct TerminalPortPIDResolutionTests {
             #expect(await manager.lookupShellPIDForPortScan(for: pane) == expected)
         }
     }
+
+    @Test("Batched lookupShellPIDsForPortScan resolves multiple panes in one zmx list call and skips launch when no pane has a session")
+    func batchedLookupSharesOneZmxListAndSkipsUnmappedPanes() async throws {
+        let fixture = try ZmxListFixture()
+        defer { fixture.remove() }
+        let manager = TerminalManager(socketPath: "/tmp/graftty-port-batch-test.sock")
+        manager.zmxLauncher = fixture.launcher
+
+        // Unmapped panes must not spawn `zmx list`.
+        let unmapped = PaneSlotID()
+        #expect(await manager.lookupShellPIDsForPortScan(for: [unmapped]).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: fixture.calls.path))
+
+        let first = PaneSlotID(), second = PaneSlotID(), absent = PaneSlotID()
+        let firstSession = PaneSessionID(), secondSession = PaneSessionID(), absentSession = PaneSessionID()
+        manager.recordPaneSession(firstSession, for: first)
+        manager.recordPaneSession(secondSession, for: second)
+        manager.recordPaneSession(absentSession, for: absent)
+        try fixture.setListing([firstSession: 111, secondSession: 222])
+
+        let resolved = await manager.lookupShellPIDsForPortScan(for: [first, second, absent, unmapped])
+        #expect(resolved == [first: 111, second: 222])
+        #expect(try String(contentsOf: fixture.calls, encoding: .utf8) == "x")
+    }
 }

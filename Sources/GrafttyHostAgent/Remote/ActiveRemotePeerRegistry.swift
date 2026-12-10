@@ -27,8 +27,20 @@ public final class ActiveRemotePeerRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var entriesByID: [EntryID: StoredEntry] = [:]
     private var entryIDsByPeerID: [RemoteDeviceID: Set<EntryID>] = [:]
+    private var storedOnCountChanged: (@Sendable (Int) -> Void)?
+
+    /// Invoked outside the registry's lock whenever the active peer entry count
+    /// changes. Observers hopping actors should re-check `count`.
+    public var onCountChanged: (@Sendable (Int) -> Void)? {
+        get { lock.withLock { storedOnCountChanged } }
+        set { lock.withLock { storedOnCountChanged = newValue } }
+    }
 
     public init() {}
+
+    public var count: Int {
+        lock.withLock { entriesByID.count }
+    }
 
     @discardableResult
     public func register(
@@ -43,15 +55,21 @@ public final class ActiveRemotePeerRegistry: @unchecked Sendable {
         lock.lock()
         entriesByID[entryID] = stored
         entryIDsByPeerID[peerID, default: []].insert(entryID)
+        let newCount = entriesByID.count
+        let callback = storedOnCountChanged
         lock.unlock()
 
+        callback?(newCount)
         return entryID
     }
 
     public func unregister(entryID: EntryID) {
         lock.lock()
-        removeLocked(entryID: entryID)
+        let removed = removeLocked(entryID: entryID)
+        let newCount = entriesByID.count
+        let callback = removed ? storedOnCountChanged : nil
         lock.unlock()
+        callback?(newCount)
     }
 
     public var entries: [Entry] {
@@ -68,36 +86,39 @@ public final class ActiveRemotePeerRegistry: @unchecked Sendable {
     }
 
     public func close(peerID: RemoteDeviceID) async {
-        let entries = removeEntries(peerID: peerID)
+        let (entries, newCount, callback) = removeEntries(peerID: peerID)
+        if !entries.isEmpty { callback?(newCount) }
         await close(entries)
     }
 
     public func close(peerID: RemoteDeviceID, fingerprint: RemoteIdentityFingerprint) async {
-        let entries = removeEntries(peerID: peerID) { $0.entry.fingerprint == fingerprint }
+        let (entries, newCount, callback) = removeEntries(peerID: peerID) { $0.entry.fingerprint == fingerprint }
+        if !entries.isEmpty { callback?(newCount) }
         await close(entries)
     }
 
     public func closeAll() async {
-        let entries = removeAllEntries()
+        let (entries, newCount, callback) = removeAllEntries()
+        if !entries.isEmpty { callback?(newCount) }
         await close(entries)
     }
 
-    private func removeAllEntries() -> [StoredEntry] {
+    private func removeAllEntries() -> ([StoredEntry], Int, (@Sendable (Int) -> Void)?) {
         lock.lock()
         defer { lock.unlock() }
         let entries = Array(entriesByID.values)
         entriesByID.removeAll()
         entryIDsByPeerID.removeAll()
-        return entries
+        return (entries, 0, storedOnCountChanged)
     }
 
     private func removeEntries(
         peerID: RemoteDeviceID,
         matching predicate: (StoredEntry) -> Bool = { _ in true }
-    ) -> [StoredEntry] {
+    ) -> ([StoredEntry], Int, (@Sendable (Int) -> Void)?) {
         lock.lock()
         defer { lock.unlock() }
-        guard let entryIDs = entryIDsByPeerID[peerID] else { return [] }
+        guard let entryIDs = entryIDsByPeerID[peerID] else { return ([], entriesByID.count, nil) }
 
         var removed: [StoredEntry] = []
         for entryID in entryIDs {
@@ -113,11 +134,12 @@ public final class ActiveRemotePeerRegistry: @unchecked Sendable {
         } else {
             entryIDsByPeerID.removeValue(forKey: peerID)
         }
-        return removed
+        return (removed, entriesByID.count, removed.isEmpty ? nil : storedOnCountChanged)
     }
 
-    private func removeLocked(entryID: EntryID) {
-        guard let stored = entriesByID.removeValue(forKey: entryID) else { return }
+    @discardableResult
+    private func removeLocked(entryID: EntryID) -> Bool {
+        guard let stored = entriesByID.removeValue(forKey: entryID) else { return false }
         var entryIDs = entryIDsByPeerID[stored.entry.peerID] ?? []
         entryIDs.remove(entryID)
         if entryIDs.isEmpty {
@@ -125,6 +147,7 @@ public final class ActiveRemotePeerRegistry: @unchecked Sendable {
         } else {
             entryIDsByPeerID[stored.entry.peerID] = entryIDs
         }
+        return true
     }
 
     private func close(_ entries: [StoredEntry]) async {

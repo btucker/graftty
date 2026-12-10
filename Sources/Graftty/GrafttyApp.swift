@@ -209,19 +209,16 @@ struct GrafttyApp: App {
     /// environment so `SidebarView` can render port chips on each row.
     private let portBindingsModel = PortBindingsModel()
 
-    /// Polls `lsof` against each registered pane's process subtree to
-    /// detect listening sockets. Wired into `TerminalManager` so pane
-    /// add/close flows propagate registration; tick cadence is driven
+    /// Scans each registered pane's process subtree in-process via Darwin
+    /// `libproc` to detect listening TCP sockets. Wired into `TerminalManager`
+    /// so pane add/close flows propagate registration; tick cadence is driven
     /// by `portsTicker`.
-    private let portScanner = PortScanner(
-        runner: SystemLsofRunner(),
-        walker: ProcessTreeWalker()
-    )
+    private let portScanner = PortScanner()
 
-    /// 2s cadence for `portScanner.tick()`. A user starting `npm run
-    /// dev` should see the chip appear within a couple seconds without
-    /// the chip noticeably flickering on/off across rebuilds.
-    private let portsTicker = PollingTicker(interval: .seconds(2), pauseWhenInactive: { false })
+    /// 2s cadence for `portScanner.tick()`. Pauses while the Mac app is
+    /// inactive and no paired/remote observer is attached, and resumes
+    /// immediately when the app activates or a remote observer connects.
+    private let portsTicker: PollingTicker
 
     // SwiftUI re-fires `.onAppear` on dock-reopen and File → New Window
     // because the WindowGroup content closure reruns; `startup()` is
@@ -276,6 +273,16 @@ struct GrafttyApp: App {
         _menuShortcuts = StateObject(wrappedValue: MenuShortcuts(terminalManager))
         let appServices = AppServices(socketPath: socketPath)
         services = appServices
+        let portScanObservers = appServices.portScanObservers
+        let portsTicker = PollingTicker(
+            interval: .seconds(2),
+            initialIsActive: { NSApp?.isActive ?? true },
+            pauseWhenInactive: { !portScanObservers.hasRemoteObservers }
+        )
+        portScanObservers.onChange = { [weak portsTicker] _ in
+            portsTicker?.reevaluatePauseState()
+        }
+        self.portsTicker = portsTicker
         let binding = persisted.projectedValue
         worktreeManagement = WorktreeManagement(appState: binding, terminalManager: terminalManager, services: appServices)
         localSetupChannel = {
@@ -689,6 +696,11 @@ struct GrafttyApp: App {
                 terminalManager?.remoteClientsDetached(fromSession: sessionName)
             }
         }
+        services.remoteAttachmentRegistry.onAnyAttachmentChanged = { [weak observers = services.portScanObservers, weak registry = services.remoteAttachmentRegistry] _ in
+            Task { @MainActor in
+                observers?.setHasRemoteAttachments(registry?.hasAnyRemoteAttachment ?? false)
+            }
+        }
 
         // Hand the scanner to TerminalManager so pane add/close flows
         // propagate registration, then wire the scanner's onChange into
@@ -700,11 +712,11 @@ struct GrafttyApp: App {
             await portScanner.setOnChange { [weak portBindingsModel] id, list in
                 portBindingsModel?.set(id, list)
             }
-            // PORTS-4.5: panes registered before zmx wrote their `pty
-            // spawned` log line need their PID resolved later.
+            // PORTS-4.5 / PORTS-1.9: batch pending pane PID lookups into one
+            // main-actor pass and one shared `zmx list` per tick.
             // `[weak]` breaks the cycle through TerminalManager.portScanner.
-            await portScanner.setPIDResolver { [weak tmRef = tmRef] id in
-                await tmRef?.lookupShellPIDForPortScan(for: id)
+            await portScanner.setBatchPIDResolver { [weak tmRef = tmRef] ids in
+                await tmRef?.lookupShellPIDsForPortScan(for: ids) ?? [:]
             }
         }
 
@@ -739,9 +751,8 @@ struct GrafttyApp: App {
             }
         }
 
-        // 2s cadence for port-binding scans. Cheap (one batched lsof
-        // across all registered shell PIDs per tick) and only meaningful
-        // while the app is up, including while a mobile client is using it.
+        // 2s cadence for port-binding scans while the Mac app is active or a
+        // remote/paired observer is attached (PORTS-1.1).
         portsTicker.start { [portScanner] in
             await portScanner.tick()
         }
@@ -1306,8 +1317,16 @@ struct GrafttyApp: App {
             }
             return out
         }
-        webController.setWorktreePanesProvider {
-            await MainActor.run { buildWorktreePanesSnapshot() }
+        webController.setWorktreePanesProvider { [portScanner, observers = services.portScanObservers] in
+            let needsImmediateRefresh = await MainActor.run {
+                let wasInactiveWithoutObservers = !(NSApp?.isActive ?? true) && !observers.hasRemoteObservers
+                observers.recordWebPanesPoll()
+                return wasInactiveWithoutObservers
+            }
+            if needsImmediateRefresh {
+                await portScanner.tick()
+            }
+            return await MainActor.run { buildWorktreePanesSnapshot() }
         }
         webController.setRelayedWorktreePanesProvider {
             await services.remoteMacsModel.promotedWorktreesForRelay()

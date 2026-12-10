@@ -76,20 +76,23 @@ public struct ProcessTreeWalker: ProcessTreeWalking, Sendable {
         #else
         let nbytes = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
         guard nbytes > 0 else { return [] }
-        let count = Int(nbytes) / MemoryLayout<pid_t>.size
+        let count = Int(nbytes) / MemoryLayout<pid_t>.size + 64
         var pids = [pid_t](repeating: 0, count: count)
         let written = pids.withUnsafeMutableBufferPointer { buf -> Int32 in
-            proc_listpids(UInt32(PROC_ALL_PIDS), 0, buf.baseAddress, Int32(nbytes))
+            proc_listpids(UInt32(PROC_ALL_PIDS), 0, buf.baseAddress, Int32(count * MemoryLayout<pid_t>.size))
         }
         guard written > 0 else { return [] }
-        let live = pids.prefix(Int(written) / MemoryLayout<pid_t>.size).filter { $0 > 0 }
-        return live.compactMap { pid in
-            var info = proc_bsdinfo()
-            let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
-            let r = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
-            guard r == size else { return nil }
-            return (pid, pid_t(info.pbi_ppid))
+        let liveCount = min(count, Int(written) / MemoryLayout<pid_t>.size)
+        let size = Int32(MemoryLayout<proc_bsdshortinfo>.stride)
+        var table: [(pid_t, pid_t)] = []
+        table.reserveCapacity(liveCount)
+        for pid in pids.prefix(liveCount) where pid > 0 {
+            var info = proc_bsdshortinfo()
+            let r = proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, size)
+            guard r == size else { continue }
+            table.append((pid, pid_t(info.pbsi_ppid)))
         }
+        return table
         #endif
     }
 
@@ -97,9 +100,9 @@ public struct ProcessTreeWalker: ProcessTreeWalking, Sendable {
         #if os(Linux)
         return LinuxProcessStat.read(pid: pid) != nil
         #else
-        var info = proc_bsdinfo()
-        let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
-        return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size
+        var info = proc_bsdshortinfo()
+        let size = Int32(MemoryLayout<proc_bsdshortinfo>.stride)
+        return proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, size) == size
         #endif
     }
 }

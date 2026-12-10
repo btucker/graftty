@@ -6826,7 +6826,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### PORTS-1.x
 
-**PORTS-1.1** While a pane is registered and memory pressure is normal, the application shall scan its process subtree's TCP listening sockets every two seconds, including while the Mac application is inactive.
+**PORTS-1.1** While a pane is registered, memory pressure is normal, and either the Mac application is active or a remote observer is connected, the application shall scan its process subtree's TCP listening sockets every two seconds, pausing inactive scans when no remote observer is attached and resuming immediately when the application becomes active or a remote observer connects.
 
 **PORTS-1.3** Tick during in-flight scan is dropped (single-flight invariant)
 
@@ -6837,6 +6837,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-1.6** The application shall bound each `lsof` port-scan subprocess with a 5-second timeout, and if that timeout expires, then the application shall treat the scan as an lsof failure so the next tick can scan again.
 
 **PORTS-1.7** When no registered pane has a resolved shell PID, the scanner shall skip process and socket enumeration.
+
+**PORTS-1.8** While scanning macOS panes, the application shall discover TCP IPv4 and IPv6 listening sockets owned by the requested process subtree in-process via libproc without spawning lsof, excluding non-listening, non-TCP, and port-zero sockets and ignoring inaccessible or exited PIDs.
+
+**PORTS-1.9** While multiple panes await shell PID resolution, the application shall batch their live-session lookup into one pass per tick and apply bounded backoff to persistently unresolved panes while immediately retrying on re-registration or on-demand port refresh.
 
 ### PORTS-2.x
 
@@ -6868,7 +6872,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-4.4** Tick clears bindings when previous scan had them but new scan has none
 
-**PORTS-4.5** When a pane is registered before its shell PID can be resolved (e.g., the zmx daemon log has not yet written the `pty spawned` line), the application shall record the pane as pending and re-attempt resolution on each scan tick until it succeeds; once resolved, the pane shall begin participating in scans.
+**PORTS-4.5** When a pane is registered before its shell PID can be resolved (e.g., the zmx daemon log has not yet written the `pty spawned` line), the application shall record the pane as pending and re-attempt resolution on scan ticks with bounded backoff for persistently absent sessions until it succeeds; once resolved, the pane shall begin participating in scans.
 
 **PORTS-4.6** If a pane is unregistered or its shell is replaced during a port scan, then the application shall discard that scan's obsolete bindings and shall not restore the removed registration.
 

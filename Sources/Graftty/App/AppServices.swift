@@ -67,6 +67,11 @@ final class AppServices {
     /// web (/ws) and SSH-over-WebRTC attach paths; consulted by Mac pane
     /// backends to scope the IOS-12.1 silent gate to multi-device sessions.
     let remoteAttachmentRegistry: RemoteAttachmentRegistry
+    /// Tracks active remote/paired observers (SSH feeds, authenticated peers,
+    /// attached remote terminals, and Web Access `/worktrees/panes` pollers)
+    /// so Mac port scanning pauses while inactive with no observers and resumes
+    /// immediately when a paired client connects.
+    let portScanObservers = PortScanObserverTracker()
     /// Process-wide display ownership state shared by web/iOS bridge
     /// connections and, once wired, native Mac panes.
     let displayOwnershipStore: SessionDisplayOwnershipStore

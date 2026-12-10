@@ -577,10 +577,20 @@ final class TerminalManager: ObservableObject {
     /// logs can be large and can name dead shells, so never read them here.
     /// Consumers share detached work; cancelling one must not cancel the query.
     func lookupShellPIDForPortScan(for id: PaneSlotID) async -> pid_t? {
-        guard let launcher = zmxLauncher,
-              let name = zmxSessionName(for: id) else { return nil }
-        let generation = portScanPaneGenerations[id]
-        let obsoletePID = obsoleteShellPIDs[id]
+        await lookupShellPIDsForPortScan(for: [id])[id]
+    }
+
+    /// Batched variant of `lookupShellPIDForPortScan(for:)` so one scan tick
+    /// resolves all due pending panes in a single main-actor pass and one shared
+    /// `zmx list` query. Skips spawning `zmx list` when no requested pane maps
+    /// to a live zmx session name.
+    func lookupShellPIDsForPortScan(for ids: [PaneSlotID]) async -> [PaneSlotID: pid_t] {
+        guard let launcher = zmxLauncher, !ids.isEmpty else { return [:] }
+        let candidates: [(id: PaneSlotID, name: String, generation: UUID?, obsoletePID: Int32?)] = ids.compactMap { id in
+            guard let name = zmxSessionName(for: id) else { return nil }
+            return (id, name, portScanPaneGenerations[id], obsoleteShellPIDs[id])
+        }
+        guard !candidates.isEmpty else { return [:] }
         if portScanSessionQuery?.launcher !== launcher {
             let queryID = UUID()
             let task = Task.detached(priority: .utility) { try? launcher.listSessionShellPIDs() }
@@ -597,21 +607,26 @@ final class TerminalManager: ObservableObject {
               let sessions = await query.task.value,
               !Task.isCancelled,
               portScanSessionQuery?.id == query.id,
-              zmxLauncher === launcher,
-              zmxSessionName(for: id) == name,
-              portScanPaneGenerations[id] == generation,
-              obsoleteShellPIDs[id] == obsoletePID else { return nil }
-        guard let pid = sessions[name] else {
-            if let previous = cachedShellPIDs[id] {
-                obsoleteShellPIDs[id] = previous
+              zmxLauncher === launcher else { return [:] }
+        var resolved: [PaneSlotID: pid_t] = [:]
+        for candidate in candidates {
+            let id = candidate.id
+            guard zmxSessionName(for: id) == candidate.name,
+                  portScanPaneGenerations[id] == candidate.generation,
+                  obsoleteShellPIDs[id] == candidate.obsoletePID else { continue }
+            guard let pid = sessions[candidate.name] else {
+                if let previous = cachedShellPIDs[id] {
+                    obsoleteShellPIDs[id] = previous
+                }
+                cachedShellPIDs[id] = nil
+                continue
             }
-            cachedShellPIDs[id] = nil
-            return nil
+            guard obsoleteShellPIDs[id] != pid else { continue }
+            obsoleteShellPIDs[id] = nil
+            cachedShellPIDs[id] = pid
+            resolved[id] = pid
         }
-        guard obsoleteShellPIDs[id] != pid else { return nil }
-        obsoleteShellPIDs[id] = nil
-        cachedShellPIDs[id] = pid
-        return pid
+        return resolved
     }
 
     private func invalidatePortScanResolution(for id: PaneSlotID) {
@@ -1136,6 +1151,9 @@ final class TerminalManager: ObservableObject {
         if obsoleteShellPIDs.removeValue(forKey: terminalID) != nil {
             cachedShellPIDs[terminalID] = nil
             portScanSessionQuery = nil
+        }
+        if let scanner = portScanner {
+            Task { await scanner.resetPendingBackoff(for: terminalID) }
         }
         if let input = pendingShellReadyInitialInput[terminalID] {
             let accepted = surfaces[terminalID]?.writeText(

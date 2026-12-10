@@ -22,29 +22,9 @@ public enum ProcessListeningPortReader {
         let tables = ["/proc/net/tcp", "/proc/net/tcp6"].compactMap { try? String(contentsOfFile: $0, encoding: .utf8) }
         return listeningPorts(inProcNetTCP: tables.joined(separator: "\n"), socketInodes: inodes)
         #else
-        let stride = MemoryLayout<proc_fdinfo>.stride
-        let needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
-        guard needed > 0 else { return [] }
-        // Descriptors can open between the sizing call and the listing call.
-        var descriptors = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(needed) / stride + 16)
-        let used = descriptors.withUnsafeMutableBytes { buffer in
-            proc_pidinfo(pid, PROC_PIDLISTFDS, 0, buffer.baseAddress, Int32(buffer.count))
-        }
-        guard used > 0 else { return [] }
         var ports: Set<Int> = []
-        for descriptor in descriptors.prefix(Int(used) / stride)
-        where descriptor.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) {
-            var info = socket_fdinfo()
-            let size = Int32(MemoryLayout<socket_fdinfo>.stride)
-            let read = withUnsafeMutablePointer(to: &info) {
-                proc_pidfdinfo(pid, descriptor.proc_fd, PROC_PIDFDSOCKETINFO, $0, size)
-            }
-            guard read == size,
-                  info.psi.soi_kind == Int32(SOCKINFO_TCP),
-                  info.psi.soi_proto.pri_tcp.tcpsi_state == Int32(TSI_S_LISTEN) else { continue }
-            // The kernel reports the port in network byte order in the low 16 bits.
-            let port = UInt16(truncatingIfNeeded: info.psi.soi_proto.pri_tcp.tcpsi_ini.insi_lport).bigEndian
-            if port > 0 { ports.insert(Int(port)) }
+        DarwinLibprocSocketScanner.enumerateListeningTCPSockets(forPID: pid) { port, _ in
+            ports.insert(Int(port))
         }
         return ports.sorted()
         #endif

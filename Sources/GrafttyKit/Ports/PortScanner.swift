@@ -2,16 +2,22 @@
 import Foundation
 import GrafttyProtocol
 
-/// @spec PORTS-1.1: While a pane is registered and memory pressure is normal, the application shall scan its process subtree's TCP listening sockets every two seconds, including while the Mac application is inactive.
+/// @spec PORTS-1.1: While a pane is registered, memory pressure is normal, and either the Mac application is active or a remote observer is connected, the application shall scan its process subtree's TCP listening sockets every two seconds, pausing inactive scans when no remote observer is attached and resuming immediately when the application becomes active or a remote observer connects.
 //
 /// @spec PORTS-4.3: When a pane is dragged to another worktree, the application shall preserve its registration and binding snapshot (`PaneSlotID` is stable).
 //
-/// @spec PORTS-4.5: When a pane is registered before its shell PID can be resolved, the application shall record it as pending and re-attempt resolution on each scan tick.
+/// @spec PORTS-4.5: When a pane is registered before its shell PID can be resolved (e.g., the zmx daemon log has not yet written the `pty spawned` line), the application shall record the pane as pending and re-attempt resolution on scan ticks with bounded backoff for persistently absent sessions until it succeeds; once resolved, the pane shall begin participating in scans.
 public actor PortScanner {
+    private struct PendingRetryState {
+        var consecutiveMisses: Int = 0
+        var ticksRemaining: Int = 0
+    }
+
     private let socketScanner: any PortSocketScanning
     private let walker: any ProcessTreeWalking
     private var registrations: [PaneSlotID: pid_t] = [:]
     private var pending: Set<PaneSlotID> = []
+    private var pendingRetries: [PaneSlotID: PendingRetryState] = [:]
     private var registrationGenerations: [PaneSlotID: UUID] = [:]
     private struct Snapshot {
         let bindings: [PortBinding]
@@ -25,10 +31,9 @@ public actor PortScanner {
     /// changes. Wired by `GrafttyApp` to push into `PortBindingsModel`.
     public private(set) var onChange: (@MainActor @Sendable (PaneSlotID, [PortBinding]) -> Void)?
 
-    /// Resolver consulted on each tick for panes registered via
-    /// `registerPanePending`. Returns the inner-shell PID if it is now
-    /// resolvable, or `nil` if the call should be re-attempted next tick.
-    private var pidResolver: (@Sendable (PaneSlotID) async -> pid_t?)?
+    /// Batched resolver consulted on each tick for due panes registered via
+    /// `registerPanePending`. Returns resolved inner-shell PIDs keyed by pane.
+    private var batchPIDResolver: (@Sendable ([PaneSlotID]) async -> [PaneSlotID: pid_t])?
 
     public init(runner: LsofRunner, walker: any ProcessTreeWalking) {
         self.socketScanner = LsofPortSocketScanner(runner: runner)
@@ -43,6 +48,8 @@ public actor PortScanner {
     public init() {
         #if os(Linux)
         socketScanner = LinuxProcSocketScanner()
+        #elseif canImport(Darwin)
+        socketScanner = DarwinLibprocSocketScanner()
         #else
         socketScanner = LsofPortSocketScanner()
         #endif
@@ -54,7 +61,19 @@ public actor PortScanner {
     }
 
     public func setPIDResolver(_ resolver: @escaping @Sendable (PaneSlotID) async -> pid_t?) {
-        self.pidResolver = resolver
+        self.batchPIDResolver = { ids in
+            var result: [PaneSlotID: pid_t] = [:]
+            for id in ids {
+                if let pid = await resolver(id), pid > 0 {
+                    result[id] = pid
+                }
+            }
+            return result
+        }
+    }
+
+    public func setBatchPIDResolver(_ resolver: @escaping @Sendable ([PaneSlotID]) async -> [PaneSlotID: pid_t]) {
+        self.batchPIDResolver = resolver
     }
 
     public func registerPane(_ id: PaneSlotID, shellPID: pid_t) {
@@ -62,22 +81,38 @@ public actor PortScanner {
         unregisterPane(id)
         registrationGenerations[id] = UUID()
         pending.remove(id)
+        pendingRetries.removeValue(forKey: id)
         registrations[id] = shellPID
     }
 
     /// PORTS-4.5: Register a pane whose shell PID isn't yet resolvable
-    /// (e.g., the zmx daemon hasn't written its `pty spawned` log line).
-    /// The scanner re-attempts resolution via `pidResolver` on each tick
-    /// and promotes the pane to a normal registration once it succeeds.
+    /// (e.g., the zmx daemon hasn't appeared in the live session listing).
+    /// The scanner re-attempts resolution via `batchPIDResolver` with bounded
+    /// backoff and promotes the pane once it succeeds. Re-registering an
+    /// already-pending pane resets its backoff so the next tick retries right away.
     public func registerPanePending(_ id: PaneSlotID) {
-        guard registrationGenerations[id] == nil else { return }
+        if registrationGenerations[id] != nil {
+            if pending.contains(id) {
+                pendingRetries[id] = PendingRetryState()
+            }
+            return
+        }
         registrationGenerations[id] = UUID()
         pending.insert(id)
+        pendingRetries[id] = PendingRetryState()
+    }
+
+    /// Resets retry backoff for a pane that is currently pending resolution
+    /// without altering registered or unknown panes.
+    public func resetPendingBackoff(for id: PaneSlotID) {
+        guard pending.contains(id) else { return }
+        pendingRetries[id] = PendingRetryState()
     }
 
     public func unregisterPane(_ id: PaneSlotID) {
         registrationGenerations.removeValue(forKey: id)
         pending.remove(id)
+        pendingRetries.removeValue(forKey: id)
         registrations.removeValue(forKey: id)
         if snapshots.removeValue(forKey: id) != nil {
             let onChange = self.onChange
@@ -95,15 +130,25 @@ public actor PortScanner {
 
     public func refreshedBindings(for paneIDs: [PaneSlotID]) async -> [PortBinding] {
         guard !paneIDs.isEmpty else { return [] }
+        let requested = Set(paneIDs)
         if inFlight {
             await withCheckedContinuation { scanWaiters.append($0) }
+            // If an in-flight scan skipped a backed-off pending pane in this
+            // explicit refresh, run one forced pass so opening a port sees it.
+            if !requested.isDisjoint(with: pending) {
+                await tick(forcePendingIDs: requested)
+            }
         } else {
-            await tick()
+            await tick(forcePendingIDs: requested)
         }
         return paneIDs.flatMap { snapshots[$0]?.listeners ?? [] }
     }
 
     public func tick() async {
+        await tick(forcePendingIDs: [])
+    }
+
+    private func tick(forcePendingIDs: Set<PaneSlotID>) async {
         guard !inFlight else { return }
         inFlight = true
         defer {
@@ -113,14 +158,37 @@ public actor PortScanner {
             waiters.forEach { $0.resume() }
         }
 
-        if let resolver = pidResolver, !pending.isEmpty {
-            let pendingGenerations = registrationGenerations
+        if let resolver = batchPIDResolver, !pending.isEmpty {
+            var dueIDs: [PaneSlotID] = []
             for id in pending {
-                if let pid = await resolver(id), pid > 0 {
+                if forcePendingIDs.contains(id) {
+                    dueIDs.append(id)
+                    continue
+                }
+                var state = pendingRetries[id] ?? PendingRetryState()
+                if state.ticksRemaining > 0 {
+                    state.ticksRemaining -= 1
+                    pendingRetries[id] = state
+                } else {
+                    dueIDs.append(id)
+                }
+            }
+            if !dueIDs.isEmpty {
+                let pendingGenerations = registrationGenerations
+                let resolved = await resolver(dueIDs)
+                for id in dueIDs {
                     guard pending.contains(id),
                           registrationGenerations[id] == pendingGenerations[id] else { continue }
-                    pending.remove(id)
-                    registrations[id] = pid
+                    if let pid = resolved[id], pid > 0 {
+                        pending.remove(id)
+                        pendingRetries.removeValue(forKey: id)
+                        registrations[id] = pid
+                    } else {
+                        var state = pendingRetries[id] ?? PendingRetryState()
+                        state.consecutiveMisses += 1
+                        state.ticksRemaining = Self.backoffSkipTicks(forMisses: state.consecutiveMisses)
+                        pendingRetries[id] = state
+                    }
                 }
             }
         }
@@ -148,6 +216,18 @@ public actor PortScanner {
             let paneRows = rows.filter { pids.contains($0.pid) }
             let bindings = Self.collapse(paneRows)
             updateSnapshot(id: id, bindings: bindings, listeners: paneRows.map(Self.listenerBinding))
+        }
+    }
+
+    /// Three fast initial retries (every 2s tick), then exponential backoff
+    /// capped at skipping 15 ticks (~32s cadence) for persistently absent panes.
+    private static func backoffSkipTicks(forMisses misses: Int) -> Int {
+        switch misses {
+        case ...2: return 0
+        case 3: return 1
+        case 4: return 3
+        case 5: return 7
+        default: return 15
         }
     }
 

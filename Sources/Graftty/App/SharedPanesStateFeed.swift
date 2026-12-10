@@ -10,6 +10,7 @@ final class SharedPanesStateFeed {
     private let settle: @Sendable (Duration) async -> Void
     private let ticks: @Sendable () -> AsyncStream<Void>
     private let snapshot: @Sendable @MainActor () async -> PanesStateMessage
+    private let onSubscriberCountChanged: (@MainActor (Int) -> Void)?
     private var observer: Task<Void, Never>?
     private var generation = UUID()
     private var latest: PanesStatePublication?
@@ -18,10 +19,12 @@ final class SharedPanesStateFeed {
     init(changes: AppStateChanges,
          settle: @escaping @Sendable (Duration) async -> Void = AppStateChanges.waitToSettle,
          ticks: @escaping @Sendable () -> AsyncStream<Void> = { AppStateChanges.ticks(every: AppStateChanges.safetyNetInterval) },
+         onSubscriberCountChanged: (@MainActor (Int) -> Void)? = nil,
          snapshot: @escaping @Sendable @MainActor () async -> PanesStateMessage) {
         self.changes = changes
         self.settle = settle
         self.ticks = ticks
+        self.onSubscriberCountChanged = onSubscriberCountChanged
         self.snapshot = snapshot
     }
 
@@ -30,6 +33,7 @@ final class SharedPanesStateFeed {
         let (updates, update) = AsyncStream<PanesStatePublication>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let (initial, sentInitial) = AsyncStream<Void>.makeStream()
         subscribers[id] = update
+        onSubscriberCountChanged?(subscribers.count)
         if let latest { update.yield(latest) }
         let delivery = Task {
             defer { sentInitial.finish() }
@@ -64,7 +68,8 @@ final class SharedPanesStateFeed {
     }
 
     private func removeSubscriber(_ id: UUID) {
-        subscribers.removeValue(forKey: id)
+        guard subscribers.removeValue(forKey: id) != nil else { return }
+        onSubscriberCountChanged?(subscribers.count)
         guard subscribers.isEmpty else { return }
         generation = UUID()
         observer?.cancel()

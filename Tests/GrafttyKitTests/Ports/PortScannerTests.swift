@@ -302,7 +302,7 @@ struct PortScannerTests {
     }
 
     @Test("""
-@spec PORTS-4.5: When a pane is registered before its shell PID can be resolved (e.g., the zmx daemon log has not yet written the `pty spawned` line), the application shall record the pane as pending and re-attempt resolution on each scan tick until it succeeds; once resolved, the pane shall begin participating in scans.
+@spec PORTS-4.5: When a pane is registered before its shell PID can be resolved (e.g., the zmx daemon log has not yet written the `pty spawned` line), the application shall record the pane as pending and re-attempt resolution on scan ticks with bounded backoff for persistently absent sessions until it succeeds; once resolved, the pane shall begin participating in scans.
 """)
     func resolvesPendingPaneOnLaterTick() async {
         actor PIDBox {
@@ -343,6 +343,63 @@ struct PortScannerTests {
         // Tick 3: pane is resolved, resolver shouldn't be re-queried.
         await scanner.tick()
         #expect(await box.calls == 2)
+    }
+
+    @Test("@spec PORTS-1.9: While multiple panes await shell PID resolution, the application shall batch their live-session lookup into one pass per tick and apply bounded backoff to persistently unresolved panes while immediately retrying on re-registration or on-demand port refresh.")
+    func batchesPendingPIDResolutionAndAppliesBoundedBackoff() async {
+        actor BatchBox {
+            var batches: [[PaneSlotID]] = []
+            var resolved: [PaneSlotID: pid_t] = [:]
+            func resolve(_ ids: [PaneSlotID]) -> [PaneSlotID: pid_t] {
+                batches.append(ids)
+                var out: [PaneSlotID: pid_t] = [:]
+                for id in ids {
+                    if let pid = resolved[id] { out[id] = pid }
+                }
+                return out
+            }
+            func set(_ id: PaneSlotID, pid: pid_t) { resolved[id] = pid }
+        }
+        let box = BatchBox()
+        let runner = StubLsofRunner(output: """
+        node 1111 a 3u IPv4 0x1 0t0 TCP 127.0.0.1:3000 (LISTEN)
+        vite 2222 a 3u IPv4 0x2 0t0 TCP 127.0.0.1:4000 (LISTEN)
+        """)
+        let scanner = PortScanner(runner: runner, walker: StubProcessTreeWalker(result: []))
+        await scanner.setBatchPIDResolver { ids in await box.resolve(ids) }
+        let first = PaneSlotID(), second = PaneSlotID()
+        await scanner.registerPanePending(first)
+        await scanner.registerPanePending(second)
+
+        // Ticks 1..3: fast initial retries, batched into 1 call per tick covering both panes.
+        for _ in 0..<3 { await scanner.tick() }
+        let firstThree = await box.batches
+        #expect(firstThree.count == 3)
+        #expect(firstThree.allSatisfy { Set($0) == [first, second] })
+
+        // Tick 4: backed off (skip 1 tick), so no batch call occurs.
+        await scanner.tick()
+        #expect(await box.batches.count == 3)
+
+        // Tick 5: backoff expires -> 4th batch call; still nil -> skips next 3 ticks.
+        await scanner.tick()
+        #expect(await box.batches.count == 4)
+        await scanner.tick() // Skip 1 of 3
+        #expect(await box.batches.count == 4)
+
+        // Re-registering `first` as pending resets its backoff immediately while `second` still has 2 ticks left (1 left after this tick).
+        await box.set(first, pid: 1111)
+        await scanner.registerPanePending(first)
+        await scanner.tick()
+        #expect(await box.batches.count == 5)
+        #expect(await box.batches.last == [first])
+        #expect(await scanner.bindings(for: first).map(\.port) == [3000])
+
+        // On-demand `refreshedBindings` bypasses `second`'s remaining backoff (ticksRemaining == 1) and resolves it immediately.
+        await box.set(second, pid: 2222)
+        let refreshed = await scanner.refreshedBindings(for: [second])
+        #expect(refreshed.map(\.port) == [4000])
+        #expect(await scanner.bindings(for: second).map(\.port) == [4000])
     }
 
     @Test("""
