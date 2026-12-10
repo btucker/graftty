@@ -3930,7 +3930,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-2.12** When connecting to a paired host with verified wake addresses on a reachable local subnet, the client shall attempt a wake and make at most three Tailcat dial attempts, while preserving authentication and cancellation.
 
-**REMOTE-2.13** When the Mac application connects to a paired Mac host, it shall request the host's separately signed wake addresses and save them with the refreshed pin before reporting the connection ready.
+**REMOTE-2.13** When the Mac application connects to a paired Mac host, it shall return the ready connection without blocking on wake-address discovery and shall asynchronously request the host's separately signed wake addresses and save them with the refreshed pin while the connection remains current.
 
 **REMOTE-2.14** When a paired host supplies verified wake addresses, the client shall retain them across launches, while existing saved hosts without wake metadata shall continue to decode.
 
@@ -5024,7 +5024,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-33.14** If a Tailcat runner cannot be dialed, then the application shall report it unreachable without trying another transport.
 
-**REMOTE-33.15** When a direct-SSH runner reports a Tailcat endpoint, the application shall save it and use Tailcat for later connections.
+**REMOTE-33.15** When a direct-SSH runner reports a Tailcat endpoint, the application shall save it asynchronously after registering the connection and use Tailcat for later connections.
 
 **REMOTE-33.16** When SSH setup finishes on a runner that reports a Tailcat endpoint, the application shall save the runner with the Tailcat transport and keep its OpenSSH destination for updates.
 
@@ -5225,6 +5225,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-36.13** When a Mac relay forwards compressed `PagedTerminalBinary` checkpoints and pages between peers sharing the same binary paging version, `RelayedPagedTerminalStream` and `TerminalSessionHandler` shall forward the opaque compressed wire bytes without inflating or re-encoding the payload.
 
 **REMOTE-36.14** When `TerminalSessionClient.closeAfterPause(flushTimeout:)` runs immediately before the parent SSH connection closes, the client shall flush `.pause` ahead of channel close within the bounded timeout so the host parks the warm stream in `TerminalWarmSessionStore` and replays only missed delta bytes on reconnect.
+
+**REMOTE-36.15** When a Mac viewer opens a remote terminal with a bundled hello, RemoteTerminalSurfaceBackend shall skip redundant sendHello, recognize ownership for the bundled client ID, track streamSync and resumeAck stream cursors, and call closeAfterPause when suspending for fast-resume.
+
+**REMOTE-36.16** When a Mac selects a remote worktree, the viewer shall attach SSH terminal sessions lazily for visible panes rather than unmounted gallery tabs or closed-drawer shells, and shall thread initial bundled hello and visibility into each remote terminal open.
+
+**REMOTE-36.17** While switching between remote worktrees or to local worktrees on Mac, the viewer shall retain a bounded LRU of recent remote worktree surfaces transitioned to hidden visibility instead of destroying them immediately, and on eviction or sleep shall call closeAfterPause and retain each pane's resume cursor for fast reattachment.
+
+**REMOTE-36.18** When a Mac connects to a remote host, RemoteMacPaneEnvironment.build shall open PanesStateSubscription and PaneControlClient concurrently and clean up any opened channel if its sibling fails.
+
+**REMOTE-36.19** While the main thread is busy, RemoteTerminalSurfaceBackend shall keep delivering remote paged binary output off the main actor straight to the surface without waiting for a main-actor turn, and RelayedPagedEventBuffer shall enqueue and dequeue relay items in O(1) time via a circular buffer.
 
 ### REMOTE-37.x
 

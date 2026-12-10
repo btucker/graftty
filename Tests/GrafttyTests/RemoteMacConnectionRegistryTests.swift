@@ -90,12 +90,47 @@ struct RemoteMacConnectionRegistryTests {
         #expect(updatedPin.value?.lastConnectedAt != nil)
     }
 
-    @Test("@spec REMOTE-2.13: When the Mac application connects to a paired Mac host, it shall request the host's separately signed wake addresses and save them with the refreshed pin before reporting the connection ready.", .timeLimit(.minutes(1)))
-    func connectSavesSignedWakeAddressesBeforeReturning() async throws {
+    @Test("@spec REMOTE-2.13: When the Mac application connects to a paired Mac host, it shall return the ready connection without blocking on wake-address discovery and shall asynchronously request the host's separately signed wake addresses and save them with the refreshed pin while the connection remains current.", .timeLimit(.minutes(1)))
+    func connectSavesSignedWakeAddressesAsynchronously() async throws {
         let (remote, pinned, advertisement) = try wakeableMacFixture()
-        // The reply lags so a write made after connect returns is observable.
+        let gate = DialGate()
         let connection = FakeRemoteMacHostConnection(
-            wakeOnLAN: FakeWakeOnLANDriver(advertisement: advertisement, delay: .milliseconds(300))
+            wakeOnLAN: FakeWakeOnLANDriver(advertisement: advertisement, gate: gate)
+        )
+        let updatedPin = CapturedPinnedHost()
+        let registry = makeRegistry(
+            pinnedHostProvider: { _ in pinned },
+            pinnedHostUpdater: { updatedPin.record($0) },
+            directConnectionFactory: { _, _ in connection }
+        )
+
+        var learnedWake: [RemoteMacIdentity] = []
+        registry.onWakeOnLANLearned = { learnedWake.append($0) }
+
+        // connect(to:) must return while the WoL query is still blocked.
+        _ = try await registry.connect(to: remote)
+        #expect(updatedPin.value?.lastConnectedAt != nil)
+        #expect(updatedPin.value?.wakeOnLAN == nil)
+        #expect(learnedWake.isEmpty)
+
+        await gate.waitUntilDialStarted()
+        await gate.releaseDial()
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while updatedPin.value?.wakeOnLAN != advertisement || learnedWake.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(updatedPin.value?.wakeOnLAN == advertisement)
+        #expect(learnedWake == [RemoteMacIdentity(remote)])
+        await registry.disconnectAndWait(identity: RemoteMacIdentity(remote))
+    }
+
+    @Test("A disconnect during the asynchronous wake-address query does not save stale wake metadata", .timeLimit(.minutes(1)))
+    func disconnectedDuringWakeQuerySavesNoWakeMetadata() async throws {
+        let (remote, pinned, advertisement) = try wakeableMacFixture()
+        let gate = DialGate()
+        let connection = FakeRemoteMacHostConnection(
+            wakeOnLAN: FakeWakeOnLANDriver(advertisement: advertisement, gate: gate)
         )
         let updatedPin = CapturedPinnedHost()
         let registry = makeRegistry(
@@ -105,31 +140,12 @@ struct RemoteMacConnectionRegistryTests {
         )
 
         _ = try await registry.connect(to: remote)
-
-        #expect(updatedPin.value?.wakeOnLAN == advertisement)
+        await gate.waitUntilDialStarted()
         await registry.disconnectAndWait(identity: RemoteMacIdentity(remote))
-    }
+        await gate.releaseDial()
+        try await Task.sleep(for: .milliseconds(30))
 
-    @Test("A connect cancelled during the wake-address query saves no pin metadata", .timeLimit(.minutes(1)))
-    func cancelledDuringWakeQuerySavesNothing() async throws {
-        let (remote, pinned, advertisement) = try wakeableMacFixture()
-        let started = RemoteMacTestEvents<Void>()
-        let connection = FakeRemoteMacHostConnection(
-            wakeOnLAN: FakeWakeOnLANDriver(advertisement: advertisement, delay: .seconds(30), started: started)
-        )
-        let updatedPin = CapturedPinnedHost()
-        let registry = makeRegistry(
-            pinnedHostProvider: { _ in pinned },
-            pinnedHostUpdater: { updatedPin.record($0) },
-            directConnectionFactory: { _, _ in connection }
-        )
-
-        let attempt = Task { try await registry.connect(to: remote) }
-        _ = await started.next()
-        attempt.cancel()
-        _ = try? await attempt.value
-
-        #expect(updatedPin.value == nil)
+        #expect(updatedPin.value?.wakeOnLAN == nil)
         #expect(registry.activeConnectionCount == 0)
     }
 
@@ -244,15 +260,40 @@ struct RemoteMacConnectionRegistryTests {
         #expect(await replacementConnection.dialCallCount == 1)
     }
 
-    @Test("entry opens terminal sessions on demand")
+    @Test("entry opens terminal sessions on demand and threads attach options")
     func entryOpensTerminalSessionsOnDemand() async throws {
         let connection = FakeRemoteMacHostConnection()
         let registry = makeRegistry(directConnectionFactory: { _, _ in connection })
         let entry = try await registry.connect(to: try makeRemoteMac())
 
-        _ = try await registry.openTerminalSession(identity: entry.identity, sessionName: "main")
+        let grid = try DisplayGrid(cols: 120, rows: 40)
+        let hello = TerminalAttachHello(
+            clientID: DisplayClientID("mac-client"),
+            kind: .mac,
+            role: .interactive,
+            visible: false,
+            cols: 120,
+            rows: 40
+        )
+        let resume = TerminalResumeCursor(incarnation: 7, mutationEpoch: 3, lastSeq: 4096)
+        _ = try await registry.openTerminalSession(
+            identity: entry.identity,
+            sessionName: "main",
+            preferPaged: true,
+            initialGrid: grid,
+            hello: hello,
+            visibility: .hidden,
+            resume: resume,
+            passThroughBinaryPaging: true
+        )
 
         #expect(await connection.openedTerminalSessions == ["main"])
+        let recorded = try #require(await connection.openedTerminalRequests.last)
+        #expect(recorded.initialGrid == grid)
+        #expect(recorded.hello == hello)
+        #expect(recorded.visibility == .hidden)
+        #expect(recorded.resume == resume)
+        #expect(recorded.passThroughBinaryPaging == true)
     }
 
     @Test("empty pane environment fails connection and closes transport")
@@ -697,19 +738,35 @@ struct RemoteMacConnectionRegistryTests {
         #expect(calls.dialed.count == 1)
     }
 
-    @Test("@spec REMOTE-33.15: When a direct-SSH runner reports a Tailcat endpoint, the application shall save it and use Tailcat for later connections.", .timeLimit(.minutes(1)))
+    @Test("@spec REMOTE-33.15: When a direct-SSH runner reports a Tailcat endpoint, the application shall save it asynchronously after registering the connection and use Tailcat for later connections.", .timeLimit(.minutes(1)))
     func directRunnerMovesToTailcat() async throws {
         let remote = try runnerRemote(transport: .directSSH)
         let endpoint = TailcatEndpoint(address: "fixture", port: 8801)
         let calls = TailcatCalls()
+        let queryGate = DialGate()
         let connection = FakeRemoteMacHostConnection()
+        var access = tailcatAccess(saved: nil, reported: endpoint, calls: calls)
+        access.query = { _ in
+            await queryGate.markStartedAndWaitForRelease()
+            return endpoint
+        }
         let registry = makeRegistry(
             pinnedHostProvider: linuxPin(remote),
             directConnectionFactory: { _, _ in connection },
-            tailcat: tailcatAccess(saved: nil, reported: endpoint, calls: calls))
+            tailcat: access)
         var learned: [RemoteMacIdentity] = []
         registry.onTailcatEndpointLearned = { learned.append($0) }
+        // connect(to:) must return immediately without blocking on tailcat.query.
         _ = try await registry.connect(to: remote)
+        #expect(calls.saved.isEmpty)
+        #expect(learned.isEmpty)
+
+        await queryGate.waitUntilDialStarted()
+        await queryGate.releaseDial()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while learned.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         #expect(calls.saved == [endpoint])
         #expect(learned == [RemoteMacIdentity(remote)])
         await registry.disconnectAndWait(identity: RemoteMacIdentity(remote))
@@ -731,14 +788,23 @@ struct RemoteMacConnectionRegistryTests {
     func directRunnerStaysDirectWhenEndpointSaveFails() async throws {
         let remote = try runnerRemote(transport: .directSSH)
         let connection = FakeRemoteMacHostConnection()
+        let saveAttempted = RemoteMacTestEvents<Void>()
+        var access = tailcatAccess(saved: nil, reported: TailcatEndpoint(address: "fixture", port: 8801), saveFails: true,
+                                   calls: TailcatCalls())
+        let originalSave = access.saveEndpoint
+        access.saveEndpoint = { endpoint, fingerprint in
+            saveAttempted.send(())
+            try originalSave(endpoint, fingerprint)
+        }
         let registry = makeRegistry(
             pinnedHostProvider: linuxPin(remote),
             directConnectionFactory: { _, _ in connection },
-            tailcat: tailcatAccess(saved: nil, reported: TailcatEndpoint(address: "fixture", port: 8801), saveFails: true,
-                                   calls: TailcatCalls()))
+            tailcat: access)
         var learned: [RemoteMacIdentity] = []
         registry.onTailcatEndpointLearned = { learned.append($0) }
         _ = try await registry.connect(to: remote)
+        _ = await saveAttempted.next()
+        try await Task.sleep(for: .milliseconds(10))
         #expect(learned.isEmpty)
         await registry.disconnectAndWait(identity: RemoteMacIdentity(remote))
     }
@@ -1000,6 +1066,16 @@ private actor FakeRemoteMacHostConnection: RemoteHostLinkFake, DirectHostLink {
     private var dialCalls = 0
     private(set) var directEndpoints: [DirectSSHEndpoint] = []
     private var openedTerminalSessionStorage: [String] = []
+    struct RecordedTerminalOpen: Sendable {
+        let sessionName: String
+        let preferPaged: Bool
+        let initialGrid: DisplayGrid?
+        let hello: TerminalAttachHello?
+        let visibility: TerminalVisibility?
+        let resume: TerminalResumeCursor?
+        let passThroughBinaryPaging: Bool
+    }
+    private var openedTerminalRequestStorage: [RecordedTerminalOpen] = []
     private var terminalClients: [FakeWebSocketClient] = []
     private(set) var panesDrivers: [FakePanesStateDriver] = []
     private var closeCallCount = 0
@@ -1029,6 +1105,7 @@ private actor FakeRemoteMacHostConnection: RemoteHostLinkFake, DirectHostLink {
 
     var dialCallCount: Int { dialCalls }
     var openedTerminalSessions: [String] { openedTerminalSessionStorage }
+    var openedTerminalRequests: [RecordedTerminalOpen] { openedTerminalRequestStorage }
     var closeCount: Int { closeCallCount }
 
     func setOnStateChange(_ handler: (@Sendable (RemoteHostConnectionState) -> Void)?) {
@@ -1073,8 +1150,37 @@ private actor FakeRemoteMacHostConnection: RemoteHostLinkFake, DirectHostLink {
         FakePaneControlDriver()
     }
 
-    func openTerminalClient(sessionName: String, preferPaged _: Bool) -> any WebSocketClient & Sendable {
+    func openTerminalClient(sessionName: String, preferPaged: Bool) -> any WebSocketClient & Sendable {
+        openTerminalClient(
+            sessionName: sessionName,
+            preferPaged: preferPaged,
+            initialGrid: nil,
+            hello: nil,
+            visibility: nil,
+            resume: nil,
+            passThroughBinaryPaging: false
+        )
+    }
+
+    func openTerminalClient(
+        sessionName: String,
+        preferPaged: Bool,
+        initialGrid: DisplayGrid?,
+        hello: TerminalAttachHello?,
+        visibility: TerminalVisibility?,
+        resume: TerminalResumeCursor?,
+        passThroughBinaryPaging: Bool
+    ) -> any WebSocketClient & Sendable {
         openedTerminalSessionStorage.append(sessionName)
+        openedTerminalRequestStorage.append(RecordedTerminalOpen(
+            sessionName: sessionName,
+            preferPaged: preferPaged,
+            initialGrid: initialGrid,
+            hello: hello,
+            visibility: visibility,
+            resume: resume,
+            passThroughBinaryPaging: passThroughBinaryPaging
+        ))
         let client = FakeWebSocketClient()
         terminalClients.append(client)
         return client
@@ -1088,18 +1194,24 @@ private actor FakeRemoteMacHostConnection: RemoteHostLinkFake, DirectHostLink {
     }
 }
 
-/// Answers only the Wake-on-LAN query, after `delay`, with `advertisement`.
+/// Answers only the Wake-on-LAN query, after `delay` or `gate`, with `advertisement`.
 private struct FakeWakeOnLANDriver: WorktreeManagementChannelDriver {
     let advertisement: WakeOnLANAdvertisement
-    let delay: Duration
+    var delay: Duration = .zero
     var started: RemoteMacTestEvents<Void>?
+    var gate: DialGate?
 
     func open() async throws {}
 
     func send(_ request: WorktreeManagementRequest) async throws -> WorktreeManagementResponse {
         guard case .wakeOnLAN = request else { throw RemoteHostLinkChannelUnavailable() }
         started?.send(())
-        try await Task.sleep(for: delay)
+        if let gate {
+            await gate.markStartedAndWaitForRelease()
+        }
+        if delay > .zero {
+            try await Task.sleep(for: delay)
+        }
         return .wakeOnLAN(advertisement)
     }
 

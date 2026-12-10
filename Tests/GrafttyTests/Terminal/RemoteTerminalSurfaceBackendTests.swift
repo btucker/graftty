@@ -714,6 +714,264 @@ struct RemoteTerminalSurfaceBackendTests {
             "the host acknowledgement must terminate the resize/broadcast exchange"
         )
     }
+
+    @MainActor
+    @Test("@spec REMOTE-36.15: When a Mac viewer opens a remote terminal with a bundled hello, RemoteTerminalSurfaceBackend shall skip redundant sendHello, recognize ownership for the bundled client ID, track streamSync and resumeAck stream cursors, and call closeAfterPause when suspending for fast-resume.")
+    func bundledHelloStreamSyncResumeAckAndCloseForFastResume() async throws {
+        let bundledID = DisplayClientID("mac-bundled-client")
+        let client = FakeRemoteTerminalWebSocketClient(
+            supportsWebControlTextFrames: true,
+            supportsPagedHistory: true,
+            didBundleHello: true
+        )
+        let recorder = RemoteSurfaceRecorder()
+        let backend = RemoteTerminalSurfaceBackend(
+            client: client,
+            displayClientID: bundledID,
+            initialVisibility: .visible,
+            writeBuffer: { _, data in recorder.writeBuffer(data) },
+            requestRefresh: recorder.requestRefresh,
+            pagedRendererFactory: { _, prepare in RemotePagedRenderer(prepare: prepare) }
+        )
+        defer { backend.close(); backend.surfaceWasFreed() }
+        backend.bindSurfaceSync(currentGridSize: { (100, 30) }, requestRefresh: recorder.requestRefresh)
+        try backend.start(surface: fakeSurface())
+
+        // Bundled hello must skip sendHello and recognize ownership for bundledID.
+        client.deliver(.text(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
+            sessionName: "main",
+            ownerClientID: bundledID,
+            ownerKind: .mac,
+            grid: DisplayGrid(cols: 100, rows: 30),
+            epoch: 1,
+            revision: 1
+        )).encoded()))
+        client.deliver(.paged(.checkpoint(.init(
+            incarnation: 42, id: 1, cols: 100, rows: 30, ready: Data([1]),
+            hasPrimaryHistory: false, hasAlternateHistory: false
+        ))))
+        client.deliver(.text(WebControlEnvelope.streamSync(incarnation: 42, mutationEpoch: 3, seq: 100).encoded()))
+        client.deliver(.binary(Data("hello!".utf8))) // +6 bytes -> seq 106
+
+        try await recorder.waitForWrites(count: 1)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while backend.currentResumeCursor != TerminalResumeCursor(incarnation: 42, mutationEpoch: 3, lastSeq: 106) {
+            guard ContinuousClock.now < deadline else { throw TestTimeout() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(client.hellos().isEmpty, "Bundled hello must not emit a duplicate sendHello")
+        #expect(client.visibilities().isEmpty, "Matching bundled visibility must not emit redundant visibility")
+
+        // ResumeAck on an already-installed surface updates stream cursor cleanly without requesting a checkpoint.
+        client.deliver(.text(WebControlEnvelope.resumeAck(
+            incarnation: 42, mutationEpoch: 4, fromSeq: 250, currentSeq: 260
+        ).encoded()))
+        while backend.currentResumeCursor != TerminalResumeCursor(incarnation: 42, mutationEpoch: 4, lastSeq: 250) {
+            guard ContinuousClock.now < deadline else { throw TestTimeout() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(client.sentFrames().isEmpty)
+
+        // closeForFastResume() returns the tracked cursor and calls closeAfterPause().
+        let cursor = backend.closeForFastResume()
+        #expect(cursor == TerminalResumeCursor(incarnation: 42, mutationEpoch: 4, lastSeq: 250))
+        #expect(client.closeAfterPauseCount() == 1)
+        #expect(client.closeCount() == 0)
+
+        // Subsequent close() is idempotent and must not double-close.
+        backend.close()
+        #expect(client.closeCount() == 0)
+        #expect(client.closeAfterPauseCount() == 1)
+    }
+
+    @MainActor
+    @Test("Receiving resumeAck on a fresh paged surface without an installed checkpoint requests a checkpoint from the reclaimed stream")
+    func resumeAckOnFreshPagedSurfaceRequestsCheckpoint() async throws {
+        let client = FakeRemoteTerminalWebSocketClient(
+            supportsWebControlTextFrames: true,
+            supportsPagedHistory: true,
+            didBundleHello: true
+        )
+        let backend = RemoteTerminalSurfaceBackend(
+            client: client,
+            displayClientID: DisplayClientID("fresh-surface"),
+            initialVisibility: .visible,
+            pagedRendererFactory: { _, prepare in RemotePagedRenderer(prepare: prepare) }
+        )
+        defer { backend.close(); backend.surfaceWasFreed() }
+        try backend.start(surface: fakeSurface())
+
+        client.deliver(.text(WebControlEnvelope.resumeAck(
+            incarnation: 9, mutationEpoch: 2, fromSeq: 50, currentSeq: 50
+        ).encoded()))
+        try await client.waitForSentFrames(count: 1)
+        let sent = client.sentFrames()
+        #expect(sent.count == 1)
+        guard case .text(let text)? = sent.first else {
+            Issue.record("expected text checkpoint request frame, got \(sent)")
+            return
+        }
+        #expect(try PagedTerminalEnvelope.parse(text).request == .checkpoint)
+        #expect(backend.currentResumeCursor == TerminalResumeCursor(incarnation: 9, mutationEpoch: 2, lastSeq: 50))
+    }
+
+    @MainActor
+    @Test("setRendererVisible called while idle is preserved and applied on start", arguments: [false, true])
+    func preStartHiddenVisibilityIsPreservedOnStart(bundledHello: Bool) async throws {
+        let client = FakeRemoteTerminalWebSocketClient(
+            supportsWebControlTextFrames: true,
+            supportsPagedHistory: true,
+            didBundleHello: bundledHello
+        )
+        let backend = RemoteTerminalSurfaceBackend(
+            client: client,
+            displayClientID: DisplayClientID("pre-start-vis"),
+            initialVisibility: .visible,
+            pagedRendererFactory: { _, prepare in RemotePagedRenderer(prepare: prepare) }
+        )
+        defer { backend.close(); backend.surfaceWasFreed() }
+
+        // Called while lifecycle == .idle — must NOT be dropped!
+        backend.setRendererVisible(false)
+        try backend.start(surface: fakeSurface())
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while client.visibilities().isEmpty {
+            guard ContinuousClock.now < deadline else { throw TestTimeout() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(client.visibilities() == [.hidden])
+        if !bundledHello {
+            #expect(client.hellos().first?.visible == false)
+        } else {
+            #expect(client.hellos().isEmpty)
+        }
+
+        // Transitioning back to visible sends .visible once; repeating is deduplicated.
+        backend.setRendererVisible(true)
+        backend.setRendererVisible(true)
+        while client.visibilities().count < 2 {
+            guard ContinuousClock.now < deadline else { throw TestTimeout() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(client.visibilities() == [.hidden, .visible])
+    }
+
+    @MainActor
+    @Test("@spec REMOTE-36.19: While the main thread is busy, RemoteTerminalSurfaceBackend shall keep delivering remote paged binary output off the main actor straight to the surface without waiting for a main-actor turn, and RelayedPagedEventBuffer shall enqueue and dequeue relay items in O(1) time via a circular buffer.")
+    func pagedRemoteBinaryOutputDeliversWhileMainThreadIsBlocked() async throws {
+        let client = FakeRemoteTerminalWebSocketClient(
+            supportsWebControlTextFrames: true,
+            supportsPagedHistory: true,
+            didBundleHello: true
+        )
+        let written = DispatchSemaphore(value: 0)
+        let backend = RemoteTerminalSurfaceBackend(
+            client: client,
+            displayClientID: DisplayClientID("off-main-client"),
+            writeBuffer: { _, data in
+                if data == Data("off-main-echo".utf8) {
+                    written.signal()
+                }
+            },
+            pagedRendererFactory: { _, prepare in RemotePagedRenderer(prepare: prepare) }
+        )
+        defer { backend.close(); backend.surfaceWasFreed() }
+        try backend.start(surface: fakeSurface())
+        // Let receivePagedLoop complete its one-time MainActor attachment setup and enter client.receive().
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !client.hasReceiveWaiter {
+            guard ContinuousClock.now < deadline else { throw TestTimeout() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        client.deliver(.binary(Data("off-main-echo".utf8)))
+        // Block the main thread directly; off-main binary delivery must still signal without main.
+        #expect(blockCallingThread(until: written), "remote paged binary output waited for the main thread")
+    }
+
+    @MainActor
+    @Test("Hidden-at-attach non-v3 surface transitioning to visible before start sends .visible")
+    func hiddenAtAttachNonV3SurfaceBecomingVisibleBeforeStartSendsVisible() async throws {
+        let client = FakeRemoteTerminalWebSocketClient(
+            supportsWebControlTextFrames: true,
+            supportsPagedHistory: true,
+            didBundleHello: false
+        )
+        let backend = RemoteTerminalSurfaceBackend(
+            client: client,
+            displayClientID: DisplayClientID("non-v3-vis"),
+            initialVisibility: .hidden,
+            pagedRendererFactory: { _, prepare in RemotePagedRenderer(prepare: prepare) }
+        )
+        defer { backend.close(); backend.surfaceWasFreed() }
+
+        backend.setRendererVisible(true)
+        try backend.start(surface: fakeSurface())
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while client.visibilities().isEmpty {
+            guard ContinuousClock.now < deadline else { throw TestTimeout() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(client.visibilities() == [.visible])
+        #expect(client.hellos().first?.visible == true)
+    }
+
+    @MainActor
+    @Test("Ownership loss does not drop queued visibility or resumeAck checkpoint recovery frames")
+    func ownershipLossPreservesVisibilityControlFrames() async throws {
+        let id = DisplayClientID("owner-mac")
+        let client = FakeRemoteTerminalWebSocketClient(
+            supportsWebControlTextFrames: true,
+            supportsPagedHistory: true,
+            didBundleHello: true
+        )
+        let recorder = RemoteSurfaceRecorder()
+        let backend = RemoteTerminalSurfaceBackend(
+            client: client,
+            displayClientID: id,
+            initialVisibility: .visible,
+            requestRefresh: recorder.requestRefresh,
+            pagedRendererFactory: { _, prepare in RemotePagedRenderer(prepare: prepare) }
+        )
+        defer { backend.close(); backend.surfaceWasFreed(); client.releaseSend() }
+        try backend.start(surface: fakeSurface())
+
+        // Become owner, then pause an outbound PTY write so sendQueue is busy.
+        client.deliver(.text(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
+            sessionName: "main", ownerClientID: id, ownerKind: .mac,
+            grid: DisplayGrid(cols: 80, rows: 24), epoch: 1, revision: 1
+        )).encoded()))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while recorder.refreshCount() < 1 {
+            guard ContinuousClock.now < deadline else { throw TestTimeout() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        client.pauseNextSend()
+        try backend.write(Data("blocked".utf8))
+        while !client.hasPausedSend {
+            guard ContinuousClock.now < deadline else { throw TestTimeout() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        // Queue a visibility transition AND lose ownership right away.
+        backend.setRendererVisible(false)
+        client.deliver(.text(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
+            sessionName: "main", ownerClientID: DisplayClientID("other"), ownerKind: .ios,
+            grid: DisplayGrid(cols: 80, rows: 24), epoch: 2, revision: 2
+        )).encoded()))
+        while client.visibilities().isEmpty {
+            guard ContinuousClock.now < deadline else { throw TestTimeout() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(client.visibilities() == [.hidden])
+    }
+}
+
+private func blockCallingThread(until semaphore: DispatchSemaphore) -> Bool {
+    semaphore.wait(timeout: .now() + .seconds(2)) == .success
 }
 
 private final class BlockingRemoteSurfaceWrite: @unchecked Sendable {
@@ -878,6 +1136,7 @@ private final class FakeRemoteTerminalWebSocketClient: WebSocketClient, @uncheck
     private let lock = NIOLock()
     let supportsWebControlTextFrames: Bool
     let supportsPagedHistory: Bool
+    let didBundleHello: Bool
     private var recordedSentFrames: [WebSocketFrame] = []
     private var pauseSend = false
     private var parkedSend: CheckedContinuation<Void, Never>?
@@ -897,16 +1156,25 @@ private final class FakeRemoteTerminalWebSocketClient: WebSocketClient, @uncheck
     private var recordedHellos: [RecordedHello] = []
     private var recordedTakeControls: [RecordedTakeControl] = []
     private var recordedOwnerResizes: [RecordedOwnerResize] = []
+    private var recordedVisibilities: [TerminalVisibility] = []
     private var recordedCloseCount = 0
+    private var recordedCloseAfterPauseCount = 0
     private var receivedFrames: [WebSocketFrame] = []
     private var receiveFailurePending = false
     private var receiveWaiters: [CheckedContinuation<WebSocketFrame, Error>] = []
     private var sentWaiters: [(Int, CheckedContinuation<Void, Error>)] = []
     private var resizeWaiters: [(Int, CheckedContinuation<Void, Error>)] = []
 
-    init(supportsWebControlTextFrames: Bool = false, supportsPagedHistory: Bool = false) {
+    var hasReceiveWaiter: Bool { lock.withLock { !receiveWaiters.isEmpty } }
+
+    init(
+        supportsWebControlTextFrames: Bool = false,
+        supportsPagedHistory: Bool = false,
+        didBundleHello: Bool = false
+    ) {
         self.supportsWebControlTextFrames = supportsWebControlTextFrames
         self.supportsPagedHistory = supportsPagedHistory
+        self.didBundleHello = didBundleHello
     }
 
     func send(_ frame: WebSocketFrame) async throws {
@@ -967,6 +1235,25 @@ private final class FakeRemoteTerminalWebSocketClient: WebSocketClient, @uncheck
         }
         for waiter in waiters {
             waiter.resume(throwing: CancellationError())
+        }
+    }
+
+    func closeAfterPause() {
+        let waiters: [CheckedContinuation<WebSocketFrame, Error>]
+        waiters = lock.withLock {
+            recordedCloseAfterPauseCount += 1
+            let waiters = receiveWaiters
+            receiveWaiters = []
+            return waiters
+        }
+        for waiter in waiters {
+            waiter.resume(throwing: CancellationError())
+        }
+    }
+
+    func sendVisibility(_ visibility: TerminalVisibility) async {
+        lock.withLock {
+            recordedVisibilities.append(visibility)
         }
     }
 
@@ -1119,6 +1406,14 @@ private final class FakeRemoteTerminalWebSocketClient: WebSocketClient, @uncheck
 
     func closeCount() -> Int {
         lock.withLock { recordedCloseCount }
+    }
+
+    func closeAfterPauseCount() -> Int {
+        lock.withLock { recordedCloseAfterPauseCount }
+    }
+
+    func visibilities() -> [TerminalVisibility] {
+        lock.withLock { recordedVisibilities }
     }
 
     private func waitFor<Value>(
