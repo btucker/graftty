@@ -696,7 +696,7 @@ struct GrafttyApp: App {
                 terminalManager?.remoteClientsDetached(fromSession: sessionName)
             }
         }
-        services.remoteAttachmentRegistry.onAnyAttachmentChanged = { [weak observers = services.portScanObservers, weak registry = services.remoteAttachmentRegistry] _ in
+        services.remoteAttachmentRegistry.onAnyAttachmentChanged = { [weak observers = services.portScanObservers, weak registry = services.remoteAttachmentRegistry] in
             Task { @MainActor in
                 observers?.setHasRemoteAttachments(registry?.hasAnyRemoteAttachment ?? false)
             }
@@ -1319,14 +1319,18 @@ struct GrafttyApp: App {
         }
         webController.setWorktreePanesProvider { [portScanner, observers = services.portScanObservers] in
             let needsImmediateRefresh = await MainActor.run {
-                let wasInactiveWithoutObservers = !(NSApp?.isActive ?? true) && !observers.hasRemoteObservers
-                observers.recordWebPanesPoll()
-                return wasInactiveWithoutObservers
+                !(NSApp?.isActive ?? true) && !observers.hasRemoteObservers
             }
             if needsImmediateRefresh {
-                await portScanner.tick()
+                // Run and deliver one fresh scan before waking `portsTicker` so
+                // the first inactive web poll never races into a duplicate tick
+                // or reads stale `PortBindingsModel` state.
+                await portScanner.refreshAll()
             }
-            return await MainActor.run { buildWorktreePanesSnapshot() }
+            return await MainActor.run {
+                observers.recordWebPanesPoll()
+                return buildWorktreePanesSnapshot()
+            }
         }
         webController.setRelayedWorktreePanesProvider {
             await services.remoteMacsModel.promotedWorktreesForRelay()

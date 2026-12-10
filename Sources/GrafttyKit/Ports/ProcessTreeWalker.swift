@@ -54,9 +54,10 @@ public struct ProcessTreeWalker: ProcessTreeWalking, Sendable {
                 continue
             }
             var subtree: [pid_t] = [root]
+            var visited: Set<pid_t> = [root]
             var queue: [pid_t] = [root]
             while let next = queue.popLast() {
-                for child in children[next, default: []] {
+                for child in children[next, default: []] where visited.insert(child).inserted {
                     subtree.append(child)
                     queue.append(child)
                 }

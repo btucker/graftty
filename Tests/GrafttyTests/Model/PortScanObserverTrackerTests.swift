@@ -4,6 +4,7 @@ import Foundation
 import GrafttyHostAgent
 import GrafttyKit
 import GrafttyProtocol
+import os
 import Testing
 @testable import Graftty
 
@@ -69,7 +70,18 @@ struct PortScanObserverTrackerTests {
     @Test("Tracks panes feeds, active SSH peers, remote terminal attachments, and web poll leases")
     func aggregatesAllRemoteObserverSources() async throws {
         var now = ContinuousClock.now
-        let tracker = PortScanObserverTracker(webLeaseDuration: .seconds(30), clock: { now })
+        let gate = OSAllocatedUnfairLock<CheckedContinuation<Void, Never>?>(initialState: nil)
+        let sleepCalls = OSAllocatedUnfairLock(initialState: 0)
+        let tracker = PortScanObserverTracker(
+            webLeaseDuration: .seconds(30),
+            clock: { now },
+            sleep: { _ in
+                sleepCalls.withLock { $0 += 1 }
+                await withCheckedContinuation { continuation in
+                    gate.withLock { $0 = continuation }
+                }
+            }
+        )
         var changes: [Bool] = []
         tracker.onChange = { changes.append($0) }
 
@@ -90,12 +102,29 @@ struct PortScanObserverTrackerTests {
         #expect(!tracker.hasRemoteObservers)
         #expect(changes == [true, false])
 
-        tracker.recordWebPanesPoll(scheduleExpiry: false)
+        // Repeated polls while a lease is active reuse one expiry task without churn.
+        tracker.recordWebPanesPoll()
+        tracker.recordWebPanesPoll()
         #expect(tracker.hasRemoteObservers)
         #expect(changes == [true, false, true])
 
+        let waitDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while gate.withLock({ $0 == nil }) && ContinuousClock.now < waitDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(sleepCalls.withLock { $0 } == 1)
+
         now = now.advanced(by: .seconds(31))
-        tracker.refreshWebLeaseExpiration()
+        gate.withLock { continuation -> CheckedContinuation<Void, Never>? in
+            let current = continuation
+            continuation = nil
+            return current
+        }?.resume()
+
+        let expireDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while changes.count < 4 && ContinuousClock.now < expireDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         #expect(!tracker.hasRemoteObservers)
         #expect(changes == [true, false, true, false])
     }
@@ -103,8 +132,11 @@ struct PortScanObserverTrackerTests {
     @Test("ActiveRemotePeerRegistry and RemoteAttachmentRegistry notify presence transitions")
     func registriesNotifyObserverTransitions() async throws {
         let peerRegistry = ActiveRemotePeerRegistry()
-        let peerCounts = LockedBox<Int>([])
-        peerRegistry.onCountChanged = { count in peerCounts.append(count) }
+        defer { peerRegistry.onCountChanged = nil }
+        let peerCounts = OSAllocatedUnfairLock(initialState: [Int]())
+        peerRegistry.onCountChanged = {
+            peerCounts.withLock { $0.append(peerRegistry.count) }
+        }
         let key = Curve25519.Signing.PrivateKey()
         let publicKey = try RemoteIdentityPublicKey(rawRepresentation: key.publicKey.rawRepresentation)
         let entryID = peerRegistry.register(
@@ -115,11 +147,14 @@ struct PortScanObserverTrackerTests {
         #expect(peerRegistry.count == 1)
         peerRegistry.unregister(entryID: entryID)
         #expect(peerRegistry.count == 0)
-        #expect(peerCounts.snapshot() == [1, 0])
+        #expect(peerCounts.withLock { $0 } == [1, 0])
 
         let attachmentRegistry = RemoteAttachmentRegistry()
-        let attachmentStates = LockedBox<Bool>([])
-        attachmentRegistry.onAnyAttachmentChanged = { attached in attachmentStates.append(attached) }
+        defer { attachmentRegistry.onAnyAttachmentChanged = nil }
+        let attachmentStates = OSAllocatedUnfairLock(initialState: [Bool]())
+        attachmentRegistry.onAnyAttachmentChanged = {
+            attachmentStates.withLock { $0.append(attachmentRegistry.hasAnyRemoteAttachment) }
+        }
         #expect(!attachmentRegistry.hasAnyRemoteAttachment)
         attachmentRegistry.attach(sessionName: "s1")
         attachmentRegistry.attach(sessionName: "s2")
@@ -128,14 +163,31 @@ struct PortScanObserverTrackerTests {
         #expect(attachmentRegistry.hasAnyRemoteAttachment)
         attachmentRegistry.detach(sessionName: "s2")
         #expect(!attachmentRegistry.hasAnyRemoteAttachment)
-        #expect(attachmentStates.snapshot() == [true, false])
+        #expect(attachmentStates.withLock { $0 } == [true, false])
     }
-}
 
-private final class LockedBox<Element: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var values: [Element]
-    init(_ initial: [Element]) { self.values = initial }
-    func append(_ value: Element) { lock.withLock { values.append(value) } }
-    func snapshot() -> [Element] { lock.withLock { values } }
+    @Test("Deallocating SharedPanesStateFeed with active subscribers resets observer count to zero")
+    func deallocatingPanesFeedClearsObserverCount() async throws {
+        let tracker = PortScanObserverTracker()
+        let changes = AppStateChanges()
+        var feed: SharedPanesStateFeed? = SharedPanesStateFeed(
+            changes: changes,
+            settle: { _ in },
+            ticks: { AsyncStream { $0.finish() } },
+            onSubscriberCountChanged: { [weak tracker] count in
+                tracker?.setPanesFeedSubscribers(feed: .local, count: count)
+            },
+            snapshot: { .snapshot([], sidebar: SidebarSnapshot(projects: [])) }
+        )
+        let cancellable = await feed!.subscribe { _ in }
+        #expect(tracker.hasRemoteObservers)
+        // Release the feed before cancellation cleanup executes.
+        feed = nil
+        cancellable.cancel()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while tracker.hasRemoteObservers && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!tracker.hasRemoteObservers)
+    }
 }

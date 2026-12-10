@@ -85,7 +85,7 @@ public struct DarwinLibprocSocketScanner: PortSocketScanning {
             guard seen.insert(ListenerKey(address: address, port: port, isIPv6: isIPv6)).inserted else { return }
             if !lookupAttempted {
                 lookupAttempted = true
-                resolvedName = processName(forPID: pid)
+                resolvedName = ProcessAncestryReader.processName(forPID: pid)
             }
             guard let name = resolvedName else { return }
             rows.append(.init(processName: name, pid: pid, address: address, port: port, isIPv6: isIPv6))
@@ -113,7 +113,8 @@ public struct DarwinLibprocSocketScanner: PortSocketScanning {
             if count < capacity || attempt == 1 || capacity == maximumDescriptorCapacity { break }
             capacity = min(maximumDescriptorCapacity, capacity * 2)
         }
-        return Array(descriptors.prefix(count))
+        descriptors.removeSubrange(count..<descriptors.count)
+        return descriptors
     }
 
     private static func formatLocalAddress(ini: in_sockinfo) -> (address: String, isIPv6: Bool)? {
@@ -138,22 +139,6 @@ public struct DarwinLibprocSocketScanner: PortSocketScanning {
             return (String(cString: output), false)
         }
         return nil
-    }
-
-    private static func processName(forPID pid: pid_t) -> String? {
-        var bsd = proc_bsdinfo()
-        let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
-        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, size) == size else { return nil }
-        let name = decodeFixedCString(bsd.pbi_name)
-        if !name.isEmpty { return name }
-        return decodeFixedCString(bsd.pbi_comm)
-    }
-
-    private static func decodeFixedCString<T>(_ tuple: T) -> String {
-        withUnsafeBytes(of: tuple) { raw in
-            let length = raw.firstIndex(of: 0) ?? raw.count
-            return String(decoding: raw.prefix(length), as: UTF8.self)
-        }
     }
 }
 #endif

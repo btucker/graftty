@@ -753,7 +753,7 @@ extension GrafttyApp {
         // Every device gets a fully configured connection agent. Shared
         // registries keep revocation and routing consistent across devices.
         let activeRemotePeers = ActiveRemotePeerRegistry()
-        activeRemotePeers.onCountChanged = { [weak portScanObservers, weak activeRemotePeers] _ in
+        activeRemotePeers.onCountChanged = { [weak portScanObservers, weak activeRemotePeers] in
             Task { @MainActor in
                 portScanObservers?.setActiveRemotePeerCount(activeRemotePeers?.count ?? 0)
             }

@@ -10,7 +10,7 @@ final class SharedPanesStateFeed {
     private let settle: @Sendable (Duration) async -> Void
     private let ticks: @Sendable () -> AsyncStream<Void>
     private let snapshot: @Sendable @MainActor () async -> PanesStateMessage
-    private let onSubscriberCountChanged: (@MainActor (Int) -> Void)?
+    private let onSubscriberCountChanged: (@MainActor @Sendable (Int) -> Void)?
     private var observer: Task<Void, Never>?
     private var generation = UUID()
     private var latest: PanesStatePublication?
@@ -19,7 +19,7 @@ final class SharedPanesStateFeed {
     init(changes: AppStateChanges,
          settle: @escaping @Sendable (Duration) async -> Void = AppStateChanges.waitToSettle,
          ticks: @escaping @Sendable () -> AsyncStream<Void> = { AppStateChanges.ticks(every: AppStateChanges.safetyNetInterval) },
-         onSubscriberCountChanged: (@MainActor (Int) -> Void)? = nil,
+         onSubscriberCountChanged: (@MainActor @Sendable (Int) -> Void)? = nil,
          snapshot: @escaping @Sendable @MainActor () async -> PanesStateMessage) {
         self.changes = changes
         self.settle = settle
@@ -77,5 +77,10 @@ final class SharedPanesStateFeed {
         latest = nil
     }
 
-    deinit { observer?.cancel() }
+    deinit {
+        observer?.cancel()
+        if !subscribers.isEmpty, let notify = onSubscriberCountChanged {
+            Task { @MainActor in notify(0) }
+        }
+    }
 }

@@ -77,9 +77,10 @@ struct DarwinLibprocSocketScannerTests {
         let ports = try JSONDecoder().decode([String: UInt16].self, from: Data(line.utf8))
         let pid = listener.processIdentifier
 
-        // Include PID 1 (root-owned, EPERM under normal macOS inspection) and a nonexistent PID.
+        // Include PID 1 (root-owned, EPERM under normal non-root macOS inspection) and a nonexistent PID.
         let scanner = DarwinLibprocSocketScanner()
-        let rows = try #require(await scanner.listeningSockets(pids: [pid, 1, 999_999]))
+        let inspectablePIDs: Set<pid_t> = geteuid() == 0 ? [pid, 999_999] : [pid, 1, 999_999]
+        let rows = try #require(await scanner.listeningSockets(pids: inspectablePIDs))
 
         #expect(rows.allSatisfy { $0.pid == pid && !$0.processName.isEmpty && $0.port > 0 })
         #expect(rows.contains { $0.port == ports["v4_loopback"] && $0.address == "127.0.0.1" && !$0.isIPv6 })
@@ -91,7 +92,8 @@ struct DarwinLibprocSocketScannerTests {
         #expect(rows.count == 5)
 
         // Restricted-only or missing-only PID sets return empty rather than nil.
-        #expect(await scanner.listeningSockets(pids: [1, 999_999]) == [])
+        let uninspectablePIDs: Set<pid_t> = geteuid() == 0 ? [999_999] : [1, 999_999]
+        #expect(await scanner.listeningSockets(pids: uninspectablePIDs) == [])
         #expect(await scanner.listeningSockets(pids: []) == [])
 
         // Default PortScanner on macOS discovers listeners via libproc and collapses scopes accurately.
@@ -128,6 +130,7 @@ struct DarwinLibprocSocketScannerTests {
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard let port = UInt16(text) else {
                 process.terminate()
+                process.waitUntilExit()
                 throw CancellationError()
             }
             return (process, port)
@@ -136,6 +139,12 @@ struct DarwinLibprocSocketScannerTests {
         let scanner = PortScanner()
         let pane = PaneSlotID()
         let (first, firstPort) = try spawnLoopbackListener()
+        defer {
+            if first.isRunning {
+                first.terminate()
+                first.waitUntilExit()
+            }
+        }
         await scanner.registerPane(pane, shellPID: first.processIdentifier)
         await scanner.tick()
         #expect(await scanner.bindings(for: pane).map(\.port) == [firstPort])

@@ -15,6 +15,7 @@ final class PortScanObserverTracker {
 
     private let webLeaseDuration: Duration
     private let clock: () -> ContinuousClock.Instant
+    private let sleep: @Sendable (Duration) async throws -> Void
     private var panesFeedCounts: [PanesFeed: Int] = [:]
     private var activeRemotePeerCount = 0
     private var hasRemoteAttachments = false
@@ -26,10 +27,12 @@ final class PortScanObserverTracker {
 
     init(
         webLeaseDuration: Duration = .seconds(30),
-        clock: @escaping () -> ContinuousClock.Instant = { .now }
+        clock: @escaping () -> ContinuousClock.Instant = { .now },
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.webLeaseDuration = webLeaseDuration
         self.clock = clock
+        self.sleep = sleep
     }
 
     var hasRemoteObservers: Bool {
@@ -54,29 +57,27 @@ final class PortScanObserverTracker {
         notifyIfChanged()
     }
 
-    func recordWebPanesPoll(scheduleExpiry: Bool = true) {
-        let deadline = clock().advanced(by: webLeaseDuration)
-        webPanesLeaseUntil = deadline
+    func recordWebPanesPoll() {
+        webPanesLeaseUntil = clock().advanced(by: webLeaseDuration)
         notifyIfChanged()
-        webLeaseExpiryTask?.cancel()
-        guard scheduleExpiry else {
-            webLeaseExpiryTask = nil
-            return
-        }
-        let duration = webLeaseDuration
+        guard webLeaseExpiryTask == nil else { return }
+        let sleep = self.sleep
         webLeaseExpiryTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: duration)
-            guard !Task.isCancelled else { return }
-            self?.refreshWebLeaseExpiration()
+            while let self, !Task.isCancelled, let deadline = self.webPanesLeaseUntil {
+                let remaining = self.clock().duration(to: deadline)
+                if remaining <= .zero {
+                    self.webPanesLeaseUntil = nil
+                    self.webLeaseExpiryTask = nil
+                    self.notifyIfChanged()
+                    return
+                }
+                try? await sleep(remaining)
+            }
+            if let self {
+                self.webLeaseExpiryTask = nil
+                self.notifyIfChanged()
+            }
         }
-    }
-
-    func refreshWebLeaseExpiration() {
-        if let deadline = webPanesLeaseUntil, clock() >= deadline {
-            webPanesLeaseUntil = nil
-            webLeaseExpiryTask = nil
-        }
-        notifyIfChanged()
     }
 
     private func notifyIfChanged() {

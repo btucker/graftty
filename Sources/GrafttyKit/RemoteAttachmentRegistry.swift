@@ -30,7 +30,7 @@ public final class RemoteAttachmentRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var counts: [String: Int] = [:]
     private var storedOnLastDetach: (@Sendable (String) -> Void)?
-    private var storedOnAnyAttachmentChanged: (@Sendable (Bool) -> Void)?
+    private var storedOnAnyAttachmentChanged: (@Sendable () -> Void)?
     private var storedWakeBeforeAttach: (@Sendable (String) -> Bool)?
     private var storedWakeBeforeInput: (@Sendable (String) -> Bool)?
 
@@ -74,9 +74,8 @@ public final class RemoteAttachmentRegistry: @unchecked Sendable {
 
     /// Fires when the registry transitions between zero and positive total
     /// remote attachments across all sessions. Invoked outside the registry's
-    /// lock; observers should re-check `hasAnyRemoteAttachment` after hopping
-    /// actors.
-    public var onAnyAttachmentChanged: (@Sendable (Bool) -> Void)? {
+    /// lock; observers read `hasAnyRemoteAttachment` after hopping actors.
+    public var onAnyAttachmentChanged: (@Sendable () -> Void)? {
         get {
             lock.lock()
             defer { lock.unlock() }
@@ -99,7 +98,7 @@ public final class RemoteAttachmentRegistry: @unchecked Sendable {
         let anyCallback = wasEmpty ? storedOnAnyAttachmentChanged : nil
         lock.unlock()
         Self.trace.notice("attach \(sessionName, privacy: .public) count=\(newCount)")
-        anyCallback?(true)
+        anyCallback?()
     }
 
     public func detach(sessionName: String) {
@@ -117,7 +116,7 @@ public final class RemoteAttachmentRegistry: @unchecked Sendable {
         lock.unlock()
         Self.trace.notice("detach \(sessionName, privacy: .public) count=\(max(0, current - 1)) wasTracked=\(current > 0)")
         callback?(sessionName)
-        anyCallback?(false)
+        anyCallback?()
     }
 
     public var hasAnyRemoteAttachment: Bool {

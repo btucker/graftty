@@ -27,11 +27,11 @@ public final class ActiveRemotePeerRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var entriesByID: [EntryID: StoredEntry] = [:]
     private var entryIDsByPeerID: [RemoteDeviceID: Set<EntryID>] = [:]
-    private var storedOnCountChanged: (@Sendable (Int) -> Void)?
+    private var storedOnCountChanged: (@Sendable () -> Void)?
 
     /// Invoked outside the registry's lock whenever the active peer entry count
-    /// changes. Observers hopping actors should re-check `count`.
-    public var onCountChanged: (@Sendable (Int) -> Void)? {
+    /// changes. Observers read `count` after hopping actors.
+    public var onCountChanged: (@Sendable () -> Void)? {
         get { lock.withLock { storedOnCountChanged } }
         set { lock.withLock { storedOnCountChanged = newValue } }
     }
@@ -55,21 +55,19 @@ public final class ActiveRemotePeerRegistry: @unchecked Sendable {
         lock.lock()
         entriesByID[entryID] = stored
         entryIDsByPeerID[peerID, default: []].insert(entryID)
-        let newCount = entriesByID.count
         let callback = storedOnCountChanged
         lock.unlock()
 
-        callback?(newCount)
+        callback?()
         return entryID
     }
 
     public func unregister(entryID: EntryID) {
         lock.lock()
         let removed = removeLocked(entryID: entryID)
-        let newCount = entriesByID.count
         let callback = removed ? storedOnCountChanged : nil
         lock.unlock()
-        callback?(newCount)
+        callback?()
     }
 
     public var entries: [Entry] {
@@ -86,39 +84,39 @@ public final class ActiveRemotePeerRegistry: @unchecked Sendable {
     }
 
     public func close(peerID: RemoteDeviceID) async {
-        let (entries, newCount, callback) = removeEntries(peerID: peerID)
-        if !entries.isEmpty { callback?(newCount) }
+        let (entries, callback) = removeEntries(peerID: peerID)
+        if !entries.isEmpty { callback?() }
         await close(entries)
     }
 
     public func close(peerID: RemoteDeviceID, fingerprint: RemoteIdentityFingerprint) async {
-        let (entries, newCount, callback) = removeEntries(peerID: peerID) { $0.entry.fingerprint == fingerprint }
-        if !entries.isEmpty { callback?(newCount) }
+        let (entries, callback) = removeEntries(peerID: peerID) { $0.entry.fingerprint == fingerprint }
+        if !entries.isEmpty { callback?() }
         await close(entries)
     }
 
     public func closeAll() async {
-        let (entries, newCount, callback) = removeAllEntries()
-        if !entries.isEmpty { callback?(newCount) }
+        let (entries, callback) = removeAllEntries()
+        if !entries.isEmpty { callback?() }
         await close(entries)
     }
 
-    private func removeAllEntries() -> ([StoredEntry], Int, (@Sendable (Int) -> Void)?) {
+    private func removeAllEntries() -> ([StoredEntry], (@Sendable () -> Void)?) {
         lock.lock()
         defer { lock.unlock() }
         let entries = Array(entriesByID.values)
         entriesByID.removeAll()
         entryIDsByPeerID.removeAll()
-        return (entries, 0, storedOnCountChanged)
+        return (entries, storedOnCountChanged)
     }
 
     private func removeEntries(
         peerID: RemoteDeviceID,
         matching predicate: (StoredEntry) -> Bool = { _ in true }
-    ) -> ([StoredEntry], Int, (@Sendable (Int) -> Void)?) {
+    ) -> ([StoredEntry], (@Sendable () -> Void)?) {
         lock.lock()
         defer { lock.unlock() }
-        guard let entryIDs = entryIDsByPeerID[peerID] else { return ([], entriesByID.count, nil) }
+        guard let entryIDs = entryIDsByPeerID[peerID] else { return ([], nil) }
 
         var removed: [StoredEntry] = []
         for entryID in entryIDs {
@@ -134,7 +132,7 @@ public final class ActiveRemotePeerRegistry: @unchecked Sendable {
         } else {
             entryIDsByPeerID.removeValue(forKey: peerID)
         }
-        return (removed, entriesByID.count, removed.isEmpty ? nil : storedOnCountChanged)
+        return (removed, removed.isEmpty ? nil : storedOnCountChanged)
     }
 
     @discardableResult

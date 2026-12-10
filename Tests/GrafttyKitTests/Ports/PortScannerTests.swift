@@ -402,6 +402,82 @@ struct PortScannerTests {
         #expect(await scanner.bindings(for: second).map(\.port) == [4000])
     }
 
+    @Test("Concurrent refreshedBindings during an in-flight scan coalesce backed-off pending panes and refreshAll delivers onChange before returning")
+    func concurrentRefreshedBindingsCoalesceForcedPendingPanes() async {
+        actor GateRunner: LsofRunner {
+            var holdFirst = false
+            var started = false
+            var continuation: CheckedContinuation<String?, Never>?
+            var output = """
+            node 1111 a 3u IPv4 0x1 0t0 TCP 127.0.0.1:3000 (LISTEN)
+            vite 2222 a 3u IPv4 0x2 0t0 TCP 127.0.0.1:4000 (LISTEN)
+            """
+            func holdNext() { holdFirst = true; started = false }
+            func run(pids: String) async -> String? {
+                if holdFirst {
+                    holdFirst = false
+                    started = true
+                    return await withCheckedContinuation { continuation = $0 }
+                }
+                return output
+            }
+            func release() {
+                continuation?.resume(returning: output)
+                continuation = nil
+            }
+        }
+        actor PIDMap {
+            var map: [PaneSlotID: pid_t] = [:]
+            func set(_ id: PaneSlotID, pid: pid_t) { map[id] = pid }
+            func resolve(_ ids: [PaneSlotID]) -> [PaneSlotID: pid_t] {
+                var out: [PaneSlotID: pid_t] = [:]
+                for id in ids { if let pid = map[id] { out[id] = pid } }
+                return out
+            }
+        }
+        @MainActor final class DeliveredBindings {
+            var map: [PaneSlotID: [PortBinding]] = [:]
+        }
+        let runner = GateRunner()
+        let pids = PIDMap()
+        let scanner = PortScanner(runner: runner, walker: StubProcessTreeWalker(result: []))
+        await scanner.setBatchPIDResolver { ids in await pids.resolve(ids) }
+        let delivered = await MainActor.run { DeliveredBindings() }
+        await scanner.setOnChange { id, list in delivered.map[id] = list }
+
+        let active = PaneSlotID(), p1 = PaneSlotID(), p2 = PaneSlotID()
+        await scanner.registerPane(active, shellPID: 999)
+        await scanner.registerPanePending(p1)
+        await scanner.registerPanePending(p2)
+        // Drive p1 and p2 into backoff (3 misses -> ticksRemaining = 1).
+        for _ in 0..<3 { await scanner.tick() }
+
+        // Start a background scan that skips backed-off p1 & p2 and pauses in socket scan.
+        await pids.set(p1, pid: 1111)
+        await pids.set(p2, pid: 2222)
+        await runner.holdNext()
+        let bgTick = Task { await scanner.tick() }
+        while !(await runner.started) { await Task.yield() }
+
+        // Two concurrent on-demand refreshes arrive while bgTick is in flight.
+        async let r1 = scanner.refreshedBindings(for: [p1])
+        async let r2 = scanner.refreshedBindings(for: [p2])
+        for _ in 0..<10 { await Task.yield() }
+        await runner.release()
+
+        let (b1, b2) = await (r1, r2)
+        await bgTick.value
+        #expect(b1.map(\.port) == [3000])
+        #expect(b2.map(\.port) == [4000])
+
+        // `refreshAll()` guarantees `onChange` has already populated the main-actor sink before returning.
+        let p3 = PaneSlotID()
+        await scanner.registerPane(p3, shellPID: 1111)
+        await scanner.refreshAll()
+        let published = await MainActor.run { delivered.map[p3]?.map(\.port) ?? [] }
+        #expect(published == [3000])
+    }
+
     @Test("""
 @spec PORTS-4.4: Tick clears bindings when previous scan had them but new scan has none
 """)

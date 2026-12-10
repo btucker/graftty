@@ -597,7 +597,10 @@ final class TerminalManager: ObservableObject {
             portScanSessionQuery = (queryID, launcher, task)
             Task { @MainActor [weak self] in
                 _ = await task.value
-                try? await Task.sleep(for: .seconds(2))
+                // Share results across concurrent/back-to-back callers within a
+                // short window well below the 2s scan cadence so the next tick
+                // always gets a fresh listing.
+                try? await Task.sleep(for: .milliseconds(500))
                 if self?.portScanSessionQuery?.id == queryID {
                     self?.portScanSessionQuery = nil
                 }
@@ -1150,8 +1153,8 @@ final class TerminalManager: ObservableObject {
         // Readiness proves a new shell exists, even if its PID was reused.
         if obsoleteShellPIDs.removeValue(forKey: terminalID) != nil {
             cachedShellPIDs[terminalID] = nil
-            portScanSessionQuery = nil
         }
+        portScanSessionQuery = nil
         if let scanner = portScanner {
             Task { await scanner.resetPendingBackoff(for: terminalID) }
         }
