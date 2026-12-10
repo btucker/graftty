@@ -20,6 +20,7 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
     private var connection: AgentChatConnection?
     private var opened = false
     private var inactive = false
+    private static let maximumPending = 16
     private var tasks: [UUID: Task<Void, Never>] = [:]
 
     public init(deviceID: RemoteDeviceID, opener: @escaping Opener) {
@@ -28,17 +29,22 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
     }
 
     public func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !inactive else { return }
+        guard tasks.count < Self.maximumPending else {
+            close(context)
+            return
+        }
         let bytes = Data(unwrapInboundIn(data).readableBytesView)
         guard bytes.count <= AgentChatClientMessage.maximumEncodedBytes,
               let message = try? JSONDecoder.shared.decode(AgentChatClientMessage.self, from: bytes) else {
-            context.close(promise: nil)
+            close(context)
             return
         }
         let channel = context.channel
         switch message {
         case .open(let worktreePath, let agentID, let names, let sinceSequence, let binding, let sessionToken):
             // One channel serves one tab for its whole life.
-            guard !opened else { context.close(promise: nil); return }
+            guard !opened else { close(context); return }
             opened = true
             let resumeCursor: AgentChatResumeCursor? = if let sinceSequence, let binding {
                 AgentChatResumeCursor(binding: binding, sinceSequence: sinceSequence, sessionToken: sessionToken)
@@ -82,7 +88,12 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
         }
     }
 
-    public func errorCaught(context: ChannelHandlerContext, error: Error) { context.close(promise: nil) }
+    public func errorCaught(context: ChannelHandlerContext, error: Error) { close(context) }
+
+    private func close(_ context: ChannelHandlerContext) {
+        inactive = true
+        context.close(promise: nil)
+    }
 
     public func channelInactive(context: ChannelHandlerContext) {
         inactive = true

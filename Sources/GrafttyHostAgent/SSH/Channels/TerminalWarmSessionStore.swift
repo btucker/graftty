@@ -75,7 +75,7 @@ final class OutputBackpressureGate: @unchecked Sendable {
 /// without creating a second `AsyncStream` iterator or losing any bytes.
 public final class TerminalStreamHub: @unchecked Sendable {
     public enum Event: Sendable {
-        case item(PagedTerminalRelayItem)
+        case item(PagedTerminalRelayItem, cursor: TerminalResumeCursor)
         case finished
     }
 
@@ -141,14 +141,35 @@ public final class TerminalStreamHub: @unchecked Sendable {
         return parked
     }
 
+    /// Queries missed bytes between `cursor` and `endCursor` from the hub's
+    /// single authoritative `deltaBuffer` without including items still queued
+    /// ahead in the forwarding pipe.
+    func delta(
+        for cursor: TerminalResumeCursor,
+        upTo endCursor: TerminalResumeCursor,
+        maxBytes: Int? = nil
+    ) -> Data? {
+        guard cursor.incarnation != 0,
+              cursor.incarnation == endCursor.incarnation,
+              cursor.mutationEpoch == endCursor.mutationEpoch else {
+            return nil
+        }
+        if cursor.lastSeq == endCursor.lastSeq {
+            return Data()
+        }
+        return lock.withLock {
+            deltaBuffer.delta(for: cursor, upToSeq: endCursor.lastSeq, maxBytes: maxBytes)
+        }
+    }
+
     /// Atomically checks `cursor` against the hub's delta buffer and, on a hit,
-    /// switches routing to `handler` while returning `(deltaBuffer, delta, pendingEvents)`
+    /// switches routing to `handler` while returning `(cursor, delta, pendingEvents)`
     /// so no bytes can slip between the delta snapshot and live forwarding.
     func reclaim(
         cursor: TerminalResumeCursor,
         backpressureGate: OutputBackpressureGate? = nil,
         handler: @escaping @Sendable (Event) -> Void
-    ) -> (deltaBuffer: TerminalOutputDeltaBuffer, delta: Data, pendingEvents: [PagedTerminalEvent])? {
+    ) -> (cursor: TerminalResumeCursor, delta: Data, pendingEvents: [PagedTerminalEvent])? {
         lock.withLock {
             guard !ended, case .parked(let pending) = sink else {
                 return nil
@@ -157,7 +178,7 @@ public final class TerminalStreamHub: @unchecked Sendable {
                 return nil
             }
             sink = .active(handler, backpressureGate)
-            return (deltaBuffer, delta, pending)
+            return (deltaBuffer.cursor, delta, pending)
         }
     }
 
@@ -182,15 +203,15 @@ public final class TerminalStreamHub: @unchecked Sendable {
             if let raw = stream as? any PagedTerminalRawForwardingStream {
                 for await item in raw.relayItems {
                     guard let self, !Task.isCancelled else { return }
-                    await self.dispatch(.item(item))
+                    await self.dispatchItem(item)
                 }
             } else {
                 for await event in stream.events {
                     guard let self, !Task.isCancelled else { return }
-                    await self.dispatch(.item(.event(event)))
+                    await self.dispatchItem(.event(event))
                 }
             }
-            await self?.dispatch(.finished)
+            await self?.dispatchFinished()
         }
         lock.withLock {
             if ended {
@@ -201,10 +222,10 @@ public final class TerminalStreamHub: @unchecked Sendable {
         }
     }
 
-    private func dispatch(_ event: Event) async {
+    private func dispatchItem(_ item: PagedTerminalRelayItem) async {
         // Apply bounded backpressure for live PTY output when an active
         // channel consumer is attached so a stalled viewer pauses the stream.
-        if case .item(.event(.output(let bytes))) = event, !bytes.isEmpty {
+        if case .event(.output(let bytes)) = item, !bytes.isEmpty {
             let activeGate: OutputBackpressureGate? = lock.withLock {
                 if case .active(_, let gate) = sink { return gate }
                 return nil
@@ -214,64 +235,83 @@ public final class TerminalStreamHub: @unchecked Sendable {
             }
         }
         enum Action {
+            case invoke((Event) -> Void, Event)
+            case closeStream
+            case none
+        }
+        let action: Action = lock.withLock {
+            switch item {
+            case .event(.output(let bytes)):
+                deltaBuffer.append(bytes)
+            case .event(.grid):
+                deltaBuffer.bumpMutationEpoch()
+            case .event(.checkpoint(let cp)):
+                deltaBuffer.reset(incarnation: cp.incarnation, bumpEpoch: deltaBuffer.incarnation == cp.incarnation)
+            case .rawBinary(let raw):
+                if case .checkpoint(let cp) = raw.metadata.event {
+                    deltaBuffer.reset(incarnation: cp.incarnation, bumpEpoch: deltaBuffer.incarnation == cp.incarnation)
+                }
+            case .event(.ended):
+                ended = true
+            case .event(.page), .event(.unavailable):
+                break
+            }
+            let postCursor = deltaBuffer.cursor
+            switch sink {
+            case .active(let handler, _):
+                return .invoke(handler, .item(item, cursor: postCursor))
+            case .parked(var pending):
+                switch item {
+                case .event(.output):
+                    break
+                case .event(.grid(let cols, let rows)):
+                    pending.append(.grid(cols: cols, rows: rows))
+                case .event(.checkpoint(let cp)):
+                    pending = [.checkpoint(cp)]
+                case .event(.ended):
+                    sink = .closed
+                    return .closeStream
+                case .rawBinary, .event(.page), .event(.unavailable):
+                    break
+                }
+                sink = .parked(pendingEvents: pending)
+                return .none
+            case .closed:
+                return .none
+            }
+        }
+        switch action {
+        case .invoke(let handler, let event):
+            handler(event)
+        case .closeStream:
+            let stream = self.stream
+            Task { await stream.close() }
+        case .none:
+            break
+        }
+    }
+
+    private func dispatchFinished() async {
+        enum Action {
             case invoke((Event) -> Void)
             case closeStream
             case none
         }
         let action: Action = lock.withLock {
-            switch event {
-            case .finished:
-                ended = true
-            case .item(let item):
-                switch item {
-                case .event(.output(let bytes)):
-                    deltaBuffer.append(bytes)
-                case .event(.grid):
-                    deltaBuffer.bumpMutationEpoch()
-                case .event(.checkpoint(let cp)):
-                    deltaBuffer.reset(incarnation: cp.incarnation, bumpEpoch: deltaBuffer.incarnation == cp.incarnation)
-                case .rawBinary(let raw):
-                    if case .checkpoint(let cp) = raw.metadata.event {
-                        deltaBuffer.reset(incarnation: cp.incarnation, bumpEpoch: deltaBuffer.incarnation == cp.incarnation)
-                    }
-                case .event(.ended):
-                    ended = true
-                case .event(.page), .event(.unavailable):
-                    break
-                }
-            }
+            ended = true
             switch sink {
             case .active(let handler, _):
                 return .invoke(handler)
-            case .parked(var pending):
-                switch event {
-                case .finished:
-                    sink = .closed
-                    return .closeStream
-                case .item(let item):
-                    switch item {
-                    case .event(.output):
-                        break
-                    case .event(.grid(let cols, let rows)):
-                        pending.append(.grid(cols: cols, rows: rows))
-                    case .event(.checkpoint(let cp)):
-                        pending = [.checkpoint(cp)]
-                    case .event(.ended):
-                        sink = .closed
-                        return .closeStream
-                    case .rawBinary, .event(.page), .event(.unavailable):
-                        break
-                    }
-                    sink = .parked(pendingEvents: pending)
-                    return .none
-                }
+            case .parked:
+                sink = .closed
+                return .closeStream
             case .closed:
                 return .none
             }
         }
         switch action {
         case .invoke(let handler):
-            handler(event)
+            handler(.finished)
         case .closeStream:
             let stream = self.stream
             Task { await stream.close() }
@@ -302,7 +342,7 @@ public actor TerminalWarmSessionStore {
 
     public struct ReclaimedSession: Sendable {
         public let hub: TerminalStreamHub
-        public let deltaBuffer: TerminalOutputDeltaBuffer
+        public let cursor: TerminalResumeCursor
         public let delta: Data
         public let pendingEvents: [PagedTerminalEvent]
     }
@@ -377,7 +417,7 @@ public actor TerminalWarmSessionStore {
         }
         return ReclaimedSession(
             hub: entry.hub,
-            deltaBuffer: reclaimed.deltaBuffer,
+            cursor: reclaimed.cursor,
             delta: reclaimed.delta,
             pendingEvents: reclaimed.pendingEvents
         )

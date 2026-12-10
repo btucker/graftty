@@ -18,8 +18,29 @@ final class TerminalOutputCreditGate: @unchecked Sendable {
     /// is one waiter: a repeated `shell` request can start a second forwarding
     /// task, and failing that one closes the channel.
     func reserve(_ bytes: Int) async throws {
-        let id = UUID()
         let bytes = UInt64(bytes)
+        // Fast path: when uncontended and the window has room, reserve inline
+        // without allocating a UUID, task cancellation handler, or continuation.
+        let fastPath: Result<Bool, Error> = lock.withLock {
+            if closed || Task.isCancelled || waiter != nil {
+                return .failure(CancellationError())
+            }
+            if fits(bytes) {
+                sent += bytes
+                return .success(true)
+            }
+            return .success(false)
+        }
+        switch fastPath {
+        case .success(true):
+            return
+        case .failure(let error):
+            throw error
+        case .success(false):
+            break
+        }
+
+        let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 lock.lock()

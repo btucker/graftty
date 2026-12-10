@@ -149,6 +149,8 @@ public actor PanesStateV3Broker {
     private var lastFetchedExcluded: Set<RemoteDeviceID> = []
     private var lastRawStructural: RawStructuralKey?
     private var hotRowCache: [String: (raw: WorktreePanes, hot: WorktreePanes)] = [:]
+    // Origin IDs observed in host data, including origins omitted by the last fetch.
+    private var knownRelayIDs: Set<RemoteDeviceID> = []
     private var needsFreshFetch = true
     private var nextEpoch: UInt64 = 0
     private var appliedEpoch: UInt64 = 0
@@ -326,6 +328,7 @@ public actor PanesStateV3Broker {
 
         appliedEpoch = epoch
         hotRowCache = updatedCache
+        updateKnownRelayIDs(worktrees, sidebar: structuralSidebar, excluded: fetchedExcluding)
         lastRawStructural = rawKey
         lastFetchedExcluded = fetchedExcluding
         needsFreshFetch = false
@@ -430,6 +433,7 @@ public actor PanesStateV3Broker {
 
         appliedEpoch = epoch
         hotRowCache = updatedCache
+        updateKnownRelayIDs(worktrees, sidebar: structuralSidebar, excluded: excluded)
         lastRawStructural = RawStructuralKey(worktrees: worktrees, sidebar: structuralSidebar, fetchedExcluding: excluded)
         latestUnfilteredHot = unfiltered
         latestResources = nextResources
@@ -501,6 +505,7 @@ public actor PanesStateV3Broker {
     }
 
     private func filter(_ unfiltered: PanesStateV3Snapshot, excluding directDeviceIDs: Set<RemoteDeviceID>) -> PanesStateV3Snapshot {
+        let directDeviceIDs = directDeviceIDs.intersection(knownRelayIDs)
         guard !directDeviceIDs.isEmpty else { return unfiltered }
         let (rows, sidebar) = RemoteRelayExclusion.filter(
             worktrees: unfiltered.worktrees,
@@ -527,10 +532,22 @@ public actor PanesStateV3Broker {
         }
     }
 
+    private func updateKnownRelayIDs(_ rows: [WorktreePanes], sidebar: SidebarSnapshot?, excluded: Set<RemoteDeviceID>) {
+        var ids = excluded.intersection(knownRelayIDs)
+        for row in rows {
+            if let origin = row.origin, origin.relayDepth > 0 { ids.insert(origin.deviceID) }
+        }
+        for project in sidebar?.projects ?? [] {
+            if let owner = project.owner, owner.relayDepth > 0 { ids.insert(owner.deviceID) }
+        }
+        if let localDeviceID { ids.remove(localDeviceID) }
+        knownRelayIDs = ids
+    }
+
     private func computeCommonExcluded() -> Set<RemoteDeviceID> {
         var iterator = subscribers.values.makeIterator()
         guard let first = iterator.next() else { return [] }
-        var common = first.directDeviceIDs
+        var common = first.directDeviceIDs.intersection(knownRelayIDs)
         while !common.isEmpty, let next = iterator.next() {
             common.formIntersection(next.directDeviceIDs)
         }

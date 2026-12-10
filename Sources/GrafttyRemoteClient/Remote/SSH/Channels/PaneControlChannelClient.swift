@@ -73,6 +73,7 @@ public final class PaneControlChannelClient: @unchecked Sendable {
                 parentChannel: parentChannel,
                 parentHandler: parentHandler,
                 subsystem: SSHChannelTypeNames.paneControl,
+                maximumBufferSize: (1 << 20) + 4,
                 reply: .written(wantReply: true),
                 policy: .init(
                     deadline: responseDeadline,

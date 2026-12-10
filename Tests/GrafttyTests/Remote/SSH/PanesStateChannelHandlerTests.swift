@@ -103,6 +103,26 @@ final class PanesStateChannelHandlerTests: XCTestCase {
         XCTAssertTrue(subscription.cancelled)
     }
 
+    /// @spec REMOTE-6.23: While a panes-state channel is unwritable, the host shall coalesce keepalive replies and send one pong when writability returns.
+    func testPongWaitsForWritableChannel() async throws {
+        let handler = PanesStateChannelHandler(subscribe: { _ in .init {} }, supportsKeepalive: true)
+        let channel = try await Self.channel(with: handler)
+        channel.isWritable = false
+        let ping = ByteBuffer(bytes: try JSONEncoder().encode(PanesStateMessage.ping))
+        try await channel.writeInbound(ping)
+        try await channel.writeInbound(ping)
+        let before = try await channel.readOutbound(as: ByteBuffer.self)
+        XCTAssertNil(before)
+        channel.isWritable = true
+        try await channel.testingEventLoop.executeInContext { channel.pipeline.fireChannelWritabilityChanged() }
+        let pong = try await channel.readOutbound(as: ByteBuffer.self)
+        let bytes = try XCTUnwrap(pong)
+        XCTAssertEqual(try JSONDecoder().decode(PanesStateMessage.self, from: Data(bytes.readableBytesView)), .pong)
+        let extra = try await channel.readOutbound(as: ByteBuffer.self)
+        XCTAssertNil(extra)
+        _ = try? await channel.finish()
+    }
+
     // MARK: - helpers
 
     private func makeWorktrees(count: Int) -> [WorktreePanes] {

@@ -46,6 +46,7 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate, Senda
     private let store: TrustedPeerStore
     private let expectedDeviceID: RemoteDeviceID?
     private let allowReplicationOnly: Bool
+    private let admitAuthenticated: (@Sendable () -> Bool)?
     private let activePeerRegistry: ActiveRemotePeerRegistry?
     private let closeActiveTransport: (@Sendable () async -> Void)?
     private let onActivePeerRegistered: (@Sendable (ActiveRemotePeerRegistry.EntryID) -> Void)?
@@ -66,12 +67,15 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate, Senda
     /// @spec REMOTE-34.17
     /// While a sign-in on a connection waits for approval, the host shall refuse every other sign-in on that connection without asking anyone.
     private let undecided = NIOLockedValueBox(false)
+    private static let maximumFailures = 5
+    private let failedAttempts = NIOLockedValueBox(0)
 
     public init(
         store: TrustedPeerStore,
         expectedDeviceID: RemoteDeviceID? = nil,
         allowReplicationOnly: Bool = false,
         activePeerRegistry: ActiveRemotePeerRegistry? = nil,
+        admitAuthenticated: (@Sendable () -> Bool)? = nil,
         closeActiveTransport: (@Sendable () async -> Void)? = nil,
         onActivePeerRegistered: (@Sendable (ActiveRemotePeerRegistry.EntryID) -> Void)? = nil,
         onAuthenticated: (@Sendable (RemoteDeviceID) -> Void)? = nil,
@@ -84,6 +88,7 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate, Senda
         self.expectedDeviceID = expectedDeviceID
         self.allowReplicationOnly = allowReplicationOnly
         self.activePeerRegistry = activePeerRegistry
+        self.admitAuthenticated = admitAuthenticated
         self.closeActiveTransport = closeActiveTransport
         self.onActivePeerRegistered = onActivePeerRegistered
         self.onAuthenticated = onAuthenticated
@@ -109,10 +114,14 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate, Senda
         request: NIOSSHUserAuthenticationRequest,
         responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>
     ) {
+        guard !attemptLimitReached else {
+            responsePromise.fail(SSHUserAuthError.tooManyAttempts)
+            return
+        }
         // REMOTE-34.17: one answer at a time, so a second sign-in cannot be
         // approved onto a connection that is already in use.
         guard !undecided.withLockedValue({ $0 }) else {
-            responsePromise.succeed(.failure)
+            reject(responsePromise)
             return
         }
         // The username never selects a trusted peer — REMOTE-8.3.
@@ -169,7 +178,7 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate, Senda
                                         responsePromise: promise
                                     )
                                 case .failure:
-                                    promise.succeed(.failure)
+                                    delegate.reject(promise)
                                 }
                             }
                         }
@@ -181,13 +190,13 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate, Senda
                 // identity. Treat it as auth failure rather than a channel error —
                 // succeed(.failure) sends a clean SSH_MSG_USERAUTH_FAILURE; fail(error)
                 // would tear the channel down with no SSH-layer error message.
-                responsePromise.succeed(.failure)
+                reject(responsePromise)
             }
         // REMOTE-8.2: reject every non-publickey method immediately.
         case .password, .hostBased, .none:
-            responsePromise.succeed(.failure)
+            reject(responsePromise)
         @unknown default:
-            responsePromise.succeed(.failure)
+            reject(responsePromise)
         }
     }
 
@@ -202,17 +211,21 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate, Senda
         username: String,
         responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>
     ) {
+        guard !attemptLimitReached else {
+            responsePromise.fail(SSHUserAuthError.tooManyAttempts)
+            return
+        }
         if let known {
             complete(known, fingerprint: fingerprint, responsePromise)
             return
         }
         guard let enroll, let token = RunnerEnrollmentToken(username: username) else {
-            responsePromise.succeed(.failure)
+            reject(responsePromise)
             return
         }
         switch enroll(token, publicKey) {
         case .refused:
-            responsePromise.succeed(.failure)
+            reject(responsePromise)
         case .enrolled(let peer):
             complete(peer, fingerprint: fingerprint, responsePromise)
         case .pending(let decision, let cancel):
@@ -240,13 +253,37 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate, Senda
         }
     }
 
+    private var attemptLimitReached: Bool {
+        failedAttempts.withLockedValue { $0 >= Self.maximumFailures }
+    }
+
+    private func reject(_ promise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>) {
+        let failures = failedAttempts.withLockedValue {
+            $0 += 1
+            return $0
+        }
+        guard failures < Self.maximumFailures else {
+            promise.fail(SSHUserAuthError.tooManyAttempts)
+            if failures == Self.maximumFailures, let closeActiveTransport {
+                Task { await closeActiveTransport() }
+            }
+            return
+        }
+        promise.succeed(.failure)
+    }
+
     private func complete(_ peer: TrustedPeer?, fingerprint: RemoteIdentityFingerprint,
                           _ responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>) {
+        guard !attemptLimitReached else {
+            responsePromise.fail(SSHUserAuthError.tooManyAttempts)
+            return
+        }
         guard let peer,
               Self.permitsAuthentication(peer, allowReplicationOnly: allowReplicationOnly),
-              expectedDeviceID == nil || peer.id == expectedDeviceID else {
+              expectedDeviceID == nil || peer.id == expectedDeviceID,
+              admitAuthenticated?() != false else {
             // Do not distinguish unknown, revoked, or unauthorized peers.
-            responsePromise.succeed(.failure)
+            reject(responsePromise)
             return
         }
         if let activePeerRegistry, let closeActiveTransport {
@@ -319,6 +356,7 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate, Senda
 
 public enum SSHUserAuthError: Error, Equatable {
     case unsupportedKeyFormat
+    case tooManyAttempts
 }
 
 /// Ensures an off-loop auth promise never leaks unfulfilled if the EventLoop

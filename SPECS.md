@@ -1016,7 +1016,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-12.82** When peers negotiate binary-v2 terminal paging, PagedTerminalBinary shall compress checkpoint and page payloads, decode both v1 and v2 frames losslessly, and reject decompressed payloads exceeding paging limits.
 
-**TERM-12.83** When a terminal client reports `visibility(.hidden)`, the host shall pause live PTY output streaming and replay only missed bytes on returning to `visible`; when `visibility(.preview)` is active, the host shall suppress raw live PTY streaming and throttle updates to compact viewport checkpoints.
+**TERM-12.83** When a terminal client reports `visibility(.hidden)`, the host shall pause live PTY output streaming and replay only missed bytes on returning to `visible`; when `visibility(.preview)` is active, the host shall suppress raw live PTY streaming, throttle updates to delta bytes when missed output is small and fall back to compact viewport checkpoints on overflow or above threshold, and replay missed delta bytes on returning to `visible` before forcing a full checkpoint.
 
 **TERM-12.84** When a client pipelines two or more history page requests in flight on a paged terminal channel, `TerminalSessionHandler` shall forward them in strict FIFO order without dropping concurrent requests and deliver each page back to the client.
 
@@ -4042,6 +4042,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-6.22** If the client observes a panes-state SSH child close after subsystem acceptance and before open completes, then open shall fail regardless of when the close callback runs.
 
+**REMOTE-6.23** While a panes-state channel is unwritable, the host shall coalesce keepalive replies and send one pong when writability returns.
+
 ### REMOTE-7.x — pane_control Channel
 
 **REMOTE-7.1** When a client opens a channel with `channel_type: "pane_control"` over an authenticated `RemoteHostConnection`, the host shall accept the channel only when the requesting trusted peer holds the `terminal_control` capability.
@@ -4071,6 +4073,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-8.5** While accepting a remote attach, the host shall negotiate SSH transport protection from swift-nio-ssh's bundled AEAD ciphers (`aes256-gcm@openssh.com`, `aes128-gcm@openssh.com`) and shall not negotiate any weak or legacy cipher.
 
 **REMOTE-8.6** When a paired connection starts with a classical SSH key exchange, the application shall keep the connection available and identify the classical exchange in its host list.
+
+**REMOTE-8.7** When a connection reaches five authentication attempts rejected by the Graftty delegate, the host shall terminate its sign-in and reject subsequent requests.
+
+**REMOTE-8.8** While SSH connections await authentication, the host shall track them under a separate limit and release a pending slot on authentication or disconnect.
 
 ### REMOTE-9.x
 
@@ -4127,6 +4133,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-9.27** When an SSH terminal attachment starts, the host shall pass the attached display owner's grid to the terminal factory, or the requesting client's PTY grid when there is no owner, before the factory can create a zmx session.
 
 **REMOTE-9.28** When a terminal client opens an SSH session with a known viewport, the application shall send that grid in the initial PTY request before shell startup, including after paging falls back to legacy attachment.
+
+**REMOTE-9.29** When a paged-v3 terminal receives a control frame before its attach request, the host shall close the child channel.
+
+**REMOTE-9.30** While a paged-v3 terminal attach is pending, the host shall accept at most sixteen trailing control frames and one MiB of trailing wire data.
 
 ### REMOTE-10.x
 
@@ -5220,7 +5230,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-36.11** When a client sends `pause` and later sends `resume(incarnation, mutationEpoch, lastSeq)` either on the same channel or across a brief reconnect via `TerminalAttachRequest`, the host shall replay only the missed PTY bytes when `(incarnation, mutationEpoch)` matches within the delta buffer without re-sending a full checkpoint.
 
-**REMOTE-36.12** Before feeding `WireDeflateStream`, the terminal host shall coalesce small outbound PTY writes over a 12–16 ms window and flush immediately upon synchronized-output ESU (`\x1b[?2026l`), reaching 32 KiB, or hitting an ordering barrier, reducing packet count by at least 5x during high-frequency spinner bursts.
+**REMOTE-36.12** Before feeding `WireDeflateStream`, the terminal host shall flush leading-edge and recent-input PTY output immediately, coalesce rapid follow-up writes over a 12–16 ms window (and use a zero coalesce window on relayed streams), and flush immediately upon synchronized-output ESU (`\x1b[?2026l`), reaching 32 KiB, or hitting an ordering barrier, reducing packet count by at least 5x during high-frequency spinner bursts.
 
 **REMOTE-36.13** When a Mac relay forwards compressed `PagedTerminalBinary` checkpoints and pages between peers sharing the same binary paging version, `RelayedPagedTerminalStream` and `TerminalSessionHandler` shall forward the opaque compressed wire bytes without inflating or re-encoding the payload.
 
@@ -5253,6 +5263,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-37.7** When RemoteWorktreeRelayRouter promotes snapshots with excludingDeviceIDs and updateRoutes disabled, it shall omit excluded remote Macs without clobbering existing alias routes, and MultiHostFeedState shall report live directly-connected device IDs.
 
 **REMOTE-37.8** When `PanesStateChannelClient.open()` opens a `panes-state-v3` channel, the client shall pipeline `.hello` on the same event-loop turn as `SubsystemRequest` while still surfacing `subsystemRejected` on older hosts, and `DirectSSHHostConnection` shall cache negotiated capability tiers for `panesState`, `agentChatV2`, and `chromeTabs` so subsequent opens skip rejected subsystems.
+
+**REMOTE-37.9** When a viewer advertises peer IDs absent from host relay data, the broker shall omit them from shared snapshot fetch exclusions.
 
 ## CHROME — Dedicated Chrome tabs
 
@@ -7353,6 +7365,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **SSH-1.23** When a user runs the standalone iPhone Tailcat check, the application shall verify an echo between two on-device peers and report the route and elapsed echo time.
 
 **SSH-1.24** If an SSH client repeats a shell request on a terminal channel that is attaching or attached, then the host shall refuse the repeat and keep the one existing attachment.
+
+**SSH-1.25** When a typed request channel has four unfinished mutations, the host shall close that child on the next request.
+
+**SSH-1.26** While multiplexed RPCs are unfinished, the host shall admit new requests only within the remaining decompressed byte budget and return each reservation when its response completes.
 
 ## TEST — TEST
 
