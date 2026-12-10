@@ -72,5 +72,40 @@ extension WorktreeListContent {
         }
         return nil
     }
+
+    /// Fetches a worktree drawing as compact SVG + hue and renders locally on iOS,
+    /// falling back transparently to host-rendered PNG on older hosts or render errors.
+    static func fetchWorktreeDrawing(
+        worktreeID: String,
+        revision: String,
+        using provider: RemoteConnectionProvider?
+    ) async -> Data? {
+        do {
+            let response = try await RelayedWorktreeManagementClient.send(
+                .worktreeIcon(worktreeID: worktreeID, revision: revision, preferSVG: true),
+                using: provider
+            )
+            switch response {
+            case .worktreeDrawing(let svg, let hue):
+                if let png = await Task.detached(priority: .userInitiated, operation: {
+                    WorktreeDrawingLocalRenderer.renderPNG(svg: svg, hue: hue, expectedRevision: revision)
+                }).value {
+                    return png
+                }
+                return await fetchIcon(
+                    .worktreeIcon(worktreeID: worktreeID, revision: revision, preferSVG: false),
+                    using: provider
+                )
+            case .icon(let data):
+                return data
+            default:
+                projectIconLogger.error("drawing refused: \(String(describing: response), privacy: .public)")
+                return nil
+            }
+        } catch {
+            projectIconLogger.error("drawing fetch failed: \(String(describing: error), privacy: .public)")
+            return nil
+        }
+    }
 }
 #endif

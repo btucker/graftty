@@ -46,16 +46,48 @@ public struct DelegatedConversationBackup {
 
     private func copy(_ row: NativeConversation, tree: DelegatedConversationWorktree, commit: String, to directory: URL,
                       fingerprint: RemoteIdentityFingerprint, send: @escaping ProjectSetupSend) async throws {
-        let reply = try await WorktreeConversationMigration.check(send(.projectSetup(.conversations(.export(path: tree.path, conversation: row.id, destinationID: nil)))))
-        guard case let .projectSetup(.conversations(.exported(id, snapshot))) = reply else { throw CocoaError(.fileReadCorruptFile) }
+        let receipt = directory.appendingPathComponent(NativeConversationStore.digest(Data(row.id.lowercased().utf8)) + ".json")
+        let store = NativeConversationStore(replicas: directory.appendingPathComponent("history"))
+        let previous = (try? Data(contentsOf: receipt)).flatMap { try? JSONDecoder().decode(Receipt.self, from: $0) }
+        let exportAction: ConversationTransferAction = .export(
+            path: tree.path,
+            conversation: row.id,
+            destinationID: nil,
+            fromOffset: previous?.source.size,
+            prefixSHA256: previous?.source.sha256
+        )
+        let reply = try await WorktreeConversationMigration.check(send(.projectSetup(.conversations(exportAction))))
+        let id: UUID
+        let snapshot: ConversationSnapshot
+        let confirmedOffset: Int
+        switch reply {
+        case let .projectSetup(.conversations(.exportedSuffix(exportID, snap, fromOffset: offset))):
+            id = exportID
+            snapshot = snap
+            confirmedOffset = offset
+        case let .projectSetup(.conversations(.exported(exportID, snap))):
+            id = exportID
+            snapshot = snap
+            confirmedOffset = 0
+        default:
+            throw CocoaError(.fileReadCorruptFile)
+        }
         do {
             guard snapshot.conversation.id == row.id, snapshot.size > 0, snapshot.size <= NativeConversationStore.limit else { throw CocoaError(.fileReadCorruptFile) }
-            let receipt = directory.appendingPathComponent(NativeConversationStore.digest(Data(row.id.lowercased().utf8)) + ".json")
-            let store = NativeConversationStore(replicas: directory.appendingPathComponent("history"))
-            let previous = (try? Data(contentsOf: receipt)).flatMap { try? JSONDecoder().decode(Receipt.self, from: $0) }
             let valid = await OffMainIO.run { store.hasCopy(snapshot, at: tree.path) }
             if !valid {
-                var data = Data()
+                // Load the prior replica lazily only when we actually need to download a suffix.
+                let previousBytes: Data?
+                if confirmedOffset > 0, let previous, confirmedOffset == previous.source.size, confirmedOffset <= snapshot.size {
+                    previousBytes = await OffMainIO.run {
+                        guard let cached = try? store.archive(previous.source, at: tree.path),
+                              cached.count == confirmedOffset else { return nil }
+                        return cached
+                    }
+                } else {
+                    previousBytes = nil
+                }
+                var data = previousBytes ?? Data()
                 while data.count < snapshot.size {
                     try Task.checkCancellation()
                     let reply = try await WorktreeConversationMigration.check(send(.projectSetup(.read(id, offset: data.count))))
@@ -64,7 +96,14 @@ public struct DelegatedConversationBackup {
                     data.append(bytes)
                 }
                 let received = data
-                try await OffMainIO.run { try store.receive(received, snapshot: snapshot, at: tree.path) }
+                try await OffMainIO.run {
+                    if let previousBytes {
+                        guard (try? store.suffix(after: previousBytes, in: received)) != nil else {
+                            throw CocoaError(.fileReadCorruptFile)
+                        }
+                    }
+                    try store.receive(received, snapshot: snapshot, at: tree.path)
+                }
             }
             try await OffMainIO.run {
                 if let previous, (previous.source.sha256 == snapshot.sha256 || store.hasCopy(previous.source, at: tree.path)),

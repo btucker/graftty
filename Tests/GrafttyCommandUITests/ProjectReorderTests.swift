@@ -66,7 +66,7 @@ struct ProjectReorderTests {
     #if os(macOS)
     @MainActor @Test func nativePressSelectsAndDragStartsSessionWithoutSelecting() throws {
         let view = RecordingProjectDragView(frame: NSRect(x: 0, y: 0, width: 100, height: 44))
-        let writer = try #require(ProjectDragPasteboardWriter(.init(projectID: "a")))
+        let writer = ProjectDragPasteboardWriter(.init(projectID: "a"))
         view.pasteboardWriter = writer
         var clicks = 0
         view.onClick = { clicks += 1 }
@@ -131,6 +131,69 @@ struct ProjectReorderTests {
             }
         }
         #expect(Set(selected) == Set(projects.map(\.id)))
+    }
+
+    @MainActor @Test func dragWritersLazyEncodeAndReuseAcrossUnchangedUpdates() throws {
+        let projectWriter = ProjectDragPasteboardWriter(.init(projectID: "proj-a"))
+        #expect(!projectWriter.hasEncodedPayload)
+        let projectData = try #require(projectWriter.pasteboardPropertyList(forType: ProjectDragPasteboardWriter.pasteboardType) as? Data)
+        #expect(projectWriter.hasEncodedPayload)
+        #expect(try JSONDecoder().decode(TransferableProjectMove.self, from: projectData).projectID == "proj-a")
+
+        let tabWriter = WorkspaceTabDragPasteboardWriter(session: "session-1")
+        #expect(!tabWriter.hasEncodedPayload)
+        let tabData = try #require(tabWriter.pasteboardPropertyList(forType: WorkspaceTabDragPasteboardWriter.pasteboardType) as? Data)
+        #expect(tabWriter.hasEncodedPayload)
+        #expect(try JSONDecoder().decode(WorkspaceTabDrag.self, from: tabData).session == "session-1")
+
+        // Repeated SwiftUI updates with unchanged IDs reuse writers without encoding.
+        let projectHost = NSHostingView(rootView: Text("Row")
+            .modifier(ProjectReorderTarget(projectID: "proj-a", allowsReordering: true, onSelect: {}, onDrop: { _, _ in })))
+        projectHost.frame = NSRect(x: 0, y: 0, width: 120, height: 44)
+        projectHost.layoutSubtreeIfNeeded()
+        let firstProjectSource = try #require(findSources(projectHost).first)
+        let initialProjectWriter = try #require(firstProjectSource.pasteboardWriter as? ProjectDragPasteboardWriter)
+        #expect(!initialProjectWriter.hasEncodedPayload)
+
+        projectHost.rootView = Text("Row Updated")
+            .modifier(ProjectReorderTarget(projectID: "proj-a", allowsReordering: true, onSelect: {}, onDrop: { _, _ in }))
+        projectHost.layoutSubtreeIfNeeded()
+        #expect(firstProjectSource.pasteboardWriter as? ProjectDragPasteboardWriter === initialProjectWriter)
+        #expect(!initialProjectWriter.hasEncodedPayload)
+
+        // Changing projectID replaces the writer; disabling reordering clears it.
+        projectHost.rootView = Text("Row B")
+            .modifier(ProjectReorderTarget(projectID: "proj-b", allowsReordering: true, onSelect: {}, onDrop: { _, _ in }))
+        projectHost.layoutSubtreeIfNeeded()
+        let replacedProjectWriter = try #require(firstProjectSource.pasteboardWriter as? ProjectDragPasteboardWriter)
+        #expect(replacedProjectWriter !== initialProjectWriter)
+        #expect(replacedProjectWriter.payload.projectID == "proj-b")
+        #expect(!replacedProjectWriter.hasEncodedPayload)
+
+        projectHost.rootView = Text("Row Disabled")
+            .modifier(ProjectReorderTarget(projectID: "proj-b", allowsReordering: false, onSelect: {}, onDrop: { _, _ in }))
+        projectHost.layoutSubtreeIfNeeded()
+        #expect(firstProjectSource.pasteboardWriter == nil)
+
+        let tabHost = NSHostingView(rootView: Text("Tab").workspaceTabDragSource("session-1", onSelect: {}))
+        tabHost.frame = NSRect(x: 0, y: 0, width: 120, height: 32)
+        tabHost.layoutSubtreeIfNeeded()
+        let firstTabSource = try #require(findSources(tabHost).first)
+        let initialTabWriter = try #require(firstTabSource.pasteboardWriter as? WorkspaceTabDragPasteboardWriter)
+        #expect(!initialTabWriter.hasEncodedPayload)
+
+        tabHost.rootView = Text("Tab Updated").workspaceTabDragSource("session-1", onSelect: {})
+        tabHost.layoutSubtreeIfNeeded()
+        #expect(firstTabSource.pasteboardWriter as? WorkspaceTabDragPasteboardWriter === initialTabWriter)
+        #expect(!initialTabWriter.hasEncodedPayload)
+
+        // Changing session replaces the writer without eager encoding.
+        tabHost.rootView = Text("Tab 2").workspaceTabDragSource("session-2", onSelect: {})
+        tabHost.layoutSubtreeIfNeeded()
+        let replacedTabWriter = try #require(firstTabSource.pasteboardWriter as? WorkspaceTabDragPasteboardWriter)
+        #expect(replacedTabWriter !== initialTabWriter)
+        #expect(replacedTabWriter.session == "session-2")
+        #expect(!replacedTabWriter.hasEncodedPayload)
     }
 
     @MainActor private func findSources(_ view: NSView) -> [SidebarRowDragSourceView] {

@@ -471,6 +471,7 @@ private extension Data {
 final class RelayedTerminalByteStream:
     GrafttyKit.TerminalByteStream,
     GrafttyKit.TerminalSizeReporting,
+    GrafttyKit.TerminalStreamControlForwarding,
     @unchecked Sendable {
     let inboundBytes: AsyncStream<Data>
     fileprivate var pagedEvents: AsyncStream<PagedTerminalEvent> {
@@ -485,6 +486,26 @@ final class RelayedTerminalByteStream:
             default: break
             }
             return event
+        }, onCancel: { buffer.cancel() })
+    }
+
+    fileprivate var pagedRelayItems: AsyncStream<PagedTerminalRelayItem> {
+        let buffer = pagedBuffer
+        return AsyncStream(unfolding: { [self] in
+            guard let item = await buffer.nextItem() else { return nil }
+            switch item {
+            case .event(.checkpoint(let checkpoint)):
+                reportPTYSize(cols: checkpoint.cols, rows: checkpoint.rows)
+            case .event(.grid(let cols, let rows)):
+                reportPTYSize(cols: cols, rows: rows)
+            case .rawBinary(let raw):
+                if let grid = raw.metadata.checkpointGrid {
+                    reportPTYSize(cols: grid.cols, rows: grid.rows)
+                }
+            default:
+                break
+            }
+            return item
         }, onCancel: { buffer.cancel() })
     }
 
@@ -526,14 +547,16 @@ final class RelayedTerminalByteStream:
         }, onCancel: { buffer.cancel() })
         self.receiveTask = Task { [weak self] in
             guard let self else { return }
-            await client.sendHello(
-                clientID: displayClientID,
-                kind: .mac,
-                role: .interactive,
-                visible: true,
-                cols: 80,
-                rows: 24
-            )
+            if !client.didBundleHello {
+                await client.sendHello(
+                    clientID: displayClientID,
+                    kind: .mac,
+                    role: .interactive,
+                    visible: true,
+                    cols: 80,
+                    rows: 24
+                )
+            }
             while !Task.isCancelled {
                 do {
                     switch try await client.receive() {
@@ -549,6 +572,8 @@ final class RelayedTerminalByteStream:
                         break
                     case .paged(let event):
                         guard paged, await self.enqueuePagedEvent(event) else { await self.close(); return }
+                    case .rawPaged(let raw):
+                        guard paged, await self.enqueueRelayItem(.rawBinary(raw)) else { await self.close(); return }
                     }
                 } catch {
                     if paged, case TerminalSessionClient.ClientError.sessionEnded(let status) = error {
@@ -627,14 +652,7 @@ final class RelayedTerminalByteStream:
     /// stops this relay's reads, which paces the upstream host. Overflow stays
     /// fatal because skipping VT bytes would corrupt the replay.
     private func enqueuePagedEvent(_ event: PagedTerminalEvent) async -> Bool {
-        await pagedBuffer.waitForCapacity()
-        switch pagedBuffer.enqueue(event) {
-        case .accepted: return true
-        case .finished: return false
-        case .overflow:
-            Self.trace.error("Relayed terminal output exceeded its bounded queue")
-            return false
-        }
+        await enqueueRelayItem(.event(event))
     }
 
     private func handleTextFrame(_ text: String) {
@@ -645,7 +663,8 @@ final class RelayedTerminalByteStream:
             handleOwnershipSnapshot(snapshot)
         case .grid(let cols, let rows):
             reportPTYSize(cols: cols, rows: rows)
-        case .resize, .hello, .takeControl, .ownerResize, .imagePaste:
+        case .resize, .hello, .takeControl, .ownerResize, .imagePaste,
+             .visibility, .pause, .resume, .streamSync, .resumeAck:
             break
         }
     }
@@ -706,6 +725,34 @@ final class RelayedTerminalByteStream:
         try await client.send(.text(try PagedTerminalEnvelope(request: request).encoded()))
     }
 
+    func forwardVisibility(_ visibility: TerminalVisibility) async {
+        guard lock.withLock({ !closed }) else { return }
+        await client.sendVisibility(visibility)
+    }
+
+    func forwardPause() async {
+        guard lock.withLock({ !closed }) else { return }
+        await client.sendPause()
+    }
+
+    func forwardResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async {
+        guard lock.withLock({ !closed }) else { return }
+        await client.sendResume(incarnation: incarnation, mutationEpoch: mutationEpoch, lastSeq: lastSeq)
+    }
+
+    private func enqueueRelayItem(_ item: PagedTerminalRelayItem) async -> Bool {
+        await pagedBuffer.waitForCapacity()
+        switch pagedBuffer.enqueueItem(item) {
+        case .accepted:
+            return true
+        case .finished:
+            return false
+        case .overflow:
+            Self.trace.error("Downstream terminal relay buffer overflowed")
+            return false
+        }
+    }
+
     private func claimControlIfNeededLocked() -> Bool {
         guard !closed, !claimedControl else { return false }
         claimedControl = true
@@ -714,9 +761,15 @@ final class RelayedTerminalByteStream:
 }
 
 /// Keeps snapshot dimensions and history framing intact across the hop.
-/// A separate wrapper lets legacy attachments retain their byte-stream contract.
-final class RelayedPagedTerminalStream: GrafttyKit.PagedTerminalStream, GrafttyKit.TerminalSizeReporting, @unchecked Sendable {
+/// Conforms to `PagedTerminalRawForwardingStream` so compressed `PagedTerminalBinary`
+/// checkpoints and pages pass through without decode/re-encode copies.
+final class RelayedPagedTerminalStream:
+    GrafttyKit.PagedTerminalRawForwardingStream,
+    GrafttyKit.TerminalSizeReporting,
+    GrafttyKit.TerminalStreamControlForwarding,
+    @unchecked Sendable {
     var events: AsyncStream<PagedTerminalEvent> { stream.pagedEvents }
+    var relayItems: AsyncStream<PagedTerminalRelayItem> { stream.pagedRelayItems }
     private let stream: RelayedTerminalByteStream
     var onPTYSize: ((UInt16, UInt16) -> Void)? {
         get { stream.onPTYSize }
@@ -734,4 +787,9 @@ final class RelayedPagedTerminalStream: GrafttyKit.PagedTerminalStream, GrafttyK
     func close() async { await stream.close() }
     func requestHistory(_ request: PagedTerminalHistoryRequest) async throws { try await stream.request(.history(request)) }
     func requestCheckpoint() async throws { try await stream.request(.checkpoint) }
+    func forwardVisibility(_ visibility: TerminalVisibility) async { await stream.forwardVisibility(visibility) }
+    func forwardPause() async { await stream.forwardPause() }
+    func forwardResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async {
+        await stream.forwardResume(incarnation: incarnation, mutationEpoch: mutationEpoch, lastSeq: lastSeq)
+    }
 }

@@ -5,6 +5,7 @@ import Testing
 @testable import GrafttyKit
 @testable import Graftty
 import GrafttyKitTestSupport
+import GrafttyTestSupport
 
 @Suite("WorktreeMonitorBridge event-driven refresh", .serialized)
 struct WorktreeMonitorBridgeTests {
@@ -140,6 +141,88 @@ struct WorktreeMonitorBridgeTests {
             compute.calledPaths == ["/repo/a", "/repo/b"]
         }
         #expect(compute.callCount(for: "/repo/closed") == 0)
+    }
+
+    @Test func originRefChangeAfterRepoFetchSkipsDuplicateRefreshUntilRefsMoveAgain() async throws {
+        let root = try makeTempDir(prefix: "graftty-bridge-fetch-dedup")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let upstream = root.appendingPathComponent("upstream.git")
+        let clone = root.appendingPathComponent("clone")
+        let other = root.appendingPathComponent("other")
+        try FileManager.default.createDirectory(at: upstream, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        func runGit(_ args: [String], at dir: URL) async throws {
+            _ = try await GitRunner.run(args: args, at: dir.path)
+        }
+        try await runGit(["init", "--bare", "-b", "main"], at: upstream)
+        try await runGit(["init", "-b", "main"], at: other)
+        try await runGit(["config", "user.name", "Test"], at: other)
+        try await runGit(["config", "user.email", "test@test.com"], at: other)
+        try "alpha\n".write(to: other.appendingPathComponent("file.txt"), atomically: true, encoding: .utf8)
+        try await runGit(["add", "file.txt"], at: other)
+        try await runGit(["commit", "-m", "init"], at: other)
+        try await runGit(["remote", "add", "origin", upstream.path], at: other)
+        try await runGit(["push", "-u", "origin", "main"], at: other)
+        try await runGit(["clone", upstream.path, clone.path], at: root)
+        try "beta\n".write(to: other.appendingPathComponent("file.txt"), atomically: true, encoding: .utf8)
+        try await runGit(["commit", "-am", "second"], at: other)
+        try await runGit(["push", "origin", "main"], at: other)
+
+        let compute = RecordingStatsCompute()
+        let remoteBranchLister = RecordingRemoteBranchLister(results: [clone.path: .success(["main"])])
+        let (statsStore, bridge) = await MainActor.run { () -> (WorktreeStatsStore, WorktreeMonitorBridge) in
+            let statsStore = WorktreeStatsStore(compute: compute.function)
+            statsStore.seedDefaultBranchForTesting("main", forRepo: clone.path)
+            let remoteBranchStore = RemoteBranchStore(list: { repoPath in
+                try await remoteBranchLister.list(repoPath: repoPath)
+            })
+            let prStore = PRStatusStore(
+                executor: NoopCLIExecutor(),
+                fetcherFor: { _ in nil },
+                detectHost: { _ in nil },
+                remoteBranchStore: remoteBranchStore
+            )
+            let stateBox = AppStateBox(AppState(
+                repos: [
+                    RepoEntry(
+                        path: clone.path,
+                        displayName: "clone",
+                        worktrees: [WorktreeEntry(path: clone.path, branch: "main", state: .running)]
+                    )
+                ],
+                selectedWorktreePath: nil
+            ))
+            let bridge = WorktreeMonitorBridge(
+                appState: Binding(get: { stateBox.state }, set: { stateBox.state = $0 }),
+                statsStore: statsStore,
+                prStatusStore: prStore,
+                remoteBranchStore: remoteBranchStore
+            )
+            return (statsStore, bridge)
+        }
+
+        await statsStore.performRepoFetchForTesting(
+            repoPath: clone.path,
+            worktrees: [(path: clone.path, branch: "main")]
+        )
+        try await waitUntil(timeout: 5.0) { compute.callCount(for: clone.path) == 1 && !statsStore.isInFlightForTesting(clone.path) }
+
+        // Delayed FSEvent for the exact fetch above must NOT trigger a second compute.
+        // Awaiting remoteBranchLister.invocations == 1 deterministically proves
+        // `await store.handleOriginRefChange(...)` already completed inside the bridge Task.
+        bridge.worktreeMonitorDidDetectOriginRefChange(WorktreeMonitor(), repoPath: clone.path)
+        try await waitUntil(timeout: 5.0) { await remoteBranchLister.invocations(for: clone.path) == 1 }
+        let inFlightAfterDuplicate = await MainActor.run { statsStore.isInFlightForTesting(clone.path) }
+        #expect(!inFlightAfterDuplicate)
+        #expect(compute.callCount(for: clone.path) == 1)
+
+        // A later external origin ref update MUST still trigger a refresh.
+        try "gamma\n".write(to: other.appendingPathComponent("file.txt"), atomically: true, encoding: .utf8)
+        try await runGit(["commit", "-am", "third"], at: other)
+        try await runGit(["push", "origin", "main"], at: other)
+        try await runGit(["fetch", "origin"], at: clone)
+        bridge.worktreeMonitorDidDetectOriginRefChange(WorktreeMonitor(), repoPath: clone.path)
+        try await waitUntil(timeout: 5.0) { compute.callCount(for: clone.path) == 2 }
     }
 
     @MainActor

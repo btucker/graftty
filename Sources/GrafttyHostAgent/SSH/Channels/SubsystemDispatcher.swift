@@ -39,6 +39,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
     private let panesStateV3Subscribe: PanesStateChannelHandler.V3Subscribe?
     private let chromeTabMutator: ChromeTabChannelHandler.Mutator?
     private let chromeTabOnDisconnect: ChromeTabChannelHandler.OnDisconnect
+    private let chromeTabRegisterFrameSink: ChromeTabChannelHandler.RegisterFrameSink?
     private let agentChatOpener: AgentChatChannelHandler.Opener?
     private let paneControlMutator: PaneControlChannelHandler.Mutator
     private let worktreeManagementMutator: WorktreeManagementChannelHandler.Mutator
@@ -84,6 +85,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
         worktreeManagementMutator: WorktreeManagementChannelHandler.Mutator? = nil,
         chromeTabMutator: ChromeTabChannelHandler.Mutator? = nil,
         chromeTabOnDisconnect: @escaping ChromeTabChannelHandler.OnDisconnect = { _ in },
+        chromeTabRegisterFrameSink: ChromeTabChannelHandler.RegisterFrameSink? = nil,
         agentChatOpener: AgentChatChannelHandler.Opener? = nil,
         ownershipStore: SessionDisplayOwnershipStore,
         ownershipBroadcaster: DisplayOwnershipBroadcaster,
@@ -121,6 +123,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
         self.panesStateV3Subscribe = panesStateV3Subscribe
         self.chromeTabMutator = chromeTabMutator
         self.chromeTabOnDisconnect = chromeTabOnDisconnect
+        self.chromeTabRegisterFrameSink = chromeTabRegisterFrameSink
         self.agentChatOpener = agentChatOpener
         self.paneControlMutator = paneControlMutator
         self.worktreeManagementMutator = worktreeManagementMutator ?? { _ in
@@ -225,19 +228,23 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
             return
         }
         switch request.subsystem {
-        case SSHChannelTypeNames.terminalPaged, SSHChannelTypeNames.terminalPagedV2:
+        case SSHChannelTypeNames.terminalPaged,
+             SSHChannelTypeNames.terminalPagedV2,
+             SSHChannelTypeNames.terminalPagedV3:
             guard let pagedFactory else {
                 refuse(request, context: context)
                 return
             }
             dispatched = true
             do {
-                let compressedOutput = request.subsystem == SSHChannelTypeNames.terminalPagedV2
+                let compressedOutput = request.subsystem != SSHChannelTypeNames.terminalPaged
+                let singleRTTAttach = request.subsystem == SSHChannelTypeNames.terminalPagedV3
                 try context.pipeline.syncOperations.addHandler(TerminalSessionHandler(
                     streamFactory: streamFactory, pagedFactory: pagedFactory,
                     ownershipStore: ownershipStore, ownershipBroadcaster: ownershipBroadcaster,
                     deviceID: deviceIDProvider() ?? RemoteDeviceID.generate(), defaultKind: displayKindProvider(),
-                    compressedOutput: compressedOutput
+                    compressedOutput: compressedOutput,
+                    singleRTTAttach: singleRTTAttach
                 ), position: .after(self))
                 if request.wantReply { context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil) }
                 context.pipeline.syncOperations.removeHandler(context: context, promise: nil)
@@ -316,6 +323,22 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
             return ChromeTabChannelHandler(
                 deviceID: deviceID, mutator: mutator, onDisconnect: dispatcher.chromeTabOnDisconnect,
                 binaryResponses: true
+            )
+        },
+        SSHChannelTypeNames.chromeTabsV3: SubsystemSpec(
+            maximumBufferSize: ChromeTabRequest.maximumRequestBytes + 16,
+            compressed: true,
+            maxDecompressedBytes: ChromeTabRequest.maximumRequestBytes
+        ) { dispatcher in
+            guard dispatcher.worktreeManagementAllowed(),
+                  let deviceID = dispatcher.deviceIDProvider(),
+                  let mutator = dispatcher.chromeTabMutator,
+                  let registerFrameSink = dispatcher.chromeTabRegisterFrameSink else { return nil }
+            return ChromeTabChannelHandler(
+                deviceID: deviceID, mutator: mutator, onDisconnect: dispatcher.chromeTabOnDisconnect,
+                binaryResponses: true,
+                serverPush: true,
+                registerFrameSink: registerFrameSink
             )
         },
         SSHChannelTypeNames.agentChat: SubsystemSpec(

@@ -279,8 +279,11 @@ public final class RemoteConnectionCoordinator {
                 await self.closeDetachedConnections(teardown)
                 self.finishConnectionTeardown()
             }
-        } else if connectionTeardownTask == nil {
-            connectionsAllowed = true
+        } else {
+            Task { await RemoteTailcatPeerPool.cancelScheduledEvictions() }
+            if connectionTeardownTask == nil {
+                connectionsAllowed = true
+            }
         }
     }
 
@@ -656,6 +659,9 @@ public final class RemoteConnectionCoordinator {
         snapshotCache.remove(hostID: deviceID)
         HostSnapshotCache().remove(hostID: deviceID)
         if let fingerprint = existingPin?.fingerprint {
+            if let endpoint = try? tailcatEndpoint(fingerprint) {
+                await RemoteTailcatPeerPool.invalidate(address: endpoint.address)
+            }
             try? clearTailcatEndpoint(fingerprint)
         }
         do {
@@ -922,6 +928,8 @@ public final class RemoteConnectionCoordinator {
         connectionTeardownTask = nil
         if desiredConnectionsAllowed {
             connectionsAllowed = true
+        } else {
+            Task { await RemoteTailcatPeerPool.scheduleBackgroundEviction() }
         }
     }
 

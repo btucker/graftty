@@ -307,7 +307,13 @@ struct SingleSessionView: View {
         // expands back into the keyboard safe area.
         .ignoresSafeArea(.keyboard, edges: isTerminalSheet || compactWorkspace != nil ? .bottom : [])
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topSafeAreaInset = $0 }
-        .onAppear { agentLaunchSelection.activate() }
+        .onAppear {
+            agentLaunchSelection.activate()
+            client?.setVisibility(showsChat ? .hidden : .visible)
+        }
+        .onChange(of: showsChat) { _, isChat in
+            client?.setVisibility(isChat ? .hidden : .visible)
+        }
         .onDisappear { agentLaunchSelection.invalidate() }
         .onChange(of: compactWorkspace) { _, workspace in
             if let session = agentLaunchSelection.takeReady(in: workspace) { selectWorkspaceSession(session) }

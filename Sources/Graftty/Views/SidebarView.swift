@@ -149,6 +149,7 @@ struct SidebarView: View {
     }
 
     @State private var projectionCache = SidebarProjectionCache<ProjectionInputs, Projection>()
+    @State private var pinnedTileCache = PinnedTileShelfCache()
 
     private var projection: Projection {
         let inputs = ProjectionInputs(local: localWorktrees, projects: projects,
@@ -210,10 +211,11 @@ struct SidebarView: View {
                 $0.owner.map { remote.authoritativeOwnerIDs.contains($0.deviceID) } == true
             }.map(\.id))
         let local = iconStore.navigationLocalRows
+        // Reuse the cached merged projection before reconcile may rotate `contextVersion`.
+        let merged = projection.list.merged
         navigation.reconcile(worktrees: local + remote.worktrees, projects: projects,
             authoritativeProjectIDs: authoritativeProjects)
         // Store the merged id, so the selection outlives whichever host set it.
-        let merged = makeMerged(local: local)
         let selected = merged.selectedProjectID(for: navigation.selectedProjectID)
         let fallback = appState.repos.first(where: { repo in repo.worktrees.contains { $0.path == selectedLocalWorktreePath } })
             .map { merged.mergedID(forMember: localProjectID($0)) } ?? merged.projects.first?.id
@@ -732,9 +734,16 @@ struct SidebarView: View {
     @ViewBuilder
     private func pinnedTiles(_ rows: [MergedWorktreeRow], project: MergedProject,
                              projection: Projection) -> some View {
-        let items = PinnedTilePile.items(from: rows, localDeviceID: owner.deviceID)
         let selectedRowID = rows.first(where: isSelectedPinnedRow)?.id
-        let labels = PinnedTilePile.singleTileLabels(for: items, selectedRowID: selectedRowID)
+        let shelf = pinnedTileCache.entry(
+            for: projection.list,
+            projectID: project.id,
+            rows: rows,
+            localDeviceID: owner.deviceID,
+            selectedRowID: selectedRowID
+        )
+        let items = shelf.items
+        let labels = shelf.labels
         let repo = localRepo(in: project)
         let grid = PinnedTileShelfContent(
             items: items,

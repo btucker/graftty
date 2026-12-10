@@ -490,6 +490,26 @@ struct NativeConversationStore: Sendable {
         return data
     }
 
+    /// Loads an already-stored replica matching `(path, conversation, prefixSHA256)`
+    /// whose length equals `offset` and SHA-256 equals `prefixSHA256`, enabling
+    /// append-only suffix transfers without re-sending the verified prefix.
+    func archiveByPrefix(conversation: NativeConversation, at path: String, offset: Int, prefixSHA256: String) throws -> Data? {
+        guard offset > 0, offset <= Self.limit, prefixSHA256.utf8.count == 64,
+              prefixSHA256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            return nil
+        }
+        let id = try session(conversation)
+        let url = replicas.appendingPathComponent(Self.digest(Data(path.utf8)))
+            .appendingPathComponent(conversation.provider.rawValue)
+            .appendingPathComponent(id.uuidString)
+            .appendingPathComponent(prefixSHA256 + ".jsonl")
+        guard let data = try? NativeHistoryFile.read(url, under: replicas, limit: offset),
+              data.count == offset, Self.digest(data) == prefixSHA256 else {
+            return nil
+        }
+        return data
+    }
+
     func hasCopy(_ snapshot: ConversationSnapshot, at path: String) -> Bool {
         (try? archive(snapshot, at: path)) != nil
     }
@@ -565,7 +585,7 @@ struct NativeConversationStore: Sendable {
 
     /// Compare newline-delimited records independently. A provider can change JSON key order
     /// on a round trip. Only the verified suffix is taken from the incoming history.
-    private func suffix(after prefix: Data, in candidate: Data) throws -> Data? {
+    func suffix(after prefix: Data, in candidate: Data) throws -> Data? {
         if candidate.starts(with: prefix) { return candidate.dropFirst(prefix.count) }
         var left = prefix.startIndex
         var right = candidate.startIndex

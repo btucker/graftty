@@ -16,6 +16,8 @@ public enum SSHChannelTypeNames {
     /// Duplex team discovery and messaging between authenticated Macs.
     public static let chromeTabs = "chrome-tabs-v1@graftty.dev"
     public static let chromeTabsV2 = "chrome-tabs-v2@graftty.dev"
+    /// Duplex compressed ChromeTab channel with server-pushed binary JPEG frames.
+    public static let chromeTabsV3 = "chrome-tabs-v3@graftty.dev"
     public static let team = "team@graftty.dev"
     public static let teamV2 = "team-v2@graftty.dev"
 
@@ -27,6 +29,8 @@ public enum SSHChannelTypeNames {
     public static let terminalPaged = "terminal-paged-v1@graftty.dev"
     /// Paged terminal with streaming deflate output and binary-v2 compressed snapshots.
     public static let terminalPagedV2 = "terminal-paged-v2@graftty.dev"
+    /// Single-RTT paged terminal attach with streaming deflate, visibility, and pause/resume.
+    public static let terminalPagedV3 = "terminal-paged-v3@graftty.dev"
     /// Server-pushed snapshots of `[WorktreePanes]`. One channel per
     /// `RemoteHostConnection`.
     public static let panesState: String = "panes-state@graftty.dev"

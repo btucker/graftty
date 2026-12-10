@@ -16,7 +16,7 @@ final class SidebarHostController: ObservableObject {
     /// window by `refreshHostData`. A window with a collapsed sidebar still
     /// needs them for its breadcrumb and header.
     @Published private(set) var projects: [SidebarProject] = []
-    @Published private(set) var remoteSidebar = RemoteSidebar()
+    private(set) var remoteSidebar = RemoteSidebar()
     /// The initial snapshot and later changes to window navigation inputs.
     private(set) var navigationLocalRows: [WorktreePanes] = []
     private var sleepingSnapshot = RemoteMacsModel.SleepingSnapshot()
@@ -68,15 +68,16 @@ final class SidebarHostController: ObservableObject {
         if projects != snapshot.projects { projects = snapshot.projects }
         let next = RemoteSidebar(projects: remote.projects, worktrees: remote.worktrees,
                                  authoritativeOwnerIDs: remote.authoritativeOwnerIDs)
-        let remoteChanged = remoteSidebar != next
-        if remoteChanged { remoteSidebar = next }
+        let remoteNavigationChanged = !Self.remoteSidebarsEqualIgnoringPaneTitles(remoteSidebar, next)
+        remoteSidebar = next
         let rows = localRows?() ?? sidebarLocalWorktrees(state: state.wrappedValue, owner: owner, titles: [:], liveness: [:],
                                                          metadataCache: localMetadata, rowCache: localRowCache)
+        let localNavigationChanged = !Self.worktreesEqualIgnoringPaneTitles(navigationLocalRows, rows)
+        navigationLocalRows = rows
         let sleeping = remoteMacsModel.sleepingSnapshot()
-        if hostDataRevision == 0 || navigationProjects != snapshot.projects || remoteChanged
-            || navigationLocalRows != rows || sleepingSnapshot != sleeping {
+        if hostDataRevision == 0 || navigationProjects != snapshot.projects || remoteNavigationChanged
+            || localNavigationChanged || sleepingSnapshot != sleeping {
             navigationProjects = snapshot.projects
-            navigationLocalRows = rows
             sleepingSnapshot = sleeping
             hostDataRevision += 1
         }
@@ -168,13 +169,17 @@ final class SidebarHostController: ObservableObject {
             return RemoteDeviceID.generate()
         }
     }
+    private var iconsRevision: UInt64 = 0
     @Published private(set) var icons: [String: Data] = [:] {
         didSet {
+            var changed = false
             // Drawing colors avoid the project icon's hue (LAYOUT-2.199).
             for key in Set(icons.keys).union(oldValue.keys) where icons[key] != oldValue[key] {
+                changed = true
                 guard let id = UUID(uuidString: key) else { continue }
                 ProjectHueRegistry.shared.set(icons[key].flatMap(WorktreeDrawingRenderer.dominantHue(ofImage:)), for: id)
             }
+            if changed { iconsRevision &+= 1 }
         }
     }
     /// Rendered worktree drawings by revision. A render takes milliseconds, so
@@ -196,9 +201,9 @@ final class SidebarHostController: ObservableObject {
         return nil
     }
 
-    let remoteIconCache = ProjectIconCache(diskCacheDirectory: DiskRevisionCache.defaultIconsDirectory)
+    let remoteIconCache: ProjectIconCache
     var remoteIcons: [ProjectIconCache.Key: Data] { remoteIconCache.icons }
-    let remoteDrawingCache = WorktreeDrawingCache(diskCacheDirectory: DiskRevisionCache.defaultDrawingsDirectory)
+    let remoteDrawingCache: WorktreeDrawingCache
 
     func remoteDrawingData(for worktree: WorktreePanes) -> Data? {
         guard case .drawing(let revision, _) = worktree.iconIdentity else { return nil }
@@ -206,11 +211,32 @@ final class SidebarHostController: ObservableObject {
     }
 
     /// Call with live, relay-promoted rows so requests use the delivering host's route.
+    /// Requests compact SVG + hue and renders locally on Mac, falling back to PNG
+    /// for older hosts or if local rendering rejects an SVG.
     func loadRemoteDrawings(_ worktrees: [WorktreePanes],
                             send: @escaping @MainActor (WorktreeManagementRequest) async -> WorktreeManagementResponse?) async {
         let pending = worktrees.compactMap { worktree -> (WorktreePanes, String)? in
             guard case .drawing(let revision, _) = worktree.iconIdentity else { return nil }
             return (worktree, revision)
+        }
+        @MainActor func fetchDrawing(worktree: WorktreePanes, revision: String) async -> Data? {
+            let response = await send(.worktreeIcon(worktreeID: worktree.path, revision: revision, preferSVG: true))
+            switch response {
+            case .worktreeDrawing(let svg, let hue):
+                if let png = await Task.detached(priority: .userInitiated, operation: {
+                    WorktreeDrawingLocalRenderer.renderPNG(svg: svg, hue: hue, expectedRevision: revision)
+                }).value {
+                    return png
+                }
+                if case .icon(let fallback) = await send(.worktreeIcon(worktreeID: worktree.path, revision: revision, preferSVG: false)) {
+                    return fallback
+                }
+                return nil
+            case .icon(let data):
+                return data
+            default:
+                return nil
+            }
         }
         await withTaskGroup(of: Void.self) { group in
             var iterator = pending.makeIterator()
@@ -218,10 +244,7 @@ final class SidebarHostController: ObservableObject {
                 guard let (worktree, revision) = iterator.next() else { break }
                 group.addTask { @MainActor in
                     await self.remoteDrawingCache.load(revision: revision) {
-                        if case .icon(let data) = await send(.worktreeIcon(worktreeID: worktree.path, revision: revision)) {
-                            return data
-                        }
-                        return nil
+                        await fetchDrawing(worktree: worktree, revision: revision)
                     }
                 }
             }
@@ -230,10 +253,7 @@ final class SidebarHostController: ObservableObject {
                 guard let (worktree, revision) = iterator.next() else { continue }
                 group.addTask { @MainActor in
                     await self.remoteDrawingCache.load(revision: revision) {
-                        if case .icon(let data) = await send(.worktreeIcon(worktreeID: worktree.path, revision: revision)) {
-                            return data
-                        }
-                        return nil
+                        await fetchDrawing(worktree: worktree, revision: revision)
                     }
                 }
             }
@@ -249,8 +269,14 @@ final class SidebarHostController: ObservableObject {
     private var iconMetadata: [UUID: IconMetadata] = [:]
     private let resolveAccent: (Data) -> String?
 
-    init(resolveAccent: @escaping (Data) -> String? = ProjectIconDiscovery.accentHex) {
+    init(
+        resolveAccent: @escaping (Data) -> String? = ProjectIconDiscovery.accentHex,
+        iconCacheDirectory: URL? = DiskRevisionCache.defaultIconsDirectory,
+        drawingCacheDirectory: URL? = DiskRevisionCache.defaultDrawingsDirectory
+    ) {
         self.resolveAccent = resolveAccent
+        self.remoteIconCache = ProjectIconCache(diskCacheDirectory: iconCacheDirectory)
+        self.remoteDrawingCache = WorktreeDrawingCache(diskCacheDirectory: drawingCacheDirectory)
     }
 
     private var checked: [UUID: Date] = [:]
@@ -373,33 +399,77 @@ final class SidebarHostController: ObservableObject {
             originKey: repo.originKey, rank: repo.projectRank, rankChangedAt: repo.projectRankChangedAt)
     }
 
+    private struct SnapshotCacheKey: Equatable {
+        let persistenceRevision: UUID
+        let owner: WorktreeOrigin
+        let remote: [SidebarProject]
+        let authoritativeRemoteOwners: Set<RemoteDeviceID>
+        let savedRemoteOwners: Set<RemoteDeviceID>?
+        let iconsRevision: UInt64
+    }
+    private static let maxCachedSnapshots = 4
+    private var cachedSnapshots: [(key: SnapshotCacheKey, snapshot: SidebarSnapshot)] = []
+
     /// Inout access to a SwiftUI binding writes back even when the snapshot
     /// didn't mutate its value. Poll using a copy and publish actual changes.
     func snapshot(state: Binding<AppState>, owner: WorktreeOrigin, remote: [SidebarProject],
                   authoritativeRemoteOwners: Set<RemoteDeviceID> = [],
                   savedRemoteOwners: Set<RemoteDeviceID>? = nil) -> SidebarSnapshot {
         let previous = state.wrappedValue
+        refreshIcons(previous.repos)
+        let key = SnapshotCacheKey(
+            persistenceRevision: previous.persistenceRevision,
+            owner: owner,
+            remote: remote,
+            authoritativeRemoteOwners: authoritativeRemoteOwners,
+            savedRemoteOwners: savedRemoteOwners,
+            iconsRevision: iconsRevision
+        )
+        if let index = cachedSnapshots.firstIndex(where: { $0.key == key }) {
+            let entry = cachedSnapshots.remove(at: index)
+            cachedSnapshots.append(entry)
+            return entry.snapshot
+        }
         var next = previous
         let result = snapshot(state: &next, owner: owner, remote: remote,
             authoritativeRemoteOwners: authoritativeRemoteOwners, savedRemoteOwners: savedRemoteOwners)
         if next != previous { state.wrappedValue = next }
+        let finalRevision = state.wrappedValue.persistenceRevision
+        if next.persistenceRevision == previous.persistenceRevision || finalRevision == next.persistenceRevision {
+            let finalKey = SnapshotCacheKey(
+                persistenceRevision: finalRevision,
+                owner: owner,
+                remote: remote,
+                authoritativeRemoteOwners: authoritativeRemoteOwners,
+                savedRemoteOwners: savedRemoteOwners,
+                iconsRevision: iconsRevision
+            )
+            cachedSnapshots.removeAll { $0.key == finalKey }
+            cachedSnapshots.append((finalKey, result))
+            if cachedSnapshots.count > Self.maxCachedSnapshots {
+                cachedSnapshots.removeFirst(cachedSnapshots.count - Self.maxCachedSnapshots)
+            }
+        }
         return result
     }
 
     func snapshot(state: inout AppState, owner: WorktreeOrigin, remote: [SidebarProject], authoritativeRemoteOwners: Set<RemoteDeviceID> = [], savedRemoteOwners: Set<RemoteDeviceID>? = nil) -> SidebarSnapshot {
-        for index in state.repos.indices {
-            let ordered = SidebarHostNavigation.canonicalWorktrees(in: state.repos[index])
-            if state.repos[index].worktrees != ordered { state.repos[index].worktrees = ordered }
+        for index in state.repos.indices where !Self.isCanonicalWorktreeOrder(in: state.repos[index]) {
+            state.repos[index].worktrees = SidebarHostNavigation.canonicalWorktrees(in: state.repos[index])
         }
-        SidebarHostNavigation.migrateLegacyEmojis(in: &state.repos)
+        if Self.hasLegacyEmojis(in: state.repos) {
+            SidebarHostNavigation.migrateLegacyEmojis(in: &state.repos)
+        }
         var navigation = state.sidebarNavigation ?? .init()
-        let savedOrder = Dictionary(navigation.order.ids.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
-        let projectOrder = state.repos.enumerated().sorted {
-            let left = savedOrder["\(owner.deviceID.value):\($0.element.id.uuidString)"] ?? .max
-            let right = savedOrder["\(owner.deviceID.value):\($1.element.id.uuidString)"] ?? .max
-            return left == right ? $0.offset < $1.offset : left < right
-        }.map(\.element.id)
-        SidebarHostNavigation.seedRanks(in: &state.repos, projectOrder: projectOrder)
+        if Self.needsRankSeeding(in: state.repos) {
+            let savedOrder = Dictionary(navigation.order.ids.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+            let projectOrder = state.repos.enumerated().sorted {
+                let left = savedOrder["\(owner.deviceID.value):\($0.element.id.uuidString)"] ?? .max
+                let right = savedOrder["\(owner.deviceID.value):\($1.element.id.uuidString)"] ?? .max
+                return left == right ? $0.offset < $1.offset : left < right
+            }.map(\.element.id)
+            SidebarHostNavigation.seedRanks(in: &state.repos, projectOrder: projectOrder)
+        }
         let local = localProjects(state.repos, owner: owner)
         let localIDs = Set(local.map(\.id))
         let remoteIDs = Set(remote.map(\.id))
@@ -414,6 +484,94 @@ final class SidebarHostController: ObservableObject {
         let projects = navigation.reconcile(local + remote)
         if state.sidebarNavigation != navigation { state.sidebarNavigation = navigation }
         return .init(projects: projects)
+    }
+
+    private static func isCanonicalWorktreeOrder(in repo: RepoEntry) -> Bool {
+        var maxBucket = 0
+        var lastPinnedRank: String?
+        for wt in repo.worktrees {
+            let bucket: Int
+            if wt.path == repo.path {
+                bucket = 0
+            } else if wt.isPinned {
+                bucket = wt.pinnedRank != nil ? 1 : 2
+            } else {
+                bucket = wt.state == .stale ? 4 : 3
+            }
+            if bucket < maxBucket { return false }
+            if bucket == 1, let rank = wt.pinnedRank {
+                if let previous = lastPinnedRank, rank < previous { return false }
+                lastPinnedRank = rank
+            }
+            maxBucket = bucket
+        }
+        return true
+    }
+
+    private static func hasLegacyEmojis(in repos: [RepoEntry]) -> Bool {
+        repos.contains { $0.worktrees.contains { $0.emoji != nil && $0.emojiSource == nil } }
+    }
+
+    private static func needsRankSeeding(in repos: [RepoEntry]) -> Bool {
+        repos.contains { repo in
+            repo.projectRank == nil || repo.worktrees.contains {
+                $0.path != repo.path && $0.isPinned && $0.pinnedRank == nil
+            }
+        }
+    }
+
+    private static func remoteSidebarsEqualIgnoringPaneTitles(_ lhs: RemoteSidebar, _ rhs: RemoteSidebar) -> Bool {
+        lhs.projects == rhs.projects
+            && lhs.authoritativeOwnerIDs == rhs.authoritativeOwnerIDs
+            && worktreesEqualIgnoringPaneTitles(lhs.worktrees, rhs.worktrees)
+    }
+
+    private static func worktreesEqualIgnoringPaneTitles(_ lhs: [WorktreePanes], _ rhs: [WorktreePanes]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        let sameBuffer = lhs.withUnsafeBufferPointer { l in
+            rhs.withUnsafeBufferPointer { r in l.baseAddress == r.baseAddress }
+        }
+        if sameBuffer { return true }
+        for index in lhs.indices {
+            if !worktreeEqualIgnoringPaneTitles(lhs[index], rhs[index]) { return false }
+        }
+        return true
+    }
+
+    private static func worktreeEqualIgnoringPaneTitles(_ lhs: WorktreePanes, _ rhs: WorktreePanes) -> Bool {
+        lhs.path == rhs.path
+            && lhs.displayName == rhs.displayName
+            && lhs.repoDisplayName == rhs.repoDisplayName
+            && lhs.repositoryID == rhs.repositoryID
+            && lhs.displayBranch == rhs.displayBranch
+            && lhs.creationProgress == rhs.creationProgress
+            && lhs.state == rhs.state
+            && lhs.isMainCheckout == rhs.isMainCheckout
+            && lhs.prBadge == rhs.prBadge
+            && lhs.stats == rhs.stats
+            && lhs.attention == rhs.attention
+            && lhs.agents == rhs.agents
+            && lhs.origin == rhs.origin
+            && lhs.route == rhs.route
+            && lhs.sidebar == rhs.sidebar
+            && lhs.ports == rhs.ports
+            && lhs.portBindings == rhs.portBindings
+            && layoutsEqualIgnoringTitles(lhs.layout, rhs.layout)
+    }
+
+    private static func layoutsEqualIgnoringTitles(_ lhs: PaneLayoutNode?, _ rhs: PaneLayoutNode?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil):
+            return true
+        case let (.leaf(ls, _, la, lb, lsrc, lt)?, .leaf(rs, _, ra, rb, rsrc, rt)?):
+            return ls == rs && la == ra && lb == rb && lsrc == rsrc && lt == rt
+        case let (.split(ld, lr, ll, lright)?, .split(rd, rr, rl, rright)?):
+            return ld == rd && lr == rr
+                && layoutsEqualIgnoringTitles(ll, rl)
+                && layoutsEqualIgnoringTitles(lright, rright)
+        default:
+            return false
+        }
     }
 
     /// An origin rarely changes, so look again every few minutes, and at once

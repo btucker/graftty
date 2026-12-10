@@ -1,3 +1,8 @@
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 
 /// Bounded, content-addressed disk cache keyed by hex revision hashes (SHA-256).
@@ -45,10 +50,13 @@ public struct DiskRevisionCache: Sendable {
 
     private func fileURL(for revision: String) -> URL? {
         guard !revision.isEmpty, revision.count <= 128,
-              revision.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else {
+              revision.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == ":") }) else {
             return nil
         }
-        return directory.appendingPathComponent(revision + ".png", isDirectory: false)
+        // Hash the revision to a fixed-length lowercase hex filename so `:` vs `_`
+        // and case-insensitive APFS filenames can never collide.
+        let digest = SHA256.hash(data: Data(revision.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent(digest + ".png", isDirectory: false)
     }
 
     private func pruneIfNeeded(fileManager fm: FileManager) {

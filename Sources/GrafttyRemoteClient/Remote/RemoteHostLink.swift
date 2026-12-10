@@ -26,6 +26,15 @@ public protocol RemoteHostLink: PanesStateDriverMaking {
         preferPaged: Bool,
         initialGrid: DisplayGrid?
     ) async throws -> any WebSocketClient & Sendable
+    func openTerminalClient(
+        sessionName: String,
+        preferPaged: Bool,
+        initialGrid: DisplayGrid?,
+        hello: TerminalAttachHello?,
+        visibility: TerminalVisibility?,
+        resume: TerminalResumeCursor?,
+        passThroughBinaryPaging: Bool
+    ) async throws -> any WebSocketClient & Sendable
     #if canImport(Network)
     func forwardLocalPort(host: String, port: Int) async throws -> LocalPortForward
     #endif
@@ -64,6 +73,18 @@ extension RemoteHostLink {
 
     public func openTerminalClient(sessionName: String, preferPaged: Bool, initialGrid: DisplayGrid?) async throws -> any WebSocketClient & Sendable {
         try await openTerminalClient(sessionName: sessionName, preferPaged: preferPaged)
+    }
+
+    public func openTerminalClient(
+        sessionName: String,
+        preferPaged: Bool,
+        initialGrid: DisplayGrid?,
+        hello: TerminalAttachHello?,
+        visibility: TerminalVisibility?,
+        resume: TerminalResumeCursor?,
+        passThroughBinaryPaging: Bool
+    ) async throws -> any WebSocketClient & Sendable {
+        try await openTerminalClient(sessionName: sessionName, preferPaged: preferPaged, initialGrid: initialGrid)
     }
 
     /// Reports only failed or closed transitions. Installs the link's single
@@ -125,6 +146,26 @@ extension DirectSSHHostConnection: DirectHostLink {
         initialGrid: DisplayGrid?
     ) async throws -> any WebSocketClient & Sendable {
         try await openTerminalSession(sessionName: sessionName, preferPaged: preferPaged, initialGrid: initialGrid)
+    }
+
+    public func openTerminalClient(
+        sessionName: String,
+        preferPaged: Bool,
+        initialGrid: DisplayGrid?,
+        hello: TerminalAttachHello?,
+        visibility: TerminalVisibility?,
+        resume: TerminalResumeCursor?,
+        passThroughBinaryPaging: Bool
+    ) async throws -> any WebSocketClient & Sendable {
+        try await openTerminalSession(
+            sessionName: sessionName,
+            preferPaged: preferPaged,
+            initialGrid: initialGrid,
+            hello: hello,
+            visibility: visibility,
+            resume: resume,
+            passThroughBinaryPaging: passThroughBinaryPaging
+        )
     }
 }
 

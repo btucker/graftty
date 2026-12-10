@@ -33,7 +33,7 @@ import GrafttyRemoteClient
             return repositoryID.hasPrefix("relay-repository-")
         case .addAgent(let worktreeID, _, _), .agentConversation(let worktreeID, _, _), .worktreeAgentCompletions(let worktreeID), .openResource(let worktreeID, _), .open(let worktreeID),
              .delete(let worktreeID, _), .rename(let worktreeID, _),
-             .acknowledge(let worktreeID, _), .acknowledgeOccurrence(let worktreeID, _, _), .worktreeIcon(let worktreeID, _),
+             .acknowledge(let worktreeID, _), .acknowledgeOccurrence(let worktreeID, _, _), .worktreeIcon(let worktreeID, _, _),
              .worktreeDetail(let worktreeID, _),
              .explainRequest(let worktreeID, _), .answerRequest(let worktreeID, _, _, _), .terminalText(let worktreeID, _, _):
             return worktreeID.hasPrefix("relay-worktree-")
@@ -384,8 +384,12 @@ extension GrafttyApp {
                         return .ok
                     }
                 }
-            case let .worktreeIcon(worktreeID, revision):
+            case let .worktreeIcon(worktreeID, revision, preferSVG):
                 let repos = await MainActor.run { appStateBinding.wrappedValue.repos }
+                if preferSVG == true,
+                   let drawing = WorktreeDrawingRenderer.svgResponse(for: repos, worktreeID: worktreeID, revision: revision) {
+                    return .worktreeDrawing(svg: drawing.svg, hue: drawing.hue)
+                }
                 return .icon(WorktreeDrawingRenderer.iconResponse(for: repos, worktreeID: worktreeID, revision: revision))
             case let .worktreeDetail(worktreeID, knownRevision):
                 return await MainActor.run {
@@ -773,6 +777,9 @@ extension GrafttyApp {
         let chromeTabOnDisconnect: ChromeTabChannelHandler.OnDisconnect = { viewer in
             await chromeBroker.disconnect(viewerID: viewer)
         }
+        let chromeTabRegisterFrameSink: ChromeTabChannelHandler.RegisterFrameSink = { viewer, sink in
+            await chromeBroker.setFrameSink(viewerID: viewer, sink: sink)
+        }
         let agentChatService = services.agentChatService
         let agentChatOpener: AgentChatChannelHandler.Opener = { _, worktreePath, agentID, features in
             await MainActor.run {
@@ -887,6 +894,7 @@ extension GrafttyApp {
                 },
                 chromeTabMutator: chromeTabMutator,
                 chromeTabOnDisconnect: chromeTabOnDisconnect,
+                chromeTabRegisterFrameSink: chromeTabRegisterFrameSink,
                 agentChatOpener: agentChatOpener,
                 displayOwnershipStore: displayOwnershipStore,
                 sshConnectionRegistry: sshConnectionRegistry

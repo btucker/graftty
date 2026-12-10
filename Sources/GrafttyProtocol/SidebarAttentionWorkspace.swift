@@ -50,6 +50,10 @@ public struct SidebarAttentionWorkspace: Codable, Sendable, Equatable {
         item.occurrence?.timestamp ?? item.runningSince ?? .distantPast
     }
 
+    public func hasSameDismissals(as other: SidebarAttentionWorkspace) -> Bool {
+        dismissed == other.dismissed
+    }
+
     public func isDismissed(_ item: SidebarActivityItem) -> Bool {
         guard let previous = dismissed[item.id], let occurrence = item.occurrence else { return false }
         if occurrence == previous { return true }
@@ -58,9 +62,15 @@ public struct SidebarAttentionWorkspace: Codable, Sendable, Equatable {
     }
 
     public mutating func merge(_ live: [SidebarActivityItem]) {
+        guard !live.isEmpty else { return }
         var additions: [SidebarActivityItem] = []
         let positions = Dictionary(items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: min)
-        for var item in SidebarActivityFilter.all.apply(to: live) {
+        let sorted = live.sorted {
+            let lhs = $0.occurrence?.timestamp ?? .distantPast
+            let rhs = $1.occurrence?.timestamp ?? .distantPast
+            return lhs == rhs ? $0.id < $1.id : lhs > rhs
+        }
+        for var item in sorted {
             guard !isDismissed(item) else { continue }
             if let index = positions[item.id] {
                 if item.needsAttention {
@@ -88,16 +98,33 @@ public struct SidebarAttentionWorkspace: Codable, Sendable, Equatable {
         }
     }
 
-    public mutating func reconcile(worktrees: [WorktreePanes], availableProjectIDs: Set<String> = []) {
+    public mutating func reconcile(
+        worktrees: [WorktreePanes],
+        availableProjectIDs: Set<String> = []
+    ) {
         let live = SidebarProjection.activity(worktrees)
         merge(live)
         let liveByID = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         if !dismissed.isEmpty {
+            var authoritativeNoticeWorktrees: Set<Substring> = []
             for worktree in worktrees {
                 guard availableProjectIDs.contains(SidebarProjection.projectID(worktree)),
                       let sidebar = worktree.sidebar, sidebar.unreadAgentNotices != nil else { continue }
-                let prefix = sidebar.id + ":notice:"
-                dismissed = dismissed.filter { !$0.key.hasPrefix(prefix) || liveByID[$0.key] != nil }
+                authoritativeNoticeWorktrees.insert(sidebar.id[...])
+            }
+            if !authoritativeNoticeWorktrees.isEmpty {
+                var staleKeys: [String] = []
+                for key in dismissed.keys where liveByID[key] == nil {
+                    var searchEnd = key.endIndex
+                    while let range = key[..<searchEnd].range(of: ":notice:", options: .backwards) {
+                        if authoritativeNoticeWorktrees.contains(key[..<range.lowerBound]) {
+                            staleKeys.append(key)
+                            break
+                        }
+                        searchEnd = range.lowerBound
+                    }
+                }
+                for key in staleKeys { dismissed.removeValue(forKey: key) }
             }
         }
         guard !items.isEmpty else { return }

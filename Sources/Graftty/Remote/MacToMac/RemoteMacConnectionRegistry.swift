@@ -425,12 +425,21 @@ final class RemoteMacConnectionRegistry {
         identity: RemoteMacIdentity,
         sessionName: String,
         preferPaged: Bool = MacPagedTerminalRenderer.isSupported,
-        initialGrid: DisplayGrid? = nil
+        initialGrid: DisplayGrid? = nil,
+        passThroughBinaryPaging: Bool = false
     ) async throws -> any WebSocketClient & Sendable {
         guard let entry = entries[identity] else {
             throw ConnectionError.notConnected(identity)
         }
-        return try await entry.connection.openTerminalClient(sessionName: sessionName, preferPaged: preferPaged, initialGrid: initialGrid)
+        return try await entry.connection.openTerminalClient(
+            sessionName: sessionName,
+            preferPaged: preferPaged,
+            initialGrid: initialGrid,
+            hello: nil,
+            visibility: nil,
+            resume: nil,
+            passThroughBinaryPaging: passThroughBinaryPaging
+        )
     }
 
     func forwardedURL(identity: RemoteMacIdentity, host: String, port: Int) async throws -> URL {

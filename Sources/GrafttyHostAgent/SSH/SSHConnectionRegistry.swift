@@ -83,6 +83,7 @@ public actor SSHConnectionRegistry {
     /// whatever connection is CURRENTLY registered, not a specific
     /// generation of it.
     public func revoke(deviceID: RemoteDeviceID) async {
+        await TerminalWarmSessionStore.shared.evict(deviceID: deviceID)
         guard let entry = entries.removeValue(forKey: deviceID) else { return }
         await entry.close()
     }

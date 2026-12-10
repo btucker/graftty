@@ -125,7 +125,7 @@ struct SSHTerminalBackpressureTests {
                 reading: while true {
                     switch try await fixture.client.receive() {
                     case .binary(let bytes): deliveredBeforeControl += bytes.count
-                    case .paged: throw PagedTerminalEnvelope.Error.invalid
+                    case .paged, .rawPaged: throw PagedTerminalEnvelope.Error.invalid
                     case .text(let text):
                         // The host rewrites client IDs, so identify the takeover by its grid.
                         if case .ownership(let snapshot)? = try? WebControlEnvelope.parse(Data(text.utf8)),
@@ -244,7 +244,7 @@ struct SSHTerminalBackpressureTests {
                 case .binary(let bytes):
                     ahead += bytes.count
                     try await Task.sleep(for: .seconds(Double(bytes.count) / Double(consumerRate)))
-                case .paged: throw PagedTerminalEnvelope.Error.invalid
+                case .paged, .rawPaged: throw PagedTerminalEnvelope.Error.invalid
                 case .text(let text):
                     if case .ownership(let snapshot)? = try? WebControlEnvelope.parse(Data(text.utf8)),
                        snapshot.grid.cols == 90 { break reading }
@@ -421,7 +421,7 @@ struct SSHTerminalBackpressureTests {
                                 throw SSHBackpressureFailure("unexpected extra terminal output")
                             }
                             bytes.append(chunk)
-                        case .paged: throw PagedTerminalEnvelope.Error.invalid
+                        case .paged, .rawPaged: throw PagedTerminalEnvelope.Error.invalid
                         case .text:
                             throw SSHBackpressureFailure("unexpected terminal control frame")
                         }
@@ -665,7 +665,7 @@ private final class SSHBackpressureFixture: @unchecked Sendable {
             case .binary(let bytes):
                 try verify(bytes, at: position)
                 position += bytes.count
-            case .paged: throw PagedTerminalEnvelope.Error.invalid
+            case .paged, .rawPaged: throw PagedTerminalEnvelope.Error.invalid
             case .text(let text):
                 if case .ownership(let snapshot)? = try? WebControlEnvelope.parse(Data(text.utf8)),
                    snapshot.grid.cols == 90 { return position }

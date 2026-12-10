@@ -710,7 +710,7 @@ struct SSHTerminalLoopbackTests {
         let received: Data
         switch frame {
         case .binary(let d): received = d
-        case .paged: throw PagedTerminalEnvelope.Error.invalid
+        case .paged, .rawPaged: throw PagedTerminalEnvelope.Error.invalid
         case .text(let s): received = Data(s.utf8)
         }
 
@@ -1366,7 +1366,7 @@ private final class TestAttachCoordinator: @unchecked Sendable {
             let result = store.ownerResize(sessionName: sessionName, clientID: clientID, epoch: epoch, grid: grid)
             broadcaster.broadcast(result.snapshot)
 
-        case .resize, .grid, .ownership, .imagePaste:
+        case .resize, .grid, .ownership, .imagePaste, .visibility, .pause, .resume, .streamSync, .resumeAck:
             break
         }
     }

@@ -214,6 +214,7 @@ public struct PinnedTileShelfContent<SingleTile: View, PileTile: View, FannedTil
 
     public var body: some View {
         let split = PinnedTilePile.shelfSplit(items: items, expandedPileID: expandedPileID)
+        let missingExpandedPile = expandedPileID != nil && split.expanded == nil
         VStack(alignment: .leading, spacing: spacing) {
             if !split.before.isEmpty {
                 grid(split.before)
@@ -238,13 +239,8 @@ public struct PinnedTileShelfContent<SingleTile: View, PileTile: View, FannedTil
             }
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: expandedPileID)
-        .onChange(of: items) { _, newItems in
-            guard let expandedPileID else { return }
-            let stillExists = newItems.contains {
-                if case .pile(let grouped) = $0 { return grouped.id == expandedPileID }
-                return false
-            }
-            if !stillExists { onCollapse() }
+        .onChange(of: missingExpandedPile, initial: true) { _, isMissing in
+            if isMissing { onCollapse() }
         }
     }
 
@@ -258,5 +254,72 @@ public struct PinnedTileShelfContent<SingleTile: View, PileTile: View, FannedTil
                 }
             }
         }
+    }
+}
+
+/// Memoizes `PinnedTilePile.items(from:localDeviceID:)` and
+/// `PinnedTilePile.singleTileLabels(for:selectedRowID:)` per project for the
+/// lifetime of a `SidebarListProjection` instance so unrelated sidebar
+/// invalidations do not regroup pinned tiles or reallocate label dictionaries.
+@MainActor
+public final class PinnedTileShelfCache {
+    public struct Entry {
+        public let items: [PinnedTileItem]
+        public let labels: (words: [String: String], badges: [String: String?])
+    }
+
+    private struct BufferIdentity: Equatable {
+        let baseAddress: UnsafeRawPointer?
+        let count: Int
+        let localDeviceID: RemoteDeviceID?
+    }
+
+    private struct CachedProject {
+        let buffer: BufferIdentity
+        let rows: [MergedWorktreeRow]
+        let items: [PinnedTileItem]
+        var selectedRowID: String?
+        var labels: (words: [String: String], badges: [String: String?])
+    }
+
+    private weak var cachedList: AnyObject?
+    private var entries: [String: CachedProject] = [:]
+
+    public init() {}
+
+    public func entry(
+        for list: AnyObject,
+        projectID: String,
+        rows: [MergedWorktreeRow],
+        localDeviceID: RemoteDeviceID?,
+        selectedRowID: String?
+    ) -> Entry {
+        if cachedList !== list {
+            cachedList = list
+            entries.removeAll(keepingCapacity: true)
+        }
+        let buffer = BufferIdentity(
+            baseAddress: rows.withUnsafeBufferPointer { $0.baseAddress.map(UnsafeRawPointer.init) },
+            count: rows.count,
+            localDeviceID: localDeviceID
+        )
+        if var cached = entries[projectID], cached.buffer == buffer {
+            if cached.selectedRowID != selectedRowID {
+                cached.selectedRowID = selectedRowID
+                cached.labels = PinnedTilePile.singleTileLabels(for: cached.items, selectedRowID: selectedRowID)
+                entries[projectID] = cached
+            }
+            return Entry(items: cached.items, labels: cached.labels)
+        }
+        let items = PinnedTilePile.items(from: rows, localDeviceID: localDeviceID)
+        let labels = PinnedTilePile.singleTileLabels(for: items, selectedRowID: selectedRowID)
+        entries[projectID] = CachedProject(
+            buffer: buffer,
+            rows: rows,
+            items: items,
+            selectedRowID: selectedRowID,
+            labels: labels
+        )
+        return Entry(items: items, labels: labels)
     }
 }

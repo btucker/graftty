@@ -1,6 +1,11 @@
 import Foundation
 import Observation
 import GrafttyProtocol
+#if os(macOS)
+import AppKit
+#elseif canImport(UIKit)
+import UIKit
+#endif
 
 @Observable @MainActor
 public final class SidebarNavigationState {
@@ -30,18 +35,24 @@ public final class SidebarNavigationState {
     private let defaults: UserDefaults
     private let prefix: String
     public init(prefix: String, defaults: UserDefaults = .standard, collapsed: Bool = false,
-                sharingAttentionWith: SidebarNavigationState? = nil) {
+                sharingAttentionWith: SidebarNavigationState? = nil,
+                persistenceDebounce: Duration? = nil) {
         self.prefix = prefix; self.defaults = defaults
         railCollapsed = defaults.object(forKey: prefix + ".collapsed") == nil ? collapsed : defaults.bool(forKey: prefix + ".collapsed")
         railExpandedWidth = SidebarLayoutPolicy.clampedRailWidth(
             (defaults.object(forKey: prefix + ".railWidth") as? Double) ?? 196)
-        attention = sharingAttentionWith?.attention ?? SidebarAttentionStorage(prefix: prefix, defaults: defaults)
+        let resolvedDebounce = persistenceDebounce
+            ?? (defaults === UserDefaults.standard ? .milliseconds(300) : .zero)
+        attention = sharingAttentionWith?.attention
+            ?? SidebarAttentionStorage(prefix: prefix, defaults: defaults, persistenceDebounce: resolvedDebounce)
+    }
+    public func flushPersistence() {
+        attention.flushPersistence()
     }
     public func opened(_ item: SidebarActivityItem) {
         guard !attention.workspace.isDismissed(item) else { return }
         updateAttentionItems([item])
-        attention.history.open(item)
-        attention.persistHistory()
+        attention.openHistory(item)
     }
     public func beginOpening(_ item: SidebarActivityItem) -> UUID {
         let id = UUID()
@@ -73,9 +84,10 @@ public final class SidebarNavigationState {
 
     /// Keep lazily drawn rows on the same attention snapshot as their counts.
     public func contextBuilder() -> (WorktreePanes) -> SidebarWorktreeContext {
-        let reports = attention.retainedReportIndex
-        let workspace = attention.workspace
-        let history = attention.history
+        let snapshot = attention.contextSnapshot()
+        let reports = snapshot.reports
+        let workspace = snapshot.workspace
+        let history = snapshot.history
         return { row in
             SidebarWorktreeContext(worktree: row, retained: reports.reports(for: row)) { item in
                 workspace.isDismissed(item) || (item.occurrence?.source != .agentStop
@@ -145,49 +157,105 @@ public final class SidebarNavigationState {
     public func reconcile(worktrees: [WorktreePanes], projects: [SidebarProject], authoritativeProjectIDs: Set<String>? = nil) {
         let availableProjectIDs = Set(projects.filter(\.isAvailable).map(\.id))
             .intersection(authoritativeProjectIDs ?? Set(projects.map(\.id)))
-        let context = contextBuilder()
-        attention.retainReports(worktrees.map { context($0).item }, worktrees: worktrees,
+        let stopItems = Self.stopItemsForRetention(worktrees: worktrees, reports: attention.retainedReportIndex)
+        attention.retainReports(stopItems, worktrees: worktrees,
                       authoritativeProjectIDs: availableProjectIDs)
         var cards = attention.workspace
         cards.reconcile(worktrees: worktrees, availableProjectIDs: availableProjectIDs)
-        let deletedIDs = Set(attention.workspace.items.map(\.id)).subtracting(cards.items.map(\.id))
-        opening = opening.compactMapValues { visit in
-            let item = visit.item
-            guard !attention.workspace.isDismissed(item) else { return nil }
-            guard availableProjectIDs.contains(item.projectID) else { return visit }
-            let target = worktrees.first { worktree in
-                if item.agentStop != nil && item.id.hasSuffix(":stop") {
-                    return SidebarWorktreeContext.matchesRetainedReport(item, worktree: worktree)
+        if !opening.isEmpty || selectedAttentionID != nil {
+            let deletedIDs = Set(attention.workspace.items.map(\.id)).subtracting(cards.items.map(\.id))
+            if !opening.isEmpty {
+                opening = opening.compactMapValues { visit in
+                    let item = visit.item
+                    guard !attention.workspace.isDismissed(item) else { return nil }
+                    guard availableProjectIDs.contains(item.projectID) else { return visit }
+                    let target = worktrees.first { worktree in
+                        if item.agentStop != nil && item.id.hasSuffix(":stop") {
+                            return SidebarWorktreeContext.matchesRetainedReport(item, worktree: worktree)
+                        }
+                        return worktree.path == item.worktreeID && SidebarProjection.projectID(worktree) == item.projectID
+                    }
+                    guard let target else { return nil }
+                    if item.agentStop?.notice != nil, let notices = target.sidebar?.unreadAgentNotices,
+                       !notices.contains(where: { $0.occurrence == item.occurrence }) {
+                        var acknowledged = visit
+                        acknowledged.noticeAcknowledged = true
+                        return acknowledged
+                    }
+                    return visit
                 }
-                return worktree.path == item.worktreeID && SidebarProjection.projectID(worktree) == item.projectID
             }
-            guard let target else { return nil }
-            if item.agentStop?.notice != nil, let notices = target.sidebar?.unreadAgentNotices,
-               !notices.contains(where: { $0.occurrence == item.occurrence }) {
-                var acknowledged = visit
-                acknowledged.noticeAcknowledged = true
-                return acknowledged
+            if let selectedAttentionID,
+               selectionOpeningID.map({ opening[$0] == nil }) ?? deletedIDs.contains(selectedAttentionID) {
+                self.selectedAttentionID = nil
+                selectionOpeningID = nil
             }
-            return visit
-        }
-        if let selectedAttentionID,
-           selectionOpeningID.map({ opening[$0] == nil }) ?? deletedIDs.contains(selectedAttentionID) {
-            self.selectedAttentionID = nil
-            selectionOpeningID = nil
         }
         attention.storeWorkspace(cards)
         var next = history
         next.reconcile(worktrees: worktrees, availableProjectIDs: availableProjectIDs)
-        if next != history { attention.history = next; attention.persistHistory() }
+        attention.updateHistory(next)
     }
+
+    /// Builds only the `:stop` activity items needed by `retainReports` without
+    /// running a full `SidebarWorktreeContext` / `SidebarProjection.activity` pass
+    /// per worktree.
+    private static func stopItemsForRetention(
+        worktrees: [WorktreePanes],
+        reports: SidebarRetainedReportIndex
+    ) -> [SidebarActivityItem] {
+        var result: [SidebarActivityItem] = []
+        for worktree in worktrees {
+            let unseen = worktree.sidebar?.unseenAgentStop
+            let last = worktree.sidebar?.lastAgentStop
+            let saved = reports.reports(for: worktree)
+            if unseen == nil && last == nil && saved.isEmpty { continue }
+            var newest: SidebarAgentStop? = unseen
+            if let last, newest == nil || last.timestamp > newest!.timestamp {
+                newest = last
+            }
+            for item in saved {
+                guard let candidate = item.agentStop else { continue }
+                if newest == nil || candidate.timestamp > newest!.timestamp {
+                    newest = candidate
+                }
+            }
+            guard let stop = newest else { continue }
+            let projectID = SidebarProjection.projectID(worktree)
+            let stableID = worktree.sidebar?.id ?? "\(projectID):\(worktree.path)"
+            var target = SidebarActivityItem(
+                id: stableID + ":stop",
+                projectID: projectID,
+                worktreeID: worktree.path,
+                paneID: nil,
+                projectName: worktree.repoDisplayName,
+                worktreeName: worktree.displayName,
+                title: stop.title,
+                occurrence: stop.occurrence,
+                isBusy: false,
+                agentStop: stop
+            )
+            target.branchName = worktree.displayBranch
+            target.worktreeEmoji = worktree.effectiveEmoji
+            target.isMainCheckout = worktree.isMainCheckout
+            target.prBadge = worktree.prBadge
+            let route = SidebarProjection.attentionPaneRoute(for: target, in: worktree)
+            let resumed = stop.hasResumed(in: worktree.sidebar?.agentProgressTimes)
+            let hasCurrentStop = worktree.sidebar?.unseenAgentStop?.occurrence == target.occurrence
+            target.isBusy = worktree.state == .running
+                && (resumed || (!hasCurrentStop && worktree.layout?.leaves.first(where: { $0.sessionName == route })?.isBusy == true))
+            result.append(target)
+        }
+        return result
+    }
+
     public func forget(_ id: String) {
         var next = attention.workspace
         let target = next.items.first { $0.id == id }
         let forgotten = next.items.filter { $0.worktreeIdentity == target?.worktreeIdentity }.map(\.id)
         next.dismiss(id)
         attention.storeWorkspace(next)
-        for forgottenID in forgotten { attention.history.remove(forgottenID) }
-        attention.persistHistory()
+        attention.removeHistory(forgotten)
     }
     public func dismissRequest(in context: SidebarWorktreeContext) {
         updateAttentionItems(context.pending)
@@ -200,20 +268,38 @@ public final class SidebarNavigationState {
     }
 }
 
+private final class NotificationObserverToken: @unchecked Sendable {
+    private let token: any NSObjectProtocol
+    init(token: any NSObjectProtocol) { self.token = token }
+    deinit { NotificationCenter.default.removeObserver(token) }
+}
+
 @Observable @MainActor
 private final class SidebarAttentionStorage {
+    private enum PersistenceKind: CaseIterable {
+        case workspace, reports, history
+    }
+
     private(set) var contextVersion = UUID()
-    var history: SidebarRecentHistory { didSet { contextVersion = UUID() } }
+    private(set) var history: SidebarRecentHistory
     private(set) var workspace: SidebarAttentionWorkspace
     private var retainedReports: [SidebarActivityItem] = []
     private(set) var retainedReportIndex = SidebarRetainedReportIndex()
 
     private let prefix: String
     private let defaults: UserDefaults
+    private let persistenceDebounce: Duration
+    private var dirtyKinds: Set<PersistenceKind> = []
+    private var persistenceGenerations: [PersistenceKind: UInt64] = [:]
+    private var persistedGenerations: [PersistenceKind: UInt64] = [:]
+    private var debounceToken: UInt64 = 0
+    private var debounceTask: Task<Void, Never>?
+    private var terminationObserver: NotificationObserverToken?
 
-    init(prefix: String, defaults: UserDefaults) {
+    init(prefix: String, defaults: UserDefaults, persistenceDebounce: Duration) {
         self.prefix = prefix
         self.defaults = defaults
+        self.persistenceDebounce = persistenceDebounce
         history = defaults.data(forKey: prefix + ".recent").flatMap { try? JSONDecoder().decode(SidebarRecentHistory.self, from: $0) } ?? .init()
         workspace = defaults.data(forKey: prefix + ".attentionWorkspace").flatMap {
             try? JSONDecoder().decode(SidebarAttentionWorkspace.self, from: $0)
@@ -230,13 +316,40 @@ private final class SidebarAttentionStorage {
             defaults.set(try? JSONEncoder().encode(retainedReports), forKey: prefix + ".worktreeReports")
         }
         rebuildRetainedReportIndex()
+        if persistenceDebounce > .zero {
+            #if os(macOS)
+            let token = NotificationCenter.default.addObserver(
+                forName: NSApplication.willTerminateNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.flushPersistence() }
+            }
+            terminationObserver = NotificationObserverToken(token: token)
+            #elseif canImport(UIKit)
+            let token = NotificationCenter.default.addObserver(
+                forName: UIApplication.willResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.flushPersistence() }
+            }
+            terminationObserver = NotificationObserverToken(token: token)
+            #endif
+        }
     }
 
     func storeWorkspace(_ next: SidebarAttentionWorkspace) {
         guard next != workspace else { return }
+        let stopsChanged = !Self.retainedStopsEqual(workspace.items, next.items)
+        let dismissalsChanged = !workspace.hasSameDismissals(as: next)
         workspace = next
-        rebuildRetainedReportIndex()
-        defaults.set(try? JSONEncoder().encode(next), forKey: prefix + ".attentionWorkspace")
+        if stopsChanged {
+            rebuildRetainedReportIndex()
+        } else if dismissalsChanged {
+            contextVersion = UUID()
+        }
+        schedulePersist(.workspace)
     }
 
     func retainReports(_ items: [SidebarActivityItem], worktrees: [WorktreePanes]? = nil,
@@ -273,17 +386,160 @@ private final class SidebarAttentionStorage {
             }
         }
         guard next != retainedReports else { return }
+        let stopsChanged = !Self.retainedStopsEqual(retainedReports, next)
         retainedReports = next
-        rebuildRetainedReportIndex()
-        defaults.set(try? JSONEncoder().encode(next), forKey: prefix + ".worktreeReports")
+        if stopsChanged {
+            rebuildRetainedReportIndex()
+        }
+        schedulePersist(.reports)
     }
 
-    func persistHistory() {
-        defaults.set(try? JSONEncoder().encode(history), forKey: prefix + ".recent")
+    func openHistory(_ item: SidebarActivityItem) {
+        var next = history
+        next.open(item)
+        updateHistory(next)
+    }
+
+    func removeHistory(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        var next = history
+        for id in ids { next.remove(id) }
+        updateHistory(next)
+    }
+
+    func updateHistory(_ next: SidebarRecentHistory) {
+        guard next != history else { return }
+        let viewedChanged = !Self.nonStopViewedEqual(history, next)
+        history = next
+        if viewedChanged { contextVersion = UUID() }
+        schedulePersist(.history)
+    }
+
+    func contextSnapshot() -> (reports: SidebarRetainedReportIndex, workspace: SidebarAttentionWorkspace, history: SidebarRecentHistory) {
+        _ = contextVersion
+        return (_retainedReportIndex, _workspace, _history)
+    }
+
+    func flushPersistence() {
+        debounceToken &+= 1
+        debounceTask?.cancel()
+        debounceTask = nil
+        dirtyKinds.removeAll()
+        for kind in PersistenceKind.allCases where persistedGenerations[kind, default: 0] != persistenceGenerations[kind, default: 0] {
+            let nextGen = persistenceGenerations[kind, default: 0] &+ 1
+            persistenceGenerations[kind] = nextGen
+            persistSynchronously(kind)
+            persistedGenerations[kind] = nextGen
+        }
+    }
+
+    private func schedulePersist(_ kind: PersistenceKind) {
+        let nextGen = persistenceGenerations[kind, default: 0] &+ 1
+        persistenceGenerations[kind] = nextGen
+        guard persistenceDebounce > .zero else {
+            persistSynchronously(kind)
+            persistedGenerations[kind] = nextGen
+            return
+        }
+        dirtyKinds.insert(kind)
+        debounceToken &+= 1
+        let token = debounceToken
+        debounceTask?.cancel()
+        let delay = persistenceDebounce
+        debounceTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self, self.debounceToken == token else { return }
+            self.dispatchBackgroundPersist()
+        }
+    }
+
+    private func dispatchBackgroundPersist() {
+        debounceTask = nil
+        let pending = dirtyKinds
+        guard !pending.isEmpty else { return }
+        dirtyKinds.removeAll()
+
+        let workspacePayload = pending.contains(.workspace) ? (workspace, persistenceGenerations[.workspace, default: 0]) : nil
+        let reportsPayload = pending.contains(.reports) ? (retainedReports, persistenceGenerations[.reports, default: 0]) : nil
+        let historyPayload = pending.contains(.history) ? (history, persistenceGenerations[.history, default: 0]) : nil
+
+        Task.detached(priority: .utility) {
+            let encodedWorkspace = workspacePayload.map { (try? JSONEncoder().encode($0.0), $0.1) }
+            let encodedReports = reportsPayload.map { (try? JSONEncoder().encode($0.0), $0.1) }
+            let encodedHistory = historyPayload.map { (try? JSONEncoder().encode($0.0), $0.1) }
+            await MainActor.run {
+                if let (data, gen) = encodedWorkspace, self.persistenceGenerations[.workspace, default: 0] == gen {
+                    self.defaults.set(data, forKey: self.prefix + ".attentionWorkspace")
+                    self.persistedGenerations[.workspace] = gen
+                }
+                if let (data, gen) = encodedReports, self.persistenceGenerations[.reports, default: 0] == gen {
+                    self.defaults.set(data, forKey: self.prefix + ".worktreeReports")
+                    self.persistedGenerations[.reports] = gen
+                }
+                if let (data, gen) = encodedHistory, self.persistenceGenerations[.history, default: 0] == gen {
+                    self.defaults.set(data, forKey: self.prefix + ".recent")
+                    self.persistedGenerations[.history] = gen
+                }
+            }
+        }
+    }
+
+    private func persistSynchronously(_ kind: PersistenceKind) {
+        switch kind {
+        case .workspace:
+            defaults.set(try? JSONEncoder().encode(workspace), forKey: prefix + ".attentionWorkspace")
+        case .reports:
+            defaults.set(try? JSONEncoder().encode(retainedReports), forKey: prefix + ".worktreeReports")
+        case .history:
+            defaults.set(try? JSONEncoder().encode(history), forKey: prefix + ".recent")
+        }
     }
 
     private func rebuildRetainedReportIndex() {
         contextVersion = UUID()
         retainedReportIndex = SidebarRetainedReportIndex(sources: [workspace.items, retainedReports])
+    }
+
+    private static func retainedStopsEqual(_ lhs: [SidebarActivityItem], _ rhs: [SidebarActivityItem]) -> Bool {
+        var leftIndex = lhs.startIndex
+        var rightIndex = rhs.startIndex
+        while true {
+            while leftIndex < lhs.endIndex && lhs[leftIndex].agentStop == nil { lhs.formIndex(after: &leftIndex) }
+            while rightIndex < rhs.endIndex && rhs[rightIndex].agentStop == nil { rhs.formIndex(after: &rightIndex) }
+            if leftIndex == lhs.endIndex && rightIndex == rhs.endIndex { return true }
+            guard leftIndex < lhs.endIndex, rightIndex < rhs.endIndex else { return false }
+            let left = lhs[leftIndex]
+            let right = rhs[rightIndex]
+            guard left.id == right.id,
+                  left.projectID == right.projectID,
+                  left.worktreeID == right.worktreeID,
+                  left.agentStop == right.agentStop else { return false }
+            lhs.formIndex(after: &leftIndex)
+            rhs.formIndex(after: &rightIndex)
+        }
+    }
+
+    private static func nonStopViewedEqual(_ lhs: SidebarRecentHistory, _ rhs: SidebarRecentHistory) -> Bool {
+        var leftIndex = lhs.entries.startIndex
+        var rightIndex = rhs.entries.startIndex
+        while true {
+            while leftIndex < lhs.entries.endIndex && lhs.entries[leftIndex].item.occurrence?.source == .agentStop {
+                lhs.entries.formIndex(after: &leftIndex)
+            }
+            while rightIndex < rhs.entries.endIndex && rhs.entries[rightIndex].item.occurrence?.source == .agentStop {
+                rhs.entries.formIndex(after: &rightIndex)
+            }
+            if leftIndex == lhs.entries.endIndex && rightIndex == rhs.entries.endIndex { return true }
+            guard leftIndex < lhs.entries.endIndex, rightIndex < rhs.entries.endIndex else { return false }
+            let left = lhs.entries[leftIndex]
+            let right = rhs.entries[rightIndex]
+            guard left.id == right.id && left.item.occurrence == right.item.occurrence else { return false }
+            lhs.entries.formIndex(after: &leftIndex)
+            rhs.entries.formIndex(after: &rightIndex)
+        }
     }
 }
