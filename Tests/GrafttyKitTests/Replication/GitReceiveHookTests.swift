@@ -7,8 +7,9 @@ private struct ReceiveObjectExecutor: CLIExecutor {
     let onObject: @Sendable () throws -> Void
     let objectType: String
     func run(command: String, args: [String], at directory: String) async throws -> CLIOutput {
-        if args.first == "cat-file" { try onObject() }
-        return .init(stdout: args.first == "rev-parse" ? "true\n" : objectType + "\n", stderr: "", exitCode: 0)
+        let subcommand = gitCommandArguments(args).first
+        if subcommand == "cat-file" { try onObject() }
+        return .init(stdout: subcommand == "rev-parse" ? "true\n" : objectType + "\n", stderr: "", exitCode: 0)
     }
     func capture(command: String, args: [String], at directory: String) async throws -> CLIOutput { try await run(command: command, args: args, at: directory) }
 }

@@ -539,6 +539,7 @@ public final class RemoteBranchStore {
     }
 
     nonisolated static func isEligibleLocalBranch(_ branch: String) -> Bool {
+        if branch.utf8.first == 0x2D { return false }
         if branch.hasPrefix("(") && branch.hasSuffix(")") { return false }
         return branch.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
     }
@@ -611,6 +612,7 @@ public final class RemoteBranchStore {
     nonisolated private static func branchName(_ field: RefField, under prefix: String) -> String? {
         guard field.starts(with: prefix.utf8) else { return nil }
         let name = field.dropFirst(prefix.utf8.count)
+        guard name.first != 0x2D else { return nil } // '-'
         // A leading combining mark can join the prefix's slash. Preserve
         // String.hasPrefix's character boundary for non-ASCII initials.
         if let first = name.first, first >= 0x80, !String(decoding: field, as: UTF8.self).hasPrefix(prefix) {

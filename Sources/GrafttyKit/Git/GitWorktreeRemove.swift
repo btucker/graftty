@@ -31,7 +31,7 @@ public enum GitWorktreeRemove {
     ) async throws {
         var args = ["worktree", "remove"]
         if force { args.append("--force") }
-        args.append(worktreePath)
+        args += ["--", worktreePath]
         let result = try await GitRunner.captureAll(
             args: args,
             at: repoPath

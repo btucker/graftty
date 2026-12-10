@@ -31,7 +31,7 @@ public enum GitWorktreeRepair {
         using executor: CLIExecutor? = nil
     ) async throws {
         var args = ["worktree", "repair"]
-        args.append(contentsOf: worktreePaths)
+        if !worktreePaths.isEmpty { args += ["--"] + worktreePaths }
         let result = try await GitRunner.captureAll(args: args, at: repoPath, using: executor)
         guard result.exitCode == 0 else {
             throw Error.gitFailed(
