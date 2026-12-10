@@ -1418,6 +1418,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-2.28** When a control-socket request lists team members or teams, the application shall read and decode presence files off the main thread while preserving member responses and request errors.
 
+**ATTN-2.29** When the control socket starts, the application shall require a private user-owned parent directory, publish the socket with mode 0600, and accept only peers with its effective user ID.
+
 ### ATTN-3.x — Error Handling
 
 **ATTN-3.1** If the application is not running, then the CLI shall print "Graftty is not running" and exit with code 1.
@@ -3624,7 +3626,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEAM-10.14** When the installed Codex command is a Node shim, the application shall launch its app-server from the native executable so the tracked PID belongs to the server itself.
 
-**TEAM-10.15** When a wrapped Codex session loses its owning wrapper, the application shall stop its still-running app-server after verifying both process identities and retain its record until the server exits.
+**TEAM-10.15** When a wrapped Codex session loses its owning wrapper, the application shall stop its still-running app-server after verifying both process identities and that a Codex process owns the registered socket and retain its record until the server exits.
 
 **TEAM-10.16** When a Codex hook binds an app-server record without owner identity, the application shall restore the wrapper PID and start time from the matching presence record.
 
@@ -3634,7 +3636,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEAM-10.19** If a periodic presence refresh finishes after a newer foreground presence update or removal, then the application shall preserve the newer records and use them for delivery liveness.
 
-**TEAM-10.20** When a Codex Node launcher has a nested npm platform package, the application shall register that package's native binary before sibling or in-package vendor fallbacks.
+**TEAM-10.20** When a Codex Node launcher has a nested npm platform package, the launch wrapper shall choose that package's native binary before sibling or in-package vendor fallbacks.
 
 **TEAM-10.21** When agent hooks are disabled and CODEX_HOME is unset, the application shall run Codex administration in the durable home and coordinate with the managed-home rebuild lock.
 
@@ -4572,13 +4574,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-22.70** If Git refuses to remove a vanished worktree on a paired runner, then the application shall dismiss its row without overriding Git's lock.
 
+**REMOTE-22.71** While the host administration socket is at its client limit, the application shall promptly reject new clients and release idle or stalled connections at their I/O deadlines.
+
 ### REMOTE-23.x
 
 **REMOTE-23.1** When reading Linux process identity, the application shall parse process names containing spaces and closing parentheses without shifting the parent PID or start time fields.
 
 **REMOTE-23.2** If Linux process metadata is missing or malformed, then the application shall report no process identity.
 
-**REMOTE-23.3** When querying a running host process, the application shall return a stable start identity, its parent PID, and its current working directory.
+**REMOTE-23.3** When querying a running host process, the application shall return a stable start identity, its parent PID, its process name, and its current working directory.
 
 **REMOTE-23.4** When writing host control data, the application shall support both Unix sockets and regular file descriptors.
 
@@ -4586,7 +4590,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-23.6** When opening instructions beneath an approved directory, the application shall reject symlinks in every path component and parent-directory traversal.
 
-**REMOTE-23.7** While running on Linux, the application shall place the private Attention handoff beneath the system temporary directory.
+**REMOTE-23.7** While running on Linux, the application shall place the Attention handoff under a private XDG runtime directory or a private directory in the user's home.
 
 **REMOTE-23.8** When the host ignores termination signals for its event loop, the application shall restore normal termination signals in spawned terminal processes.
 
@@ -4869,6 +4873,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-30.24** When an upstream MCP transport ends after delivering complete messages, the application shall reject further sends, allow still-authorized receives to drain those messages once before reporting the terminal error, and discard them immediately on authority changes, teardown, or protocol-limit failures.
 
 **REMOTE-30.25** When launching MCP servers or provider proxies from a thread with blocked signals, the application shall give the child an empty signal mask and default signal dispositions, preserve the launching thread's mask, and allow the child to receive SIGTERM and SIGCHLD.
+
+**REMOTE-30.26** When the host loads an MCP proxy policy, it shall read a private, single-link regular file of at most 1 MiB from a user-owned directory that only the owner can write.
 
 ### REMOTE-31.x — Provider preferences and placement
 
@@ -5682,6 +5688,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.54** When an Antigravity session exports ANTIGRAVITY_CONVERSATION_ID, the application shall derive the same canonical report identity from it that a registered presence record carries and scope pane ownership to that conversation.
 
+**AGENT-3.55** When the application reads an Attention event, report, or context snapshot, it shall accept only a bounded regular file opened beneath its private handoff directory.
+
 ### AGENT-4.x
 
 **AGENT-4.1** When `graftty notify` is given `--session <zmx-session>`, the application shall target that pane's attention overlay.
@@ -6108,9 +6116,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.174** When inbox rows are deliverable to a reachable Antigravity agent whose presence records a local agent server, the application shall send all of those rows as one message to that agent's conversation through the server and update shared delivery state only after the server accepts the message; if the server credential is unavailable or the server rejects the message, then the rows shall remain unread for hook delivery or retry.
 
-**AGENT-6.175** When an Antigravity hook registers a session launched with a Graftty server credential, the application shall record the provider process's listening local port that accepts that credential for the session's conversation and shall store the credential in a file that only the user can read; if no listening port accepts the credential, then the application shall record no local agent server.
+**AGENT-6.175** When an Antigravity hook registers a session launched with a Graftty server credential, the application shall record the provider process's listening local port that accepts that credential for the session's conversation using the wrapper's private PID-keyed credential file. If the credential or the matching loopback listener is unavailable, then the application shall record no local agent server.
 
-**AGENT-6.176** When `agy` is launched from a Graftty terminal, the wrapper shall start the real `agy` outside the wrapper directory with the caller's arguments and a server credential that Graftty's hooks can read, minting a new credential for each launch unless the caller already supplied one.
+**AGENT-6.176** When `agy` is launched from a Graftty terminal, the wrapper shall start the real `agy` outside the wrapper directory with the caller's arguments and store its server credential in a 0600 file keyed by the provider PID before exec. The wrapper shall mint a new credential for each launch unless the caller supplied one.
 
 **AGENT-6.177** While rows remain unread for a worktree whose Antigravity presence records a local agent server, the application shall retry native delivery on every presence refresh, so rows that arrived before a hook recorded the server or whose send failed are delivered without waiting for another message.
 
@@ -6243,6 +6251,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.241** When a viewer reopens AgentChat with `sinceSequence` and `binding` matching an active host session whose update ring buffer still covers `sinceSequence`, the host shall reply with only missed updates rather than re-sending the full snapshot, and shall fall back to a full snapshot when the binding differs, the sequence was evicted, or the peer is older.
 
 **AGENT-6.242** When Graftty discovers or refreshes Codex plugin state from config.toml, the application shall parse enabled and disabled plugin switches consistently across macOS and Linux for quoted tables, dotted keys, comments, multiline strings, and LF or CRLF line endings while leaving config.toml untouched.
+
+**AGENT-6.243** When the application reads an Antigravity server credential, it shall require a private PID-keyed file directly under the credential directory and reject links, non-regular files, and files larger than 256 bytes.
+
+**AGENT-6.244** When an Antigravity presence record names a loopback server, the application shall send credentials only if the live recorded process owns the listener.
+
+**AGENT-6.245** When the application connects to a registered Codex app server, it shall require a user-owned Unix socket in a directory with mode 0700 and verify that the peer has the application's effective user ID.
+
+**AGENT-6.246** When a managed Codex session starts, the wrapper shall create a private app-server directory beneath a verified user runtime directory and remove it at normal exit.
 
 ## CLI — CLI
 
@@ -6836,7 +6852,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.52** While a Codex registration file is unchanged, the application shall reuse its decoded record and observe replacements and removals on the next scan.
 
-**PERF-1.53** When a Codex registration fits a native Unix socket address, the Mac shall query its thread activity directly without launching a proxy.
+**PERF-1.53** When Codex thread activity is queried, the Mac shall use the verified Unix socket directly.
 
 **PERF-1.60** When a Mac sidebar stops referencing a drawing revision, the application shall release its image and discard a pending reply for that revision.
 

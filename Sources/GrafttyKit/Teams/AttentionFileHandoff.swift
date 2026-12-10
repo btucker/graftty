@@ -124,13 +124,12 @@ public struct AttentionFileHandoff: Sendable {
         if let path = environment["GRAFTTY_ATTENTION_DIR"], path.hasPrefix("/") {
             return URL(fileURLWithPath: path, isDirectory: true)
         }
-        #if os(Linux)
-        return URL(fileURLWithPath: "/tmp/graftty-attention-\(geteuid())", isDirectory: true)
-        #else
-        return URL(fileURLWithPath: "/private/tmp/graftty-attention-\(geteuid())", isDirectory: true)
-        #endif
+        return LocalIPC.runtimeDirectory(environment: environment)
+            .appendingPathComponent("attention", isDirectory: true)
     }
 
+    private static let reportLimit = 131_072
+    private static let contextLimit = 262_144
     public let rootDirectory: URL
 
     public init(rootDirectory: URL = defaultRootDirectory) {
@@ -187,7 +186,7 @@ public struct AttentionFileHandoff: Sendable {
         if let fileIdentity, let cached = Self.contextCache.snapshot(for: url, matching: fileIdentity) {
             previous = cached
         } else if fileIdentity != nil,
-                  let data = try? Data(contentsOf: url),
+                  let data = try? read(url, limit: Self.contextLimit),
                   let decoded = try? JSONDecoder().decode(WorktreeContextSnapshot.self, from: data) {
             previous = decoded
             if let fileIdentity {
@@ -217,7 +216,7 @@ public struct AttentionFileHandoff: Sendable {
         try ensureDirectory()
         let decoder = JSONDecoder()
         for url in [contextURL(worktree: worktree), legacyContextURL(worktree: worktree)] {
-            guard let data = try? Data(contentsOf: url), data.count <= 262_144,
+            guard let data = try? read(url, limit: Self.contextLimit),
                   let snapshot = try? decoder.decode(WorktreeContextSnapshot.self, from: data),
                   snapshot.version == 1, snapshot.worktree == worktree,
                   isCurrentHost(snapshot.hostPID, snapshot.hostStart) else { continue }
@@ -241,13 +240,10 @@ public struct AttentionFileHandoff: Sendable {
     /// A successful first command can still be waiting for the host's next drain.
     public func hasQueuedContextInitialization(worktree: String, agentID: String) throws -> Bool {
         try ensureDirectory()
-        let files = try FileManager.default.contentsOfDirectory(at: rootDirectory,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey])
+        let files = try FileManager.default.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil)
         let decoder = JSONDecoder()
         for file in files where file.lastPathComponent.hasPrefix("recap-") && file.pathExtension == "json" {
-            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                  values.isRegularFile == true, (values.fileSize ?? 0) <= 131_072,
-                  let data = try? Data(contentsOf: file),
+            guard let data = try? read(file, limit: Self.reportLimit),
                   let event = try? decoder.decode(AttentionFileRecapEvent.self, from: data),
                   event.worktree == worktree, event.agentID == agentID, event.recap.isValid else { continue }
             if let update = event.recap.contextUpdate {
@@ -289,7 +285,8 @@ public struct AttentionFileHandoff: Sendable {
     /// Read-only transport fallback. A report remains readable even if the
     /// directory can no longer accept the completion event.
     public func publishedReport(worktree: String, agentID: String) -> AttentionFileRecapEvent? {
-        guard let data = try? Data(contentsOf: reportURL(worktree: worktree, agentID: agentID)),
+        guard (try? ensureDirectory()) != nil,
+              let data = try? read(reportURL(worktree: worktree, agentID: agentID), limit: Self.reportLimit),
               let report = try? JSONDecoder().decode(AttentionFileRecapEvent.self, from: data),
               report.worktree == worktree, report.agentID == agentID, report.recap.isValid else { return nil }
         return report
@@ -329,12 +326,12 @@ public struct AttentionFileHandoff: Sendable {
         let marker = agentID != nil || sessionID != nil || turnID != nil
             ? markerURL(worktree: worktree, agentID: agentID, sessionID: sessionID) : nil
         let completedTurn = Self.completedTurn(turnID, subagentsRunning: subagentsRunning)
-        if let marker, (try? String(contentsOf: marker, encoding: .utf8)) == completedTurn {
+        if let marker, readText(marker, limit: 65_536) == completedTurn {
             return .queued
         }
         if let agentID {
             let receipt = publishedURL(worktree: worktree, agentID: agentID)
-            if let timestamp = try? String(contentsOf: receipt, encoding: .utf8),
+            if let timestamp = readText(receipt, limit: 128),
                let reportedAt = TimeInterval(timestamp),
                (0..<600).contains(Date().timeIntervalSince1970 - reportedAt) {
                 if let marker { try? Data(completedTurn.utf8).write(to: marker, options: .atomic) }
@@ -344,7 +341,7 @@ public struct AttentionFileHandoff: Sendable {
             try? FileManager.default.removeItem(at: receipt)
         }
         let report = agentID.map { reportURL(worktree: worktree, agentID: $0) }
-        let data = report.flatMap { try? Data(contentsOf: $0) }
+        let data = report.flatMap { try? read($0, limit: Self.reportLimit) }
         let published = data.flatMap { try? JSONDecoder().decode(AttentionFileRecapEvent.self, from: $0) }
         // Raw recap files were staged by older CLIs. Keep accepting those.
         let recap = published?.recap ?? data.flatMap { try? JSONDecoder().decode(AttentionRecap.self, from: $0) }
@@ -494,9 +491,11 @@ public struct AttentionFileHandoff: Sendable {
         _ handle: (AttentionFileActivityEvent) throws -> Void
     ) throws -> [URL] {
         try ensureDirectory()
+        let directory = try LocalIPC.openOwnedDirectory(rootDirectory.path)
+        defer { close(directory) }
         let files = try FileManager.default.contentsOfDirectory(
             at: rootDirectory,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         ).filter {
             $0.pathExtension == "json" && ($0.lastPathComponent.hasPrefix("stop-")
@@ -505,15 +504,20 @@ public struct AttentionFileHandoff: Sendable {
         var events: [(URL, AttentionFileActivityEvent)] = []
         let decoder = JSONDecoder()
         for file in files {
-            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
             // Sparse receipts also carry their original update, including the drawing.
             let name = file.lastPathComponent
-            let limit = name.hasPrefix("recap-") || name.hasPrefix("stop-") ? 131_072 : 65_536
-            guard values.isRegularFile == true, (values.fileSize ?? 0) <= limit else {
-                try? FileManager.default.removeItem(at: file)
+            let limit = name.hasPrefix("recap-") || name.hasPrefix("stop-") ? Self.reportLimit : 65_536
+            let data: Data
+            do {
+                data = try LocalIPC.readRegularFile(directoryFD: directory, name: name, limit: limit)
+            } catch let error as POSIXError where error.code == .ENOENT {
+                continue
+            } catch let error as POSIXError where [.EACCES, .EFBIG, .ELOOP, .ENOTDIR].contains(error.code) {
+                // Leave valid events in place on transient I/O failures. For
+                // rejected entries, unlink without following links or recursing.
+                unlinkat(directory, name, 0)
                 continue
             }
-            let data = try Data(contentsOf: file)
             let event: AttentionFileActivityEvent?
             if name.hasPrefix("stop-") {
                 event = (try? decoder.decode(AttentionFileStopEvent.self, from: data))
@@ -596,6 +600,19 @@ public struct AttentionFileHandoff: Sendable {
         return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
+    private func read(_ url: URL, limit: Int) throws -> Data {
+        let fd = try LocalIPC.openOwnedDirectory(rootDirectory.path)
+        defer { close(fd) }
+        let name = url.lastPathComponent
+        let relativePath = url.deletingLastPathComponent().path == contextsDirectory.path ? "contexts/" + name : name
+        return try LocalIPC.readRegularFile(directoryFD: fd, name: relativePath, limit: limit)
+    }
+
+    private func readText(_ url: URL, limit: Int) -> String? {
+        guard let data = try? read(url, limit: limit) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
     func ensureDirectory() throws {
         try ensureDirectory(rootDirectory)
     }
@@ -631,10 +648,16 @@ public struct AttentionFileHandoff: Sendable {
     /// Cheap filename-only scan so directory-watch callbacks ignore Graftty's
     /// own file removals and non-event metadata files.
     func hasPendingEventFiles() -> Bool {
-        guard let dir = opendir(rootDirectory.path) else { return false }
+        guard (try? ensureDirectory()) != nil,
+              let fd = try? LocalIPC.openOwnedDirectory(rootDirectory.path) else { return false }
+        guard let dir = fdopendir(fd) else {
+            close(fd)
+            return false
+        }
         defer { closedir(dir) }
         guard let nameOffset = MemoryLayout<dirent>.offset(of: \.d_name) else { return false }
         while let entry = readdir(dir) {
+            guard entry.pointee.d_type != UInt8(DT_DIR) else { continue }
             let name = String(cString: UnsafeRawPointer(entry).advanced(by: nameOffset).assumingMemoryBound(to: CChar.self))
             guard name.hasSuffix(".json") else { continue }
             if name.hasPrefix("stop-") || name.hasPrefix("progress-")
@@ -729,8 +752,7 @@ public final class AttentionFileHandoffObserver: @unchecked Sendable {
             isStopped = false
             var recoverySeconds = 1
             #if !os(Linux)
-            let fd = open(handoff.rootDirectory.path, O_EVTONLY)
-            if fd >= 0 {
+            if let fd = try? LocalIPC.openOwnedDirectory(handoff.rootDirectory.path) {
                 let source = DispatchSource.makeFileSystemObjectSource(
                     fileDescriptor: fd, eventMask: [.write], queue: queue
                 )

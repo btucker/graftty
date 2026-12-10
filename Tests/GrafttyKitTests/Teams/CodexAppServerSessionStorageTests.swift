@@ -164,7 +164,7 @@ struct CodexAppServerSessionStorageTests {
     }
 
     @Test("""
-    @spec TEAM-10.15: When a wrapped Codex session loses its owning wrapper, the application shall stop its still-running app-server after verifying both process identities and retain its record until the server exits.
+    @spec TEAM-10.15: When a wrapped Codex session loses its owning wrapper, the application shall stop its still-running app-server after verifying both process identities and that a Codex process owns the registered socket and retain its record until the server exits.
     """)
     func orphanedServerIsTerminatedOnlyWithMatchingIdentity() throws {
         let storage = try makeStorage()
@@ -174,24 +174,30 @@ struct CodexAppServerSessionStorageTests {
         try storage.write(orphan)
         var terminated: [Int32] = []
         var serverAlive = true
+        var socketVerified = false
 
-        CodexAppServerSessionMonitor.cleanupOrphans(
-            storage: storage,
-            processStartTimeMicroseconds: { pid in pid == 200 && serverAlive ? 20 : nil },
-            isAlive: { _ in false },
-            terminate: { pid, _ in terminated.append(pid) }
-        )
+        func runCleanup() {
+            CodexAppServerSessionMonitor.cleanupOrphans(
+                storage: storage,
+                processStartTimeMicroseconds: { pid in pid == 200 && serverAlive ? 20 : nil },
+                isAlive: { _ in false },
+                terminate: { pid, _ in terminated.append(pid) },
+                verifyServer: { socketVerified && $0.socketPath == orphan.socketPath && $0.appServerPID == 200 }
+            )
+        }
+
+        runCleanup()
+        #expect(terminated.isEmpty)
+        #expect(try storage.listAll() == [orphan])
+
+        socketVerified = true
+        runCleanup()
 
         #expect(terminated == [200])
         #expect(try storage.listAll() == [orphan])
 
         serverAlive = false
-        CodexAppServerSessionMonitor.cleanupOrphans(
-            storage: storage,
-            processStartTimeMicroseconds: { pid in pid == 200 && serverAlive ? 20 : nil },
-            isAlive: { _ in false },
-            terminate: { pid, _ in terminated.append(pid) }
-        )
+        runCleanup()
 
         #expect(try storage.listAll().isEmpty)
     }

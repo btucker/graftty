@@ -240,6 +240,7 @@ struct DirectSSHLoopbackTests {
             arguments: [repository.appendingPathComponent("scripts/linux/mcp-fixture-server.py").path, marker.path, credential.path], environmentKeys: [])],
             grants: [.init(scope: scope, host: workerID, expiresAt: Date().addingTimeInterval(60))])
         try JSONEncoder().encode(policy).write(to: policyFile)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: policyFile.path)
         let service = MCPConnectionSupervisor(directory: f.directory, retryDelay: .milliseconds(10)) { configuration, ready in
             try await ParentMCPConnection.run(configuration, registry: registry, identity: { (parent, f.clientKey) }, ready: ready)
         }
@@ -318,6 +319,7 @@ struct DirectSSHLoopbackTests {
         let registry = try HostProviderRegistry(providers: [ReconnectingMCPProvider(plan: plan)])
         let policy = f.directory.appendingPathComponent("policy.json")
         try JSONEncoder().encode(MCPProxyPolicy(servers: [:], grants: [])).write(to: policy)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: policy.path)
         let fingerprint = try f.fingerprint
         let service = MCPConnectionSupervisor(directory: f.directory) { configuration, ready in
             try await ParentMCPConnection.run(configuration, registry: registry, existingConnection: { identity in

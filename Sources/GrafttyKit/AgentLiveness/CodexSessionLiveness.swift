@@ -4,7 +4,6 @@ public actor CodexSessionLiveness {
     private struct ThreadEndpoint: Hashable, Sendable {
         let path: String
         let socket: String
-        let binary: String
         let pid: Int32
         let start: Int64
         let thread: String
@@ -36,7 +35,7 @@ public actor CodexSessionLiveness {
             guard let thread = record.threadID, !thread.isEmpty,
                   let start = record.appServerProcessStartTimeMicroseconds else { continue }
             let key = ThreadEndpoint(path: record.worktree, socket: record.socketPath,
-                                     binary: record.realBinaryPath, pid: record.appServerPID,
+                                     pid: record.appServerPID,
                                      start: start, thread: thread)
             panes[key, default: []].append(record.paneSessionName)
         }
@@ -49,7 +48,7 @@ public actor CodexSessionLiveness {
                 guard let key = endpoints.next(), !Task.isCancelled else { return }
                 group.addTask {
                     guard processStartTime(key.pid) == key.start else { return (key, nil) }
-                    let activity = await client.turnLiveness(binaryPath: key.binary, socketPath: key.socket,
+                    let activity = await client.turnLiveness(socketPath: key.socket,
                         expectedCWD: key.path, target: .init(threadID: key.thread, activeTurnID: nil))
                     return (key, processStartTime(key.pid) == key.start ? activity : nil)
                 }

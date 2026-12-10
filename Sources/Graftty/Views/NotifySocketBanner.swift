@@ -41,6 +41,8 @@ enum NotifySocketBanner {
         switch error {
         case .socketCreationFailed:
             return "socket() returned an error"
+        case .socketSetupFailed(let errno):
+            return "Could not prepare a private socket (errno \(errno))"
         case .bindFailed(let errno):
             return "bind() failed (errno \(errno))"
         case .listenFailed(let errno):

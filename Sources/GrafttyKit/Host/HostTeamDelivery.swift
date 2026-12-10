@@ -36,10 +36,13 @@ public extension HeadlessHostRuntime {
             presenceRecords: { presenceSnapshot.current() },
             agentReachability: { TeamAgentReachability.isReachableForNativeDelivery($0, liveness: liveness) },
             eventLog: nil, replyBridge: bridge)
+        let binder = AntigravityServerBinder(tokenDirectory: AntigravityServerBinder.defaultTokenDirectory(
+            stateDirectory: configuration.stateDirectory
+        ))
         let antigravity = AntigravityDeliveryService(inbox: inbox,
             presenceRecords: { presenceSnapshot.current() },
             agentReachability: { TeamAgentReachability.isReachableForNativeDelivery($0, liveness: liveness) },
-            eventLog: nil)
+            readToken: { binder.readToken($0) }, eventLog: nil)
         deliveryTask = Task { [weak self] in
             defer { Task { await bridge.close() } }
             while !Task.isCancelled {

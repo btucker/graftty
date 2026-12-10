@@ -49,6 +49,17 @@ struct AntigravityDeliveryServiceTests {
         #expect(try fixture.deliveryEvents().last?.detail["outcome"] == "skipped_missing_credential")
     }
 
+    @Test("@spec AGENT-6.244: When an Antigravity presence record names a loopback server, the application shall send credentials only if the live recorded process owns the listener.")
+    func unverifiedListenerLeavesRowsUnread() async throws {
+        let fixture = try Fixture(ownsPort: false)
+        _ = try fixture.append(body: "please review")
+        await fixture.service.onMessageArrival(team: fixture.teamID, worktree: fixture.worktree)
+
+        #expect(await fixture.client.calls.isEmpty)
+        #expect(try fixture.inbox.worktreeWatermark(teamID: fixture.teamID, worktree: fixture.worktree) == nil)
+        #expect(try fixture.deliveryEvents().last?.detail["outcome"] == "skipped_unverified_server")
+    }
+
     @Test func agentWithoutRecordedServerIsLeftToHookDelivery() async throws {
         let fixture = try Fixture(recordsServer: false)
         _ = try fixture.append(body: "please review")
@@ -57,6 +68,16 @@ struct AntigravityDeliveryServiceTests {
 
         #expect(await fixture.client.calls.isEmpty)
         #expect(try fixture.inbox.worktreeWatermark(teamID: fixture.teamID, worktree: fixture.worktree) == nil)
+    }
+
+    @Test func proxyEnvironmentMustBypassTheNumericLoopbackAddress() {
+        #expect(AntigravityAgentClient.permitsDirectLoopback(environment: [:]))
+        #expect(AntigravityAgentClient.permitsDirectLoopback(
+            environment: ["http_proxy": "http://proxy.invalid", "NO_PROXY": "example.invalid,127.0.0.1"]
+        ))
+        #expect(!AntigravityAgentClient.permitsDirectLoopback(
+            environment: ["http_proxy": "http://proxy.invalid", "NO_PROXY": "*", "no_proxy": "localhost"]
+        ))
     }
 
     @Test func sendRequestTargetsTheConversationWithTheCredentialHeader() throws {
@@ -92,7 +113,7 @@ struct AntigravityDeliveryServiceTests {
         let client: StubClient
         let service: AntigravityDeliveryService
 
-        init(error: Error? = nil, token: String? = "secret-token", recordsServer: Bool = true) throws {
+        init(error: Error? = nil, token: String? = "secret-token", recordsServer: Bool = true, ownsPort: Bool = true) throws {
             let root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("graftty-antigravity-delivery-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -121,6 +142,7 @@ struct AntigravityDeliveryServiceTests {
                 agentReachability: { _ in true },
                 client: client,
                 readToken: { path in path == "/tokens/101.token" ? token : nil },
+                ownsLoopbackPort: { port, pid, start in ownsPort && port == 50_201 && pid == 101 && start == 1_001 },
                 eventLog: TeamEventLog(rootDirectory: root)
             )
         }
