@@ -3156,7 +3156,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.28** While a mobile worktree row offers removal, the application shall align the trash icon to the trailing edge of the row.
 
-**IOS-13.29** When the user deletes or dismisses a worktree from its row or tile on iPhone or iPad, the application shall anchor the confirmation to that row or tile, and to no other row, including a same-path worktree on another host.
+**IOS-13.29** When the user deletes or dismisses a worktree from its row or tile on iPhone or iPad, the application shall anchor the confirmation to that row (or its trailing trash icon when shown) or tile, and to no other row, including a same-path worktree on another host.
 
 **IOS-13.30** While a mobile worktree delete confirmation is open, the application shall keep its row in its section and position through live activity updates.
 
@@ -3165,6 +3165,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-13.34** While the phone shows one agent on stage and an offstage agent asks for user input outside the request assigned to the stage's banner, the application shall show a chip naming the offstage agent. When the user taps the chip, the application shall put that agent on stage.
 
 **IOS-13.35** While the phone shows an agent workspace, the application shall open one sidebar from the header's sidebar button, holding the worktree's purpose, a card for every agent, the new-agent tile and Terminal, and shall offer no second agent switcher on the agent's name.
+
+**IOS-13.36** When the user deletes a merged mobile worktree whose row shows the trailing trash icon, the application shall anchor the confirmation popover to that trash icon rather than the whole row.
+
+**IOS-13.37** When the user triggers delete or dismiss from a mobile worktree row's trailing swipe action, the application shall keep the confirmation popover presented until the user confirms or cancels it.
 
 ## IPAD — iPad Layout
 
