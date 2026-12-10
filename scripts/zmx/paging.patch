@@ -1,10 +1,10 @@
 diff --git a/src/ipc.zig b/src/ipc.zig
-index d59f3a5..5e6910a 100644
+index 9f4845b..324ec07 100644
 --- a/src/ipc.zig
 +++ b/src/ipc.zig
-@@ -32,6 +32,13 @@ pub const Tag = enum(u8) {
-     Capabilities = 23,
-     PixelSize = 24,
+@@ -34,6 +34,13 @@ pub const Tag = enum(u8) {
+     /// Subscribe to live PTY `.Output` and `.TaskComplete` broadcasts (`zmx tail`).
+     /// Upstream assigns 23, which running Graftty daemons use for `Capabilities`.
      Tail = 25,
 +    PagedAttach = 26,
 +    PagedReady = 27,
@@ -16,7 +16,7 @@ index d59f3a5..5e6910a 100644
      /// Scoped history: the active screen plus a bounded number of
      /// preceding scrollback rows. Request payload is `Capture`. Upstream
      /// assigns 22, which running Graftty daemons use for `Snapshot`.
-@@ -93,6 +100,11 @@ pub const Capabilities = packed struct {
+@@ -95,6 +102,11 @@ pub const Capabilities = packed struct {
      pub const pixel_size: u64 = 1 << 0;
      pub const snapshot: u64 = 1 << 1;
      pub const raw_snapshot_stream: u64 = 1 << 2;
@@ -28,7 +28,7 @@ index d59f3a5..5e6910a 100644
  
      pub fn supportsPixelSize(self: Capabilities) bool {
          return self.bits & pixel_size != 0;
-@@ -421,16 +433,18 @@ test "Info wire size is frozen" {
+@@ -423,16 +435,18 @@ test "Info wire size is frozen" {
  
  test "Tag wire values are frozen" {
      inline for (.{
@@ -57,7 +57,7 @@ index d59f3a5..5e6910a 100644
      }) |p| try std.testing.expectEqual(@as(u8, p[1]), @backingInt(p[0]));
  }
  
-@@ -486,3 +500,45 @@ test "legacy header sends zeroed padding after its 5 wire bytes" {
+@@ -488,3 +502,45 @@ test "legacy header sends zeroed padding after its 5 wire bytes" {
      try std.testing.expectEqual(@as(usize, 8), bytes.len);
      try std.testing.expectEqualSlices(u8, &.{ 1, 4, 3, 2, 1, 0, 0, 0 }, bytes);
  }
@@ -104,7 +104,7 @@ index d59f3a5..5e6910a 100644
 +    try std.testing.expect(!(Capabilities{}).supportsPaging());
 +}
 diff --git a/src/loop.zig b/src/loop.zig
-index 5a0b28e..09102bb 100644
+index 08b7f49..81b91b4 100644
 --- a/src/loop.zig
 +++ b/src/loop.zig
 @@ -1,3 +1,4 @@
@@ -112,7 +112,7 @@ index 5a0b28e..09102bb 100644
  const std = @import("std");
  const ipc = @import("ipc.zig");
  const log = @import("log.zig");
-@@ -437,6 +438,8 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -441,6 +442,8 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
      const init_size = ipc.getTerminalSize(pty_fd);
      var term = try initTerminal(gpa, io, init_size, daemon.cfg);
      defer term.deinit(gpa);
@@ -121,7 +121,7 @@ index 5a0b28e..09102bb 100644
      var vt_stream = ghostty_vt.TerminalStream.init(.{
          .allocator = gpa,
          .handler = term.vtHandler(),
-@@ -451,6 +454,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -455,6 +458,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
      var marker_carry_len: usize = 0;
  
      var had_terminal_client = daemon.hasTerminalClient();
@@ -129,7 +129,7 @@ index 5a0b28e..09102bb 100644
  
      daemon_loop: while (daemon.running) {
          // If the program asked for focus reports (DECSET 1004), send focus-out
-@@ -545,9 +549,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -563,9 +567,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
              // buffer is userspace-only: it drains via POLLOUT to the client socket,
              // which has no corresponding kernel-imposed per-write limit.
              client.write_buf = try std.ArrayList(u8).initCapacity(client.alloc, 65536);
@@ -140,7 +140,7 @@ index 5a0b28e..09102bb 100644
              try ipc.appendMessage(
                  gpa,
                  &client.write_buf,
-@@ -599,6 +601,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -619,6 +621,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
                      // write buffers are flushed via the normal POLLOUT path.
                      // On the next iteration, daemon.running will be false.
                      daemon.running = false;
@@ -148,12 +148,12 @@ index 5a0b28e..09102bb 100644
                  } else {
                      // Feed PTY output to terminal emulator for state tracking
                      vt_stream.nextSlice(buf[0..n]);
-@@ -715,10 +718,12 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -734,10 +737,12 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
  
                  while (client.read_buf.next()) |msg| {
                      switch (msg.header.tag) {
--                        .Tail, .Init, .Capabilities, .Run => {},
-+                        .Tail, .Init, .Capabilities, .Run, .PagedAttach, .PagedHistory => {},
+-                        .Tail, .Init, .Capabilities => {},
++                        .Tail, .Init, .Capabilities, .PagedAttach => {},
                          else => client.ignoreDeferredPtyOutput(gpa),
                      }
                      switch (msg.header.tag) {
@@ -162,7 +162,7 @@ index 5a0b28e..09102bb 100644
                          .Input => try daemon.handleInput(gpa, client, msg.payload),
                          .Send => daemon.handleSend(gpa, msg.payload),
                          .Output => try daemon.handleOutput(gpa, msg.payload, &term, &vt_stream),
-@@ -759,7 +764,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -778,7 +783,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
                          .History => try daemon.handleHistory(gpa, client, &term, msg.payload),
                          .Capture => try daemon.handleCapture(gpa, client, &term, msg.payload),
                          .Run => try daemon.handleRun(gpa, io, client, msg.payload),
@@ -171,7 +171,7 @@ index 5a0b28e..09102bb 100644
                          .Write => try daemon.handleWrite(gpa, client, msg.payload),
                          _ => {
                              std.log.warn(
-@@ -775,7 +780,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -794,7 +799,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
  
              if (revents & lib_posix.POLL.OUT != 0) {
                  // Flush pending output buffers
@@ -180,7 +180,7 @@ index 5a0b28e..09102bb 100644
                      if (err == error.WouldBlock) break :blk 0;
                      // Error on write, close client
                      const last = daemon.closeClient(gpa, client, i, false);
-@@ -804,6 +809,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -823,6 +828,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
              }
          }
      }
@@ -188,7 +188,7 @@ index 5a0b28e..09102bb 100644
  }
  
  const ClientResult = struct {
-@@ -840,7 +846,16 @@ pub const Client = struct {
+@@ -859,7 +865,16 @@ pub const Client = struct {
      write_buf: std.ArrayList(u8),
      env_str: ?[]u8 = null,
  
@@ -205,7 +205,7 @@ index 5a0b28e..09102bb 100644
          lib_posix.close(self.socket_fd);
          self.read_buf.deinit();
          self.write_buf.deinit(self.alloc);
-@@ -965,6 +980,10 @@ pub const Daemon = struct {
+@@ -1012,6 +1027,10 @@ pub const Daemon = struct {
      shell: []const u8 = "/bin/sh",
      quiet: bool = false,
      has_had_client: bool = false,
@@ -216,7 +216,7 @@ index 5a0b28e..09102bb 100644
  
      /// Create a Daemon. Caller is responsible for freeing all variables passed
      /// into the init fn.
-@@ -974,6 +993,7 @@ pub const Daemon = struct {
+@@ -1021,6 +1040,7 @@ pub const Daemon = struct {
              .session_name = sesh_name,
              .socket_path = socket_path,
              .created_at = @intCast(std.Io.Timestamp.now(io, .real).toSeconds()),
@@ -224,7 +224,7 @@ index 5a0b28e..09102bb 100644
          };
      }
  
-@@ -1202,10 +1222,10 @@ pub const Daemon = struct {
+@@ -1253,10 +1273,10 @@ pub const Daemon = struct {
              dir.deleteFile(new_io, sesh_name) catch |err| {
                  std.log.warn("failed to delete socket file err={s}", .{@errorName(err)});
              };
@@ -237,7 +237,7 @@ index 5a0b28e..09102bb 100644
          }
  
          try daemonLoop(self, gpa, new_io, server_sock_fd, pty_info.master_fd);
-@@ -1458,7 +1478,9 @@ pub const Daemon = struct {
+@@ -1508,7 +1528,9 @@ pub const Daemon = struct {
                  .cols = cols,
                  .rows = rows,
              };
@@ -247,7 +247,7 @@ index 5a0b28e..09102bb 100644
  
              // Mark that we've had a client init, so subsequent clients get terminal state
              self.has_had_client = true;
-@@ -1471,6 +1493,162 @@ pub const Daemon = struct {
+@@ -1521,6 +1543,162 @@ pub const Daemon = struct {
          try client.startReceivingPtyOutput(gpa, false);
      }
  
@@ -410,7 +410,7 @@ index 5a0b28e..09102bb 100644
      pub fn handleCapabilities(
          _: *Daemon,
          gpa: std.mem.Allocator,
-@@ -1479,7 +1657,7 @@ pub const Daemon = struct {
+@@ -1529,7 +1707,7 @@ pub const Daemon = struct {
      ) void {
          if (payload.len != @sizeOf(ipc.Capabilities)) return;
          client.capabilities = std.mem.bytesToValue(ipc.Capabilities, payload);
@@ -419,7 +419,7 @@ index 5a0b28e..09102bb 100644
              client.discardDeferredPtyOutput(gpa, .snapshot_pending);
          }
      }
-@@ -1541,7 +1719,9 @@ pub const Daemon = struct {
+@@ -1591,7 +1769,9 @@ pub const Daemon = struct {
  
          const ws = clientWinsize(client, pty_fd, rows, cols);
          _ = cross.ioctl(pty_fd, cross.TIOCSWINSZ, &ws);
@@ -429,9 +429,9 @@ index 5a0b28e..09102bb 100644
          std.log.debug(
              "resize rows={d} cols={d} xpixel={d} ypixel={d}",
              .{ rows, cols, ws.ws_xpixel, ws.ws_ypixel },
-@@ -2062,3 +2242,160 @@ test "handleEnvGet returns leader client's environment variables including unset
-     const pay3 = client_req.write_buf.items[@sizeOf(ipc.Header)..];
-     try std.testing.expectEqualStrings("DISPLAY=:99\n", pay3);
+@@ -2255,3 +2435,160 @@ test "queuePtyMessage gates TaskComplete by client output subscription state" {
+     try std.testing.expectEqual(@as(u32, 1), hdr.len);
+     try std.testing.expectEqual(@as(u8, 0), client.write_buf.items[@sizeOf(ipc.Header)]);
  }
 +
 +test "paged attachment returns bounded current grid before live output and requested history" {
