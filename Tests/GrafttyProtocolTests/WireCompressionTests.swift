@@ -166,4 +166,31 @@ struct WireCompressionTests {
             _ = try PagedTerminalBinary.decode(forged)
         }
     }
+
+    @Test("WireCompressedFrame fast-bypasses deflate for pre-compressed binary magic headers")
+    func precompressedMagicFastBypass() throws {
+        let magics: [[UInt8]] = [
+            [0x89, 0x47, 0x43, 0x46], // \x89GCF
+            [0x89, 0x47, 0x43, 0x54], // \x89GCT
+            [0xFF, 0xD8, 0xFF, 0xE1], // JPEG
+            [0x89, 0x50, 0x4E, 0x47], // PNG
+            [0x1F, 0x8B, 0x08, 0x00], // gzip
+            [0x28, 0xB5, 0x2F, 0xFD], // zstd
+        ]
+        for header in magics {
+            var payload = Data(header)
+            payload.append(Data(repeating: 0x41, count: 2048))
+            #expect(WireCompressedFrame.isPrecompressedPayload(payload))
+            let framed = WireCompressedFrame.encode(payload)
+            #expect(framed.first == WireCompressedFrame.rawFlag)
+            #expect(framed.count == 1 + payload.count)
+            #expect(try WireCompressedFrame.decode(framed) == payload)
+        }
+
+        let compressible = Data(repeating: 0x41, count: 2048)
+        #expect(!WireCompressedFrame.isPrecompressedPayload(compressible))
+        let framedCompressible = WireCompressedFrame.encode(compressible)
+        #expect(framedCompressible.first == WireCompressedFrame.deflateFlag)
+        #expect(framedCompressible.count < 128)
+    }
 }
