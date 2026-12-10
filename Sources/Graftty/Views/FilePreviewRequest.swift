@@ -14,8 +14,9 @@ enum FilePreviewRequest {
         defer { previews.finishRequest(generation, for: scope.pane) }
         do {
             let urls = targets.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL }
+            let sourceScope = try FilePreviewLoader.Scope(worktree: scope.worktreePath)
             let snapshots = try await Task.detached(priority: .userInitiated) {
-                try FilePreviewLoader.snapshots(urls)
+                try sourceScope.snapshots(urls)
             }.value
             guard previews.isCurrent(generation, for: scope.pane) else {
                 return .error("This preview request was replaced or dismissed.")
@@ -33,7 +34,7 @@ enum FilePreviewRequest {
             // Publishing makes this the pane's latest preview on every client, whatever
             // happens to its delivery below, so the earlier preview stops following here.
             if let group = published.first?.previewGroupID {
-                (liveReload ?? .shared).follow(group: group, urls: urls, snapshots: snapshots,
+                (liveReload ?? .shared).follow(group: group, urls: urls, snapshots: snapshots, sourceScope: sourceScope,
                     worktreePath: scope.worktreePath, paneSessionName: scope.sessionName)
             }
             switch ImagePreviewRouting.destination(ownerKind: ownership?.ownerKind,

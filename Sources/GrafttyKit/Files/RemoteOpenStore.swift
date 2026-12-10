@@ -12,6 +12,7 @@ public actor RemoteOpenStore {
         let bytes: Data
         let expires: Date
         let previewRevision: UInt64?
+        var catalogDelivery = false
     }
     private var entries: [Entry] = []
     private var catalog: WorktreePreviewCatalog
@@ -26,7 +27,9 @@ public actor RemoteOpenStore {
         // Stored offers have no automatic recipient. Only the live, expiring
         // delivery overlay below can ask a device to open a preview.
         let published = try catalog.publish(snapshots, worktree: worktree, paneSessionName: paneSessionName, now: now)
-        entries.removeAll { $0.worktree == worktree && $0.offer.paneSessionName == paneSessionName && $0.previewRevision != nil }
+        let retained = catalog.offerIDs
+        entries.removeAll { ($0.catalogDelivery && !retained.contains($0.offer.id))
+            || ($0.worktree == worktree && $0.offer.paneSessionName == paneSessionName && $0.previewRevision != nil) }
         guard let ownerDeviceID else { return published }
         let deliveries = published.map { offer in
             RemoteOpenOffer(id: offer.id, filename: offer.filename, byteCount: offer.byteCount,
@@ -35,7 +38,7 @@ public actor RemoteOpenStore {
         }
         for offer in deliveries {
             entries.append(Entry(offer: offer, worktree: worktree, bytes: Data(),
-                expires: now.addingTimeInterval(900), previewRevision: previewRevision))
+                expires: now.addingTimeInterval(900), previewRevision: previewRevision, catalogDelivery: true))
         }
         return deliveries
     }
@@ -48,7 +51,7 @@ public actor RemoteOpenStore {
         entries = entries.map { entry in
             guard entry.worktree == worktree, let offer = offers[entry.offer.id] else { return entry }
             return Entry(offer: entry.offer.revised(byteCount: offer.byteCount, contentRevision: offer.contentRevision ?? 0),
-                         worktree: worktree, bytes: entry.bytes, expires: entry.expires, previewRevision: entry.previewRevision)
+                         worktree: worktree, bytes: entry.bytes, expires: entry.expires, previewRevision: entry.previewRevision, catalogDelivery: entry.catalogDelivery)
         }
         return revised
     }
@@ -158,6 +161,11 @@ public actor RemoteOpenStore {
         return offer
     }
 
+    public func removeWorktree(_ worktree: String) throws {
+        try catalog.remove(worktree: worktree)
+        entries.removeAll { $0.worktree == worktree }
+    }
+
     public func withdraw(id: UUID, worktree: String) {
         guard let entry = entries.first(where: { $0.offer.id == id && $0.worktree == worktree }) else { return }
         if let group = entry.offer.previewGroupID {
@@ -167,17 +175,17 @@ public actor RemoteOpenStore {
 
     public func list(worktree: String, now: Date = Date()) -> [RemoteOpenOffer] {
         purge(now: now)
-        let stored = (try? catalog.list(worktree: worktree)) ?? []
-        let delivery = entries.filter { $0.worktree == worktree }.map(\.offer)
-        let overrides = Dictionary(uniqueKeysWithValues: delivery.map { ($0.id, $0) })
+        let stored = (try? catalog.list(worktree: worktree, now: now)) ?? []
         let storedIDs = Set(stored.map(\.id))
+        let delivery = entries.filter { $0.worktree == worktree && (!$0.catalogDelivery || storedIDs.contains($0.offer.id)) }.map(\.offer)
+        let overrides = Dictionary(uniqueKeysWithValues: delivery.map { ($0.id, $0) })
         return delivery.filter { !storedIDs.contains($0.id) } + stored.map { overrides[$0.id] ?? $0 }
     }
 
     public func read(id: UUID, worktree: String, offset: Int, now: Date = Date()) throws -> Data {
         purge(now: now)
-        if let bytes = try catalog.read(id: id, worktree: worktree, offset: offset) { return bytes }
-        guard let entry = entries.first(where: { $0.offer.id == id && $0.worktree == worktree }) else {
+        if let bytes = try catalog.read(id: id, worktree: worktree, offset: offset, now: now) { return bytes }
+        guard let entry = entries.first(where: { !$0.catalogDelivery && $0.offer.id == id && $0.worktree == worktree }) else {
             throw Failure.expired
         }
         guard offset >= 0, offset <= entry.bytes.count else { throw Failure.invalidOffset }

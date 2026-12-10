@@ -17,26 +17,43 @@ public struct HostFileStaging: Sendable {
     public let root: URL
     public let staleAge: TimeInterval
 
+    private let maximumBytes: Int
+    private let maximumFiles: Int
+
     /// A per-user `graftty-paste` folder in the host's temporary directory.
     public static var defaultRoot: URL {
-        FileManager.default.temporaryDirectory
+        #if os(Linux)
+        if let runtime = ProcessInfo.processInfo.environment["XDG_RUNTIME_DIR"],
+           let fd = try? LocalIPC.openOwnedDirectory(runtime) {
+            close(fd)
+            return URL(fileURLWithPath: runtime).appendingPathComponent("graftty-paste", isDirectory: true)
+        }
+        return HostConfiguration.defaultStateDirectory().appendingPathComponent("graftty-paste", isDirectory: true)
+        #else
+        return FileManager.default.temporaryDirectory
             .appendingPathComponent("graftty-paste-\(getuid())", isDirectory: true)
+        #endif
     }
 
-    public init(root: URL = HostFileStaging.defaultRoot, staleAge: TimeInterval = 24 * 60 * 60) {
+    public init(root: URL = HostFileStaging.defaultRoot, staleAge: TimeInterval = 24 * 60 * 60,
+                maximumBytes: Int = 128 * 1024 * 1024, maximumFiles: Int = 128) {
+        self.maximumBytes = maximumBytes
+        self.maximumFiles = maximumFiles
         self.root = root
         self.staleAge = staleAge
     }
 
-    public enum StagingError: Error { case untrustedRoot }
+    public enum StagingError: Error { case untrustedRoot, quotaExceeded }
 
     /// Writes `data` as `<root>/<id>/<safe name>` and returns its URL.
     public func stage(_ data: Data, named name: String, id: UUID) throws -> URL {
+        guard data.count <= maximumBytes, maximumFiles > 0 else { throw StagingError.quotaExceeded }
         try prepareRoot()
-        sweep()
+        let transaction = try ExclusiveFileLock(url: root.appendingPathComponent(".staging.lock"))
+        defer { withExtendedLifetime(transaction) {} }
+        try sweep(reserving: data.count)
         let folder = root.appendingPathComponent(id.uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        guard mkdir(folder.path, 0o700) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         let file = folder.appendingPathComponent(Self.safeName(name))
         guard FileManager.default.createFile(atPath: file.path, contents: data,
                                              attributes: [.posixPermissions: 0o600]) else {
@@ -86,16 +103,37 @@ public struct HostFileStaging: Sendable {
         }
     }
 
-    /// Removes upload folders last modified more than ``staleAge`` ago.
-    private func sweep() {
-        let manager = FileManager.default
+    /// Every managed folder contains one upload. Account for its current file
+    /// sizes because the shell can change or remove a file after pasting.
+    private func sweep(reserving bytes: Int) throws {
+        let fm = FileManager.default
         let cutoff = Date().addingTimeInterval(-staleAge)
-        let folders = (try? manager.contentsOfDirectory(
-            at: root, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        for folder in folders {
-            let modified = (try? folder.resourceValues(forKeys: [.contentModificationDateKey]))?
-                .contentModificationDate ?? .distantPast
-            if modified < cutoff { try? manager.removeItem(at: folder) }
+        var uploads: [(folder: URL, date: Date, bytes: Int, files: Int)] = []
+        let folders = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey])
+        for folder in folders where UUID(uuidString: folder.lastPathComponent) != nil {
+            let attributes = try fm.attributesOfItem(atPath: folder.path)
+            let date = attributes[.modificationDate] as? Date ?? .distantPast
+            guard date >= cutoff, attributes[.type] as? FileAttributeType == .typeDirectory else {
+                try fm.removeItem(at: folder)
+                continue
+            }
+            let files = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
+            var size = 0
+            for file in files {
+                let values = try fm.attributesOfItem(atPath: file.path)
+                guard values[.type] as? FileAttributeType == .typeRegular,
+                      let count = values[.size] as? NSNumber else { throw StagingError.untrustedRoot }
+                size += count.intValue
+            }
+            uploads.append((folder, date, size, max(1, files.count)))
+        }
+        var retainedBytes = uploads.reduce(0) { $0 + $1.bytes }
+        var retainedFiles = uploads.reduce(0) { $0 + $1.files }
+        for upload in uploads.sorted(by: { $0.date < $1.date }) {
+            guard retainedBytes > maximumBytes - bytes || retainedFiles >= maximumFiles else { break }
+            try fm.removeItem(at: upload.folder)
+            retainedBytes -= upload.bytes
+            retainedFiles -= upload.files
         }
     }
 }

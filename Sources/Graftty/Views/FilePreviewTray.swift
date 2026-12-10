@@ -3,6 +3,7 @@ import QuickLookUI
 import SwiftUI
 import GrafttyCommandUI
 import GrafttyProtocol
+import GrafttyKit
 
 struct FilePreviewTray: NSViewRepresentable {
     let preview: ImagePreviewStore.Preview
@@ -392,7 +393,13 @@ final class NativeFilePreviewTray: NSView {
         openErrorMessage = nil
         errorLabel.isHidden = true
         defer { isOpening = false; open.isEnabled = true }
-        do { try await openFile(file.sourceURL ?? file.url) }
+        do {
+            let target = file.sourceURL ?? file.url
+            guard !EditorOpenRouter.requiresReveal(target, downloaded: file.sourceURL == nil) else {
+                throw FilePreviewExternalOpen.Failure.restricted
+            }
+            try await openFile(target)
+        }
         catch {
             guard !isTornDown, id == preview.id, preview.files[selectedIndex].url == file.url else { return }
             openErrorMessage = error.localizedDescription

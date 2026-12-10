@@ -101,11 +101,12 @@ public enum WorktreeDrawingSVG {
     }
 
     public enum Rejection: Error, Equatable, CustomStringConvertible {
-        case tooLarge, malformed
+        case tooLarge, malformed, complexity
         case element(String), attribute(String), paint(String), reference(String)
 
         public var description: String {
             switch self {
+            case .complexity: "the drawing exceeds the element, layer or transform limits"
             case .tooLarge: "the drawing exceeds \(WorktreeDrawingSVG.maxBytes) bytes"
             case .malformed: "the drawing must be one well-formed <svg viewBox=\"0 0 96 64\"> element without comments, CDATA, DOCTYPE or processing instructions"
             case .element(let name): "<\(name)> is not allowed in a drawing; use path, rect, circle, ellipse, line, polyline, polygon, g, text and gradients"
@@ -151,21 +152,114 @@ public enum WorktreeDrawingSVG {
         var sawRoot = false
         var ids = Set<String>()
         var references = [String]()
-        private var depth = 0
+        // Each frame carries the layer count and an upper bound on cumulative scale.
+        private var stack: [(layers: Int, scale: Double)] = []
+        private var elementCount = 0
+        private static let number = #"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"#
+        private static let pathToken = try! NSRegularExpression(pattern: number + "|[AaCcHhLlMmQqSsTtVvZz]")
+        private static let transform = try! NSRegularExpression(pattern: #"([A-Za-z]+)\s*\(([^()]*)\)"#)
+        private static let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ","))
+
+        private static func bounded(_ text: String, limit: Double = 1024) -> Double? {
+            guard let value = Double(text), value.isFinite, abs(value) <= limit,
+                  text.utf8.allSatisfy({ "0123456789eE+-.".utf8.contains($0) }) else { return nil }
+            return value
+        }
+
+        private static func numbers(_ text: String) -> [Double]? {
+            let pieces = text.components(separatedBy: separators).filter { !$0.isEmpty }
+            let values = pieces.compactMap { bounded($0) }
+            return !pieces.isEmpty && values.count == pieces.count ? values : nil
+        }
+
+        // Preserve compact SVG path syntax (M2-3, for example) and bound total
+        // travel as well as individual operands, including relative coordinates.
+        private static func validPath(_ text: String) -> Bool {
+            let string = text as NSString
+            var end = 0, total = 0.0
+            let tokens = pathToken.matches(in: text, range: NSRange(location: 0, length: string.length))
+            guard tokens.count <= 1024 else { return false }
+            for token in tokens {
+                let gap = string.substring(with: NSRange(location: end, length: token.range.location - end))
+                guard gap.trimmingCharacters(in: separators).isEmpty else { return false }
+                let word = string.substring(with: token.range)
+                if word.first?.isLetter != true {
+                    guard let operand = bounded(word), operand == 0 || abs(operand) >= 0.001 else { return false }
+                    total += abs(operand)
+                }
+                end = NSMaxRange(token.range)
+            }
+            return total <= 32_768 && string.substring(from: end).trimmingCharacters(in: separators).isEmpty
+        }
+
+        private static func transformScale(_ text: String) -> Double? {
+            let string = text as NSString
+            var scale = 1.0, end = 0
+            let operations = transform.matches(in: text, range: NSRange(location: 0, length: string.length))
+            guard (1...8).contains(operations.count) else { return nil }
+            for op in operations {
+                let gap = string.substring(with: NSRange(location: end, length: op.range.location - end))
+                guard gap.trimmingCharacters(in: separators).isEmpty,
+                      let args = numbers(string.substring(with: op.range(at: 2))) else { return nil }
+                switch string.substring(with: op.range(at: 1)) {
+                case "translate" where (1...2).contains(args.count), "rotate" where [1, 3].contains(args.count): break
+                case "scale" where (1...2).contains(args.count): scale *= max(1, args.map(abs).max() ?? 1)
+                case "matrix" where args.count == 6:
+                    scale *= max(1, abs(args[0]) + abs(args[2]), abs(args[1]) + abs(args[3]))
+                case "skewX" where args.count == 1, "skewY" where args.count == 1:
+                    scale *= 1 + abs(tan(args[0] * .pi / 180))
+                default: return nil
+                }
+                end = NSMaxRange(op.range)
+            }
+            return string.substring(from: end).trimmingCharacters(in: separators).isEmpty ? scale : nil
+        }
+
+        private static func validAttribute(_ key: String, _ value: String) -> Bool {
+            switch key {
+            case "d": return validPath(value)
+            case "points": return numbers(value).map { $0.count <= 512 && $0.reduce(0) { $0 + abs($1) } <= 32_768 } ?? false
+            case "stroke-dasharray":
+                return value == "none" || numbers(value).map { $0.count <= 32 && $0.allSatisfy { $0 >= 0.25 } } == true
+            case "opacity", "fill-opacity", "stroke-opacity", "stop-opacity":
+                return bounded(value, limit: 1).map { $0 >= 0 } ?? false
+            case "font-size", "stroke-width", "stroke-miterlimit":
+                let raw = key == "font-size" && value.hasSuffix("px") ? String(value.dropLast(2)) : value
+                return bounded(raw, limit: 128).map { $0 >= 0 } ?? false
+            case "width", "height", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "fx", "fy",
+                 "dx", "dy", "stroke-dashoffset", "offset", "letter-spacing":
+                return bounded(value.hasSuffix("%") ? String(value.dropLast()) : value) != nil
+            case "font-weight": return ["normal", "bold", "bolder", "lighter"].contains(value) || bounded(value, limit: 1000) != nil
+            default: return true
+            }
+        }
 
         func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?,
                     attributes: [String: String] = [:]) {
-            defer { depth += 1 }
             guard rejection == nil else { return }
-            if depth == 0 {
+            elementCount += 1
+            guard elementCount <= 256, stack.count < 16 else { return fail(.complexity, parser) }
+            if stack.isEmpty {
                 guard name == "svg", Canvas(viewBox: attributes["viewBox"]) != nil else {
                     return fail(.malformed, parser)
                 }
+                guard !sawRoot, attributes["width"] == nil, attributes["height"] == nil else { return fail(.malformed, parser) }
                 sawRoot = true
+            } else if name == "svg" { return fail(.element(name), parser) }
+            let opacity = Double(attributes["opacity"] ?? "1") ?? 1
+            let layers = (stack.last?.layers ?? 0) + (opacity < 1 ? 1 : 0)
+            var scale = stack.last?.scale ?? 1
+            for key in ["transform", "gradientTransform"] {
+                if let value = attributes[key] {
+                    guard let multiplier = Self.transformScale(value) else { return fail(.attribute(key), parser) }
+                    scale *= multiplier
+                }
             }
+            guard layers <= 8, scale <= 16 else { return fail(.complexity, parser) }
+            stack.append((layers, scale))
             guard WorktreeDrawingSVG.elements.contains(name) else { return fail(.element(name), parser) }
             for (key, value) in attributes.sorted(by: { $0.key < $1.key }) {
-                guard WorktreeDrawingSVG.attributes.contains(key) else { return fail(.attribute(key), parser) }
+                guard WorktreeDrawingSVG.attributes.contains(key), Self.validAttribute(key, value) else { return fail(.attribute(key), parser) }
                 if key == "id" { ids.insert(value) }
                 guard WorktreeDrawingSVG.paintAttributes.contains(key) else { continue }
                 if WorktreeDrawingSVG.tokens.contains(value) { continue }
@@ -180,7 +274,7 @@ public enum WorktreeDrawingSVG {
             }
         }
 
-        func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) { depth -= 1 }
+        func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) { _ = stack.popLast() }
 
         /// Linux's parser recovers from errors and still returns true from
         /// parse(), so a reported error must reject the drawing by itself.

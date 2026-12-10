@@ -18,6 +18,16 @@ struct WorktreeDrawingSVGTests {
         do { _ = try WorktreeDrawingSVG.validate(svg); return nil } catch let error as WorktreeDrawingSVG.Rejection { return error } catch { return .malformed }
     }
 
+    @Test("@spec AGENT-3.56: When validating a worktree drawing, the application shall limit it to 256 elements, 16 levels, eight nested transparency layers, a single root canvas and bounded geometry and dash patterns.")
+    func limitsDrawingComplexity() {
+        for body in ["<svg/>", String(repeating: "<g/>", count: 256),
+                     String(repeating: "<g>", count: 16) + String(repeating: "</g>", count: 16),
+                     String(repeating: "<g opacity='0.5'>", count: 9) + String(repeating: "</g>", count: 9),
+                     "<line x1='1e99'/>", "<path stroke-dasharray='0.1 2'/>"] {
+            #expect(rejection(Self.svg(body)) != nil)
+        }
+    }
+
     @Test func acceptsTokenDrawing() throws {
         #expect(try WorktreeDrawingSVG.validate("  \(Self.sample)\n") == Self.sample)
     }

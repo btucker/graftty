@@ -3044,7 +3044,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.8** When the user taps Paste in the long-press menu, the application shall upload a clipboard image when present, otherwise send non-empty clipboard text as bracketed paste; an empty clipboard shall be a silent no-op.
 
-**IOS-11.9** `SessionClient.sendPaste(_:)` shall wrap the payload in `ESC [ 200 ~` and `ESC [ 201 ~` and emit the wrapped sequence as a single binary WebSocket frame. Committed software Return normalization from `IOS-6.3` shall not apply to this path; the payload's own line endings shall be preserved verbatim.
+**IOS-11.9** When pasting clipboard text, the application shall remove embedded paste delimiters and unsafe control characters, preserve tabs and line endings, and send one bracketed-paste frame.
 
 **IOS-11.10** When the user selects or clears text in one mobile terminal pane, the application shall leave the selection of every other pane unchanged.
 
@@ -3097,6 +3097,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-11.35** If the pane's host does not accept file uploads or a pasted or dropped file is larger than 10 MB, then the mobile application shall explain why, remove the device copies, and type nothing.
 
 **IOS-11.36** When a paste or drop on the mobile terminal saves files on the device, the application shall hand them to the pane's host instead of typing their device paths, discarding them when no host takes them.
+
+**IOS-11.37** When an upload would exceed the host staging byte or file quota, the host shall evict the oldest complete uploads before writing the new one.
+
+**IOS-11.38** While file and image uploads are in flight, the host shall reserve their declared byte counts against one shared budget until the corresponding buffers are released.
 
 ### IOS-12.x
 
@@ -3864,7 +3868,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **EDITOR-1.4** If the cmd-clicked target carries a `:line(:col)` suffix, the application shall strip the suffix before resolving the path, and shall pass the line number to known CLI editors using `+<line>`.
 
-**EDITOR-1.5** If the cmd-clicked target is not a file path, the application shall open it via NSWorkspace (preserving existing handling for `http(s)`, `mailto:`, `ssh:`, and other URL schemes).
+**EDITOR-1.5** When dispatching a terminal link to a URL handler, the application shall allow only HTTP, HTTPS and mailto schemes.
 
 **EDITOR-1.6** If the cmd-clicked target resolves to a path that does not exist on disk, the application shall emit a system beep and not open anything.
 
@@ -5524,6 +5528,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.27** When a Mac preview renders Markdown, the application shall use Ghostty's configured font size for proportional prose, use the configured terminal font families for fenced code, and highlight syntax for recognized language tags.
 
+**PREVIEW-1.28** When a pane previews files or reloads their contents, the host shall restrict reads to regular files inside the originating worktree and exclude Graftty private state.
+
 ### PREVIEW-2.x
 
 **PREVIEW-2.1** When file preview offers arrive on mobile, the application shall select the latest preview for its owning pane and device, recognize legacy image intent, and exclude both from Browser resources.
@@ -5555,6 +5561,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PREVIEW-2.14** When a mobile preview displays HTML, the application shall allow the user to select a word in the rendered document and copy it.
 
 **PREVIEW-2.15** When a mobile preview collection includes a Markdown file, the application shall render it as a selectable document using the host's Ghostty colors and font size, use the configured terminal font families for fenced code, and highlight syntax for recognized language tags.
+
+**PREVIEW-2.16** When retaining preview history, the host shall expire collections after seven days, retain at most 32 per worktree and 128 globally within 256 MiB, and remove a deleted worktree's offers and files.
 
 ### PREVIEW-3.x
 
@@ -5713,6 +5721,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-3.54** When an Antigravity session exports ANTIGRAVITY_CONVERSATION_ID, the application shall derive the same canonical report identity from it that a registered presence record carries and scope pane ownership to that conversation.
 
 **AGENT-3.55** When the application reads an Attention event, report, or context snapshot, it shall accept only a bounded regular file opened beneath its private handoff directory.
+
+**AGENT-3.56** When validating a worktree drawing, the application shall limit it to 256 elements, 16 levels, eight nested transparency layers, a single root canvas and bounded geometry and dash patterns.
 
 ### AGENT-4.x
 

@@ -4,6 +4,24 @@ import Testing
 @testable import GrafttyKit
 
 struct FilesPreviewTests {
+    @Test("@spec PREVIEW-1.28: When a pane previews files or reloads their contents, the host shall restrict reads to regular files inside the originating worktree and exclude Graftty private state.")
+    func confinesSourceReads() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let tree = root.appendingPathComponent("tree")
+        try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = tree.appendingPathComponent("file.txt")
+        let outside = root.appendingPathComponent("outside")
+        try Data([42]).write(to: source)
+        try Data([7]).write(to: outside)
+        let scope = try FilePreviewLoader.Scope(worktree: tree.path)
+        #expect(try scope.snapshots([source]).first?.bytes == Data([42]))
+        try FileManager.default.removeItem(at: source)
+        try FileManager.default.createSymbolicLink(at: source, withDestinationURL: outside)
+        #expect(throws: (any Error).self) { try scope.snapshots([source]) }
+        #expect(throws: (any Error).self) { try scope.snapshots([outside]) }
+    }
+
     @Test("@spec PREVIEW-2.7: When the host evicts or withdraws a preview collection, the application shall remove the whole collection so mobile cannot receive a partial set of files.")
     func evictionAndWithdrawalRemoveWholeCollections() async throws {
         let store = RemoteOpenStore()

@@ -93,6 +93,39 @@ public final class DisplayOwnershipBroadcaster: @unchecked Sendable {
     }
 }
 
+/// The reservation follows the actual buffer through clipboard or file I/O,
+/// even if ownership changes while that asynchronous work is still queued.
+final class HostUploadBudget: @unchecked Sendable {
+    static let shared = HostUploadBudget(limit: 64 * 1024 * 1024)
+    private let lock = NSLock()
+    private let limit: Int
+    private var reserved = 0
+
+    init(limit: Int) { self.limit = limit }
+
+    final class Reservation: Sendable {
+        let id: UUID
+        private let count: Int
+        private let budget: HostUploadBudget
+        fileprivate init(id: UUID, count: Int, budget: HostUploadBudget) {
+            self.id = id
+            self.count = count
+            self.budget = budget
+        }
+        deinit { budget.release(count) }
+    }
+
+    func reserve(_ count: Int, id: UUID) throws -> Reservation {
+        try lock.withLock {
+            guard count > 0, count <= limit - reserved else { throw ImagePasteUpload.UploadError.invalidUpload }
+            reserved += count
+            return Reservation(id: id, count: count, budget: self)
+        }
+    }
+
+    private func release(_ count: Int) { lock.withLock { reserved -= count } }
+}
+
 /// Transport-neutral display-ownership coordinator for a single attached
 /// client. Owns the handshake/claim/resize/detach flow against the shared
 /// `SessionDisplayOwnershipStore` and reports outcomes back to the caller
@@ -138,6 +171,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
     /// Nil when the pane's shell cannot read this host's files (IOS-11.33).
     private let fileStaging: HostFileStaging?
     private var imageUpload = ImagePasteUpload()
+    private var reservation: HostUploadBudget.Reservation?
     private var imageUploadEpoch: UInt64?
     /// The current upload's file name; nil for an image upload.
     private var imageUploadFileName: String?
@@ -273,14 +307,14 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
             return
         }
         do {
-            let completed: (data: Data, fileName: String?)? = try lock.withLock {
+            let completed: (data: Data, fileName: String?, reservation: HostUploadBudget.Reservation)? = try lock.withLock {
                 let snapshot = ownershipStore.snapshot(sessionName: sessionName)
                 guard !detached, attached,
                       ownershipStore.isAttachedOwner(sessionName: sessionName, clientID: clientID) else {
                     throw ImagePasteUpload.UploadError.invalidUpload
                 }
                 if case .cancel = message {
-                    imageUpload.cancel(id: id)
+                    cancelUpload(id)
                     if pendingImageCommit == id { pendingImageCommit = nil }
                     return nil
                 }
@@ -290,6 +324,9 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                     guard fileName == nil ? supportsImagePaste : fileStaging != nil else {
                         throw ImagePasteUpload.UploadError.invalidUpload
                     }
+                    imageUpload = .init()
+                    reservation = nil
+                    reservation = try HostUploadBudget.shared.reserve(byteCount, id: id)
                     try imageUpload.begin(id: id, byteCount: byteCount)
                     imageUploadEpoch = snapshot.epoch
                     imageUploadFileName = fileName
@@ -298,9 +335,11 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                     try imageUpload.append(id: id, offset: offset, data: data)
                 case .commit:
                     guard imageUploadEpoch == snapshot.epoch else { throw ImagePasteUpload.UploadError.invalidUpload }
+                    guard let reservation, reservation.id == id else { throw ImagePasteUpload.UploadError.invalidUpload }
                     let data = try imageUpload.finish(id: id)
+                    self.reservation = nil
                     pendingImageCommit = id
-                    return (data, imageUploadFileName)
+                    return (data, imageUploadFileName, reservation)
                 default:
                     break
                 }
@@ -308,11 +347,12 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
             }
             guard let completed else { return }
             if let fileName = completed.fileName, let fileStaging {
-                stageFile(completed.data, named: fileName, id: id, in: fileStaging)
+                stageFile(completed.data, named: fileName, id: id, in: fileStaging, reservation: completed.reservation)
                 return
             }
             let image = completed.data
-            Task { @MainActor [weak self] in
+            Task { @MainActor [weak self, reservation = completed.reservation] in
+                defer { withExtendedLifetime(reservation) {} }
                 guard let self else { return }
                 let error: String? = self.lock.withLock {
                     let snapshot = self.ownershipStore.snapshot(sessionName: self.sessionName)
@@ -337,11 +377,16 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                 }
             }
         } catch {
-            lock.withLock { imageUpload.cancel(id: id) }
+            lock.withLock { cancelUpload(id) }
             sendText(WebControlEnvelope.imagePaste(.result(
                 id: id, error: "Upload rejected. Check pane control and try pasting again."
             )).encoded())
         }
+    }
+
+    private func cancelUpload(_ id: UUID) {
+        imageUpload.cancel(id: id)
+        if reservation?.id == id { reservation = nil }
     }
 
     /// Writes an uploaded file where the pane's shell can read it, then
@@ -350,8 +395,10 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
     /// host cannot see whether the program enabled bracketed paste; the
     /// phone's own clipboard paste wraps unconditionally (IOS-11.9) and
     /// this matches it.
-    private func stageFile(_ data: Data, named name: String, id: UUID, in staging: HostFileStaging) {
+    private func stageFile(_ data: Data, named name: String, id: UUID, in staging: HostFileStaging,
+                           reservation: HostUploadBudget.Reservation) {
         Task.detached(priority: .userInitiated) { [weak self] in
+            defer { withExtendedLifetime(reservation) {} }
             let staged: URL
             do {
                 staged = try staging.stage(data, named: name, id: id)
@@ -432,6 +479,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
         }
         detached = true
         imageUpload = .init()
+        reservation = nil
         imageUploadEpoch = nil
         pendingImageCommit = nil
         let wasAttached = attached
@@ -538,6 +586,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
             if let epoch = imageUploadEpoch,
                snapshot.epoch > epoch || (snapshot.epoch == epoch && snapshot.ownerClientID != clientID) {
                 imageUpload = .init()
+                reservation = nil
                 imageUploadEpoch = nil
             }
         }

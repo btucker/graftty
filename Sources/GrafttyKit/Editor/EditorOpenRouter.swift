@@ -39,20 +39,21 @@ public enum EditorOpenRouter {
     public static func classify(
         urlString: String,
         paneCwd: String?,
+        allowsLocalFiles: Bool = true,
         fileExists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }
     ) -> ClassifiedTarget {
         let parsed = URL(string: urlString)
 
-        if let scheme = parsed?.scheme, !scheme.isEmpty, scheme != "file" {
-            return .browser(parsed!)
+        if let parsed, let scheme = parsed.scheme {
+            switch scheme.lowercased() {
+            case "http", "https", "mailto": return .browser(parsed)
+            case "file" where scheme == "file" && (parsed.host ?? "").isEmpty: break
+            default: return .invalid
+            }
         }
-
-        let candidate: String
-        if let parsed, parsed.scheme == "file", !parsed.path.isEmpty {
-            candidate = parsed.path
-        } else {
-            candidate = urlString
-        }
+        guard allowsLocalFiles else { return .invalid }
+        let candidate = parsed?.scheme == "file" ? parsed?.path ?? "" : urlString
+        guard !candidate.isEmpty, candidate.rangeOfCharacter(from: .controlCharacters) == nil else { return .invalid }
 
         // Try raw candidate first so a real filename containing `:NN` wins
         // over the same string interpreted as `path:line`.
@@ -164,6 +165,7 @@ public enum EditorOpenRouter {
 
         /// Open a file with its system default app, like `open <file>`.
         case openWithDefaultApp(URL)
+        case revealInFinder(URL)
 
         /// Hand `url` to NSWorkspace.shared.open (default URL handler).
         case openInBrowser(URL)
@@ -186,6 +188,7 @@ public enum EditorOpenRouter {
             return .noOp
 
         case .editorOpen(let absolutePath, let line, _):
+            if requiresReveal(absolutePath) { return .revealInFinder(absolutePath) }
             if isBinaryFile(absolutePath) {
                 return .openWithDefaultApp(absolutePath)
             }
@@ -202,6 +205,22 @@ public enum EditorOpenRouter {
                 return .openInPane(initialInput: initialInput)
             }
         }
+    }
+
+    /// Launch Services can execute these targets, including links and bundles.
+    public static func requiresReveal(_ file: URL, downloaded: Bool = false) -> Bool {
+        let target = file.resolvingSymlinksInPath()
+        let extensions: Set<String> = ["app", "command", "workflow", "terminal", "scpt", "scptd", "applescript",
+            "inetloc", "webloc", "pkg", "mpkg", "action", "sh", "bash", "zsh", "fish", "csh", "ksh",
+            "py", "rb", "pl", "js", "jxa", "tool", "exe", "jar", "shortcut", "url"]
+        for url in [file, target] {
+            let ext = url.pathExtension.lowercased()
+            if extensions.contains(ext) || (downloaded && ["html", "htm", "xhtml", "svg", "webarchive"].contains(ext)) { return true }
+        }
+        if FileManager.default.isExecutableFile(atPath: target.path) { return true }
+        if let type = try? target.resourceValues(forKeys: [.contentTypeKey]).contentType,
+           [.executable, .script, .applicationBundle, .aliasFile, .internetLocation].contains(where: type.conforms(to:)) { return true }
+        return sampleIfMaterialized(target)?.starts(with: [0x23, 0x21]) == true
     }
 
     /// Check a small prefix so extensionless files and mislabeled binary

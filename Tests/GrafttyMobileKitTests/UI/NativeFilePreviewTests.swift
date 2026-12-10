@@ -10,6 +10,14 @@ import WebKit
 @MainActor
 @Suite("@spec IOS-12.7: When an offered file has a native Quick Look preview, the application shall show it with Quick Look; otherwise, it shall present the system sharing and Open In interface.")
 struct NativeFilePreviewTests {
+    @Test func standaloneHTMLUsesWebView() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".html")
+        try Data("Preview".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let controller = NativeFilePreview.makeController(url: url, dataSource: NativeFilePreview.Coordinator(url: url))
+        #expect(controller.view is WKWebView)
+    }
+
     @Test("@spec PREVIEW-2.15: When a mobile preview collection includes a Markdown file, the application shall render it as a selectable document using the host's Ghostty colors and font size, use the configured terminal font families for fenced code, and highlight syntax for recognized language tags.")
     func rendersThemedMarkdown() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".markdown")

@@ -79,7 +79,7 @@ enum DeleteWorktreeFlow {
             // prune and treat it as a dismiss.
             if !FileManager.default.fileExists(atPath: worktreePath) {
                 try? await GitWorktreePrune.run(repoPath: repoPath)
-                finishRemoval(
+                await finishRemoval(
                     worktree: wt,
                     repoPath: repoPath,
                     appState: appState,
@@ -104,7 +104,7 @@ enum DeleteWorktreeFlow {
             return .failure(.gitFailedFinal("\(error)"))
         }
 
-        finishRemoval(
+        await finishRemoval(
             worktree: wt,
             repoPath: repoPath,
             appState: appState,
@@ -144,12 +144,13 @@ enum DeleteWorktreeFlow {
         statsStore: WorktreeStatsStore,
         prStatusStore: PRStatusStore,
         teamEventDispatcher: TeamEventDispatcher
-    ) {
+    ) async {
         if wt.state == .running || wt.state == .stale {
             terminalManager.destroySurfaces(terminalIDs: wt.splitTree.allLeaves)
         }
         prStatusStore.clear(worktreePath: wt.path)
         statsStore.clear(worktreePath: wt.path)
+        try? await RemoteOpenStore.shared.removeWorktree(wt.path)
         let leaverBranch = wt.branch
         appState.wrappedValue.removeWorktree(atPath: wt.path)
         if let repo = appState.wrappedValue.repo(forWorktreePath: repoPath) {

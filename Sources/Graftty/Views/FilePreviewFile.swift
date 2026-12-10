@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import GrafttyKit
 
@@ -18,7 +19,15 @@ final class FilePreviewFile: Sendable {
         url = directory.appendingPathComponent(snapshot.filename)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
-        do { try snapshot.bytes.write(to: url, options: .atomic) }
+        do {
+            try snapshot.bytes.write(to: url, options: .atomic)
+            if sourceURL == nil {
+                let quarantine = "0083;" + String(Int(Date().timeIntervalSince1970), radix: 16) + ";Graftty;"
+                guard setxattr(url.path, "com.apple.quarantine", quarantine, quarantine.utf8.count, 0, 0) == 0 else {
+                    throw POSIXError(.init(rawValue: errno) ?? .EIO)
+                }
+            }
+        }
         catch { try? FileManager.default.removeItem(at: directory); throw error }
     }
 

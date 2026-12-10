@@ -485,6 +485,7 @@ public final class HeadlessHostRuntime {
         worktreeStats[path] = nil
         commitStatsCache.remove(at: path)
         prStatusStore.clear(worktreePath: path)
+        try? await RemoteOpenStore.shared.removeWorktree(path)
         state.removeWorktree(atPath: path)
         if let repo = state.repo(forWorktreePath: repo.path) {
             TeamMembershipEvents.fireLeft(repo: repo, leaverBranch: worktree.branch, leaverPath: path,

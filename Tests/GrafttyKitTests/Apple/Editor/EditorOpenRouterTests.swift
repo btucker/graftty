@@ -20,8 +20,11 @@ final class EditorOpenRouterClassifyTests: XCTestCase {
         }
     }
 
-    /// @spec EDITOR-1.5: If the cmd-clicked target is not a file path, the application shall open it via NSWorkspace (preserving existing handling for `http(s)`, `mailto:`, `ssh:`, and other URL schemes).
+    /// @spec EDITOR-1.5: When dispatching a terminal link to a URL handler, the application shall allow only HTTP, HTTPS and mailto schemes.
     func test_httpsURL_classifiesAsBrowser() {
+        for link in ["ssh://host", "smb://host", "shortcuts://run", "FILE:///file", "vnc://host", "applescript://host"] {
+            XCTAssertEqual(EditorOpenRouter.classify(urlString: link, paneCwd: "/", fileExists: { _ in true }), .invalid)
+        }
         let result = EditorOpenRouter.classify(
             urlString: "https://example.com",
             paneCwd: nil,
