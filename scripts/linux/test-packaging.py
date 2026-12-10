@@ -158,6 +158,34 @@ sys.exit(subprocess.call([{native_install!r}] + sys.argv[1:]))
             ran = subprocess.run([str(root / "bin" / launcher), "--help"], text=True, capture_output=True, timeout=10)
             self.assertEqual(ran.returncode, 0, ran.stderr)
             self.assertEqual(ran.stdout.strip(), "runner --help", launcher)
+        # Symlinked launcher (standalone ~/.local/bin install) must also resolve the bundle.
+        symlink_dir = self.repo / "local-bin"
+        symlink_dir.mkdir()
+        link = symlink_dir / "graftty-runner"
+        link.symlink_to(root / "bin/graftty-runner")
+        ran = subprocess.run([str(link), "--help"], text=True, capture_output=True, timeout=10)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(ran.stdout.strip(), "runner --help")
+
+    def test_deduplicates_ghostty_resources_and_drops_mac_web_assets(self):
+        # Update the fake swift stub to emit duplicate ghostty/terminfo + Web Resources.
+        swift_stub = self.tools / "swift"
+        swift_stub.write_text(swift_stub.read_text() + """
+    for sub in ('ghostty', 'terminfo', 'Resources'):
+        (resource / sub).mkdir(exist_ok=True)
+        (resource / sub / 'probe').write_text('fixture')
+""")
+        result = subprocess.run(["bash", str(self.repo / "scripts/linux/package.sh"), "test"],
+                                env=self.env, text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        unpacked = self.repo / "unpacked-dedup"
+        with tarfile.open(self.repo / "dist/graftty-linux-test-x86_64.tar.gz") as bundle:
+            bundle.extractall(unpacked, filter="tar")
+        kit_res = unpacked / "libexec/Graftty_GrafttyKit.resources"
+        self.assertFalse((kit_res / "Resources").exists())
+        for shared in ("ghostty", "terminfo"):
+            self.assertTrue((kit_res / shared).is_symlink(), shared)
+            self.assertEqual(os.readlink(kit_res / shared), f"../../share/{shared}")
 
     def test_relative_shared_cache_is_rejected(self):
         self.env["GRAFTTY_SWIFTPM_SHARED_DIR"] = "relative-cache"
@@ -1049,6 +1077,26 @@ class LibraryTests(unittest.TestCase):
             self.assertTrue(module.SYSTEM_LIBRARIES.match(name))
         for name in ("libswiftCore.so", "libFoundation.so", "libcurl.so.4", "libstdc++.so.6", "libicuuc.so.74"):
             self.assertFalse(module.SYSTEM_LIBRARIES.match(name))
+
+    def test_strip_elf_skips_non_elf_and_surfaces_strip_failures(self):
+        spec = importlib.util.spec_from_file_location("bundle_libraries", ROOT / "bundle-libraries.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "not-elf"
+            script.write_text("#!/bin/sh\nexit 0\n")
+            fake_strip = root / "strip"
+            fake_strip.write_text("#!/bin/sh\necho 'bad elf' >&2\nexit 1\n")
+            fake_strip.chmod(0o755)
+            # Non-ELF files are skipped without invoking strip.
+            module.strip_elf(script, str(fake_strip))
+            # ELF files surface strip failures instead of swallowing them.
+            elf = root / "fake.so"
+            elf.write_bytes(b"\x7fELF" + b"\x00" * 16)
+            with self.assertRaises(RuntimeError) as context:
+                module.strip_elf(elf, str(fake_strip))
+            self.assertIn("bad elf", str(context.exception))
 
 if __name__ == "__main__":
     unittest.main()

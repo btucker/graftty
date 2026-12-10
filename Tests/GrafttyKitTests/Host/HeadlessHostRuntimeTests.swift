@@ -1,3 +1,8 @@
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import Testing
 @testable import GrafttyKit
@@ -1790,6 +1795,72 @@ struct HeadlessHostRuntimeTests {
         }
         let attributes = try FileManager.default.attributesOfItem(atPath: HostAdministrationServer.socketPath(configuration: config))
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    }
+
+    @Test func administrationSocketServesLightweightHTTPHealthProbe() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try config.prepareDirectories()
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let server = HostAdministrationServer(configuration: config) { _ in
+            await MainActor.run { .status(HostStatus(running: true, configuration: config,
+                repositoryCount: runtime.state.repos.count, paneCount: runtime.sessions().count)) }
+        }
+        try server.start()
+        defer { server.stop() }
+        let socketPath = HostAdministrationServer.socketPath(configuration: config)
+        let reply = try await Task.detached { () throws -> String in
+            var address = sockaddr_un()
+            address.sun_family = sa_family_t(AF_UNIX)
+            let bytes = Array(socketPath.utf8) + [0]
+            withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+            let fd = GrafttyPOSIX.socket(AF_UNIX, GrafttyPOSIX.streamSocket, 0)
+            guard fd >= 0 else { throw POSIXError(.EIO) }
+            defer { _ = GrafttyPOSIX.close(fd) }
+            let rc = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    GrafttyPOSIX.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            guard rc == 0 else { throw POSIXError(.ECONNREFUSED) }
+            let req = Data("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8)
+            try req.withUnsafeBytes { raw in
+                try SocketIO.writeAll(fd: fd, bytes: raw.baseAddress!.assumingMemoryBound(to: UInt8.self), count: raw.count)
+            }
+            var data = Data()
+            var buf = [UInt8](repeating: 0, count: 512)
+            while true {
+                let n = buf.withUnsafeMutableBytes { GrafttyPOSIX.read(fd, $0.baseAddress, $0.count) }
+                if n < 0 && errno == EINTR { continue }
+                if n <= 0 { break }
+                data.append(contentsOf: buf[0..<n])
+            }
+            return String(decoding: data, as: UTF8.self)
+        }.value
+        #expect(reply.hasPrefix("HTTP/1.0 200 OK\r\n"))
+        #expect(reply.hasSuffix("\r\n\r\nok"))
+    }
+
+    @Test func unchangedRepositoryRefreshSkipsStateSaveAndReusesHistorySync() async throws {
+        let (root, config, _) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
+        _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid",
+            "commit", "--allow-empty", "-m", "initial"], at: root.path)
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake())
+        let repo = try await runtime.registerRepository(root.path)
+        // First refresh settles defaultBranchHint and worktree metadata.
+        try await runtime.refreshRepository(repo.path)
+        let stateFile = config.stateDirectory.appendingPathComponent("state.json")
+        let before = try FileManager.default.attributesOfItem(atPath: stateFile.path)
+        let beforeInode = try #require(before[.systemFileNumber] as? NSNumber)
+        let beforeFsyncs = runtime.historySync.directoryFsyncCount
+        // A second unchanged refresh must not rewrite state.json or fsync worktree-history.
+        try await runtime.refreshRepository(repo.path)
+        let after = try FileManager.default.attributesOfItem(atPath: stateFile.path)
+        let afterInode = try #require(after[.systemFileNumber] as? NSNumber)
+        #expect(beforeInode == afterInode)
+        #expect(runtime.historySync.directoryFsyncCount == beforeFsyncs)
     }
 
     @Test("@spec REMOTE-22.12: When a headless host chooses storage and socket paths, the application shall honor absolute state and XDG overrides and keep fallback CLI socket discovery consistent.")

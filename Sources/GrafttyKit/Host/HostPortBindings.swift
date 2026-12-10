@@ -9,17 +9,63 @@ public extension HeadlessHostRuntime {
         portScanInFlight = true
         defer { portScanInFlight = false }
         let desired = currentPortSessions()
-        let live = (try? await terminals.sessions()) ?? []
-        let launcher = self.launcher
-        let pids = await Task.detached(priority: .utility) {
-            var result: [PaneSlotID: Int32] = [:]
-            for (slot, session) in desired where live.contains(session) {
-                if let pid = ZmxPIDLookup.shellPID(logFile: launcher.logFile(forSession: session), sessionName: session), pid > 0 {
-                    result[slot] = pid
+        guard !desired.isEmpty else {
+            if !registeredPortSessions.isEmpty {
+                for slot in registeredPortSessions.keys {
+                    await portScanner.unregisterPane(slot)
+                }
+                registeredPortSessions.removeAll()
+            }
+            if !portBindingsByPane.isEmpty { portBindingsByPane.removeAll() }
+            if !portBindingSessions.isEmpty { portBindingSessions.removeAll() }
+            logPIDCache.removeAll()
+            return
+        }
+        let pids: [PaneSlotID: Int32]
+        if let inventory = try? await terminals.sessionInventory() {
+            // Live daemons report both session names and shell PIDs in a single
+            // `zmx list` call, avoiding a second `zmx list --short` subprocess
+            // and skipping daemon log reads when PIDs are already present.
+            var resolved: [PaneSlotID: Int32] = [:]
+            var missing: [(PaneSlotID, String)] = []
+            for (slot, session) in desired where inventory.sessions.contains(session) {
+                if let pid = inventory.pids[session], pid > 0 {
+                    resolved[slot] = pid
+                } else {
+                    missing.append((slot, session))
                 }
             }
-            return result
-        }.value
+            if !missing.isEmpty {
+                let launcher = self.launcher
+                let cache = self.logPIDCache
+                let fallback = await Task.detached(priority: .utility) {
+                    var result: [PaneSlotID: Int32] = [:]
+                    for (slot, session) in missing {
+                        if let pid = cache.shellPID(logFile: launcher.logFile(forSession: session), sessionName: session), pid > 0 {
+                            result[slot] = pid
+                        }
+                    }
+                    return result
+                }.value
+                for (slot, pid) in fallback { resolved[slot] = pid }
+            }
+            logPIDCache.retain(sessions: inventory.sessions)
+            pids = resolved
+        } else {
+            let live = (try? await terminals.sessions()) ?? []
+            let launcher = self.launcher
+            let cache = self.logPIDCache
+            pids = await Task.detached(priority: .utility) {
+                var result: [PaneSlotID: Int32] = [:]
+                for (slot, session) in desired where live.contains(session) {
+                    if let pid = cache.shellPID(logFile: launcher.logFile(forSession: session), sessionName: session), pid > 0 {
+                        result[slot] = pid
+                    }
+                }
+                cache.retain(sessions: live)
+                return result
+            }.value
+        }
         let current = currentPortSessions()
         for slot in registeredPortSessions.keys where current[slot] != registeredPortSessions[slot] {
             await portScanner.unregisterPane(slot)

@@ -104,6 +104,10 @@ let appleDependencies: [Package.Dependency] = isLinux ? [] : [
     .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
 ]
 let appleKitDependencies: [Target.Dependency] = isLinux ? [] : [.product(name: "Sparkle", package: "Sparkle")]
+let cliRemoteClientDependencies: [Target.Dependency] = isLinux ? [] : ["GrafttyRemoteClient"]
+let linuxExecutableLinkerSettings: [LinkerSetting] = isLinux
+    ? [.unsafeFlags(["-Xlinker", "--disable-new-dtags", "-Xlinker", "-rpath", "-Xlinker", "$ORIGIN/../lib"])]
+    : []
 let cryptoDependencies: [Target.Dependency] = [.product(name: "Crypto", package: "swift-crypto")]
 let linuxKitExclusions = ["Updater", "Editor", "Model/PNGThumbnail.swift",
                           "Ports/PortBindingsModel.swift"]
@@ -308,17 +312,18 @@ let package = Package(
             name: "GrafttyRunner",
             dependencies: ["GrafttyKit", "GrafttyProtocol", "GrafttyHostAgent",
                            .product(name: "ArgumentParser", package: "swift-argument-parser")] + cryptoDependencies + tailcatDependencies,
-            swiftSettings: strictWarnings
+            swiftSettings: strictWarnings,
+            linkerSettings: linuxExecutableLinkerSettings
         ),
         .executableTarget(
             name: "GrafttyCLI",
             dependencies: [
                 "GrafttyKit",
                 "GrafttyProtocol",
-                "GrafttyRemoteClient",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
-            ],
-            swiftSettings: strictWarnings
+            ] + cliRemoteClientDependencies,
+            swiftSettings: strictWarnings,
+            linkerSettings: linuxExecutableLinkerSettings
         ),
         .executableTarget(
             name: "appcast-updater",

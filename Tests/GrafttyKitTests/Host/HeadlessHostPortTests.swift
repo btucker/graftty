@@ -6,7 +6,17 @@ import GrafttyProtocol
 @MainActor
 private final class PortHostTerminalFake: HostTerminalDriver {
     var live: Set<String> = []
-    func sessions() async throws -> Set<String> { live }
+    var inventory: ZmxLauncher.SessionInventory?
+    var sessionsCallCount = 0
+    var inventoryCallCount = 0
+    func sessions() async throws -> Set<String> {
+        sessionsCallCount += 1
+        return live
+    }
+    func sessionInventory() async throws -> ZmxLauncher.SessionInventory? {
+        inventoryCallCount += 1
+        return inventory
+    }
     func start(_ configuration: ZmxSpawnConfiguration) async throws { live.insert(configuration.sessionName) }
     func kill(_ session: String) async throws { live.remove(session) }
     func send(_ text: String, to session: String) async throws {}
@@ -47,5 +57,72 @@ struct HeadlessHostPortTests {
         #expect(runtime.snapshot().first?.portBindings?[session]?.count == 1)
         try await runtime.closePane(target: session)
         #expect(runtime.snapshot().first?.portBindings?[session] == nil)
+    }
+
+    @Test func idleRefreshSkipsTerminalQueries() async throws {
+        let root = URL(fileURLWithPath: "/tmp").appendingPathComponent("ports-idle-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let config = HostConfiguration(stateDirectory: root, runtimeDirectory: root.appendingPathComponent("run"), zmxExecutable: URL(fileURLWithPath: "/bin/true"))
+        let state = AppState(repos: [RepoEntry(path: root.path, displayName: "project", worktrees: [WorktreeEntry(path: root.path, branch: "main")])])
+        let terminals = PortHostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: terminals, initialState: state)
+        await runtime.refreshPortBindings()
+        await runtime.refreshPortBindings()
+        #expect(terminals.sessionsCallCount == 0)
+        #expect(terminals.inventoryCallCount == 0)
+    }
+
+    @Test func refreshPrefersSessionInventoryOverLogReadsAndHandlesDeadSessionsWithoutExtraCall() async throws {
+        let root = URL(fileURLWithPath: "/tmp").appendingPathComponent("ports-listed-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let config = HostConfiguration(stateDirectory: root, runtimeDirectory: root.appendingPathComponent("run"), zmxExecutable: URL(fileURLWithPath: "/bin/true"))
+        let state = AppState(repos: [RepoEntry(path: root.path, displayName: "project", worktrees: [WorktreeEntry(path: root.path, branch: "main")])])
+        let scanner = PortScanner(runner: StubLsofRunner(output: "node 456 user 3u IPv4 0x0 0t0 TCP 127.0.0.1:4000 (LISTEN)"), walker: StubProcessTreeWalker(result: []))
+        let terminals = PortHostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: terminals, initialState: state, portScanner: scanner)
+        let session = try await runtime.openWorktree(root.path)
+        terminals.sessionsCallCount = 0
+        terminals.inventoryCallCount = 0
+        terminals.inventory = ZmxLauncher.SessionInventory(sessions: [session], pids: [session: 456])
+        await runtime.refreshPortBindings()
+        #expect(terminals.inventoryCallCount == 1)
+        #expect(terminals.sessionsCallCount == 0)
+        #expect(runtime.snapshot().first?.portBindings?[session]?.first?.port == 4000)
+        // Empty inventory (session died) must not trigger a fallback `sessions()` call.
+        terminals.inventory = ZmxLauncher.SessionInventory(sessions: [], pids: [:])
+        await runtime.refreshPortBindings()
+        #expect(terminals.inventoryCallCount == 2)
+        #expect(terminals.sessionsCallCount == 0)
+        #expect(runtime.snapshot().first?.portBindings?[session]?.isEmpty != false)
+    }
+
+    @Test func logPIDCacheHandlesPartialLineWritesAndRemovals() throws {
+        let root = URL(fileURLWithPath: "/tmp").appendingPathComponent("ports-cache-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let log = root.appendingPathComponent("graftty-12345678.log")
+        try Data("pty spawned session=graftty-12345678 pid=111\n".utf8).write(to: log)
+        let cache = ZmxPIDLookup.LogPIDCache()
+        #expect(cache.shellPID(logFile: log, sessionName: "graftty-12345678") == 111)
+        #expect(cache.shellPID(logFile: log, sessionName: "graftty-12345678") == 111)
+        #expect(cache.fullReadCountForTesting == 1)
+        // Write first half of a new pty spawned line without a trailing newline.
+        let handle = try FileHandle(forWritingTo: log)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("pty spawned session=graftty-12345678 ".utf8))
+        try handle.close()
+        #expect(cache.shellPID(logFile: log, sessionName: "graftty-12345678") == 111)
+        #expect(cache.fullReadCountForTesting == 1)
+        // Finish writing the split line; scannedOffset stayed before the partial line.
+        let handle2 = try FileHandle(forWritingTo: log)
+        try handle2.seekToEnd()
+        try handle2.write(contentsOf: Data("pid=222\n".utf8))
+        try handle2.close()
+        #expect(cache.shellPID(logFile: log, sessionName: "graftty-12345678") == 222)
+        #expect(cache.fullReadCountForTesting == 1)
+        try FileManager.default.removeItem(at: log)
+        #expect(cache.shellPID(logFile: log, sessionName: "graftty-12345678") == nil)
     }
 }

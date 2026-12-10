@@ -20,12 +20,15 @@ public final class HeadlessHostRuntime {
     var projectSetup = PairedProjectSetup.shared
     let agentSetup: HostAgentSetup
     let portScanner: PortScanner
+    let logPIDCache = ZmxPIDLookup.LogPIDCache()
+    let historySync = WorktreeHistorySyncCache()
+    let commitStatsCache = GitCommitStatsCache()
     var portScanInFlight = false
     var registeredPortSessions: [PaneSlotID: String] = [:]
     var portBindingSessions: [PaneSlotID: String] = [:]
     var portBindingsByPane: [PaneSlotID: [PortBinding]] = [:]
     var projectIconRefreshTask: Task<Void, Never>?
-    var originKeysCheckedAt: Date?
+    var originKeysCheckedAtByRepo: [String: Date] = [:]
     var projectIcons: [UUID: HostProjectIcon] = [:]
     var projectIconLoads: [UUID: HostProjectIconLoad] = [:]
     var busyPaths: Set<String> = []
@@ -75,7 +78,7 @@ public final class HeadlessHostRuntime {
         presence = TeamPresenceStorage(rootDirectory: configuration.stateDirectory.appendingPathComponent("teams"))
     }
 
-    func save() throws { try state.save(to: configuration.stateDirectory) }
+    func save() throws { try state.save(to: configuration.stateDirectory, historySync: historySync) }
 
     func indices(_ path: String) throws -> (repo: Int, worktree: Int) {
         guard let indices = state.indices(forWorktreePath: path) else { throw HostRuntimeError.notFound("worktree is not registered: \(path)") }
