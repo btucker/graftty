@@ -1296,6 +1296,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-6.13** While the main checkout has a merge, cherry-pick, or revert waiting to be committed, Auto-Track Remote shall neither stash nor pull it.
 
+**GIT-6.14** While auto-tracking is enabled, recurring polling ticks shall check each repository on a 30-second fallback cadence using the cached origin default branch while event-driven ref changes and fetches continue triggering immediate checks.
+
 ## ATTN — Attention Notification System
 
 ### ATTN-1.x — CLI Tool
@@ -1855,6 +1857,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **DIVERGE-4.14** When a fetch or an origin-ref notification schedules a repository's worktrees together, the application shall submit their refreshes to the shared process limiter with at most four workers.
 
 **DIVERGE-4.15** When an origin-ref notification arrives after a completed repository fetch without any subsequent on-disk origin-ref change, the application shall reuse the fetch's refresh instead of starting a duplicate stats pass; if origin refs change after the fetch (including while Git is running), the application shall preserve the trailing refresh.
+
+**DIVERGE-4.16** When RemoteBranchStore already holds a fresh ref snapshot captured at or after the repository's last invalidation, WorktreeStatsStore and GitAutoTracking shall reuse it without spawning a duplicate ref scan; when refs are invalidated or a shared scan fails transiently, WorktreeStatsStore shall run a fresh scan or preserve last-known stats without resurrecting a cleared repository.
+
+**DIVERGE-4.17** When determining whether a normal, linked, or bare repository is shallow, the application shall inspect its common Git directory's shallow file without spawning Git and shall immediately reflect shallow, deepen, and unshallow transitions.
 
 ## TECH — Technology Constraints
 
@@ -6792,7 +6798,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.43** When an origin-ref follow-up discovers the newly created pull request, the application shall skip subsequent retries for that branch.
 
-**PERF-1.44** While the HEAD and upstream commit IDs stay fixed, recurring Git polls shall reuse committed counts for up to one minute and still read working-tree status.
+**PERF-1.44** While the HEAD and upstream commit IDs stay fixed, recurring Git polls shall reuse committed counts for up to ten minutes and still read working-tree status.
 
 **PERF-1.45** While a Mac terminal window is occluded, the application shall keep its renderer hidden through focus and layout changes and repaint a selected pane when the window is exposed.
 
@@ -6821,6 +6827,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERF-1.66** When the Mac projects the selected local worktree after the sidebar, the application shall reuse the sidebar's metadata and row caches.
 
 **PERF-1.67** While the sidebar projection inputs stay unchanged, the application shall reuse its merged rows, counts and sections and build each distinct row context at most once.
+
+**PERF-1.68** When the headless host refreshes a non-shallow repository, it shall reuse the combined remote-branch ref snapshot and commit-derived stats cache across unchanged tips instead of probing each worktree's upstream ref or recounting unchanged commits.
 
 ## PORTS — PORTS
 

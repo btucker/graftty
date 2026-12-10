@@ -115,6 +115,31 @@ enum OriginMetadataInspector {
         }
     }
 
+    /// Zero-subprocess check for whether a repository is shallow, matching
+    /// `git rev-parse --is-shallow-repository` by inspecting
+    /// `<gitCommonDir>/shallow` via `stat(2)`.
+    ///
+    /// Returns `nil` (deferring to Git) when `GIT_SHALLOW_FILE` is set in the
+    /// environment, the repository's common Git directory cannot be resolved
+    /// safely without materializing iCloud placeholders, or `shallow` cannot
+    /// be stated as a materialized regular file.
+    static func isShallowRepository(repoPath: String) -> Bool? {
+        guard ProcessInfo.processInfo.environment["GIT_SHALLOW_FILE"] == nil else {
+            return nil
+        }
+        guard let commonDir = GitdirResolver.resolveCommonGitDirectory(repoPath: repoPath) else {
+            return nil
+        }
+        var st = stat()
+        if stat(commonDir + "/shallow", &st) != 0 {
+            return errno == ENOENT ? false : nil
+        }
+        guard MaterializedFilesystemEntry.isRegularFile(st) else {
+            return nil
+        }
+        return st.st_size > 0
+    }
+
     private struct Entry {
         let relativePath: String
         let signature: TeamFileSignature

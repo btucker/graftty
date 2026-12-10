@@ -14,6 +14,7 @@ final class SharedPanesStateFeed {
     private var generation = UUID()
     private var latest: PanesStatePublication?
     private var subscribers: [UUID: AsyncStream<PanesStatePublication>.Continuation] = [:]
+    var onHasSubscribersChange: (@MainActor (Bool) -> Void)?
 
     init(changes: AppStateChanges,
          settle: @escaping @Sendable (Duration) async -> Void = AppStateChanges.waitToSettle,
@@ -27,9 +28,11 @@ final class SharedPanesStateFeed {
 
     func subscribe(_ onChange: @escaping @Sendable (PanesStatePublication) async -> Void) async -> PanesStateChannelHandler.Cancellable {
         let id = UUID()
+        let wasEmpty = subscribers.isEmpty
         let (updates, update) = AsyncStream<PanesStatePublication>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let (initial, sentInitial) = AsyncStream<Void>.makeStream()
         subscribers[id] = update
+        if wasEmpty { onHasSubscribersChange?(true) }
         if let latest { update.yield(latest) }
         let delivery = Task {
             defer { sentInitial.finish() }
@@ -64,13 +67,19 @@ final class SharedPanesStateFeed {
     }
 
     private func removeSubscriber(_ id: UUID) {
-        subscribers.removeValue(forKey: id)
-        guard subscribers.isEmpty else { return }
+        let removed = subscribers.removeValue(forKey: id) != nil
+        guard removed, subscribers.isEmpty else { return }
         generation = UUID()
         observer?.cancel()
         observer = nil
         latest = nil
+        onHasSubscribersChange?(false)
     }
 
-    deinit { observer?.cancel() }
+    deinit {
+        observer?.cancel()
+        if !subscribers.isEmpty, let notify = onHasSubscribersChange {
+            Task { @MainActor in notify(false) }
+        }
+    }
 }

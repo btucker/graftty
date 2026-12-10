@@ -61,6 +61,77 @@ struct PollingTickerTests {
         #expect(ticks == 1)
     }
 
+    @Test("@spec DIVERGE-4.8: While the Mac is inactive and memory pressure is below critical, the application shall continue polling divergence stats.")
+    func statsTickerBacksOffWhenInactiveAndWakesPromptlyForActiveOrPairedDevice() async throws {
+        let pressure = MacMemoryPressure()
+        let observerActivity = RemoteObserverActivity()
+        let ticker = PollingTicker(
+            interval: .seconds(5),
+            inactiveInterval: .seconds(15),
+            pressure: pressure,
+            pauseWhenInactive: { false },
+            keepActiveCadence: { observerActivity.hasActiveObserver }
+        )
+        observerActivity.onChange = { [weak ticker] _ in
+            ticker?.refreshCadence()
+        }
+        var ticks = 0
+        ticker.start { ticks += 1 }
+        defer {
+            ticker.stop()
+            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        }
+
+        let lastTick = ContinuousClock.now
+        let atThreeSeconds = lastTick.advanced(by: .seconds(3))
+        let atSixSeconds = lastTick.advanced(by: .seconds(6))
+
+        // Active Mac uses the 5-second cadence.
+        #expect(ticker.delayUntilTick(after: lastTick, now: atThreeSeconds) == .seconds(2))
+
+        // Inactive Mac without a paired device keeps polling (not paused),
+        // backing off to the 15-second inactive cadence.
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(ticker.delayUntilTick(after: lastTick, now: atThreeSeconds) == .seconds(12))
+        #expect(ticker.delayUntilTick(after: lastTick, now: atSixSeconds) == .seconds(9))
+
+        // Warning memory pressure still scales the inactive cadence by 4x; critical pauses.
+        pressure.update(.warning)
+        #expect(ticker.delayUntilTick(after: lastTick, now: atSixSeconds) == .seconds(54))
+        pressure.update(.critical)
+        #expect(ticker.delayUntilTick(after: lastTick, now: atSixSeconds) == nil)
+        pressure.update(.normal)
+
+        // When a paired device / remote observer connects while inactive,
+        // cadence returns to 5s immediately (0 delay once >= 5s has elapsed).
+        observerActivity.setActive(true, for: "local-panes")
+        #expect(ticker.delayUntilTick(after: lastTick, now: atThreeSeconds) == .seconds(2))
+        #expect(ticker.delayUntilTick(after: lastTick, now: atSixSeconds) == .zero)
+
+        // Disconnecting the paired device restores the 15s inactive backoff.
+        observerActivity.setActive(false, for: "local-panes")
+        #expect(ticker.delayUntilTick(after: lastTick, now: atSixSeconds) == .seconds(9))
+
+        // Returning to active wakes immediately when >= 5s elapsed since lastTick.
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(ticker.delayUntilTick(after: lastTick, now: atSixSeconds) == .zero)
+
+        // Starting while the app is already inactive immediately uses the 15s cadence.
+        let backgroundTicker = PollingTicker(
+            interval: .seconds(5),
+            inactiveInterval: .seconds(15),
+            pressure: pressure,
+            pauseWhenInactive: { false },
+            keepActiveCadence: { false },
+            isAppActive: { false }
+        )
+        backgroundTicker.start {}
+        defer { backgroundTicker.stop() }
+        #expect(backgroundTicker.delayUntilTick(after: lastTick, now: atThreeSeconds) == .seconds(12))
+    }
+
     @Test("@spec AGENT-2.11: While the Mac application is inactive and memory pressure is below critical, the application shall continue polling provider activity so Mobile receives current Working status.")
     func agentActivityContinuesWhileMacIsInactive() async throws {
         let ticker = PollingTicker.agentLiveness(interval: .milliseconds(20), pressure: MacMemoryPressure())

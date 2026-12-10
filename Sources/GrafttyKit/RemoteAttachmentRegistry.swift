@@ -30,6 +30,7 @@ public final class RemoteAttachmentRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var counts: [String: Int] = [:]
     private var storedOnLastDetach: (@Sendable (String) -> Void)?
+    private var storedOnHasActiveAttachmentsChange: (@Sendable (Bool) -> Void)?
     private var storedWakeBeforeAttach: (@Sendable (String) -> Bool)?
     private var storedWakeBeforeInput: (@Sendable (String) -> Bool)?
 
@@ -71,18 +72,37 @@ public final class RemoteAttachmentRegistry: @unchecked Sendable {
         }
     }
 
+    /// Fires outside the registry lock when total remote attachments across
+    /// all sessions transition between zero and positive.
+    public var onHasActiveAttachmentsChange: (@Sendable (Bool) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return storedOnHasActiveAttachmentsChange
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            storedOnHasActiveAttachmentsChange = newValue
+        }
+    }
+
     public init() {}
 
     public func attach(sessionName: String) {
         lock.lock()
+        let wasEmpty = counts.isEmpty
         let newCount = (counts[sessionName] ?? 0) + 1
         counts[sessionName] = newCount
+        let activeChange = wasEmpty ? storedOnHasActiveAttachmentsChange : nil
         lock.unlock()
         Self.trace.notice("attach \(sessionName, privacy: .public) count=\(newCount)")
+        activeChange?(true)
     }
 
     public func detach(sessionName: String) {
         lock.lock()
+        let hadAny = !counts.isEmpty
         let current = counts[sessionName] ?? 0
         let droppedToZero = current == 1
         if current <= 1 {
@@ -91,9 +111,17 @@ public final class RemoteAttachmentRegistry: @unchecked Sendable {
             counts[sessionName] = current - 1
         }
         let callback = droppedToZero ? storedOnLastDetach : nil
+        let activeChange = (hadAny && counts.isEmpty) ? storedOnHasActiveAttachmentsChange : nil
         lock.unlock()
         Self.trace.notice("detach \(sessionName, privacy: .public) count=\(max(0, current - 1)) wasTracked=\(current > 0)")
         callback?(sessionName)
+        activeChange?(false)
+    }
+
+    public var hasActiveAttachments: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !counts.isEmpty
     }
 
     public func isRemoteAttached(sessionName: String) -> Bool {

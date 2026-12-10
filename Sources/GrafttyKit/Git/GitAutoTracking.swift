@@ -248,10 +248,19 @@ public final class GitAutoTracking {
         let deadline = GitCommandDeadline(timeout: .seconds(20))
         let resolved = await GitOriginDefaultBranch.resolve(repoPath: repo.path, deadline: deadline, using: executor)
         guard let branch = resolved ?? repo.defaultBranchHint, !branch.isEmpty else { return nil }
+        return await readTips(branch: branch, repoPath: repo.path, deadline: deadline, using: executor)
+    }
+
+    static func readTips(
+        branch: String,
+        repoPath: String,
+        deadline: GitCommandDeadline,
+        using executor: CLIExecutor?
+    ) async -> Snapshot {
         func commits(_ refs: [String]) async -> [String] {
             // A later corrupt object can fail the command after Git prints a valid tip.
             guard let result = try? await GitRunner.capture(
-                args: ["rev-parse", "--revs-only", "--end-of-options"] + refs, at: repo.path,
+                args: ["rev-parse", "--revs-only", "--end-of-options"] + refs, at: repoPath,
                 timeout: deadline.remaining(), using: executor
             ) else { return [] }
             let ids = result.stdout.split(separator: "\n")

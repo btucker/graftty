@@ -52,7 +52,18 @@ public final class WorktreeStatsStore {
 
     private struct FetchOriginState {
         let fingerprint: OriginMetadataInspector.OriginRefStateFingerprint
+        let completedAt: ContinuousClock.Instant
         var refreshedTargets: [String: String]
+    }
+
+    public enum OriginRefChangeDisposition: Equatable, Sendable {
+        case foldedIntoActiveFetch
+        case reusedFetch(completedAt: ContinuousClock.Instant)
+        case refreshed
+    }
+
+    private final class WeakBox {
+        weak var store: WorktreeStatsStore?
     }
 
     @ObservationIgnored
@@ -100,6 +111,9 @@ public final class WorktreeStatsStore {
 
     @ObservationIgnored
     private let now: () -> Date
+
+    @ObservationIgnored
+    private let monotonicNow: @Sendable () -> ContinuousClock.Instant
 
     /// Per-worktree compute slots. A hung prior Task (e.g., a `git`
     /// subprocess blocked on a ref-transaction lock during a concurrent
@@ -186,7 +200,7 @@ public final class WorktreeStatsStore {
     @ObservationIgnored
     private let repoRefs = NSCache<NSString, GitStatsRefBatch>()
     @ObservationIgnored
-    private let committedStats = GitCommitStatsCache()
+    private let committedStats: GitCommitStatsCache
 
     @ObservationIgnored
     private let compute: ComputeFunction?
@@ -196,6 +210,29 @@ public final class WorktreeStatsStore {
 
     @ObservationIgnored
     private let executor: CLIExecutor?
+
+    @ObservationIgnored
+    private let remoteBranchStore: RemoteBranchStore?
+
+    /// Lower bound on `RemoteBranchStore` scan start instants eligible for
+    /// reuse by `GitStatsRefBatch` and `GitAutoTracking`. Bumped whenever a
+    /// fetch, explicit refresh, or external origin-ref change invalidates refs.
+    @ObservationIgnored
+    private var minRefFreshness: [String: ContinuousClock.Instant] = [:]
+
+    /// Set when `GitAutoTracking` attempts a pull/merge so any immediate
+    /// post-pull re-read bypasses cached `RemoteBranchStore` tips even under
+    /// a fixed monotonic clock.
+    @ObservationIgnored
+    private var forceDirectAutoTrackingTipRead: Set<String> = []
+
+    /// Safety-net polling fallback cadence for `GitAutoTracking`. Event-driven
+    /// triggers (`performRepoFetch`, `flushOriginRefChange`, HEAD changes, and
+    /// user toggles) still run immediately without waiting for this interval.
+    private static let autoTrackingPollCadence: TimeInterval = 30
+
+    @ObservationIgnored
+    private var lastAutoTrackingPollAt: [String: Date] = [:]
 
     @ObservationIgnored
     public let autoTracking: GitAutoTracking
@@ -279,13 +316,18 @@ public final class WorktreeStatsStore {
         autoTracking: GitAutoTracking? = nil,
         computeLocalDefault: LocalComputeFunction? = nil,
         now: @escaping () -> Date = Date.init,
-        executor: CLIExecutor? = nil
+        executor: CLIExecutor? = nil,
+        remoteBranchStore: RemoteBranchStore? = nil,
+        monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) {
         repoRefs.countLimit = 128
         self.compute = compute
         self.fetch = fetch
         self.executor = executor
+        self.remoteBranchStore = remoteBranchStore
         self.now = now
+        self.monotonicNow = monotonicNow
+        self.committedStats = GitCommitStatsCache(monotonicNow: monotonicNow)
         // The shared limiter bounds how many five-subprocess divergence
         // pipelines run at once. Together with the schedulers' batch size,
         // a large workspace no longer turns a safety-net tick or event burst
@@ -297,8 +339,25 @@ public final class WorktreeStatsStore {
             cadence: Self.repoFetchCadence(failureStreak:),
             now: now
         )
-        self.autoTracking = autoTracking ?? GitAutoTracking(backgroundProcessLimiter: backgroundProcessLimiter)
+        let weakBox = WeakBox()
+        if let autoTracking {
+            self.autoTracking = autoTracking
+        } else {
+            self.autoTracking = GitAutoTracking(
+                readSnapshot: { repo in
+                    guard let store = weakBox.store else {
+                        return await GitAutoTracking.readSnapshot(repo, using: executor)
+                    }
+                    return await store.readAutoTrackingSnapshot(for: repo)
+                },
+                perform: { operation in
+                    try await GitAutoTracking.perform(operation, using: executor)
+                },
+                backgroundProcessLimiter: backgroundProcessLimiter
+            )
+        }
         self.computeLocalDefault = computeLocalDefault
+        weakBox.store = self
         statsScheduler.bind(owner: self)
         fetchScheduler.bind(owner: self)
     }
@@ -393,8 +452,13 @@ public final class WorktreeStatsStore {
     }
 
     public func refresh(worktreePath: String, repoPath: String, branch: String) {
-        repoRefs.removeObject(forKey: repoPath as NSString)
+        invalidateRepoRefs(forRepo: repoPath)
         enqueueRefresh(worktreePath: worktreePath, repoPath: repoPath, branch: branch)
+    }
+
+    private func invalidateRepoRefs(forRepo repoPath: String) {
+        minRefFreshness[repoPath] = monotonicNow()
+        repoRefs.removeObject(forKey: repoPath as NSString)
     }
 
     /// Invalidates any cached origin default branch (resolved or absent) for
@@ -403,6 +467,7 @@ public final class WorktreeStatsStore {
         bumpDefaultBranchGeneration(forRepo: repoPath)
         defaultBranchByRepo.removeValue(forKey: repoPath)
         inFlightDefaultBranchResolution.removeValue(forKey: repoPath)?.task.cancel()
+        invalidateRepoRefs(forRepo: repoPath)
     }
 
     /// Drops repository-scoped caches (default-branch resolution, fetch-origin
@@ -422,6 +487,9 @@ public final class WorktreeStatsStore {
         lastFetchOriginState.removeValue(forKey: repoPath)
         fetchTargets.removeValue(forKey: repoPath)
         queuedByRepo.removeValue(forKey: repoPath)
+        minRefFreshness.removeValue(forKey: repoPath)
+        forceDirectAutoTrackingTipRead.remove(repoPath)
+        lastAutoTrackingPollAt.removeValue(forKey: repoPath)
         repoRefs.removeObject(forKey: repoPath as NSString)
     }
 
@@ -436,13 +504,14 @@ public final class WorktreeStatsStore {
     /// pass. Any subsequent ref change (including one that lands while Git is
     /// still running) alters the snapshot and schedules a full refresh (or
     /// trailing refresh for in-flight worktrees).
+    @discardableResult
     public func handleOriginRefChange(
         repoPath: String,
         worktrees: [(path: String, branch: String)]
-    ) async {
+    ) async -> OriginRefChangeDisposition {
         if hasLiveActiveFetch(forRepo: repoPath) {
             foldOriginRefIntoActiveFetch(repoPath: repoPath, worktrees: worktrees)
-            return
+            return .foldedIntoActiveFetch
         }
 
         let scanID = UUID()
@@ -450,27 +519,29 @@ public final class WorktreeStatsStore {
         defer { inFlightOriginRefScans.removeValue(forKey: scanID) }
 
         let currentOriginState = await OriginMetadataInspector.OriginRefStateFingerprint.captureOffMain(repoPath: repoPath)
-        guard let scanState = inFlightOriginRefScans[scanID], !scanState.clearedRepo else { return }
+        guard let scanState = inFlightOriginRefScans[scanID], !scanState.clearedRepo else { return .refreshed }
         let liveWorktrees = worktrees.filter { !scanState.clearedWorktrees.contains($0.path) }
 
         if hasLiveActiveFetch(forRepo: repoPath) {
             foldOriginRefIntoActiveFetch(repoPath: repoPath, worktrees: liveWorktrees)
-            return
+            return .foldedIntoActiveFetch
         }
 
         if let currentOriginState,
            let lastFetch = lastFetchOriginState[repoPath],
            lastFetch.fingerprint == currentOriginState {
             let uncovered = liveWorktrees.filter { lastFetch.refreshedTargets[$0.path] != $0.branch }
-            guard !uncovered.isEmpty else { return }
-            for target in uncovered {
-                lastFetchOriginState[repoPath]?.refreshedTargets[target.path] = target.branch
-                enqueueRefresh(worktreePath: target.path, repoPath: repoPath, branch: target.branch)
+            if !uncovered.isEmpty {
+                for target in uncovered {
+                    lastFetchOriginState[repoPath]?.refreshedTargets[target.path] = target.branch
+                    enqueueRefresh(worktreePath: target.path, repoPath: repoPath, branch: target.branch)
+                }
             }
-            return
+            return .reusedFetch(completedAt: lastFetch.completedAt)
         }
 
         flushOriginRefChange(repoPath: repoPath, worktrees: liveWorktrees)
+        return .refreshed
     }
 
     private func hasLiveActiveFetch(forRepo repoPath: String) -> Bool {
@@ -504,8 +575,8 @@ public final class WorktreeStatsStore {
             // wiping caches for large real repositories.
             invalidateDefaultBranch(forRepo: repoPath)
         }
+        invalidateRepoRefs(forRepo: repoPath)
         refreshAutoTracking(repoPath: repoPath)
-        repoRefs.removeObject(forKey: repoPath as NSString)
         for wt in worktrees {
             enqueueRefresh(worktreePath: wt.path, repoPath: repoPath, branch: wt.branch)
         }
@@ -646,12 +717,18 @@ public final class WorktreeStatsStore {
             )
         }
         let key = request.repoPath as NSString
+        let batchNow = monotonicNow()
         let batch: GitStatsRefBatch
-        if let existing = repoRefs.object(forKey: key), existing.created.duration(to: .now) < .seconds(15) {
+        if let existing = repoRefs.object(forKey: key), existing.created.duration(to: batchNow) < .seconds(15) {
             batch = existing
         } else {
             let active = repo.map { repo in repo.worktrees.filter { shouldPollStats(for: $0, in: repo) }.map(\.branch) } ?? []
-            batch = GitStatsRefBatch(branches: Set(active + [request.branch]), timeout: remainingTimeout)
+            batch = GitStatsRefBatch(
+                branches: Set(active + [request.branch]),
+                timeout: remainingTimeout,
+                created: batchNow,
+                sharedRefSource: makeSharedRefSource(forRepo: request.repoPath)
+            )
             if remainingTimeout >= .seconds(15) {
                 repoRefs.setObject(batch, forKey: key)
             }
@@ -683,6 +760,7 @@ public final class WorktreeStatsStore {
 
     public func clear(worktreePath: String) {
         stats.removeValue(forKey: worktreePath)
+        committedStats.remove(at: worktreePath)
         for repo in fetchTargets.keys {
             fetchTargets[repo]?.removeValue(forKey: worktreePath)
         }
@@ -735,18 +813,91 @@ public final class WorktreeStatsStore {
         guard let repo = getRepos().first(where: { $0.path == repoPath }),
               repo.isGitTracked,
               repo.worktrees.contains(where: { $0.autoTrackEnabled && GitAutoTracking.menuTitle(worktree: $0, repo: repo) != nil }) else { return }
+        lastAutoTrackingPollAt[repoPath] = now()
         Task {
             await autoTracking.refresh(repoPath: repoPath, getRepo: {
                 self.getRepos().first(where: { $0.path == repoPath })
             }, recordAttempt: recordAutoTrackingAttempt, onAttempt: { path in
+                if path == repoPath {
+                    self.forceDirectAutoTrackingTipRead.insert(repoPath)
+                    self.invalidateRepoRefs(forRepo: repoPath)
+                }
                 guard let current = self.getRepos().first(where: { $0.path == repoPath }) else { return }
                 // A moved default branch affects every linked agent's stats.
                 for worktree in current.worktrees where worktree.state.hasOnDiskWorktree
                     && (worktree.path == path || (path == repoPath && (worktree.state == .running || worktree.autoTrackEnabled))) {
-                    self.refresh(worktreePath: worktree.path, repoPath: repoPath, branch: worktree.branch)
+                    self.enqueueRefresh(worktreePath: worktree.path, repoPath: repoPath, branch: worktree.branch)
                 }
             }, onHandoff: handOffAutoTrackingPull)
         }
+    }
+
+    private func makeSharedRefSource(forRepo repoPath: String) -> GitStatsRefBatch.SharedRefSource? {
+        guard let remoteBranchStore else { return nil }
+        let executor = self.executor
+        let minFreshness = self.minRefFreshness[repoPath]
+        let clearGeneration = remoteBranchStore.currentClearGeneration(forRepo: repoPath)
+        return GitStatsRefBatch.SharedRefSource(
+            freshSnapshot: { [weak remoteBranchStore] repo in
+                remoteBranchStore?.freshSnapshot(forRepo: repo, minStartedAt: minFreshness, maxAge: .seconds(15))
+            },
+            scanAndPublish: { [weak remoteBranchStore] repo, timeout in
+                guard let remoteBranchStore else {
+                    return try await RemoteBranchStore.makeDefaultList(executor: executor, timeout: timeout)(repo)
+                }
+                let isStillCurrent = await MainActor.run {
+                    remoteBranchStore.isClearGenerationCurrent(clearGeneration, forRepo: repo)
+                }
+                guard isStillCurrent else { throw CancellationError() }
+                let (snapshot, startedAt) = try await remoteBranchStore.executeCoalescedList(
+                    repoPath: repo,
+                    minStartedAt: minFreshness,
+                    executor: executor,
+                    timeout: timeout
+                )
+                await MainActor.run {
+                    remoteBranchStore.recordScannedSnapshot(
+                        snapshot,
+                        startedAt: startedAt,
+                        expectedClearGeneration: clearGeneration,
+                        for: repo
+                    )
+                }
+                return snapshot
+            }
+        )
+    }
+
+    private func readAutoTrackingSnapshot(for repo: RepoEntry) async -> GitAutoTracking.Snapshot? {
+        let deadline = GitCommandDeadline(timeout: Self.localCommandTimeout())
+        let resolution = await resolveDefaultBranch(forRepo: repo.path, deadline: deadline)
+        let resolvedName: String?
+        if case .resolved(let name) = resolution {
+            resolvedName = name
+        } else {
+            resolvedName = nil
+        }
+        guard let branch = resolvedName ?? repo.defaultBranchHint, !branch.isEmpty else { return nil }
+        let forceDirect = forceDirectAutoTrackingTipRead.remove(repo.path) != nil
+        if !forceDirect,
+           branch.utf8.allSatisfy({ $0 < 128 }),
+           let remoteBranchStore,
+           let shared = remoteBranchStore.freshSnapshot(
+               forRepo: repo.path,
+               minStartedAt: minRefFreshness[repo.path],
+               maxAge: .seconds(15)
+           ),
+           !(shared.localTips.isEmpty && shared.remoteTips.isEmpty) {
+            let localTip = shared.localTips[branch].flatMap { GitWorktreeStats.isObjectID($0) ? $0 : nil }
+            let remoteTip = shared.remoteTips[branch].flatMap { GitWorktreeStats.isObjectID($0) ? $0 : nil }
+            return GitAutoTracking.Snapshot(branch: branch, localCommit: localTip, remoteCommit: remoteTip)
+        }
+        return await GitAutoTracking.readTips(
+            branch: branch,
+            repoPath: repo.path,
+            deadline: deadline,
+            using: executor
+        )
     }
 
     /// Display label for the upstream refs the most recent successful
@@ -899,10 +1050,10 @@ public final class WorktreeStatsStore {
             do {
                 let snapshot = try await batch.snapshot(at: repoPath, defaultName: name, defaultRef: fullDefault,
                                                         branch: branch, branchRef: fullBranch, using: executor)
-                let pushed = fullBranch.flatMap { snapshot.tips[$0] }
-                guard let base = snapshot.tips[fullDefault], GitWorktreeStats.isObjectID(base),
+                let pushed = fullBranch.flatMap { snapshot.tip(for: $0) }
+                guard let base = snapshot.tip(for: fullDefault), GitWorktreeStats.isObjectID(base),
                       pushed.map(GitWorktreeStats.isObjectID) != false else {
-                    if allowReprobe, snapshot.tips[fullDefault] == nil, !useLocalDefault {
+                    if allowReprobe, snapshot.tip(for: fullDefault) == nil, !useLocalDefault {
                         let freshFingerprint = OriginMetadataInspector.DefaultBranchFingerprint.capture(repoPath: repoPath)
                         // On a real repository with an unchanged on-disk
                         // fingerprint (e.g., dangling `origin/HEAD`), re-probing
@@ -985,6 +1136,7 @@ public final class WorktreeStatsStore {
         }
         guard entry.fingerprint == currentFingerprint else {
             defaultBranchByRepo.removeValue(forKey: repoPath)
+            invalidateRepoRefs(forRepo: repoPath)
             return (nil, currentFingerprint)
         }
         return (entry.value, currentFingerprint)
@@ -1142,10 +1294,13 @@ public final class WorktreeStatsStore {
         var fetchCandidates: [RepoEntry] = []
         var statsCandidates: [PollCandidate] = []
 
+        let currentTime = now()
         let trackingRepos = repos.filter { repo in
-            repo.isGitTracked && repo.worktrees.contains {
+            guard repo.isGitTracked, repo.worktrees.contains(where: {
                 $0.autoTrackEnabled && GitAutoTracking.menuTitle(worktree: $0, repo: repo) != nil
-            }
+            }) else { return false }
+            guard let lastPoll = lastAutoTrackingPollAt[repo.path] else { return true }
+            return currentTime.timeIntervalSince(lastPoll) >= Self.autoTrackingPollCadence
         }
         for repo in autoTrackingCursor.nextBatch(from: trackingRepos, maximumCount: statsScheduler.batchSize, path: \.path) {
             refreshAutoTracking(repoPath: repo.path)
@@ -1332,18 +1487,20 @@ public final class WorktreeStatsStore {
         deferredOriginRefTargets.removeValue(forKey: repoPath)
 
         let targets = fetchTargets.removeValue(forKey: repoPath) ?? [:]
+        let completedAt = monotonicNow()
         if let originState {
             lastFetchOriginState[repoPath] = FetchOriginState(
                 fingerprint: originState,
+                completedAt: completedAt,
                 refreshedTargets: targets
             )
         } else {
             lastFetchOriginState.removeValue(forKey: repoPath)
         }
 
+        invalidateRepoRefs(forRepo: repoPath)
         refreshAutoTracking(repoPath: repoPath)
 
-        repoRefs.removeObject(forKey: repoPath as NSString)
         for (path, branch) in targets {
             enqueueRefresh(worktreePath: path, repoPath: repoPath, branch: branch)
         }

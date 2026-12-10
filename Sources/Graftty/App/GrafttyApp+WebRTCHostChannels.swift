@@ -671,13 +671,18 @@ extension GrafttyApp {
     ) -> HostStreamServerFactory {
         let trustedPeerStore = services.trustedPeerStore
         let sshConnectionRegistry = services.sshConnectionRegistry
+        let localFeedSource = "local-panes-\(UUID().uuidString)"
         let localPanesFeed = SharedPanesStateFeed(changes: services.appStateChanges, snapshot: {
             let projects = SidebarHostController.shared.localProjects(appStateBinding.wrappedValue.repos, owner: localWorktreeOrigin)
             let navigation = SidebarSnapshot(projects: (appStateBinding.wrappedValue.sidebarNavigation?.order ?? .init()).sorted(projects))
             return .snapshot(buildWorktreePanesSnapshot(), sidebar: navigation)
         })
+        localPanesFeed.onHasSubscribersChange = { [tracker = services.remoteObserverActivity] hasSubscribers in
+            tracker.setActive(hasSubscribers, for: localFeedSource)
+        }
         let panesStateSubscribe: PanesStateChannelHandler.Subscribe = { await localPanesFeed.subscribe($0) }
 
+        let relayedFeedSource = "relayed-panes-\(UUID().uuidString)"
         let relayedPanesFeed = SharedPanesStateFeed(changes: services.appStateChanges, snapshot: {
             let remote = await services.remoteMacsModel.sidebarRelaySnapshot()
             let navigation = SidebarHostController.shared.snapshot(state: appStateBinding, owner: localWorktreeOrigin, remote: remote.projects,
@@ -691,6 +696,9 @@ extension GrafttyApp {
             }.map(\.element)
             return .snapshot(sorted, sidebar: navigation)
         })
+        relayedPanesFeed.onHasSubscribersChange = { [tracker = services.remoteObserverActivity] hasSubscribers in
+            tracker.setActive(hasSubscribers, for: relayedFeedSource)
+        }
         let panesStateV2Subscribe: PanesStateChannelHandler.Subscribe = { await relayedPanesFeed.subscribe($0) }
 
         let paneControlMutator: PaneControlChannelHandler.Mutator = Self.makePaneControlMutator(

@@ -1092,14 +1092,19 @@ struct GrafttyApp: App {
         // 30-second `git fetch` cadence (DIVERGE-4.3); otherwise it rotates
         // through four running worktrees per tick (DIVERGE-4.6 / PERF-1.11).
         // Keeps polling while Graftty is backgrounded (DIVERGE-4.8) —
-        // the user's Claude / editor session is often in a different
-        // frontmost app, and that's exactly when a `git add` in an
-        // external shell or a merge on origin needs to show up in the
-        // sidebar without requiring a click back into Graftty first.
+        // backing off from 5s to 15s when the Mac is inactive and no paired
+        // device / remote viewer is actively observing, while staying at 5s
+        // whenever a paired device is viewing or the Mac is active.
+        let remoteObserverActivity = services.remoteObserverActivity
         let statsTicker = PollingTicker(
             interval: .seconds(5),
-            pauseWhenInactive: { false }
+            inactiveInterval: .seconds(15),
+            pauseWhenInactive: { false },
+            keepActiveCadence: { remoteObserverActivity.hasActiveObserver }
         )
+        remoteObserverActivity.onChange = { [weak statsTicker] _ in
+            statsTicker?.refreshCadence()
+        }
         services.statsStore.start(
             ticker: statsTicker,
             getRepos: { binding.wrappedValue.repos },

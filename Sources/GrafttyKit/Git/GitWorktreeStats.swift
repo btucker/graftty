@@ -90,19 +90,25 @@ final class GitCommitStatsCache: @unchecked Sendable {
         let branchDiff: (insertions: Int, deletions: Int)?
     }
     final class Entry {
-        let created = ContinuousClock.now
+        let created: ContinuousClock.Instant
         let comparison: Comparison
         let counts: Counts
-        init(comparison: Comparison, counts: Counts) {
+        init(created: ContinuousClock.Instant, comparison: Comparison, counts: Counts) {
+            self.created = created
             self.comparison = comparison
             self.counts = counts
         }
     }
     private let entries = NSCache<NSString, Entry>()
     private let maxAge: Duration
+    private let monotonicNow: @Sendable () -> ContinuousClock.Instant
 
-    init(maxAge: Duration = .seconds(60)) {
+    init(
+        maxAge: Duration = .seconds(600),
+        monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
+    ) {
         self.maxAge = maxAge
+        self.monotonicNow = monotonicNow
         entries.countLimit = 256
     }
 
@@ -110,34 +116,81 @@ final class GitCommitStatsCache: @unchecked Sendable {
         // Local diff attributes and replacement refs can change independently of
         // the compared tips. Periodically revalidate those exceptional inputs.
         guard let entry = entries.object(forKey: path as NSString), entry.comparison == comparison,
-              entry.created.duration(to: .now) < maxAge else { return nil }
+              entry.created.duration(to: monotonicNow()) < maxAge else { return nil }
         return entry.counts
     }
 
     func store(_ counts: Counts, at path: String, for comparison: Comparison) {
-        entries.setObject(Entry(comparison: comparison, counts: counts), forKey: path as NSString)
+        entries.setObject(Entry(created: monotonicNow(), comparison: comparison, counts: counts), forKey: path as NSString)
+    }
+
+    func remove(at path: String) {
+        entries.removeObject(forKey: path as NSString)
     }
 }
 
 /// One repository's immutable ref snapshot, shared by worktrees refreshing together.
 actor GitStatsRefBatch {
+    struct SharedRefSource: Sendable {
+        let freshSnapshot: @MainActor @Sendable (_ repoPath: String) -> RemoteBranchSnapshot?
+        let scanAndPublish: @Sendable (_ repoPath: String, _ timeout: Duration) async throws -> RemoteBranchSnapshot
+    }
+
     struct Snapshot: Sendable {
         let isShallow: Bool
         let tips: [String: String]
+        let remoteSnapshot: RemoteBranchSnapshot?
+
+        init(isShallow: Bool, tips: [String: String], remoteSnapshot: RemoteBranchSnapshot? = nil) {
+            self.isShallow = isShallow
+            self.tips = tips
+            self.remoteSnapshot = remoteSnapshot
+        }
+
+        var isEmpty: Bool {
+            if let remoteSnapshot {
+                return remoteSnapshot.localTips.isEmpty && remoteSnapshot.remoteTips.isEmpty
+            }
+            return tips.isEmpty
+        }
+
+        func tip(for fullRef: String) -> String? {
+            if let remoteSnapshot {
+                if fullRef.hasPrefix("refs/remotes/origin/") {
+                    let name = String(fullRef.dropFirst("refs/remotes/origin/".count))
+                    return remoteSnapshot.remoteTips[name]
+                }
+                if fullRef.hasPrefix("refs/heads/") {
+                    let name = String(fullRef.dropFirst("refs/heads/".count))
+                    return remoteSnapshot.localTips[name]
+                }
+                return nil
+            }
+            return tips[fullRef]
+        }
     }
 
     private enum Query: Hashable {
         case pair(String, String?)
         case branches(defaultName: String)
+        case shared
     }
 
-    nonisolated let created = ContinuousClock.now
+    nonisolated let created: ContinuousClock.Instant
     private let deadline: GitCommandDeadline
     private let branches: Set<String>
+    private let sharedRefSource: SharedRefSource?
     private var reads: [Query: Task<Snapshot, Error>] = [:]
 
-    init(branches: Set<String>, timeout: Duration = WorktreeStatsStore.localCommandTimeout()) {
+    init(
+        branches: Set<String>,
+        timeout: Duration = WorktreeStatsStore.localCommandTimeout(),
+        created: ContinuousClock.Instant = .now,
+        sharedRefSource: SharedRefSource? = nil
+    ) {
         self.branches = branches.filter { !$0.isEmpty && $0.utf8.allSatisfy { $0 < 128 } }
+        self.created = created
+        self.sharedRefSource = sharedRefSource
         deadline = GitCommandDeadline(timeout: timeout)
     }
 
@@ -148,14 +201,39 @@ actor GitStatsRefBatch {
         if !defaultName.utf8.allSatisfy({ $0 < 128 }) || !branch.utf8.allSatisfy({ $0 < 128 }) {
             return try await read(.pair(defaultRef, branchRef), at: repo, using: executor)
         }
-        // One active branch needs just one probe on a cold cache.
-        let query: Query = branches.count > 1 && branches.contains(branch)
-            ? .branches(defaultName: defaultName) : .pair(defaultRef, branchRef)
-        let value = try await snapshot(for: query, at: repo, using: executor)
-        if case .branches = query, value.tips.isEmpty {
+        // When wired to RemoteBranchStore, check its fresh snapshot directly
+        // on every call so we never pin an aging snapshot for a second 15s
+        // window inside `reads[.shared]`. Only a cache miss runs `scanAndPublish`
+        // (coalesced across concurrent worktrees via `reads[.shared]`).
+        var value: Snapshot
+        let query: Query
+        if let sharedRefSource {
+            query = .shared
+            if let existing = await sharedRefSource.freshSnapshot(repo),
+               !(existing.localTips.isEmpty && existing.remoteTips.isEmpty) {
+                let isShallow = try await resolveIsShallow(at: repo) { args in
+                    try await GitRunner.run(args: args, at: repo, timeout: try self.deadline.remaining(), using: executor)
+                }
+                return Snapshot(isShallow: isShallow, tips: [:], remoteSnapshot: existing)
+            }
+            value = try await snapshot(for: .shared, at: repo, using: executor)
+        } else {
+            // One active branch needs just one probe on a cold cache.
+            query = branches.count > 1 && branches.contains(branch)
+                ? .branches(defaultName: defaultName) : .pair(defaultRef, branchRef)
+            value = try await snapshot(for: query, at: repo, using: executor)
+        }
+        if (query == .branches(defaultName: defaultName) || query == .shared), value.isEmpty {
             // CLIRunner returns an empty string for invalid UTF-8. A nested
             // ref under a requested prefix can have a non-UTF-8 name.
-            return try await snapshot(for: .pair(defaultRef, branchRef), at: repo, using: executor)
+            value = try await snapshot(for: .pair(defaultRef, branchRef), at: repo, using: executor)
+        }
+        // Re-stat `<commonDir>/shallow` (~2us, zero subprocesses) so shallow
+        // <-> unshallow transitions take effect immediately even while this
+        // 15-second ref batch is reused across worktrees.
+        if let freshShallow = OriginMetadataInspector.isShallowRepository(repoPath: repo),
+           freshShallow != value.isShallow {
+            return Snapshot(isShallow: freshShallow, tips: value.tips, remoteSnapshot: value.remoteSnapshot)
         }
         return value
     }
@@ -172,6 +250,14 @@ actor GitStatsRefBatch {
         }
     }
 
+    private func resolveIsShallow(at repo: String, git: ([String]) async throws -> String) async throws -> Bool {
+        if let shallow = OriginMetadataInspector.isShallowRepository(repoPath: repo) {
+            return shallow
+        }
+        let output = try await git(["rev-parse", "--is-shallow-repository"])
+        return output.trimmingCharacters(in: .whitespacesAndNewlines) != "false"
+    }
+
     private func read(_ query: Query, at repo: String, using executor: CLIExecutor?) async throws -> Snapshot {
         func git(_ args: [String]) async throws -> String {
             try await GitRunner.run(args: args, at: repo, timeout: try deadline.remaining(), using: executor)
@@ -184,7 +270,7 @@ actor GitStatsRefBatch {
             return Snapshot(isShallow: lines.first != "false",
                             tips: Dictionary(uniqueKeysWithValues: zip(refs, lines.dropFirst().map(String.init))))
         case let .branches(name):
-            let shallow = try await git(["rev-parse", "--is-shallow-repository"])
+            let isShallow = try await resolveIsShallow(at: repo, git: git)
             let remoteRefs = branches.union([name]).sorted().map { "refs/remotes/origin/\($0)" }
             let output = try await git(["for-each-ref", "--format=%(refname)%09%(objectname)", "refs/heads/\(name)"] + remoteRefs)
             var tips = [String: String]()
@@ -194,7 +280,17 @@ actor GitStatsRefBatch {
                     tips[String(fields[0])] = String(fields[1])
                 }
             }
-            return Snapshot(isShallow: shallow.trimmingCharacters(in: .whitespacesAndNewlines) != "false", tips: tips)
+            return Snapshot(isShallow: isShallow, tips: tips)
+        case .shared:
+            guard let sharedRefSource else {
+                return Snapshot(isShallow: false, tips: [:])
+            }
+            let isShallow = try await resolveIsShallow(at: repo, git: git)
+            if let existing = await sharedRefSource.freshSnapshot(repo) {
+                return Snapshot(isShallow: isShallow, tips: [:], remoteSnapshot: existing)
+            }
+            let scanned = try await sharedRefSource.scanAndPublish(repo, try deadline.remaining())
+            return Snapshot(isShallow: isShallow, tips: [:], remoteSnapshot: scanned)
         }
     }
 }

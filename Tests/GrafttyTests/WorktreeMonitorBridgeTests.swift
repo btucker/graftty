@@ -225,6 +225,99 @@ struct WorktreeMonitorBridgeTests {
         try await waitUntil(timeout: 5.0) { compute.callCount(for: clone.path) == 2 }
     }
 
+    @Test func wiredSharedBranchStoreSkipsDuplicateOriginRefScanAfterRepoFetch() async throws {
+        let root = try makeTempDir(prefix: "graftty-bridge-shared-fetch-dedup")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let upstream = root.appendingPathComponent("upstream.git")
+        let clone = root.appendingPathComponent("clone")
+        let other = root.appendingPathComponent("other")
+        try FileManager.default.createDirectory(at: upstream, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        func runGit(_ args: [String], at dir: URL) async throws {
+            _ = try await GitRunner.run(args: args, at: dir.path)
+        }
+        try await runGit(["init", "--bare", "-b", "main"], at: upstream)
+        try await runGit(["init", "-b", "main"], at: other)
+        try await runGit(["config", "user.name", "Test"], at: other)
+        try await runGit(["config", "user.email", "test@test.com"], at: other)
+        try "alpha\n".write(to: other.appendingPathComponent("file.txt"), atomically: true, encoding: .utf8)
+        try await runGit(["add", "file.txt"], at: other)
+        try await runGit(["commit", "-m", "init"], at: other)
+        try await runGit(["remote", "add", "origin", upstream.path], at: other)
+        try await runGit(["push", "-u", "origin", "main"], at: other)
+        try await runGit(["clone", upstream.path, clone.path], at: root)
+        try "beta\n".write(to: other.appendingPathComponent("file.txt"), atomically: true, encoding: .utf8)
+        try await runGit(["commit", "-am", "second"], at: other)
+        try await runGit(["push", "origin", "main"], at: other)
+
+        let counter = CountingBridgeCLIExecutor()
+        let (statsStore, remoteBranchStore, bridge) = await MainActor.run { () -> (WorktreeStatsStore, RemoteBranchStore, WorktreeMonitorBridge) in
+            let remoteBranchStore = RemoteBranchStore(list: RemoteBranchStore.makeDefaultList(executor: counter))
+            let statsStore = WorktreeStatsStore(
+                fetch: { repoPath in
+                    _ = try await GitRunner.run(args: ["fetch", "--no-tags", "--prune", "origin"], at: repoPath, using: counter)
+                },
+                executor: counter,
+                remoteBranchStore: remoteBranchStore
+            )
+            statsStore.seedDefaultBranchForTesting("main", forRepo: clone.path)
+            let prStore = PRStatusStore(
+                executor: NoopCLIExecutor(),
+                fetcherFor: { _ in nil },
+                detectHost: { _ in nil },
+                remoteBranchStore: remoteBranchStore
+            )
+            let stateBox = AppStateBox(AppState(
+                repos: [
+                    RepoEntry(
+                        path: clone.path,
+                        displayName: "clone",
+                        worktrees: [WorktreeEntry(path: clone.path, branch: "main", state: .running)]
+                    )
+                ],
+                selectedWorktreePath: nil
+            ))
+            let bridge = WorktreeMonitorBridge(
+                appState: Binding(get: { stateBox.state }, set: { stateBox.state = $0 }),
+                statsStore: statsStore,
+                prStatusStore: prStore,
+                remoteBranchStore: remoteBranchStore
+            )
+            return (statsStore, remoteBranchStore, bridge)
+        }
+
+        await statsStore.performRepoFetchForTesting(
+            repoPath: clone.path,
+            worktrees: [(path: clone.path, branch: "main")]
+        )
+        try await waitUntil(timeout: 5.0) {
+            await MainActor.run {
+                statsStore.stats[clone.path]?.behind == 1
+                    && !statsStore.isInFlightForTesting(clone.path)
+                    && remoteBranchStore.branchesByRepo[clone.path] != nil
+            }
+        }
+        let forEachRefAfterFetch = counter.forEachRefCount
+        #expect(forEachRefAfterFetch == 1)
+
+        // Delayed FSEvent for the exact fetch above must skip both stats and
+        // duplicate RemoteBranchStore for-each-ref scans.
+        bridge.worktreeMonitorDidDetectOriginRefChange(WorktreeMonitor(), repoPath: clone.path)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(counter.forEachRefCount == forEachRefAfterFetch)
+
+        // A subsequent external fetch alters the fingerprint and runs one fresh scan.
+        try "gamma\n".write(to: other.appendingPathComponent("file.txt"), atomically: true, encoding: .utf8)
+        try await runGit(["commit", "-am", "third"], at: other)
+        try await runGit(["push", "origin", "main"], at: other)
+        try await runGit(["fetch", "origin"], at: clone)
+        bridge.worktreeMonitorDidDetectOriginRefChange(WorktreeMonitor(), repoPath: clone.path)
+        try await waitUntil(timeout: 5.0) {
+            await MainActor.run { statsStore.stats[clone.path]?.behind == 2 }
+        }
+        #expect(counter.forEachRefCount == forEachRefAfterFetch + 1)
+    }
+
     @MainActor
     @Test("@spec PERF-1.43: When an origin-ref follow-up discovers the newly created pull request, the application shall skip subsequent retries for that branch.")
     func originRefChangeRetriesAfterCreateRace() async throws {
@@ -520,5 +613,33 @@ private struct NoopCLIExecutor: CLIExecutor {
 
     func capture(command: String, args: [String], at directory: String) async throws -> CLIOutput {
         CLIOutput(stdout: "", stderr: "", exitCode: 0)
+    }
+}
+
+private final class CountingBridgeCLIExecutor: CLIExecutor, @unchecked Sendable {
+    private let underlying = CLIRunner()
+    private let lock = NSLock()
+    private var invocations: [[String]] = []
+
+    var forEachRefCount: Int {
+        lock.withLock { invocations.filter { $0.first == "for-each-ref" }.count }
+    }
+
+    func run(command: String, args: [String], at directory: String) async throws -> CLIOutput {
+        try await run(command: command, args: args, at: directory, timeout: nil)
+    }
+
+    func run(command: String, args: [String], at directory: String, timeout: Duration?) async throws -> CLIOutput {
+        lock.withLock { invocations.append(args) }
+        return try await underlying.run(command: command, args: args, at: directory, timeout: timeout)
+    }
+
+    func capture(command: String, args: [String], at directory: String) async throws -> CLIOutput {
+        try await capture(command: command, args: args, at: directory, timeout: nil)
+    }
+
+    func capture(command: String, args: [String], at directory: String, timeout: Duration?) async throws -> CLIOutput {
+        lock.withLock { invocations.append(args) }
+        return try await underlying.capture(command: command, args: args, at: directory, timeout: timeout)
     }
 }
