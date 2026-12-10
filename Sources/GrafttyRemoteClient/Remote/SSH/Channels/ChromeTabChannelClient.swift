@@ -17,6 +17,10 @@ public final class ChromeTabChannelClient: @unchecked Sendable {
     private let parentChannel: Channel
     private let parentHandler: NIOSSHHandler
     private let timeout: Duration
+    private let preferV3: @Sendable () -> Bool
+    private let preferV2: @Sendable () -> Bool
+    private let onV3Outcome: (@Sendable (Bool) -> Void)?
+    private let onV2Outcome: (@Sendable (Bool) -> Void)?
     private let lock = NIOLock()
     private var activeRPC: SubsystemRPCChannel<ChromeTabRequest, ChromeTabResponse>?
     private var activePushChannel: SubsystemChannel?
@@ -29,10 +33,34 @@ public final class ChromeTabChannelClient: @unchecked Sendable {
         lock.withLock { pushedStream }
     }
 
-    public init(parentChannel: Channel, parentHandler: NIOSSHHandler, timeout: Duration = .seconds(30)) {
+    public convenience init(parentChannel: Channel, parentHandler: NIOSSHHandler, timeout: Duration = .seconds(30)) {
+        self.init(
+            parentChannel: parentChannel,
+            parentHandler: parentHandler,
+            timeout: timeout,
+            preferV3: { true },
+            preferV2: { true },
+            onV3Outcome: nil,
+            onV2Outcome: nil
+        )
+    }
+
+    init(
+        parentChannel: Channel,
+        parentHandler: NIOSSHHandler,
+        timeout: Duration = .seconds(30),
+        preferV3: @escaping @Sendable () -> Bool,
+        preferV2: @escaping @Sendable () -> Bool,
+        onV3Outcome: (@Sendable (Bool) -> Void)?,
+        onV2Outcome: (@Sendable (Bool) -> Void)?
+    ) {
         self.parentChannel = parentChannel
         self.parentHandler = parentHandler
         self.timeout = timeout
+        self.preferV3 = preferV3
+        self.preferV2 = preferV2
+        self.onV3Outcome = onV3Outcome
+        self.onV2Outcome = onV2Outcome
     }
 
     private func makeRPC(subsystem: String, compressed: Bool) -> SubsystemRPCChannel<ChromeTabRequest, ChromeTabResponse> {
@@ -79,69 +107,77 @@ public final class ChromeTabChannelClient: @unchecked Sendable {
 
     public func open() async throws {
         // 1. Prefer chrome-tabs-v3 (duplex server-pushed binary JPEG frames).
-        let v3 = makePushChannel()
-        let (stream, continuation) = AsyncStream<ChromeTabFrame>.makeStream(bufferingPolicy: .bufferingNewest(2))
-        let installedV3 = lock.withLock { () -> Bool in
-            guard !closed else { return false }
-            activePushChannel = v3
-            pushedStream = stream
-            pushedContinuation = continuation
-            return true
-        }
-        guard installedV3 else {
-            continuation.finish()
-            throw ClientError.channelClosed
-        }
-        do {
-            try await v3.open(
-                onFrame: { [weak self] bytes in self?.receivePushChannelFrame(bytes) },
-                onError: { [weak self] _ in
-                    guard let self else { return }
-                    if self.lock.withLock({ self.activePushChannel === v3 }) { self.close() }
-                },
-                onClose: { [weak self] in
-                    guard let self else { return }
-                    if self.lock.withLock({ self.activePushChannel === v3 }) { self.pushChannelClosed() }
-                }
-            )
-            return
-        } catch ClientError.unsupported {
-            lock.withLock {
-                if activePushChannel === v3 {
-                    activePushChannel = nil
-                    pushedStream = nil
-                    pushedContinuation = nil
-                }
+        if preferV3() {
+            let v3 = makePushChannel()
+            let (stream, continuation) = AsyncStream<ChromeTabFrame>.makeStream(bufferingPolicy: .bufferingNewest(2))
+            let installedV3 = lock.withLock { () -> Bool in
+                guard !closed else { return false }
+                activePushChannel = v3
+                pushedStream = stream
+                pushedContinuation = continuation
+                return true
             }
-            continuation.finish()
-            v3.close()
-        } catch {
-            lock.withLock {
-                if activePushChannel === v3 {
-                    activePushChannel = nil
-                    pushedStream = nil
-                    pushedContinuation = nil
-                }
+            guard installedV3 else {
+                continuation.finish()
+                throw ClientError.channelClosed
             }
-            continuation.finish()
-            v3.close()
-            throw error
+            do {
+                try await v3.open(
+                    onFrame: { [weak self] bytes in self?.receivePushChannelFrame(bytes) },
+                    onError: { [weak self] _ in
+                        guard let self else { return }
+                        if self.lock.withLock({ self.activePushChannel === v3 }) { self.close() }
+                    },
+                    onClose: { [weak self] in
+                        guard let self else { return }
+                        if self.lock.withLock({ self.activePushChannel === v3 }) { self.pushChannelClosed() }
+                    }
+                )
+                onV3Outcome?(true)
+                return
+            } catch ClientError.unsupported {
+                onV3Outcome?(false)
+                lock.withLock {
+                    if activePushChannel === v3 {
+                        activePushChannel = nil
+                        pushedStream = nil
+                        pushedContinuation = nil
+                    }
+                }
+                continuation.finish()
+                v3.close()
+            } catch {
+                lock.withLock {
+                    if activePushChannel === v3 {
+                        activePushChannel = nil
+                        pushedStream = nil
+                        pushedContinuation = nil
+                    }
+                }
+                continuation.finish()
+                v3.close()
+                throw error
+            }
         }
 
         try Task.checkCancellation()
         // 2. Fall back to chrome-tabs-v2 (compressed binary JPEG RPC).
-        let v2 = makeRPC(subsystem: SSHChannelTypeNames.chromeTabsV2, compressed: true)
-        guard lock.withLock({ guard !closed else { return false }; activeRPC = v2; return true }) else {
-            throw ClientError.channelClosed
-        }
-        do {
-            try await v2.open()
-            return
-        } catch ClientError.unsupported {
-            v2.close()
-        } catch {
-            v2.close()
-            throw error
+        if preferV2() {
+            let v2 = makeRPC(subsystem: SSHChannelTypeNames.chromeTabsV2, compressed: true)
+            guard lock.withLock({ guard !closed else { return false }; activeRPC = v2; return true }) else {
+                throw ClientError.channelClosed
+            }
+            do {
+                try await v2.open()
+                onV2Outcome?(true)
+                return
+            } catch ClientError.unsupported {
+                onV2Outcome?(false)
+                v2.close()
+            } catch {
+                v2.close()
+                throw error
+            }
         }
         try Task.checkCancellation()
         // 3. Fall back to chrome-tabs-v1 (uncompressed JSON RPC).

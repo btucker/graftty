@@ -18,6 +18,8 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     private let parentHandler: NIOSSHHandler
     private let subsystemReplyTimeout: Duration
     private let deadline: ReplyDeadline
+    private let preferV2: @Sendable () -> Bool
+    private let onV2Outcome: (@Sendable (Bool) -> Void)?
     private let lock = NIOLock()
     private var activeChannel: SubsystemChannel?
     private var closed = false
@@ -29,11 +31,28 @@ public final class AgentChatChannelClient: @unchecked Sendable {
                   subsystemReplyTimeout: timeout, deadline: .after(timeout))
     }
 
+    init(
+        parentChannel: Channel,
+        parentHandler: NIOSSHHandler,
+        timeout: Duration = .seconds(30),
+        preferV2: @escaping @Sendable () -> Bool,
+        onV2Outcome: (@Sendable (Bool) -> Void)?
+    ) {
+        self.parentChannel = parentChannel
+        self.parentHandler = parentHandler
+        self.subsystemReplyTimeout = timeout
+        self.deadline = .after(timeout)
+        self.preferV2 = preferV2
+        self.onV2Outcome = onV2Outcome
+    }
+
     init(parentChannel: Channel, parentHandler: NIOSSHHandler, subsystemReplyTimeout: Duration, deadline: ReplyDeadline) {
         self.parentChannel = parentChannel
         self.parentHandler = parentHandler
         self.subsystemReplyTimeout = subsystemReplyTimeout
         self.deadline = deadline
+        self.preferV2 = { true }
+        self.onV2Outcome = nil
     }
 
     private func makeChannel(subsystem: String, compressed: Bool) -> SubsystemChannel {
@@ -60,9 +79,19 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         agentID: String,
         resume: AgentChatResumeCursor? = nil
     ) async -> AgentChatFeed {
-        do {
-            try await openChannel(subsystem: SSHChannelTypeNames.agentChatV2, compressed: true)
-        } catch ClientError.rejected {
+        var openedV2 = false
+        if preferV2() {
+            do {
+                try await openChannel(subsystem: SSHChannelTypeNames.agentChatV2, compressed: true)
+                onV2Outcome?(true)
+                openedV2 = true
+            } catch ClientError.rejected {
+                onV2Outcome?(false)
+            } catch {
+                return .unavailable(Self.unreachable)
+            }
+        }
+        if !openedV2 {
             do {
                 try await openChannel(subsystem: SSHChannelTypeNames.agentChat, compressed: false)
             } catch ClientError.rejected {
@@ -70,8 +99,6 @@ public final class AgentChatChannelClient: @unchecked Sendable {
             } catch {
                 return .unavailable(Self.unreachable)
             }
-        } catch {
-            return .unavailable(Self.unreachable)
         }
         let (stream, continuation) = AsyncStream<AgentChatUpdate>.makeStream()
         let accepted = lock.withLock { () -> Bool in

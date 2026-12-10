@@ -37,7 +37,24 @@ import NIOSSH
 /// surfaces each complete envelope's JSON as `WebSocketFrame.text(_:)`,
 /// which `SessionClient.handleTextFrame` consumes unmodified — the same
 /// contract the web-control `/ws` transport uses.
-public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
+/// Optional capability for `WebSocketClient` transports that can flush a
+/// `.pause` control frame ahead of channel close and resolve when the write
+/// completes (or a bounded deadline expires), preventing parent SSH teardown
+/// from racing ahead of `.pause`.
+public protocol PauseFlushingWebSocketClient: WebSocketClient {
+    func beginCloseAfterPause() -> @Sendable (_ flushTimeout: Duration) async -> Void
+}
+
+public extension PauseFlushingWebSocketClient {
+    func closeAfterPause(
+        flushTimeout: Duration = TerminalSessionClient.defaultPauseFlushTimeout
+    ) async {
+        await beginCloseAfterPause()(flushTimeout)
+    }
+}
+
+public final class TerminalSessionClient: PauseFlushingWebSocketClient, @unchecked Sendable {
+    public static let defaultPauseFlushTimeout: Duration = .milliseconds(200)
     public enum ClientError: Error, Sendable {
         case notConnected
         case pagingUnsupported
@@ -420,20 +437,50 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
     }
 
     public func close() {
-        terminate(discardOutput: true)
+        _ = terminate(discardOutput: true)
     }
 
     public func closeAfterPause() {
-        terminate(discardOutput: true, sendPauseBeforeClose: true)
+        _ = terminate(discardOutput: true, sendPauseBeforeClose: true)
+    }
+
+    /// Synchronously marks this channel closed, queues `.pause` followed by
+    /// child close on the NIO event loop (with an eager fallback deadline so a
+    /// stalled transport still closes even if nobody awaits the returned waiter),
+    /// and returns a reusable multi-waiter closure that resolves once `.pause`
+    /// flushes or the caller's `flushTimeout` elapses.
+    public func beginCloseAfterPause() -> @Sendable (_ flushTimeout: Duration) async -> Void {
+        let signal = PauseFlushSignal()
+        guard let activeChild = terminate(
+            discardOutput: true,
+            sendPauseBeforeClose: true,
+            pauseFlushSignal: signal
+        ) else {
+            signal.complete()
+            return { _ in }
+        }
+        return { flushTimeout in
+            if flushTimeout > Self.defaultPauseFlushTimeout {
+                signal.replaceFallbackDeadline(flushTimeout) {
+                    activeChild.close(promise: nil)
+                    signal.complete()
+                }
+            }
+            await signal.wait(timeout: flushTimeout) {
+                activeChild.close(promise: nil)
+            }
+        }
     }
 
     /// Explicit close, overflow and transport failure release retained output
     /// immediately. A deliberate remote exit preserves its final bounded bytes.
+    @discardableResult
     private func terminate(
         discardOutput: Bool,
         error: any Error = ClientError.channelClosed,
-        sendPauseBeforeClose: Bool = false
-    ) {
+        sendPauseBeforeClose: Bool = false,
+        pauseFlushSignal: PauseFlushSignal? = nil
+    ) -> Channel? {
         let result = lock.withLock {
             closed = true
             if didFailReceive == nil { didFailReceive = error }
@@ -457,16 +504,33 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
         if let activeChild = result.1.0 {
             if sendPauseBeforeClose {
                 let payload = WebControlEnvelope.pause.encoded()
+                let signal = pauseFlushSignal ?? PauseFlushSignal()
+                // Arm an eager close deadline so even synchronous `closeAfterPause()`
+                // or unawaited `beginCloseAfterPause()` never leaks an unclosed channel
+                // on a stalled transport. Callers passing a larger `flushTimeout` extend it.
+                signal.replaceFallbackDeadline(Self.defaultPauseFlushTimeout) {
+                    activeChild.close(promise: nil)
+                    signal.complete()
+                }
                 activeChild.eventLoop.execute {
                     if let data = Self.controlData(payload, on: activeChild) {
-                        activeChild.writeAndFlush(data, promise: nil)
+                        activeChild.writeAndFlush(data).whenComplete { _ in
+                            activeChild.close(promise: nil)
+                            signal.complete()
+                        }
+                    } else {
+                        activeChild.close(promise: nil)
+                        signal.complete()
                     }
-                    activeChild.close(promise: nil)
                 }
             } else {
                 activeChild.close(promise: nil)
+                pauseFlushSignal?.complete()
             }
+        } else {
+            pauseFlushSignal?.complete()
         }
+        return result.1.0
     }
 
     public func resize(cols: Int, rows: Int) async {
@@ -981,3 +1045,79 @@ private final class ShellAckWaiter: ChannelInboundHandler, RemovableChannelHandl
 }
 
 private struct ShellRejectedError: Error {}
+
+/// Fan-out completion signal for `.pause` flush before channel close.
+/// Unlike single-use `SSHReplyWaiter`, cancelling one caller's wait never
+/// poisons the signal for subsequent or concurrent callers, and callers with
+/// larger timeouts can extend the eager fallback close deadline.
+private final class PauseFlushSignal: @unchecked Sendable {
+    private let lock = NIOLock()
+    private var completed = false
+    private var fallbackDuration: Duration?
+    private var cancelFallback: (@Sendable () -> Void)?
+    private var waiters: [UUID: (continuation: CheckedContinuation<Void, Never>, cancelTimeout: () -> Void)] = [:]
+
+    func replaceFallbackDeadline(_ duration: Duration, onExpire: @escaping @Sendable () -> Void) {
+        let previous: (() -> Void)? = lock.withLock {
+            guard !completed else { return nil }
+            if let existing = fallbackDuration, duration <= existing { return nil }
+            let old = cancelFallback
+            fallbackDuration = duration
+            cancelFallback = ReplyDeadline.after(duration).schedule(onExpire)
+            return old
+        }
+        previous?()
+    }
+
+    func complete() {
+        let (toResume, fallback): ([ (continuation: CheckedContinuation<Void, Never>, cancelTimeout: () -> Void) ], (() -> Void)?) = lock.withLock {
+            guard !completed else { return ([], nil) }
+            completed = true
+            let pending = Array(waiters.values)
+            waiters.removeAll()
+            let oldFallback = cancelFallback
+            cancelFallback = nil
+            return (pending, oldFallback)
+        }
+        fallback?()
+        for entry in toResume {
+            entry.cancelTimeout()
+            entry.continuation.resume()
+        }
+    }
+
+    func wait(timeout: Duration, onTimeout: @escaping @Sendable () -> Void) async {
+        let waiterID = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let resumeImmediately: Bool = lock.withLock {
+                    if completed || Task.isCancelled { return true }
+                    let cancelTimeout = ReplyDeadline.after(timeout).schedule { [weak self] in
+                        self?.expireWaiter(waiterID, onTimeout: onTimeout)
+                    }
+                    waiters[waiterID] = (continuation, cancelTimeout)
+                    return false
+                }
+                if resumeImmediately {
+                    continuation.resume()
+                }
+            }
+        } onCancel: { [weak self] in
+            self?.cancelWaiter(waiterID)
+        }
+    }
+
+    private func expireWaiter(_ id: UUID, onTimeout: @Sendable () -> Void) {
+        let entry = lock.withLock { waiters.removeValue(forKey: id) }
+        guard let entry else { return }
+        onTimeout()
+        entry.continuation.resume()
+    }
+
+    private func cancelWaiter(_ id: UUID) {
+        let entry = lock.withLock { waiters.removeValue(forKey: id) }
+        guard let entry else { return }
+        entry.cancelTimeout()
+        entry.continuation.resume()
+    }
+}

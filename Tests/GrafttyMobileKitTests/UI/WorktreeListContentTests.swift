@@ -167,6 +167,71 @@ struct WorktreeListContentTests {
         #expect(abs(heldRemove.accessibilityFrame.minY - originalY) < 1)
     }
 
+    @Test("@spec IOS-13.36: When the user deletes a merged mobile worktree whose row shows the trailing trash icon, the application shall anchor the confirmation popover to that trash icon rather than the whole row.", .timeLimit(.minutes(1)))
+    func mergedWorktreeDeleteConfirmationPointsToTrashIcon() async throws {
+        let suite = "worktree-delete-trash-anchor-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let merged = WorktreePanes(path: "/repo/merged", displayName: "merged", repoDisplayName: "repo", displayBranch: "merged",
+            state: .running, isMainCheckout: false,
+            prBadge: .init(number: 7, state: .merged, checks: .success, url: URL(string: "https://example.com/pull/7")!),
+            stats: nil, attentionText: nil, layout: nil)
+        let frames = AsyncStream<RemoteWorktreeUpdate>.makeStream()
+        defer { frames.continuation.finish() }
+        frames.continuation.yield(.frame(.snapshot([merged])))
+        let window = try host(WorktreeListContent(
+            feed: makeFeed(frames.stream), isSidebar: true,
+            onSelect: { _, _ in }, onSelectPane: { _, _, _ in },
+            navigation: SidebarNavigationState(prefix: "test", defaults: defaults, collapsed: true)
+        ), defaults: defaults)
+        defer { window.isHidden = true }
+        try await waitUntilRendered(window, ["Remove worktree merged"])
+        let remove = try #require(renderedObjects(in: window)["Remove worktree merged"])
+        let removeFrame = remove.accessibilityFrame
+        try #require(remove.accessibilityActivate())
+
+        let root = try #require(window.rootViewController)
+        for _ in 0..<100 where root.presentedViewController == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let confirmation = try #require(root.presentedViewController as? UIAlertController)
+        let popover = try #require(confirmation.popoverPresentationController)
+        let sourceView = try #require(popover.sourceView)
+        let anchorInWindow = sourceView.convert(popover.sourceRect, to: window)
+        #expect(anchorInWindow.width <= removeFrame.width + 2,
+            "Popover anchored to width \(anchorInWindow.width) instead of trash button \(removeFrame)")
+        #expect(anchorInWindow.minX >= removeFrame.minX - 2 && anchorInWindow.maxX <= removeFrame.maxX + 2,
+            "Popover anchor \(anchorInWindow) does not align with trash button \(removeFrame)")
+        #expect(anchorInWindow.midX >= removeFrame.midX - 1,
+            "Popover anchor \(anchorInWindow) should point at the trailing trash glyph inside \(removeFrame)")
+
+        let nonMerged = sampleWorktree(path: "/repo/open")
+        let staleMerged = WorktreePanes(path: "/repo/stale", displayName: "stale", repoDisplayName: "repo", displayBranch: "stale",
+            state: .stale, isMainCheckout: false, prBadge: merged.prBadge, stats: nil, attentionText: nil, layout: nil)
+        let mainMerged = WorktreePanes(path: "/repo", displayName: "repo", repoDisplayName: "repo", displayBranch: "main",
+            state: .running, isMainCheckout: true, prBadge: merged.prBadge, stats: nil, attentionText: nil, layout: nil)
+        #expect(PendingWorktreeDelete.anchor(for: merged, hasRemoveButton: true) == .removeButton)
+        #expect(PendingWorktreeDelete.anchor(for: merged, hasRemoveButton: false) == .row)
+        #expect(PendingWorktreeDelete.anchor(for: nonMerged, hasRemoveButton: true) == .row)
+        #expect(PendingWorktreeDelete.anchor(for: staleMerged, hasRemoveButton: true) == .row)
+        #expect(PendingWorktreeDelete.anchor(for: mainMerged, hasRemoveButton: true) == .row)
+
+        // Reconciliation clears orphaned confirmations when the row vanishes, changes action, or loses its trash button.
+        let pendingMerged = PendingWorktreeDelete(worktree: merged, action: .delete, anchor: .removeButton)
+        #expect(PendingWorktreeDelete.reconciled(pendingMerged, in: [merged]) == pendingMerged)
+        #expect(PendingWorktreeDelete.reconciled(pendingMerged, in: []) == nil)
+        let unmergedSamePath = WorktreePanes(path: merged.path, displayName: merged.displayName, repoDisplayName: merged.repoDisplayName,
+            displayBranch: merged.displayBranch, state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
+        #expect(PendingWorktreeDelete.reconciled(pendingMerged, in: [unmergedSamePath]) == nil)
+        let pinnedSamePath = WorktreePanes(path: merged.path, displayName: merged.displayName, repoDisplayName: merged.repoDisplayName,
+            displayBranch: merged.displayBranch, state: .running, isMainCheckout: false, prBadge: merged.prBadge, stats: nil, attentionText: nil, layout: nil,
+            sidebar: .init(id: merged.path, projectID: "repo", isPinned: true))
+        #expect(PendingWorktreeDelete.reconciled(pendingMerged, in: [pinnedSamePath]) == nil)
+        let deletingSamePath = WorktreePanes(path: merged.path, displayName: merged.displayName, repoDisplayName: merged.repoDisplayName,
+            displayBranch: merged.displayBranch, state: .deleting, isMainCheckout: false, prBadge: merged.prBadge, stats: nil, attentionText: nil, layout: nil)
+        #expect(PendingWorktreeDelete.reconciled(pendingMerged, in: [deletingSamePath]) == nil)
+    }
+
     @Test("@spec IOS-4.52: While a paired host's worktree list is displayed, when the host pushes a changed panes-state frame, the application shall render it without fetching the list again.", .timeLimit(.minutes(1)))
     func pushedFrameUpdatesTheListWithoutAFetch() async throws {
         let suite = "worktree-push-\(UUID())"
