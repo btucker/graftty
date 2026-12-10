@@ -47,3 +47,25 @@ func trustAllData(for request: URLRequest) async throws -> (Data, URLResponse) {
         try await session.data(for: request)
     }
 }
+
+func fixtureJSONPost(to url: URL) -> URLRequest {
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.setValue("https://localhost:\(url.port!)", forHTTPHeaderField: "Origin")
+    request.setValue("same-origin", forHTTPHeaderField: "Sec-Fetch-Site")
+    request.setValue("1", forHTTPHeaderField: "X-Graftty-Request")
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    return request
+}
+
+func fixtureWebSocketRequest(port: Int, sessionName: String) async throws -> URLRequest {
+    var credentialRequest = URLRequest(url: URL(string: "https://localhost:\(port)/ws-token")!)
+    credentialRequest.setValue("1", forHTTPHeaderField: "X-Graftty-Request")
+    let (credential, response) = try await trustAllData(for: credentialRequest)
+    guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.userAuthenticationRequired) }
+
+    var request = URLRequest(url: URL(string: "wss://localhost:\(port)/ws?session=\(sessionName)")!)
+    request.setValue("https://localhost:\(port)", forHTTPHeaderField: "Origin")
+    request.setValue("graftty, graftty-auth.\(String(decoding: credential, as: UTF8.self))", forHTTPHeaderField: "Sec-WebSocket-Protocol")
+    return request
+}

@@ -131,12 +131,12 @@ struct WorktreeManagementQueryTests {
         manager.recordPaneSessions(for: worktree.splitTree, paneSessions: worktree.paneSessions, worktreePath: worktree.path)
         let service = service(box, root: root, terminalManager: manager)
 
-        #expect(service.worktreePath(forSessionName: ZmxLauncher.sessionName(for: session)) == worktree.path)
-        #expect(service.worktreePath(forSessionName: ZmxLauncher.sessionName(for: PaneSessionID())) == nil)
+        #expect(service.registeredWebSession(named: ZmxLauncher.sessionName(for: session))?.worktreePath == worktree.path)
+        #expect(service.registeredWebSession(named: ZmxLauncher.sessionName(for: PaneSessionID())) == nil)
     }
 
     @Test("@spec WEB-4.12: If a web client attaches to a pane whose worktree has gone stale, then the application shall start its zmx attach child without the missing worktree directory as its working directory.")
-    func sessionLookupSkipsStaleWorktrees() throws {
+    func sessionLookupPreservesRegisteredStalePanes() throws {
         let root = try scratch()
         defer { try? FileManager.default.removeItem(at: root) }
         let pane = PaneSlotID()
@@ -153,7 +153,8 @@ struct WorktreeManagementQueryTests {
         manager.recordPaneSessions(for: worktree.splitTree, paneSessions: worktree.paneSessions, worktreePath: worktree.path)
         let service = service(box, root: root, terminalManager: manager)
 
-        #expect(service.worktreePath(forSessionName: ZmxLauncher.sessionName(for: session)) == nil)
+        let registration = try #require(service.registeredWebSession(named: ZmxLauncher.sessionName(for: session)))
+        #expect(registration.worktreePath == nil)
     }
 
     /// Relocation rewrites a running worktree's path but keeps its panes and
@@ -178,9 +179,9 @@ struct WorktreeManagementQueryTests {
         let service = service(box, root: root, terminalManager: manager)
         let name = ZmxLauncher.sessionName(for: session)
 
-        #expect(service.worktreePath(forSessionName: name) == "/new/repo/.worktrees/a")
+        #expect(service.registeredWebSession(named: name)?.worktreePath == "/new/repo/.worktrees/a")
         box.state.repos[0].worktrees[1].state = .closed
-        #expect(service.worktreePath(forSessionName: name) == nil)
+        #expect(service.registeredWebSession(named: name) == nil)
     }
 
     @Test("@spec WEB-7.14: When a web or paired-device client pulls a repository's default branch, the application shall fast-forward the main checkout and then refresh its divergence stats.")

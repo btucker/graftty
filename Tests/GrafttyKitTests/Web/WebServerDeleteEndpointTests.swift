@@ -48,9 +48,7 @@ struct WebServerDeleteEndpointTests {
         let body = try JSONEncoder().encode(WebServer.DeleteWorktreeRequest(
             worktreePath: worktreePath, force: force
         ))
-        var req = URLRequest(url: URL(string: "https://localhost:\(port)/worktrees/delete")!)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/worktrees/delete")!)
         req.httpBody = body
         let (data, response) = try await trustAllData(for: req)
         return (data, response as! HTTPURLResponse)
@@ -165,9 +163,7 @@ struct WebServerDeleteEndpointTests {
         ))
         defer { server.stop() }
 
-        var req = URLRequest(url: URL(string: "https://localhost:\(port)/worktrees/delete")!)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/worktrees/delete")!)
         req.httpBody = Data("not json".utf8)
         let (_, response) = try await trustAllData(for: req)
         #expect((response as! HTTPURLResponse).statusCode == 400)
