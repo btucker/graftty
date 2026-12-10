@@ -221,7 +221,8 @@ package enum PrivateFile {
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
               info.st_uid == geteuid(), info.st_nlink == 1 else { throw POSIXError(.EACCES) }
-        if info.st_mode & 0o7777 != 0o600, fchmod(fd, 0o600) != 0 {
+        let restricted = info.st_mode & 0o600
+        if info.st_mode & 0o7777 != restricted, fchmod(fd, restricted) != 0 {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }
@@ -257,7 +258,8 @@ package enum PrivateFile {
         guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o7000 == 0 else {
             throw POSIXError(.EACCES)
         }
-        if info.st_mode & 0o7777 != 0o700, fchmod(fd, 0o700) != 0 {
+        let restricted = info.st_mode & 0o700
+        if info.st_mode & 0o7777 != restricted, fchmod(fd, restricted) != 0 {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }
