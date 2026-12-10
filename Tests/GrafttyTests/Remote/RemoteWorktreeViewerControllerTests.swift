@@ -294,6 +294,157 @@ struct RemoteWorktreeViewerControllerTests {
         #expect(viewer.surfaces.visibility[b] == true)
     }
 
+    @Test("@spec REMOTE-36.15: When a Mac selects a remote worktree, the viewer shall attach SSH terminal sessions lazily for visible panes rather than unmounted gallery tabs or closed-drawer shells, and shall thread initial bundled hello and visibility into each remote terminal open.")
+    func hiddenGalleryAndDrawerPanesAttachLazilyWithBundledHello() async throws {
+        let surfaces = FakeViewerSurfaces()
+        surfaces.startupGrid = try DisplayGrid(cols: 110, rows: 36)
+        let harness = try ViewerHarness(surfaces: surfaces)
+        let row = WorktreePanes(
+            path: ViewerHarness.path,
+            displayName: "feature",
+            repoDisplayName: "graftty",
+            displayBranch: "feature",
+            state: .running,
+            isMainCheckout: false,
+            prBadge: nil,
+            stats: nil,
+            attentionText: nil,
+            layout: Layout.split(.split(.leaf("agent-a"), .leaf("agent-b")), .leaf("drawer-sh")).node,
+            agents: [
+                .init(id: "1", name: "Agent A", provider: "codex", status: "running", sessionName: "agent-a"),
+                .init(id: "2", name: "Agent B", provider: "claude", status: "running", sessionName: "agent-b"),
+            ]
+        )
+        // Save a layout where agent-a is on stage, agent-b is hidden in the gallery, and drawer-sh is in the closed drawer.
+        var layout = harness.controller.workspaceLayout(identity: harness.identity, worktree: row)
+        layout.select("agent-a")
+        layout.drawerVisible = false
+        harness.controller.saveWorkspaceLayout(layout, identity: harness.identity, worktreePath: row.path)
+
+        harness.model.worktreePanesByRemote = [harness.identity: [row]]
+        harness.controller.reconcile(worktreePanesByRemote: harness.model.worktreePanesByRemote)
+        harness.controller.selectRemoteWorktree(harness.mac, worktreePath: row.path, acknowledging: false)
+        await harness.settle()
+
+        // Only agent-a is visible — agent-b and drawer-sh must NOT open SSH sessions yet!
+        #expect(harness.model.openedTerminalRequests.map(\.sessionName) == ["agent-a"])
+        #expect(surfaces.liveTerminal(forSession: "agent-a") != nil)
+        #expect(surfaces.liveTerminal(forSession: "agent-b") == nil)
+        #expect(surfaces.liveTerminal(forSession: "drawer-sh") == nil)
+        let firstOpen = try #require(harness.model.openedTerminalRequests.first)
+        #expect(firstOpen.hello?.kind == .mac)
+        #expect(firstOpen.hello?.visible == true)
+        #expect(firstOpen.hello?.cols == 110 && firstOpen.hello?.rows == 36)
+        #expect(firstOpen.visibility == .visible)
+        #expect(surfaces.createdDisplayClientIDs.first == firstOpen.hello?.clientID)
+
+        // Switching to agent-b lazily opens agent-b and hides agent-a without destroying it.
+        harness.controller.setWorkspaceVisibleSessions(["agent-b"], identity: harness.identity, worktreePath: row.path)
+        await harness.settle()
+        #expect(harness.model.openedTerminalRequests.map(\.sessionName) == ["agent-a", "agent-b"])
+        let aSlot = try #require(surfaces.liveTerminal(forSession: "agent-a"))
+        let bSlot = try #require(surfaces.liveTerminal(forSession: "agent-b"))
+        #expect(surfaces.visibility[aSlot] == false)
+        #expect(surfaces.visibility[bSlot] == true)
+        #expect(surfaces.liveTerminal(forSession: "drawer-sh") == nil)
+
+        // Opening the drawer lazily attaches drawer-sh too.
+        harness.controller.setWorkspaceVisibleSessions(["agent-b", "drawer-sh"], identity: harness.identity, worktreePath: row.path)
+        await harness.settle()
+        #expect(harness.model.openedTerminalRequests.map(\.sessionName) == ["agent-a", "agent-b", "drawer-sh"])
+        #expect(surfaces.liveTerminal(forSession: "drawer-sh") != nil)
+    }
+
+    @Test("@spec REMOTE-36.16: While switching between remote worktrees or to local worktrees on Mac, the viewer shall retain a bounded LRU of recent remote worktree surfaces transitioned to hidden visibility instead of destroying them immediately, and on eviction or sleep shall call closeAfterPause and retain each pane's resume cursor for fast reattachment.")
+    func warmRemoteRetentionEvictsLRUWithPauseAndRetainsResumeCursor() async throws {
+        let surfaces = FakeViewerSurfaces()
+        let harness = try ViewerHarness(surfaces: surfaces, warmWorktreeCapacity: 2, warmPaneCapacity: 4)
+        let baseRow = WorktreePanes(
+            path: "/repo/wt1",
+            displayName: "wt1",
+            repoDisplayName: "graftty",
+            displayBranch: "wt1",
+            state: .running,
+            isMainCheckout: false,
+            prBadge: nil,
+            stats: nil,
+            attentionText: nil,
+            layout: Layout.leaf("s1").node
+        )
+        let wt1 = baseRow
+        let wt2 = baseRow.with(path: "/repo/wt2", layout: Layout.leaf("s2").node)
+        let wt3 = baseRow.with(path: "/repo/wt3", layout: Layout.leaf("s3").node)
+        harness.model.worktreePanesByRemote = [harness.identity: [wt1, wt2, wt3]]
+        harness.controller.reconcile(worktreePanesByRemote: harness.model.worktreePanesByRemote)
+
+        // Select wt1 -> opens s1.
+        harness.controller.selectRemoteWorktree(harness.mac, worktreePath: wt1.path, acknowledging: false)
+        await harness.settle()
+        let s1 = try #require(surfaces.liveTerminal(forSession: "s1"))
+        let expectedCursor = TerminalResumeCursor(incarnation: 11, mutationEpoch: 2, lastSeq: 512)
+        surfaces.pauseCursors[s1] = expectedCursor
+
+        // Switch to wt2 -> wt1 stays warm & hidden, NOT destroyed!
+        harness.controller.selectRemoteWorktree(harness.mac, worktreePath: wt2.path, acknowledging: false)
+        await harness.settle()
+        #expect(surfaces.hasRemoteSurface(s1), "wt1 must remain warm within capacity")
+        #expect(surfaces.visibility[s1] == false)
+        let s2 = try #require(surfaces.liveTerminal(forSession: "s2"))
+        #expect(surfaces.visibility[s2] == true)
+
+        // Leave for local selection -> wt1 & wt2 remain warm & hidden!
+        harness.controller.leaveForLocalSelection()
+        #expect(surfaces.hasRemoteSurface(s1))
+        #expect(surfaces.hasRemoteSurface(s2))
+        #expect(surfaces.visibility[s2] == false)
+
+        // Return to wt2 -> reuses existing warm surface with ZERO new terminal open!
+        let opensBeforeReturn = harness.model.openedTerminalRequests.count
+        harness.controller.selectRemoteWorktree(harness.mac, worktreePath: wt2.path, acknowledging: false)
+        await harness.settle()
+        #expect(harness.model.openedTerminalRequests.count == opensBeforeReturn)
+        #expect(surfaces.visibility[s2] == true)
+
+        // Switch to wt3 -> exceeds capacity (2), evicting LRU wt1 via pauseAndDestroySurface!
+        harness.controller.selectRemoteWorktree(harness.mac, worktreePath: wt3.path, acknowledging: false)
+        await harness.settle()
+        #expect(!surfaces.hasRemoteSurface(s1), "LRU worktree wt1 must be evicted when capacity is exceeded")
+        #expect(surfaces.pausedAndDestroyed.contains(s1))
+        #expect(surfaces.hasRemoteSurface(s2), "More-recent wt2 stays warm")
+        #expect(surfaces.liveTerminal(forSession: "s3") != nil)
+
+        // Returning to evicted wt1 passes the saved resume cursor!
+        harness.controller.selectRemoteWorktree(harness.mac, worktreePath: wt1.path, acknowledging: false)
+        await harness.settle()
+        let reopenedS1 = try #require(harness.model.openedTerminalRequests.last)
+        #expect(reopenedS1.sessionName == "s1")
+        #expect(reopenedS1.resume == expectedCursor)
+
+        // Sleep suspends all remaining surfaces with pauseAndDestroySurface, preserves workspaceCommands and cursors.
+        let wt1Key = RemoteWorktreeViewerController.WorktreeKey(identity: harness.identity, worktreePath: wt1.path)
+        var workspaceCommandHandled = false
+        harness.controller.setWorkspaceCommandHandler(for: wt1Key) { _, _ in
+            workspaceCommandHandled = true
+            return true
+        }
+        let s1Reopened = try #require(surfaces.liveTerminal(forSession: "s1"))
+        let sleepCursor = TerminalResumeCursor(incarnation: 11, mutationEpoch: 5, lastSeq: 900)
+        surfaces.pauseCursors[s1Reopened] = sleepCursor
+        harness.controller.suspendForSleep()
+        #expect(surfaces.live.isEmpty)
+        #expect(surfaces.pausedAndDestroyed.contains(s1Reopened))
+
+        // Waking up reopens selected wt1 with the sleep resume cursor AND retains workspaceCommands!
+        harness.controller.resumeAfterWake()
+        await harness.settle()
+        let wokenS1 = try #require(harness.model.openedTerminalRequests.last)
+        #expect(wokenS1.sessionName == "s1")
+        #expect(wokenS1.resume == sleepCursor)
+        let wokenSlot = try #require(surfaces.liveTerminal(forSession: "s1"))
+        surfaces.send(.equalize, from: wokenSlot)
+        #expect(workspaceCommandHandled, "workspaceCommands must survive sleep/wake while view stays mounted")
+    }
+
     @Test("Selecting creation diagnostics does not open a remote worktree until explicitly requested", arguments: [WorktreeCreationProgress.Phase.git, .failed, .interrupted])
     func creationSelectionDoesNotLaunchEarly(phase: WorktreeCreationProgress.Phase) async throws {
         var progress = WorktreeCreationProgress()
@@ -786,7 +937,13 @@ private final class ViewerHarness {
     let controller: RemoteWorktreeViewerController
     var state: WorktreeWireState
 
-    private init(surfaces: FakeViewerSurfaces, state: WorktreeWireState) throws {
+    init(
+        surfaces: FakeViewerSurfaces? = nil,
+        state: WorktreeWireState = .running,
+        warmWorktreeCapacity: Int = 4,
+        warmPaneCapacity: Int = 8
+    ) throws {
+        let surfaces = surfaces ?? FakeViewerSurfaces()
         mac = RemoteMac(
             id: RemoteDeviceID(value: "studio-mac"),
             label: "Studio Mac",
@@ -803,7 +960,9 @@ private final class ViewerHarness {
             surfaces: surfaces,
             workspaceDefaults: UserDefaults(suiteName: "RemoteWorktreeViewerControllerTests-\(UUID().uuidString)")!,
             presentError: { [errors] in errors.messages.append($0) },
-            sleep: { [clock] in await clock.sleep($0) }
+            sleep: { [clock] in await clock.sleep($0) },
+            warmWorktreeCapacity: warmWorktreeCapacity,
+            warmPaneCapacity: warmPaneCapacity
         )
     }
 
@@ -977,8 +1136,16 @@ private final class FakeViewerModel: RemoteWorktreeViewerModel {
     var heldTerminalOpen: CheckedContinuation<Void, Error>?
     private(set) var paneControls: [FakePaneControl] = []
     private(set) var operationTasks: [Task<PaneControlResponse, Never>] = []
+    struct RecordedTerminalOpen {
+        let sessionName: String
+        let initialGrid: DisplayGrid?
+        let hello: TerminalAttachHello?
+        let visibility: TerminalVisibility?
+        let resume: TerminalResumeCursor?
+    }
     private(set) var openedWorktrees: [String] = []
     private(set) var startupGrids: [DisplayGrid?] = []
+    private(set) var openedTerminalRequests: [RecordedTerminalOpen] = []
     private(set) var sockets: [FakeViewerTerminalClient] = []
 
     var requests: [PaneControlRequest] { paneControls.map(\.request) }
@@ -996,6 +1163,24 @@ private final class FakeViewerModel: RemoteWorktreeViewerModel {
     }
 
     func connectViewer(to remoteMac: RemoteMac) async throws {}
+
+    func openViewerTerminalSession(
+        identity: RemoteMacIdentity,
+        sessionName: String,
+        initialGrid: DisplayGrid?,
+        hello: TerminalAttachHello?,
+        visibility: TerminalVisibility?,
+        resume: TerminalResumeCursor?
+    ) async throws -> any WebSocketClient & Sendable {
+        openedTerminalRequests.append(RecordedTerminalOpen(
+            sessionName: sessionName,
+            initialGrid: initialGrid,
+            hello: hello,
+            visibility: visibility,
+            resume: resume
+        ))
+        return try await openViewerTerminalSession(identity: identity, sessionName: sessionName, initialGrid: initialGrid)
+    }
 
     func openViewerTerminalSession(identity: RemoteMacIdentity, sessionName: String, initialGrid: DisplayGrid?) async throws
         -> any WebSocketClient & Sendable {
@@ -1055,6 +1240,10 @@ private final class FakeViewerSurfaces: RemoteWorktreeViewerSurfaces {
     private(set) var events = 0
     private(set) var live: Set<PaneSlotID> = []
     private(set) var destroyed: [PaneSlotID] = []
+    private(set) var pausedAndDestroyed: [PaneSlotID] = []
+    var pauseCursors: [PaneSlotID: TerminalResumeCursor] = [:]
+    private(set) var createdDisplayClientIDs: [DisplayClientID] = []
+    private(set) var createdInitialVisibilities: [TerminalVisibility] = []
     var focused: PaneSlotID?
     private(set) var visibility: [PaneSlotID: Bool] = [:]
     private var sessionBySurface: [PaneSlotID: String] = [:]
@@ -1082,6 +1271,34 @@ private final class FakeViewerSurfaces: RemoteWorktreeViewerSurfaces {
 
     func hasRemoteSurface(_ terminalID: PaneSlotID) -> Bool {
         live.contains(terminalID)
+    }
+
+    func createRemoteSurface(
+        terminalID: PaneSlotID,
+        worktreePath: String,
+        client: any WebSocketClient & Sendable,
+        displayClientID: DisplayClientID,
+        initialVisibility: TerminalVisibility,
+        onBackendCreated: @escaping (RemoteTerminalSurfaceBackend) -> Void,
+        onUnexpectedClose: @escaping () -> Void,
+        agentCompletions: @escaping () async throws -> [AgentCompletionCandidate]
+    ) -> Bool {
+        createdDisplayClientIDs.append(displayClientID)
+        createdInitialVisibilities.append(initialVisibility)
+        return createRemoteSurface(
+            terminalID: terminalID,
+            worktreePath: worktreePath,
+            client: client,
+            onUnexpectedClose: onUnexpectedClose,
+            agentCompletions: agentCompletions
+        )
+    }
+
+    func pauseAndDestroySurface(terminalID: PaneSlotID) -> TerminalResumeCursor? {
+        pausedAndDestroyed.append(terminalID)
+        let cursor = pauseCursors[terminalID]
+        destroySurface(terminalID: terminalID)
+        return cursor
     }
 
     func createRemoteSurface(

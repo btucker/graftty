@@ -156,6 +156,9 @@ final class RemoteMacsModel: ObservableObject {
         registry.onTailcatEndpointLearned = { [weak self] identity in
             self?.useTailcat(for: identity)
         }
+        registry.onWakeOnLANLearned = { [weak self] _ in
+            Task { await self?.refreshWakeableHostIDs() }
+        }
         registry.onPaneSnapshot = { [weak self] identity, snapshot in
             self?.applyPaneSnapshot(snapshot, from: identity)
         }
@@ -668,6 +671,9 @@ final class RemoteMacsModel: ObservableObject {
         sessionName: String,
         preferPaged: Bool = MacPagedTerminalRenderer.isSupported,
         initialGrid: DisplayGrid? = nil,
+        hello: TerminalAttachHello? = nil,
+        visibility: TerminalVisibility? = nil,
+        resume: TerminalResumeCursor? = nil,
         passThroughBinaryPaging: Bool = false
     ) async throws -> any WebSocketClient & Sendable {
         try await connectionRegistry.openTerminalSession(
@@ -675,6 +681,9 @@ final class RemoteMacsModel: ObservableObject {
             sessionName: sessionName,
             preferPaged: preferPaged,
             initialGrid: initialGrid,
+            hello: hello,
+            visibility: visibility,
+            resume: resume,
             passThroughBinaryPaging: passThroughBinaryPaging
         )
     }
@@ -1648,6 +1657,9 @@ final class RemoteMacsModel: ObservableObject {
         alias: String,
         preferPaged: Bool,
         initialGrid: DisplayGrid?,
+        hello: TerminalAttachHello? = nil,
+        visibility: TerminalVisibility? = nil,
+        resume: TerminalResumeCursor? = nil,
         passThroughBinaryPaging: Bool = false
     ) async throws -> any WebSocketClient & Sendable {
         guard let target = relayRouter.resolvePane(alias),
@@ -1662,22 +1674,90 @@ final class RemoteMacsModel: ObservableObject {
             sessionName: target.sessionName,
             preferPaged: preferPaged,
             initialGrid: initialGrid,
+            hello: hello,
+            visibility: visibility,
+            resume: resume,
             passThroughBinaryPaging: passThroughBinaryPaging
         )
     }
 
-    func openRelayedTerminal(alias: String, initialGrid: DisplayGrid? = nil) async throws -> RelayedTerminalByteStream {
-        RelayedTerminalByteStream(client: try await relayedTerminalClient(alias: alias, preferPaged: false, initialGrid: initialGrid))
+    private func openRelayedTerminalClient(
+        alias: String,
+        preferPaged: Bool,
+        initialGrid: DisplayGrid?,
+        visibility: TerminalVisibility?,
+        resume: TerminalResumeCursor?,
+        passThroughBinaryPaging: Bool
+    ) async throws -> (
+        client: any WebSocketClient & Sendable,
+        displayClientID: DisplayClientID,
+        grid: DisplayGrid,
+        visibility: TerminalVisibility
+    ) {
+        let displayClientID = DisplayClientID(UUID().uuidString)
+        let grid = initialGrid ?? .daemonFallback
+        let effectiveVisibility = visibility ?? .visible
+        let hello = TerminalAttachHello(
+            clientID: displayClientID,
+            kind: .mac,
+            role: .interactive,
+            visible: effectiveVisibility == .visible,
+            cols: grid.cols,
+            rows: grid.rows
+        )
+        let client = try await relayedTerminalClient(
+            alias: alias,
+            preferPaged: preferPaged,
+            initialGrid: initialGrid,
+            hello: hello,
+            visibility: effectiveVisibility,
+            resume: resume,
+            passThroughBinaryPaging: passThroughBinaryPaging
+        )
+        return (client, displayClientID, grid, effectiveVisibility)
     }
 
-    func openRelayedPagedTerminal(alias: String, initialGrid: DisplayGrid? = nil) async throws -> RelayedPagedTerminalStream {
-        try RelayedPagedTerminalStream(
-            client: await relayedTerminalClient(
-                alias: alias,
-                preferPaged: true,
-                initialGrid: initialGrid,
-                passThroughBinaryPaging: true
-            )
+    func openRelayedTerminal(
+        alias: String,
+        initialGrid: DisplayGrid? = nil,
+        visibility: TerminalVisibility? = nil,
+        resume: TerminalResumeCursor? = nil
+    ) async throws -> RelayedTerminalByteStream {
+        let opened = try await openRelayedTerminalClient(
+            alias: alias,
+            preferPaged: false,
+            initialGrid: initialGrid,
+            visibility: visibility,
+            resume: resume,
+            passThroughBinaryPaging: false
+        )
+        return RelayedTerminalByteStream(
+            client: opened.client,
+            displayClientID: opened.displayClientID,
+            initialGrid: opened.grid,
+            initialVisibility: opened.visibility
+        )
+    }
+
+    func openRelayedPagedTerminal(
+        alias: String,
+        initialGrid: DisplayGrid? = nil,
+        visibility: TerminalVisibility? = nil,
+        resume: TerminalResumeCursor? = nil
+    ) async throws -> RelayedPagedTerminalStream {
+        let opened = try await openRelayedTerminalClient(
+            alias: alias,
+            preferPaged: true,
+            initialGrid: initialGrid,
+            visibility: visibility,
+            resume: resume,
+            passThroughBinaryPaging: true
+        )
+        return try RelayedPagedTerminalStream(
+            client: opened.client,
+            displayClientID: opened.displayClientID,
+            initialGrid: opened.grid,
+            initialVisibility: opened.visibility
         )
     }
 

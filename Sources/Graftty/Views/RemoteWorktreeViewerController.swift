@@ -18,6 +18,14 @@ protocol RemoteWorktreeViewerModel: AnyObject {
         -> any WebSocketClient & Sendable
     func openViewerTerminalSession(identity: RemoteMacIdentity, sessionName: String, initialGrid: DisplayGrid?) async throws
         -> any WebSocketClient & Sendable
+    func openViewerTerminalSession(
+        identity: RemoteMacIdentity,
+        sessionName: String,
+        initialGrid: DisplayGrid?,
+        hello: TerminalAttachHello?,
+        visibility: TerminalVisibility?,
+        resume: TerminalResumeCursor?
+    ) async throws -> any WebSocketClient & Sendable
     func openWorktree(on remoteMac: RemoteMac, worktreePath: String) async -> WorktreeManagementResponse
     func acknowledgeViewedAttention(on remoteMac: RemoteMac, worktreePath: String, paneSessionName: String?) async
     func sendWorktreeManagement(identity: RemoteMacIdentity, request: WorktreeManagementRequest) async throws
@@ -39,7 +47,20 @@ protocol RemoteWorktreeViewerSurfaces: AnyObject {
         onUnexpectedClose: @escaping () -> Void,
         agentCompletions: @escaping () async throws -> [AgentCompletionCandidate]
     ) -> Bool
+    func createRemoteSurface(
+        terminalID: PaneSlotID,
+        worktreePath: String,
+        client: any WebSocketClient & Sendable,
+        displayClientID: DisplayClientID,
+        initialVisibility: TerminalVisibility,
+        onBackendCreated: @escaping (RemoteTerminalSurfaceBackend) -> Void,
+        onUnexpectedClose: @escaping () -> Void,
+        agentCompletions: @escaping () async throws -> [AgentCompletionCandidate]
+    ) -> Bool
     func destroySurface(terminalID: PaneSlotID)
+    /// Suspends the remote surface for fast-resume (calling `closeAfterPause()`
+    /// and capturing its latest stream cursor) before destroying the surface.
+    func pauseAndDestroySurface(terminalID: PaneSlotID) -> TerminalResumeCursor?
     func setVisible(_ visible: Bool, for terminalID: PaneSlotID)
     func setFocus(_ terminalID: PaneSlotID)
     func registerHostManagedPaneCommandHandler(
@@ -58,10 +79,45 @@ extension RemoteWorktreeViewerModel {
         -> any WebSocketClient & Sendable {
         try await openViewerTerminalSession(identity: identity, sessionName: sessionName)
     }
+
+    func openViewerTerminalSession(
+        identity: RemoteMacIdentity,
+        sessionName: String,
+        initialGrid: DisplayGrid?,
+        hello: TerminalAttachHello?,
+        visibility: TerminalVisibility?,
+        resume: TerminalResumeCursor?
+    ) async throws -> any WebSocketClient & Sendable {
+        try await openViewerTerminalSession(identity: identity, sessionName: sessionName, initialGrid: initialGrid)
+    }
 }
 
 extension RemoteWorktreeViewerSurfaces {
     func terminalStartupGrid() -> DisplayGrid? { nil }
+
+    func createRemoteSurface(
+        terminalID: PaneSlotID,
+        worktreePath: String,
+        client: any WebSocketClient & Sendable,
+        displayClientID: DisplayClientID,
+        initialVisibility: TerminalVisibility,
+        onBackendCreated: @escaping (RemoteTerminalSurfaceBackend) -> Void,
+        onUnexpectedClose: @escaping () -> Void,
+        agentCompletions: @escaping () async throws -> [AgentCompletionCandidate]
+    ) -> Bool {
+        createRemoteSurface(
+            terminalID: terminalID,
+            worktreePath: worktreePath,
+            client: client,
+            onUnexpectedClose: onUnexpectedClose,
+            agentCompletions: agentCompletions
+        )
+    }
+
+    func pauseAndDestroySurface(terminalID: PaneSlotID) -> TerminalResumeCursor? {
+        destroySurface(terminalID: terminalID)
+        return nil
+    }
 }
 
 @MainActor
@@ -149,6 +205,20 @@ final class RemoteWorktreeViewerController: ObservableObject {
         guard isSelected(key) else { return }
         workspaceVisibility = (key, sessions)
         setRemoteSurfacesVisible(appIsVisible)
+        let needsLazyAttach = sessions.contains { session in
+            let terminalKey = RemoteTerminalKey(identity: identity, worktreePath: worktreePath, sessionName: session)
+            guard let terminalID = remoteTerminalSlots[terminalKey] else { return true }
+            return !surfaces.hasRemoteSurface(terminalID)
+                && openingRemoteTerminals[terminalKey] == nil
+                && scheduledRemoteTerminalRetries[terminalKey] == nil
+        }
+        if needsLazyAttach, let remoteMac = selectedRemoteMac {
+            synchronizeRemoteWorktree(
+                remoteMac: remoteMac,
+                worktreePath: worktreePath,
+                focusSelection: false
+            )
+        }
         if pendingRemoteFocusTarget == key, let terminalID = focusedTerminalID, surfaces.hasRemoteSurface(terminalID) {
             focusRemotePane(terminalID, target: key)
         }
@@ -161,9 +231,56 @@ final class RemoteWorktreeViewerController: ObservableObject {
     }
 
     private func workspaceShows(_ session: String, identity: RemoteMacIdentity, path: String) -> Bool {
-        guard let visibility = workspaceVisibility,
-              visibility.key == WorktreeKey(identity: identity, worktreePath: path) else { return true }
-        return visibility.sessions.contains(session)
+        let key = WorktreeKey(identity: identity, worktreePath: path)
+        if let visibility = workspaceVisibility, visibility.key == key {
+            return visibility.sessions.contains(session)
+        }
+        if let worktree = Self.receivedWorktree(path, in: model.worktreePanesByRemote[identity]) {
+            let removed = paneMutations.removedSessions(for: key.mutationKey)
+            let available = Set((worktree.layout?.leaves ?? []).map(\.sessionName)).subtracting(removed)
+            return attachableVisibleSessions(
+                for: worktree,
+                identity: identity,
+                availableSessions: available,
+                focusedSession: selectedRemotePaneSessionName
+            ).contains(session)
+        }
+        return true
+    }
+
+    private func attachableVisibleSessions(
+        for worktree: WorktreePanes,
+        identity: RemoteMacIdentity,
+        availableSessions: Set<String>,
+        focusedSession: String?
+    ) -> Set<String> {
+        let key = WorktreeKey(identity: identity, worktreePath: worktree.path)
+        if let visibility = workspaceVisibility, visibility.key == key {
+            return visibility.sessions.intersection(availableSessions)
+        }
+        var layout = storedWorkspaceLayout(key) ?? .initial(for: worktree)
+        layout.reconcile(with: worktree, preservingSelection: true)
+        func showsChat(_ session: String) -> Bool {
+            worktree.chatAgent(session: session) != nil && layout.showsChat(session)
+        }
+        let rootGroupIDs = Set(layout.root?.groupIDs ?? [])
+        var visible = Set<String>()
+        for group in layout.groups where rootGroupIDs.contains(group.id) {
+            if availableSessions.contains(group.selected), !showsChat(group.selected) {
+                visible.insert(group.selected)
+            }
+        }
+        if layout.drawerVisible,
+           let terminal = layout.selectedTerminal,
+           availableSessions.contains(terminal) {
+            visible.insert(terminal)
+        }
+        if let focusedSession,
+           availableSessions.contains(focusedSession),
+           !showsChat(focusedSession) {
+            visible.insert(focusedSession)
+        }
+        return visible
     }
 
     // What the window draws. The queue reassigns these on every
@@ -217,6 +334,20 @@ final class RemoteWorktreeViewerController: ObservableObject {
     }()
     private var routeSelectorChanges: AnyCancellable?
     private var savedHostChanges: AnyCancellable?
+    private var sleepObserver: AnyCancellable?
+    private var wakeObserver: AnyCancellable?
+    private let warmWorktreeCapacity: Int
+    private let warmPaneCapacity: Int
+    /// Most-recently-used first, mirroring `WorktreeSurfaceBudget`.
+    private var warmWorktreeLRU: [WorktreeKey] = []
+    private final class WeakRemoteBackend {
+        weak var backend: RemoteTerminalSurfaceBackend?
+        init(_ backend: RemoteTerminalSurfaceBackend) { self.backend = backend }
+    }
+    private var remoteBackends: [PaneSlotID: WeakRemoteBackend] = [:]
+    private var savedResumeCursors: [RemoteTerminalKey: TerminalResumeCursor] = [:]
+    private var resumeCursorOrder: [RemoteTerminalKey] = []
+    private static let maxSavedResumeCursors = 64
 
     init(
         model: RemoteWorktreeViewerModel,
@@ -225,7 +356,9 @@ final class RemoteWorktreeViewerController: ObservableObject {
         presentError: @escaping @MainActor (String) -> Void = RemoteWorktreeViewerController.presentAlert,
         allowsAppFocus: @escaping @MainActor () -> Bool = { true },
         sleep: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
-        ensureWorktree: (@MainActor (RemoteMac, WorktreePanes) async throws -> WorktreePanes)? = nil
+        ensureWorktree: (@MainActor (RemoteMac, WorktreePanes) async throws -> WorktreePanes)? = nil,
+        warmWorktreeCapacity: Int = 4,
+        warmPaneCapacity: Int = 8
     ) {
         self.model = model
         self.surfaces = surfaces
@@ -235,20 +368,42 @@ final class RemoteWorktreeViewerController: ObservableObject {
         self.paneMutations = RemotePaneMutationQueue(sleep: sleep)
         self.sleep = sleep
         self.ensureWorktree = ensureWorktree
+        self.warmWorktreeCapacity = max(1, warmWorktreeCapacity)
+        self.warmPaneCapacity = max(1, warmPaneCapacity)
         // Not published: a list change that leaves the selected host saved
         // must not re-evaluate the window (REMOTE-24.13).
         savedHostChanges = model.savedRemoteMacsChanges.sink { [weak self] saved in
             self?.leaveSelectionIfHostRemoved(savedHosts: saved)
         }
+        sleepObserver = NSWorkspace.shared.notificationCenter
+            .publisher(for: NSWorkspace.willSleepNotification)
+            .sink { [weak self] _ in
+                self?.suspendForSleep()
+            }
+        wakeObserver = NSWorkspace.shared.notificationCenter
+            .publisher(for: NSWorkspace.didWakeNotification)
+            .sink { [weak self] _ in
+                self?.resumeAfterWake()
+            }
     }
 
     /// A removed host can no longer back the selection; return to local content
     /// as a user-initiated deselect does (REMOTE-33.47).
     private func leaveSelectionIfHostRemoved(savedHosts: [RemoteMac]) {
         routeSelector.cancelIfHostRemoved(savedHosts: savedHosts)
+        let savedIdentities = Set(savedHosts.map(RemoteMacIdentity.init))
+        let removedIdentities = Set(remoteTerminalKeys.map(\.identity))
+            .union(warmWorktreeLRU.map(\.identity))
+            .union(savedResumeCursors.keys.map(\.identity))
+            .subtracting(savedIdentities)
+        for removed in removedIdentities {
+            destroyRemoteSurfaces(identity: removed)
+        }
         guard let identity = selectedRemoteIdentity,
-              !savedHosts.contains(where: { RemoteMacIdentity($0) == identity }) else { return }
-        leaveForLocalSelection()
+              !savedIdentities.contains(identity) else { return }
+        pendingRemoteFocusTarget = nil
+        paneMutations.invalidateFocus()
+        apply(RemoteMacSidebarSelectionState())
     }
 
     static func presentAlert(_ message: String) {
@@ -313,11 +468,12 @@ final class RemoteWorktreeViewerController: ObservableObject {
         paneMutations.invalidateFocus()
         apply(selection)
         if let previousIdentity, let previousWorktreePath {
-            destroyRemoteSurfaces(
+            retainOrCleanBackgroundWorktree(WorktreeKey(
                 identity: previousIdentity,
                 worktreePath: previousWorktreePath
-            )
+            ))
         }
+        trimWarmRemoteWorktrees()
     }
 
     /// In-flight rows (creating, deleting) cannot be selected.
@@ -364,11 +520,12 @@ final class RemoteWorktreeViewerController: ObservableObject {
            let previousWorktreePath,
            previousIdentity != identity
             || previousWorktreePath != worktreePath {
-            destroyRemoteSurfaces(
+            retainOrCleanBackgroundWorktree(WorktreeKey(
                 identity: previousIdentity,
                 worktreePath: previousWorktreePath
-            )
+            ))
         }
+        touchWarmWorktree(target)
         synchronizeRemoteWorktree(remoteMac: remoteMac, worktreePath: worktreePath)
         if opensClosedWorktree, selectedWorktreeSnapshot?.state == .closed,
            selectedWorktreeSnapshot?.agents?.contains(where: \.isCompleted) != true,
@@ -427,11 +584,12 @@ final class RemoteWorktreeViewerController: ObservableObject {
            let previousWorktreePath,
            previousIdentity != identity
             || previousWorktreePath != worktreePath {
-            destroyRemoteSurfaces(
+            retainOrCleanBackgroundWorktree(WorktreeKey(
                 identity: previousIdentity,
                 worktreePath: previousWorktreePath
-            )
+            ))
         }
+        touchWarmWorktree(target)
 
         synchronizeRemoteWorktree(
             remoteMac: remoteMac,
@@ -447,14 +605,42 @@ final class RemoteWorktreeViewerController: ObservableObject {
         } }
     }
 
-    /// The user picked a local worktree: drop the remote selection and every
-    /// remote surface.
+    /// The user picked a local worktree: drop the remote selection and hide
+    /// warm remote surfaces within budget instead of destroying them immediately.
     func leaveForLocalSelection() {
+        let previousIdentity = selectedRemoteIdentity
+        let previousWorktreePath = selectedRemoteWorktreePath
         pendingRemoteFocusTarget = nil
         paneMutations.invalidateFocus()
         setRemoteSurfacesVisible(false)
-        destroyAllRemoteSurfaces()
+        if let previousIdentity, let previousWorktreePath {
+            retainOrCleanBackgroundWorktree(WorktreeKey(
+                identity: previousIdentity,
+                worktreePath: previousWorktreePath
+            ))
+        }
+        cancelPendingRemoteOpens { _ in true }
         apply(RemoteMacSidebarSelectionState())
+        trimWarmRemoteWorktrees()
+    }
+
+    /// Pauses and evicts all remote surfaces on system sleep while keeping the
+    /// remote selection, mounted workspace command handler, and resume cursors.
+    func suspendForSleep() {
+        evictAllRemoteSurfaces(preserveResumeCursors: true, resetWorkspaceState: false)
+    }
+
+    /// Re-attaches the selected remote worktree after system wake using any
+    /// retained fast-resume cursors.
+    func resumeAfterWake() {
+        guard appIsVisible,
+              let remoteMac = selectedRemoteMac,
+              let worktreePath = selectedRemoteWorktreePath else { return }
+        synchronizeRemoteWorktree(
+            remoteMac: remoteMac,
+            worktreePath: worktreePath,
+            focusSelection: true
+        )
     }
 
     /// Runs whenever `worktreePanesByRemote` publishes a new snapshot.
@@ -547,10 +733,12 @@ final class RemoteWorktreeViewerController: ObservableObject {
         }
         let currentIdentities = Set(worktreePanesByRemote.keys)
         let staleIdentities = Set(remoteTerminalKeys.map(\.identity))
+            .union(warmWorktreeLRU.map(\.identity))
             .subtracting(currentIdentities)
         for identity in staleIdentities {
             destroyRemoteSurfaces(identity: identity)
         }
+        pruneStaleWarmSurfaces(worktreePanesByRemote: worktreePanesByRemote)
         let previousIdentity = selectedRemoteIdentity
         let previousWorktreePath = selectedRemoteWorktreePath
         let previousPaneSessionName = selectedRemotePaneSessionName
@@ -630,20 +818,6 @@ final class RemoteWorktreeViewerController: ObservableObject {
                 && $0.worktreePath == worktreePath
                 && !visibleSessionNames.contains($0.sessionName)
         }
-        let newSessions = leaves.filter { leaf in
-            visibleSessionNames.contains(leaf.sessionName)
-                && remoteTerminalSlots[RemoteTerminalKey(identity: identity, worktreePath: worktreePath, sessionName: leaf.sessionName)] == nil
-        }
-        if !newSessions.isEmpty || !staleKeys.isEmpty { objectWillChange.send() }
-        for key in staleKeys {
-            openingRemoteTerminals[key] = nil
-            scheduledRemoteTerminalRetries[key] = nil
-            remoteTerminalRetryAttempts[key] = nil
-            if let terminalID = remoteTerminalSlots.removeValue(forKey: key) {
-                surfaces.destroySurface(terminalID: terminalID)
-            }
-        }
-
         func presentable(_ session: String?) -> String? {
             session.flatMap { presentableSessions.contains($0) ? $0 : nil }
         }
@@ -655,10 +829,25 @@ final class RemoteWorktreeViewerController: ObservableObject {
             ?? leaves.lazy.map(\.sessionName).first { visibleSessionNames.contains($0) }
         selectedRemotePaneSessionName = focusedSession
 
+        let attachableSessions = attachableVisibleSessions(
+            for: worktree,
+            identity: identity,
+            availableSessions: visibleSessionNames,
+            focusedSession: focusedSession
+        )
+        let newSessions = leaves.filter { leaf in
+            attachableSessions.contains(leaf.sessionName)
+                && remoteTerminalSlots[RemoteTerminalKey(identity: identity, worktreePath: worktreePath, sessionName: leaf.sessionName)] == nil
+        }
+        if !newSessions.isEmpty || !staleKeys.isEmpty { objectWillChange.send() }
+        for key in staleKeys {
+            destroyStaleKey(key)
+        }
+
         for leaf in newSessions {
             _ = remoteTerminalSlot(identity: identity, worktreePath: worktreePath, sessionName: leaf.sessionName)
         }
-        for leaf in leaves where visibleSessionNames.contains(leaf.sessionName) {
+        for leaf in leaves where attachableSessions.contains(leaf.sessionName) {
             let key = RemoteTerminalKey(
                 identity: identity,
                 worktreePath: worktreePath,
@@ -671,6 +860,22 @@ final class RemoteWorktreeViewerController: ObservableObject {
                 continue
             }
             openingRemoteTerminals[key] = terminalID
+            let displayClientID = DisplayClientID(UUID().uuidString)
+            let startupGrid = surfaces.terminalStartupGrid()
+            let helloGrid = startupGrid ?? .daemonFallback
+            let initiallyVisible = selectedRemoteIdentity == identity
+                && selectedRemoteWorktreePath == worktreePath
+                && appIsVisible
+            let initialVisibility: TerminalVisibility = initiallyVisible ? .visible : .hidden
+            let hello = TerminalAttachHello(
+                clientID: displayClientID,
+                kind: .mac,
+                role: .interactive,
+                visible: initiallyVisible,
+                cols: helloGrid.cols,
+                rows: helloGrid.rows
+            )
+            let resumeCursor = consumeResumeCursor(for: key)
             Task { [weak self, model, surfaces] in
                 defer {
                     if self?.openingRemoteTerminals[key] == terminalID {
@@ -683,16 +888,35 @@ final class RemoteWorktreeViewerController: ObservableObject {
                     let client = try await model.openViewerTerminalSession(
                         identity: identity,
                         sessionName: leaf.sessionName,
-                        initialGrid: surfaces.terminalStartupGrid()
+                        initialGrid: startupGrid,
+                        hello: hello,
+                        visibility: initialVisibility,
+                        resume: resumeCursor
                     )
-                    guard let self, remoteTerminalSlots[key] == terminalID else {
+                    guard let self,
+                          remoteTerminalSlots[key] == terminalID,
+                          selectedRemoteIdentity == identity,
+                          selectedRemoteWorktreePath == worktreePath,
+                          workspaceShows(leaf.sessionName, identity: identity, path: worktreePath) else {
                         client.close()
+                        if let self,
+                           remoteTerminalSlots[key] == terminalID,
+                           !surfaces.hasRemoteSurface(terminalID) {
+                            remoteTerminalSlots[key] = nil
+                            remoteBackends[terminalID] = nil
+                            surfaces.destroySurface(terminalID: terminalID)
+                        }
                         return
                     }
                     guard surfaces.createRemoteSurface(
                         terminalID: terminalID,
                         worktreePath: worktreePath,
                         client: client,
+                        displayClientID: displayClientID,
+                        initialVisibility: initialVisibility,
+                        onBackendCreated: { [weak controller = self] backend in
+                            controller?.remoteBackends[terminalID] = WeakRemoteBackend(backend)
+                        },
                         onUnexpectedClose: { [weak controller = self] in
                             Task { @MainActor in
                                 controller?.handleRemoteSurfaceClosed(
@@ -724,6 +948,7 @@ final class RemoteWorktreeViewerController: ObservableObject {
                         isSelected && appIsVisible && workspaceShows(leaf.sessionName, identity: identity, path: worktreePath),
                         for: terminalID
                     )
+                    touchWarmWorktree(focusTarget)
                     let shouldFocus = focusSelection
                         || pendingRemoteFocusTarget == focusTarget
                     if isSelected
@@ -885,13 +1110,20 @@ final class RemoteWorktreeViewerController: ObservableObject {
         terminalID: PaneSlotID
     ) {
         guard remoteTerminalSlots[source] == terminalID else {
+            remoteBackends[terminalID] = nil
             surfaces.destroySurface(terminalID: terminalID)
             return
         }
         let shouldRestoreFocus = focusedTerminalID == terminalID
         openingRemoteTerminals[source] = nil
         remoteTerminalSlots[source] = nil
+        remoteBackends[terminalID] = nil
+        clearResumeCursor(for: source)
         surfaces.destroySurface(terminalID: terminalID)
+        let worktreeKey = WorktreeKey(identity: source.identity, worktreePath: source.worktreePath)
+        if !hasLiveSurface(for: worktreeKey) {
+            warmWorktreeLRU.removeAll { $0 == worktreeKey }
+        }
         guard selectedRemoteIdentity == source.identity,
               selectedRemoteWorktreePath == source.worktreePath,
               let remoteMac = selectedRemoteMac else { return }
@@ -961,15 +1193,204 @@ final class RemoteWorktreeViewerController: ObservableObject {
     private func setRemoteSurfacesVisible(_ visible: Bool) {
         guard let identity = selectedRemoteIdentity,
               let worktreePath = selectedRemoteWorktreePath else { return }
+        let visibleSessions: Set<String>?
+        if visible {
+            let key = WorktreeKey(identity: identity, worktreePath: worktreePath)
+            if let explicit = workspaceVisibility, explicit.key == key {
+                visibleSessions = explicit.sessions
+            } else if let worktree = Self.receivedWorktree(worktreePath, in: model.worktreePanesByRemote[identity]) {
+                let removed = paneMutations.removedSessions(for: key.mutationKey)
+                let available = Set((worktree.layout?.leaves ?? []).map(\.sessionName)).subtracting(removed)
+                visibleSessions = attachableVisibleSessions(
+                    for: worktree,
+                    identity: identity,
+                    availableSessions: available,
+                    focusedSession: selectedRemotePaneSessionName
+                )
+            } else {
+                visibleSessions = nil
+            }
+        } else {
+            visibleSessions = nil
+        }
         for (key, terminalID) in remoteTerminalSlots
         where key.identity == identity && key.worktreePath == worktreePath {
-            surfaces.setVisible(visible && workspaceShows(key.sessionName, identity: identity, path: worktreePath), for: terminalID)
+            let isVisible = visible && (visibleSessions?.contains(key.sessionName) ?? true)
+            surfaces.setVisible(isVisible, for: terminalID)
         }
+    }
+
+    private func hasLiveSurface(for worktree: WorktreeKey) -> Bool {
+        remoteTerminalSlots.contains { key, terminalID in
+            key.identity == worktree.identity
+                && key.worktreePath == worktree.worktreePath
+                && surfaces.hasRemoteSurface(terminalID)
+        }
+    }
+
+    private func liveSurfaceCount(for worktree: WorktreeKey) -> Int {
+        remoteTerminalSlots.reduce(into: 0) { count, entry in
+            if entry.key.identity == worktree.identity,
+               entry.key.worktreePath == worktree.worktreePath,
+               surfaces.hasRemoteSurface(entry.value) {
+                count += 1
+            }
+        }
+    }
+
+    private func recordResumeCursor(_ cursor: TerminalResumeCursor?, for key: RemoteTerminalKey) {
+        guard let cursor else { return }
+        resumeCursorOrder.removeAll { $0 == key }
+        savedResumeCursors[key] = cursor
+        resumeCursorOrder.append(key)
+        while resumeCursorOrder.count > Self.maxSavedResumeCursors {
+            let oldest = resumeCursorOrder.removeFirst()
+            savedResumeCursors[oldest] = nil
+        }
+    }
+
+    private func consumeResumeCursor(for key: RemoteTerminalKey) -> TerminalResumeCursor? {
+        resumeCursorOrder.removeAll { $0 == key }
+        return savedResumeCursors.removeValue(forKey: key)
+    }
+
+    private func clearResumeCursor(for key: RemoteTerminalKey) {
+        resumeCursorOrder.removeAll { $0 == key }
+        savedResumeCursors[key] = nil
+    }
+
+    private func clearResumeCursors(where predicate: (RemoteTerminalKey) -> Bool) {
+        let matching = savedResumeCursors.keys.filter(predicate)
+        for key in matching {
+            savedResumeCursors[key] = nil
+        }
+        resumeCursorOrder.removeAll(where: predicate)
+    }
+
+    private func retainOrCleanBackgroundWorktree(_ key: WorktreeKey) {
+        cancelPendingRemoteOpens { $0.identity == key.identity && $0.worktreePath == key.worktreePath }
+        if hasLiveSurface(for: key) {
+            warmWorktreeLRU.removeAll { $0 == key }
+            warmWorktreeLRU.insert(key, at: 0)
+        } else {
+            warmWorktreeLRU.removeAll { $0 == key }
+        }
+    }
+
+    private func cancelPendingRemoteOpens(matching predicate: (RemoteTerminalKey) -> Bool) {
+        for key in remoteTerminalKeys where predicate(key) {
+            scheduledRemoteTerminalRetries[key] = nil
+            remoteTerminalRetryAttempts[key] = nil
+            openingRemoteTerminals[key] = nil
+            if let terminalID = remoteTerminalSlots[key], !surfaces.hasRemoteSurface(terminalID) {
+                remoteTerminalSlots[key] = nil
+                remoteBackends[terminalID] = nil
+                surfaces.destroySurface(terminalID: terminalID)
+            }
+        }
+    }
+
+    private func destroyStaleKey(_ key: RemoteTerminalKey) {
+        scheduledRemoteTerminalRetries[key] = nil
+        remoteTerminalRetryAttempts[key] = nil
+        openingRemoteTerminals[key] = nil
+        clearResumeCursor(for: key)
+        if let terminalID = remoteTerminalSlots.removeValue(forKey: key) {
+            remoteBackends[terminalID] = nil
+            surfaces.destroySurface(terminalID: terminalID)
+        }
+    }
+
+    private func touchWarmWorktree(_ key: WorktreeKey) {
+        warmWorktreeLRU.removeAll { $0 == key }
+        warmWorktreeLRU.insert(key, at: 0)
+        trimWarmRemoteWorktrees()
+    }
+
+    private func trimWarmRemoteWorktrees() {
+        warmWorktreeLRU.removeAll { key in
+            !isSelected(key) && !hasLiveSurface(for: key)
+        }
+        var totalLivePanes = warmWorktreeLRU.reduce(0) { $0 + liveSurfaceCount(for: $1) }
+        let background = warmWorktreeLRU.filter { !isSelected($0) }
+        for victim in background.reversed() {
+            guard warmWorktreeLRU.count > warmWorktreeCapacity || totalLivePanes > warmPaneCapacity else {
+                break
+            }
+            let panes = liveSurfaceCount(for: victim)
+            warmWorktreeLRU.removeAll { $0 == victim }
+            totalLivePanes -= panes
+            evictRemoteSurfaces(identity: victim.identity, worktreePath: victim.worktreePath)
+        }
+    }
+
+    private func pruneStaleWarmSurfaces(
+        worktreePanesByRemote: [RemoteMacIdentity: [WorktreePanes]]
+    ) {
+        let trackedWorktrees = Set(remoteTerminalKeys.map {
+            WorktreeKey(identity: $0.identity, worktreePath: $0.worktreePath)
+        })
+        for worktreeKey in trackedWorktrees where !isSelected(worktreeKey) {
+            guard let row = Self.receivedWorktree(
+                worktreeKey.worktreePath,
+                in: worktreePanesByRemote[worktreeKey.identity]
+            ) else {
+                destroyRemoteSurfaces(identity: worktreeKey.identity, worktreePath: worktreeKey.worktreePath)
+                continue
+            }
+            let removed = paneMutations.removedSessions(for: worktreeKey.mutationKey)
+            let liveSessions = Set((row.layout?.leaves ?? []).map(\.sessionName)).subtracting(removed)
+            let staleKeys = remoteTerminalKeys.filter {
+                $0.identity == worktreeKey.identity
+                    && $0.worktreePath == worktreeKey.worktreePath
+                    && !liveSessions.contains($0.sessionName)
+            }
+            for key in staleKeys {
+                destroyStaleKey(key)
+            }
+            if !hasLiveSurface(for: worktreeKey) {
+                warmWorktreeLRU.removeAll { $0 == worktreeKey }
+            }
+        }
+    }
+
+    private func evictRemoteSurface(key: RemoteTerminalKey, terminalID: PaneSlotID) {
+        let cursor: TerminalResumeCursor?
+        if let backend = remoteBackends.removeValue(forKey: terminalID)?.backend {
+            cursor = backend.closeForFastResume()
+            surfaces.destroySurface(terminalID: terminalID)
+        } else {
+            cursor = surfaces.pauseAndDestroySurface(terminalID: terminalID)
+        }
+        recordResumeCursor(cursor, for: key)
+    }
+
+    private func evictRemoteSurfaces(
+        identity: RemoteMacIdentity,
+        worktreePath: String
+    ) {
+        teardownRemoteSurfaces(
+            identity: identity,
+            worktreePath: worktreePath,
+            preserveResumeCursors: true
+        )
     }
 
     private func destroyRemoteSurfaces(
         identity: RemoteMacIdentity,
         worktreePath: String
+    ) {
+        teardownRemoteSurfaces(
+            identity: identity,
+            worktreePath: worktreePath,
+            preserveResumeCursors: false
+        )
+    }
+
+    private func teardownRemoteSurfaces(
+        identity: RemoteMacIdentity,
+        worktreePath: String,
+        preserveResumeCursors: Bool
     ) {
         let keys = remoteTerminalKeys.filter {
             $0.identity == identity && $0.worktreePath == worktreePath
@@ -979,9 +1400,19 @@ final class RemoteWorktreeViewerController: ObservableObject {
             remoteTerminalRetryAttempts[key] = nil
             openingRemoteTerminals[key] = nil
             if let terminalID = remoteTerminalSlots.removeValue(forKey: key) {
-                surfaces.destroySurface(terminalID: terminalID)
+                if preserveResumeCursors,
+                   surfaces.hasRemoteSurface(terminalID) || remoteBackends[terminalID] != nil {
+                    evictRemoteSurface(key: key, terminalID: terminalID)
+                } else {
+                    remoteBackends[terminalID] = nil
+                    surfaces.destroySurface(terminalID: terminalID)
+                }
             }
         }
+        if !preserveResumeCursors {
+            clearResumeCursors { $0.identity == identity && $0.worktreePath == worktreePath }
+        }
+        warmWorktreeLRU.removeAll { $0.identity == identity && $0.worktreePath == worktreePath }
     }
 
     private func destroyRemoteSurfaces(identity: RemoteMacIdentity) {
@@ -994,19 +1425,42 @@ final class RemoteWorktreeViewerController: ObservableObject {
                 worktreePath: worktreePath
             )
         }
+        clearResumeCursors { $0.identity == identity }
+        warmWorktreeLRU.removeAll { $0.identity == identity }
     }
 
     func destroyAllRemoteSurfaces() {
-        paneMutations.reset()
-        workspaceCommands = nil
+        evictAllRemoteSurfaces(preserveResumeCursors: false, resetWorkspaceState: true)
+    }
+
+    private func evictAllRemoteSurfaces(
+        preserveResumeCursors: Bool,
+        resetWorkspaceState: Bool
+    ) {
+        if resetWorkspaceState {
+            paneMutations.reset()
+            workspaceCommands = nil
+        }
         if !remoteTerminalSlots.isEmpty { objectWillChange.send() }
-        for terminalID in remoteTerminalSlots.values {
-            surfaces.destroySurface(terminalID: terminalID)
+        for (key, terminalID) in remoteTerminalSlots {
+            if preserveResumeCursors,
+               surfaces.hasRemoteSurface(terminalID) || remoteBackends[terminalID] != nil {
+                evictRemoteSurface(key: key, terminalID: terminalID)
+            } else {
+                remoteBackends[terminalID] = nil
+                surfaces.destroySurface(terminalID: terminalID)
+            }
         }
         remoteTerminalSlots.removeAll()
+        remoteBackends.removeAll()
         openingRemoteTerminals.removeAll()
         scheduledRemoteTerminalRetries.removeAll()
         remoteTerminalRetryAttempts.removeAll()
+        warmWorktreeLRU.removeAll()
+        if !preserveResumeCursors {
+            savedResumeCursors.removeAll()
+            resumeCursorOrder.removeAll()
+        }
     }
 
     private func focusRemotePane(
@@ -1050,6 +1504,24 @@ extension RemoteMacsModel: RemoteWorktreeViewerModel {
         -> any WebSocketClient & Sendable {
         try await openTerminalSession(identity: identity, sessionName: sessionName, initialGrid: initialGrid)
     }
+
+    func openViewerTerminalSession(
+        identity: RemoteMacIdentity,
+        sessionName: String,
+        initialGrid: DisplayGrid?,
+        hello: TerminalAttachHello?,
+        visibility: TerminalVisibility?,
+        resume: TerminalResumeCursor?
+    ) async throws -> any WebSocketClient & Sendable {
+        try await openTerminalSession(
+            identity: identity,
+            sessionName: sessionName,
+            initialGrid: initialGrid,
+            hello: hello,
+            visibility: visibility,
+            resume: resume
+        )
+    }
 }
 
 extension TerminalManager: RemoteWorktreeViewerSurfaces {
@@ -1069,8 +1541,32 @@ extension TerminalManager: RemoteWorktreeViewerSurfaces {
         onUnexpectedClose: @escaping () -> Void,
         agentCompletions: @escaping () async throws -> [AgentCompletionCandidate]
     ) -> Bool {
+        createRemoteSurface(
+            terminalID: terminalID,
+            worktreePath: worktreePath,
+            client: client,
+            displayClientID: DisplayClientID(UUID().uuidString),
+            initialVisibility: .visible,
+            onBackendCreated: { _ in },
+            onUnexpectedClose: onUnexpectedClose,
+            agentCompletions: agentCompletions
+        )
+    }
+
+    func createRemoteSurface(
+        terminalID: PaneSlotID,
+        worktreePath: String,
+        client: any WebSocketClient & Sendable,
+        displayClientID: DisplayClientID,
+        initialVisibility: TerminalVisibility,
+        onBackendCreated: @escaping (RemoteTerminalSurfaceBackend) -> Void,
+        onUnexpectedClose: @escaping () -> Void,
+        agentCompletions: @escaping () async throws -> [AgentCompletionCandidate]
+    ) -> Bool {
         let backend = RemoteTerminalSurfaceBackend(
             client: client,
+            displayClientID: displayClientID,
+            initialVisibility: initialVisibility,
             onUnexpectedClose: onUnexpectedClose
         )
         guard createSurface(
@@ -1081,6 +1577,7 @@ extension TerminalManager: RemoteWorktreeViewerSurfaces {
         ) != nil else {
             return false
         }
+        onBackendCreated(backend)
         if let view = handle(for: terminalID)?.view as? SurfaceNSView {
             view.configureAgentCompletion(currentWorktreePath: worktreePath, loader: agentCompletions)
         }
