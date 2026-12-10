@@ -315,6 +315,8 @@ public final class WebServer {
     /// socket buffer. Unused in production.
     internal static var testingChildSndBuf: Int?
 
+    var connectionLimitForTests: ConnectionLimit?
+    var preAuthDeadlineForTests: TimeAmount?
     var beforeBindForTests: (() -> EventLoopFuture<Void>)?
     var shutdownForTests: ((EventLoopGroup, @escaping @Sendable (Error?) -> Void) -> Void)?
     private var shutdownFuture: EventLoopFuture<Void>?
@@ -372,7 +374,8 @@ public final class WebServer {
         let capturedAuth = auth
         let capturedTLS = tlsProvider
         let credential = WebSocketCredential()
-        let connections = ConnectionLimit(maximum: 128)
+        let connections = connectionLimitForTests ?? ConnectionLimit(maximum: 128, pendingPerPeer: 16)
+        let preAuthDeadline = preAuthDeadlineForTests ?? .seconds(20)
 
         var bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.backlog, value: 16)
@@ -384,10 +387,12 @@ public final class WebServer {
         }
         bootstrap = bootstrap
             .childChannelInitializer { channel in
-                guard connections.acquire() else {
+                let id = ObjectIdentifier(channel)
+                let peer = channel.remoteAddress?.ipAddress ?? "unknown"
+                guard connections.acquire(id, peer: peer) else {
                     return channel.eventLoop.makeFailedFuture(ConnectionLimitReached())
                 }
-                channel.closeFuture.whenComplete { _ in connections.release() }
+                channel.closeFuture.whenComplete { _ in connections.release(id) }
                 let handler = HTTPHandler(
                     config: capturedConfig, auth: capturedAuth, expectedHost: expectedHost, credential: credential
                 )
@@ -424,9 +429,8 @@ public final class WebServer {
                     try channel.pipeline.syncOperations.addHandler(
                         IdleStateHandler(readTimeout: .seconds(10)), name: PreAuthTimeout.idleHandlerName
                     )
-                    try channel.pipeline.syncOperations.addHandler(
-                        PreAuthTimeout(deadline: .seconds(20)), name: PreAuthTimeout.handlerName
-                    )
+                    let deadline = PreAuthTimeout(deadline: preAuthDeadline) { connections.finishPending(id) }
+                    try channel.pipeline.syncOperations.addHandler(deadline, name: PreAuthTimeout.handlerName)
                     let sslHandler = NIOSSLServerHandler(context: capturedTLS.current())
                     try channel.pipeline.syncOperations.addHandler(sslHandler)
                 } catch {
@@ -535,6 +539,9 @@ public final class WebServer {
                       credential.matchesProtocol(in: head.headers) else {
                     return channel.eventLoop.makeSucceededFuture(nil)
                 }
+
+                // The client waits silently for 101 while the server prepares the pane.
+                PreAuthTimeout.removeReadIdle(from: channel)
 
                 let peer = channel.remoteAddress?.ipAddress ?? "unknown"
                 let promise = channel.eventLoop.makePromise(of: AuthorizedAttachment?.self)
@@ -696,20 +703,41 @@ public final class WebServer {
     final class ConnectionLimit: @unchecked Sendable {
         private let lock = NSLock()
         private let maximum: Int
+        private let pendingPerPeer: Int
         private var count = 0
+        private var pendingPeers: [ObjectIdentifier: String] = [:]
+        private var pendingCounts: [String: Int] = [:]
 
-        init(maximum: Int) { self.maximum = maximum }
+        init(maximum: Int, pendingPerPeer: Int) {
+            self.maximum = maximum
+            self.pendingPerPeer = pendingPerPeer
+        }
 
-        func acquire() -> Bool {
+        func acquire(_ id: ObjectIdentifier, peer: String) -> Bool {
             lock.withLock {
-                guard count < maximum else { return false }
+                let pending = pendingCounts[peer, default: 0]
+                guard count < maximum, pending < pendingPerPeer else { return false }
                 count += 1
+                pendingPeers[id] = peer
+                pendingCounts[peer] = pending + 1
                 return true
             }
         }
 
-        func release() {
-            lock.withLock { count -= 1 }
+        func finishPending(_ id: ObjectIdentifier) {
+            lock.withLock { removePending(id) }
+        }
+
+        func release(_ id: ObjectIdentifier) {
+            lock.withLock {
+                removePending(id)
+                count -= 1
+            }
+        }
+
+        private func removePending(_ id: ObjectIdentifier) {
+            guard let peer = pendingPeers.removeValue(forKey: id), let pending = pendingCounts[peer] else { return }
+            pendingCounts[peer] = pending == 1 ? nil : pending - 1
         }
     }
 
@@ -719,9 +747,13 @@ public final class WebServer {
         static let handlerName = "preAuthDeadline"
 
         private let deadline: TimeAmount
+        private let onRemove: () -> Void
         private var task: Scheduled<Void>?
 
-        init(deadline: TimeAmount) { self.deadline = deadline }
+        init(deadline: TimeAmount, onRemove: @escaping () -> Void = {}) {
+            self.deadline = deadline
+            self.onRemove = onRemove
+        }
 
         func handlerAdded(context: ChannelHandlerContext) {
             let channel = context.channel
@@ -729,7 +761,10 @@ public final class WebServer {
             task = context.eventLoop.scheduleTask(in: deadline) { channel.close(promise: nil) }
         }
 
-        func handlerRemoved(context: ChannelHandlerContext) { task?.cancel() }
+        func handlerRemoved(context: ChannelHandlerContext) {
+            task?.cancel()
+            onRemove()
+        }
 
         func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
             if case .read? = event as? IdleStateHandler.IdleStateEvent {
@@ -739,8 +774,12 @@ public final class WebServer {
             }
         }
 
-        static func remove(from channel: Channel) {
+        static func removeReadIdle(from channel: Channel) {
             channel.pipeline.syncOperations.removeHandler(name: idleHandlerName, promise: nil)
+        }
+
+        static func remove(from channel: Channel) {
+            removeReadIdle(from: channel)
             channel.pipeline.syncOperations.removeHandler(name: handlerName, promise: nil)
         }
     }
@@ -819,12 +858,12 @@ public final class WebServer {
                 // back-to-back (auth → endpoint handler → respond).
                 promise.futureResult.whenComplete { [weak self] result in
                     guard let self, context.channel.isActive else { return }
-                    PreAuthTimeout.remove(from: context.channel)
                     let allowed = (try? result.get()) ?? false
                     if !allowed {
                         Self.respond(context: context, .text("forbidden\n", status: .forbidden))
                         return
                     }
+                    PreAuthTimeout.remove(from: context.channel)
                     if wasTooLarge {
                         Self.respond(context: context, .error(.payloadTooLarge, "request body exceeds \(Self.maxBodyBytes) bytes"))
                         return

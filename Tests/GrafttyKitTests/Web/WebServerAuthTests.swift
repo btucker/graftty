@@ -59,7 +59,7 @@ struct WebServerAuthTests {
     }
 
     @Test("@spec WEB-2.6: When a client sends a POST request, the application shall require the configured Host and HTTPS Origin, same-origin fetch metadata, the Graftty request header, and an application/json content type before invoking a route.")
-    func postRequiresGrafttyRequestHeader() async throws {
+    func postRequiresSameOriginJSONRequest() async throws {
         let server = WebServer(
             config: Self.makeConfig(),
             auth: .init(isAllowed: { _ in true }),
@@ -72,15 +72,76 @@ struct WebServerAuthTests {
             Issue.record("server not listening"); return
         }
 
-        let origin = "https://localhost:\(port)"
-        var request = URLRequest(url: URL(string: "\(origin)/worktrees")!)
-        request.httpMethod = "POST"
-        request.setValue(origin, forHTTPHeaderField: "Origin")
-        request.setValue("same-origin", forHTTPHeaderField: "Sec-Fetch-Site")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = Data("{}".utf8)
-        let (_, response) = try await trustAllData(for: request)
-        #expect((response as? HTTPURLResponse)?.statusCode == 403)
+        let url = URL(string: "https://localhost:\(port)/worktrees")!
+        for (header, value, status) in [
+            ("X-Graftty-Request", nil, 403),
+            ("Origin", "https://other.example.test", 403),
+            ("Sec-Fetch-Site", nil, 403),
+            ("Content-Type", "text/plain", 415)
+        ] {
+            var request = fixtureJSONPost(to: url)
+            request.setValue(value, forHTTPHeaderField: header)
+            request.httpBody = Data("{}".utf8)
+            let (_, response) = try await trustAllData(for: request)
+            #expect((response as? HTTPURLResponse)?.statusCode == status, "Fixture header: \(header)")
+        }
+    }
+
+    @Test func connectionCapRejectsANewConnectionUntilASlotCloses() async throws {
+        let providerEntered = AsyncStream<Void>.makeStream()
+        let providerRelease = AsyncStream<Void>.makeStream()
+        let server = WebServer(
+            config: .init(
+                port: 0,
+                zmxExecutable: URL(fileURLWithPath: "/dev/null"),
+                zmxDir: URL(fileURLWithPath: "/tmp"),
+                sessionsProvider: {
+                    providerEntered.continuation.yield(())
+                    for await _ in providerRelease.stream {}
+                    return []
+                }
+            ),
+            auth: .init(isAllowed: { _ in true }),
+            bindAddresses: ["127.0.0.1"],
+            tlsProvider: try makeTestTLSProvider()
+        )
+        // The per-peer cap leaves room for the second connection, so the
+        // listener must refuse it due to the total connection cap.
+        server.connectionLimitForTests = .init(maximum: 1, pendingPerPeer: 2)
+        try server.start()
+        defer { server.stop() }
+        guard case let .listening(_, port) = server.status else {
+            Issue.record("server not listening"); return
+        }
+
+        let root = URL(string: "https://localhost:\(port)/")!
+        let pendingRequest = Task {
+            defer { providerEntered.continuation.finish() }
+            return try await trustAllData(from: root.appendingPathComponent("sessions"))
+        }
+        defer {
+            providerRelease.continuation.finish()
+            pendingRequest.cancel()
+        }
+        var entries = providerEntered.stream.makeAsyncIterator()
+        _ = try #require(await entries.next())
+        do {
+            _ = try await trustAllData(from: root)
+            Issue.record("The listener accepted a connection beyond the configured limit")
+        } catch is URLError {
+            // The listener closed the connection before it could answer HTTP.
+        }
+        providerRelease.continuation.finish()
+        let (_, released) = try await pendingRequest.value
+        #expect((released as? HTTPURLResponse)?.statusCode == 200)
+        for _ in 0..<10 {
+            if let (_, subsequent) = try? await trustAllData(from: root) {
+                #expect((subsequent as? HTTPURLResponse)?.statusCode == 200)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        Issue.record("The listener did not release the closed connection's slot")
     }
 
     @Test func deniedSessionsRequestReturns403WithoutCallingProvider() async throws {
@@ -258,21 +319,45 @@ struct WebServerAuthTests {
 
         let request = try await fixtureWebSocketRequest(port: port, sessionName: sessionName)
         await peer.revoke()
-        let session = trustAllSession()
-        defer { session.invalidateAndCancel() }
-        let task = session.webSocketTask(with: request)
-        task.resume()
+        #expect(await Self.upgradeStatus(for: request) == 403)
+    }
 
-        // The handshake status distinguishes a rejected upgrade from a terminal startup failure.
-        let cancelTask = Task {
-            try? await Task.sleep(nanoseconds: 3 * 1_000_000_000)
-            task.cancel(with: .goingAway, reason: nil)
+    @Test("@spec WEB-3.3: When a client requests a WebSocket upgrade to /ws, the application shall require the configured Host and HTTPS Origin, a valid WebSocket credential, Tailscale peer authorization, and a registered pane before starting its terminal attachment.")
+    func wsUpgradeRequiresConfiguredOriginAndCredential() async throws {
+        let sessionName = "registered-pane"
+        let server = WebServer(
+            config: .init(
+                port: 0,
+                zmxExecutable: URL(fileURLWithPath: "/dev/null"),
+                zmxDir: URL(fileURLWithPath: "/tmp"),
+                registeredSessionProvider: { $0 == sessionName ? .init(worktreePath: "/tmp") : nil },
+                sessionSpawnProvider: { _ in
+                    Issue.record("An invalid handshake reached spawn preparation")
+                    return nil
+                }
+            ),
+            auth: .init(isAllowed: { _ in true }),
+            bindAddresses: ["127.0.0.1"],
+            tlsProvider: try makeTestTLSProvider()
+        )
+        try server.start()
+        defer { server.stop() }
+        guard case let .listening(_, port) = server.status else {
+            Issue.record("server not listening"); return
         }
-        defer { cancelTask.cancel() }
 
-        _ = try? await task.receive()
-        let statusCode = (task.response as? HTTPURLResponse)?.statusCode
-        #expect(statusCode == 403, "an unauthorized peer's /ws upgrade must be rejected with 403, not upgraded (saw \(String(describing: statusCode)))")
+        let valid = try await fixtureWebSocketRequest(port: port, sessionName: sessionName)
+        for (header, value) in [
+            ("Origin", nil),
+            ("Origin", "https://other.example.test"),
+            ("Host", "other.example.test:\(port)"),
+            ("Sec-WebSocket-Protocol", nil),
+            ("Sec-WebSocket-Protocol", "graftty, graftty-auth.invalid")
+        ] {
+            var request = valid
+            request.setValue(value, forHTTPHeaderField: header)
+            #expect(await Self.upgradeStatus(for: request) == 403, "Fixture header: \(header)")
+        }
     }
 
     @Test func wsUpgradeRejectsAnUnregisteredPaneBeforePreparingSpawn() async throws {
@@ -297,6 +382,10 @@ struct WebServerAuthTests {
         }
 
         let request = try await fixtureWebSocketRequest(port: port, sessionName: "fixture-unregistered")
+        #expect(await Self.upgradeStatus(for: request) == 403)
+    }
+
+    private static func upgradeStatus(for request: URLRequest) async -> Int? {
         let session = trustAllSession()
         defer { session.invalidateAndCancel() }
         let task = session.webSocketTask(with: request)
@@ -306,8 +395,9 @@ struct WebServerAuthTests {
             task.cancel(with: .goingAway, reason: nil)
         }
         defer { deadline.cancel() }
+        // Check the HTTP status even when receiving a WebSocket frame fails.
         _ = try? await task.receive()
-        #expect((task.response as? HTTPURLResponse)?.statusCode == 403)
+        return (task.response as? HTTPURLResponse)?.statusCode
     }
 
     @Test func servesAppJS() async throws {

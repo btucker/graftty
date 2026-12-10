@@ -2174,7 +2174,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-2.7** When the application sends an HTTP response, it shall set a Content-Security-Policy, deny framing, and disable MIME sniffing. Non-static responses shall use Cache-Control: no-store.
 
-**WEB-2.8** While the web server is listening, the application shall cap simultaneous connections and close pending connections that exceed the pre-authentication idle timeout or deadline.
+**WEB-2.8** While the web server is listening, the application shall cap total connections and pending connections per peer IP, and shall close pending connections that exceed the idle timeout or deadline.
 
 ### WEB-3.x — Protocol
 

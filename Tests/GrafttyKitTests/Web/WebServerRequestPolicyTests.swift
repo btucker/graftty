@@ -64,15 +64,20 @@ struct WebServerRequestPolicyTests {
         }
     }
 
-    @Test("@spec WEB-2.8: While the web server is listening, the application shall cap simultaneous connections and close pending connections that exceed the pre-authentication idle timeout or deadline.")
+    @Test("@spec WEB-2.8: While the web server is listening, the application shall cap total connections and pending connections per peer IP, and shall close pending connections that exceed the idle timeout or deadline.")
     func limitsConnectionsAndClosesTimedOutChannels() throws {
-        let limit = WebServer.ConnectionLimit(maximum: 2)
-        #expect(limit.acquire())
-        #expect(limit.acquire())
-        #expect(!limit.acquire())
-        limit.release()
-        #expect(limit.acquire())
-        #expect(!limit.acquire())
+        let limit = WebServer.ConnectionLimit(maximum: 3, pendingPerPeer: 1)
+        let channels = (0..<4).map { _ in EmbeddedChannel() }
+        defer { channels.forEach { _ = try? $0.finish() } }
+        let ids = channels.map(ObjectIdentifier.init)
+        #expect(limit.acquire(ids[0], peer: "first"))
+        #expect(!limit.acquire(ids[1], peer: "first"))
+        #expect(limit.acquire(ids[2], peer: "second"))
+        limit.finishPending(ids[0])
+        #expect(limit.acquire(ids[1], peer: "first"))
+        #expect(!limit.acquire(ids[3], peer: "third"))
+        limit.release(ids[2])
+        #expect(limit.acquire(ids[3], peer: "third"))
 
         let address = try SocketAddress(ipAddress: "127.0.0.1", port: 8799)
         let idle = EmbeddedChannel()
@@ -85,7 +90,14 @@ struct WebServerRequestPolicyTests {
         let deadline = EmbeddedChannel()
         defer { _ = try? deadline.finish() }
         try deadline.connect(to: address).wait()
-        try deadline.pipeline.syncOperations.addHandler(WebServer.PreAuthTimeout(deadline: .seconds(20)))
+        try deadline.pipeline.syncOperations.addHandler(
+            IdleStateHandler(readTimeout: .seconds(10)), name: WebServer.PreAuthTimeout.idleHandlerName
+        )
+        try deadline.pipeline.syncOperations.addHandler(
+            WebServer.PreAuthTimeout(deadline: .seconds(20)), name: WebServer.PreAuthTimeout.handlerName
+        )
+        WebServer.PreAuthTimeout.removeReadIdle(from: deadline)
+        #expect((try? deadline.pipeline.syncOperations.context(name: WebServer.PreAuthTimeout.idleHandlerName)) == nil)
         deadline.embeddedEventLoop.advanceTime(by: .seconds(19))
         #expect(deadline.isActive)
         deadline.embeddedEventLoop.advanceTime(by: .seconds(1))
