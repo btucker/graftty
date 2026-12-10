@@ -805,8 +805,13 @@ struct RemoteTerminalSurfaceBackendTests {
             incarnation: 9, mutationEpoch: 2, fromSeq: 50, currentSeq: 50
         ).encoded()))
         try await client.waitForSentFrames(count: 1)
-        let expected = try WebSocketFrame.text(PagedTerminalEnvelope(request: .checkpoint).encoded())
-        #expect(client.sentFrames() == [expected])
+        let sent = client.sentFrames()
+        #expect(sent.count == 1)
+        guard case .text(let text)? = sent.first else {
+            Issue.record("expected text checkpoint request frame, got \(sent)")
+            return
+        }
+        #expect(try PagedTerminalEnvelope.parse(text).request == .checkpoint)
         #expect(backend.currentResumeCursor == TerminalResumeCursor(incarnation: 9, mutationEpoch: 2, lastSeq: 50))
     }
 

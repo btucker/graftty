@@ -37,10 +37,11 @@ struct RemoteMacPaneEnvironmentTests {
 
     @Test("builder closes panes-state when pane-control fails after subscribe")
     func builderClosesPanesStateWhenPaneControlFails() async throws {
-        let panesDriver = RecordingPanesStateDriver()
+        let opened = OneShotSignal()
+        let panesDriver = RecordingPanesStateDriver(onOpen: { await opened.signal() })
         let remoteHost = PaneEnvironmentHost(
             panesDriver: panesDriver,
-            controlDriver: ThrowingPaneControlDriver()
+            controlDriver: ThrowingPaneControlDriver(waitBeforeThrowing: opened)
         )
 
         let environment = await RemoteMacPaneEnvironment.build(remoteHost: remoteHost)
@@ -68,13 +69,15 @@ struct RemoteMacPaneEnvironmentTests {
         #expect(controlDriver.openCount == 1)
 
         // Verify reverse partial-failure cleanup: panes-state fails after pane-control opens.
-        let closingControl = RecordingPaneControlDriver()
+        let controlOpened = OneShotSignal()
+        let closingControl = RecordingPaneControlDriver(onOpen: { await controlOpened.signal() })
         let reverseHost = PaneEnvironmentHost(
-            panesDriver: DelayedThrowingPanesStateDriver(),
+            panesDriver: DelayedThrowingPanesStateDriver(waitBeforeThrowing: controlOpened),
             controlDriver: closingControl
         )
         let failed = await RemoteMacPaneEnvironment.build(remoteHost: reverseHost)
         #expect(failed.isEmpty)
+        #expect(closingControl.openCount == 1)
         #expect(closingControl.closeCount == 1)
     }
 }
@@ -109,6 +112,12 @@ private actor PaneEnvironmentHost: RemoteHostLinkFake {
 }
 
 private final class RecordingPanesStateDriver: PanesStateSubscriptionDriver, @unchecked Sendable {
+    private let onOpen: (@Sendable () async -> Void)?
+
+    init(onOpen: (@Sendable () async -> Void)? = nil) {
+        self.onOpen = onOpen
+    }
+
     func setCallbacks(
         onSnapshot _: @escaping PanesStateChannelClient.OnSnapshot,
         onClosed _: @escaping PanesStateChannelClient.OnClosed
@@ -128,6 +137,7 @@ private final class RecordingPanesStateDriver: PanesStateSubscriptionDriver, @un
 
     func open() async throws {
         lock.withLock { _openCount += 1 }
+        await onOpen?()
     }
 
     func close() {
@@ -136,6 +146,12 @@ private final class RecordingPanesStateDriver: PanesStateSubscriptionDriver, @un
 }
 
 private final class RecordingPaneControlDriver: PaneControlChannelDriver, @unchecked Sendable {
+    private let onOpen: (@Sendable () async -> Void)?
+
+    init(onOpen: (@Sendable () async -> Void)? = nil) {
+        self.onOpen = onOpen
+    }
+
     private let lock = NSLock()
     private var _openCount = 0
     private var _closeCount = 0
@@ -150,6 +166,7 @@ private final class RecordingPaneControlDriver: PaneControlChannelDriver, @unche
 
     func open() async throws {
         lock.withLock { _openCount += 1 }
+        await onOpen?()
     }
 
     func close() {
@@ -158,6 +175,23 @@ private final class RecordingPaneControlDriver: PaneControlChannelDriver, @unche
 
     func send(_ request: PaneControlRequest) async throws -> PaneControlResponse {
         .ok
+    }
+}
+
+private actor OneShotSignal {
+    private var signaled = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func signal() {
+        signaled = true
+        let pending = waiters
+        waiters.removeAll()
+        pending.forEach { $0.resume() }
+    }
+
+    func wait() async {
+        if signaled { return }
+        await withCheckedContinuation { waiters.append($0) }
     }
 }
 
@@ -237,12 +271,14 @@ private final class BarrierPaneControlDriver: PaneControlChannelDriver, @uncheck
 }
 
 private struct DelayedThrowingPanesStateDriver: PanesStateSubscriptionDriver {
+    var waitBeforeThrowing: OneShotSignal?
+
     func setCallbacks(
         onSnapshot _: @escaping PanesStateChannelClient.OnSnapshot,
         onClosed _: @escaping PanesStateChannelClient.OnClosed
     ) {}
     func open() async throws {
-        try await Task.sleep(for: .milliseconds(30))
+        await waitBeforeThrowing?.wait()
         throw NSError(domain: "RemoteMacPaneEnvironmentTests", code: 3)
     }
     func close() {}
@@ -262,7 +298,10 @@ private struct ThrowingPanesStateDriver: PanesStateSubscriptionDriver {
 }
 
 private struct ThrowingPaneControlDriver: PaneControlChannelDriver {
+    var waitBeforeThrowing: OneShotSignal?
+
     func open() async throws {
+        await waitBeforeThrowing?.wait()
         throw NSError(domain: "RemoteMacPaneEnvironmentTests", code: 2)
     }
 
