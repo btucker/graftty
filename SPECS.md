@@ -1808,7 +1808,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIVERGE-2.3** The application shall not perform any network operations to resolve the default branch name.
 
-**DIVERGE-2.4** The application shall cache the resolved default branch name per repository for the duration of the session.
+**DIVERGE-2.4** The application shall cache each repository's resolved origin default branch result (including a confirmed absence) for the duration of the session, invalidate that cache when origin configuration or default-branch refs change, and treat transient Git errors as retryable rather than caching absence.
 
 ### DIVERGE-3.x — Computation
 
@@ -1853,6 +1853,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **DIVERGE-4.13** When polling linked worktrees together, the application shall share shallow state and upstream tips across the batch and read each worktree’s HEAD and dirty state in one status command.
 
 **DIVERGE-4.14** When a fetch or an origin-ref notification schedules a repository's worktrees together, the application shall submit their refreshes to the shared process limiter with at most four workers.
+
+**DIVERGE-4.15** When an origin-ref notification arrives after a completed repository fetch without any subsequent on-disk origin-ref change, the application shall reuse the fetch's refresh instead of starting a duplicate stats pass; if origin refs change after the fetch (including while Git is running), the application shall preserve the trailing refresh.
 
 ## TECH — Technology Constraints
 

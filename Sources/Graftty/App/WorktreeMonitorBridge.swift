@@ -219,13 +219,20 @@ final class WorktreeMonitorBridge: WorktreeMonitorDelegate {
             guard let repo = binding.wrappedValue.repos.first(where: {
                 $0.path == repoPath && $0.isGitTracked
             }) else { return }
-            store.refreshAutoTracking(repoPath: repoPath)
             // Graftty's own periodic fetch also moves origin refs. Limit
             // this repo-wide signal to running rows so it doesn't turn
-            // into recurring work proportional to closed history.
-            for wt in repo.worktrees where wt.state == .running {
-                store.refresh(worktreePath: wt.path, repoPath: repoPath, branch: wt.branch)
-            }
+            // into recurring work proportional to closed history, and let
+            // `handleOriginRefChange` coalesce notifications matching the
+            // exact state already refreshed by `performRepoFetch`.
+            let running = repo.worktrees
+                .filter { $0.state == .running }
+                .map { (path: $0.path, branch: $0.branch) }
+            await store.handleOriginRefChange(repoPath: repoPath, worktrees: running)
+            // Re-check repository presence after the off-main fingerprint
+            // suspension so teardown cannot be resurrected by a late refresh.
+            guard binding.wrappedValue.repos.contains(where: {
+                $0.path == repoPath && $0.isGitTracked
+            }) else { return }
             // The ref store delivers the transition even when its polling scan
             // observes the push just before this FSEvent arrives.
             if remoteBranchStore.branchesByRepo[repoPath] == nil { initialOriginEvents.insert(repoPath) }
