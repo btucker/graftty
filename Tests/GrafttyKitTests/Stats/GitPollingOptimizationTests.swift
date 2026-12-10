@@ -485,9 +485,10 @@ private final class OptCountingCLIExecutor: CLIExecutor, @unchecked Sendable {
     }
 
     func run(command: String, args: [String], at directory: String, timeout: Duration?) async throws -> CLIOutput {
+        let subcommand = command == "git" ? gitCommandArguments(args) : args
         let shouldFail: Bool = lock.withLock {
-            invocations.append(args)
-            if args.first == "for-each-ref", _failForEachRefOnce {
+            invocations.append(subcommand)
+            if subcommand.first == "for-each-ref", _failForEachRefOnce {
                 _failForEachRefOnce = false
                 return true
             }
@@ -504,7 +505,8 @@ private final class OptCountingCLIExecutor: CLIExecutor, @unchecked Sendable {
     }
 
     func capture(command: String, args: [String], at directory: String, timeout: Duration?) async throws -> CLIOutput {
-        lock.withLock { invocations.append(args) }
+        let subcommand = command == "git" ? gitCommandArguments(args) : args
+        lock.withLock { invocations.append(subcommand) }
         return try await underlying.capture(command: command, args: args, at: directory, timeout: timeout)
     }
 }
@@ -533,7 +535,8 @@ private final class BlockingForEachRefExecutor: CLIExecutor, @unchecked Sendable
     }
 
     func run(command: String, args: [String], at directory: String, timeout: Duration?) async throws -> CLIOutput {
-        if args.first == "for-each-ref" {
+        let subcommand = command == "git" ? gitCommandArguments(args) : args
+        if subcommand.first == "for-each-ref" {
             await withCheckedContinuation { cont in
                 let already: Bool = lock.withLock {
                     blocked = true
