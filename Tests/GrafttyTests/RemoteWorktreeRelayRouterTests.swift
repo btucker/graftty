@@ -94,8 +94,16 @@ struct RemoteWorktreeRelayRouterTests {
 
     @Test("@spec PERF-1.73: When RemoteWorktreeRelayRouter promotes snapshots across repeated projections or single-host updates, the application shall memoize SHA-256 relay aliases and reuse cached promoted rows for unchanged hosts, evicting a host's caches when it disconnects.")
     func memoizesAliasesAndCachesPromotedRowsPerHost() throws {
-        let hostA = try makeRemoteMac(id: "host-a", label: "Host A", fingerprintByte: 1)
-        let hostB = try makeRemoteMac(id: "host-b", label: "Host B", fingerprintByte: 2)
+        let hostA = RemoteMac(
+            id: RemoteDeviceID(value: "host-a"),
+            label: "Host A",
+            fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 1, count: 32))
+        )
+        let hostB = RemoteMac(
+            id: RemoteDeviceID(value: "host-b"),
+            label: "Host B",
+            fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 2, count: 32))
+        )
         let idA = RemoteMacIdentity(hostA)
         let idB = RemoteMacIdentity(hostB)
         let router = RemoteWorktreeRelayRouter()
@@ -126,8 +134,11 @@ struct RemoteWorktreeRelayRouterTests {
         #expect(router.promotedHostComputeCount == 2)
 
         // Single-host delta updates only hostA, reuses memoized aliases, and does not touch hostB.
-        var updatedRowA = rowA
-        updatedRowA.attentionText = "Needs input"
+        let updatedRowA = worktree(
+            path: "/repo-a/feature", repositoryID: "/repo-a",
+            layout: .leaf(sessionName: "pane-a", title: "Shell", attentionText: "Needs input", isBusy: false, attentionSource: .userNotify),
+            origin: .init(deviceID: hostA.id, deviceLabel: hostA.label, relayDepth: 0)
+        )
         router.updateRoutes(for: hostA, snapshot: [updatedRowA])
         #expect(router.promotedHostComputeCount == 3)
         #expect(router.aliasComputeCount == initialAliases)

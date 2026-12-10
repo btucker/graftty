@@ -195,15 +195,19 @@ struct MultiHostFeedStateTests {
         let rebuildsAfterInit = state.fullRebuildCount
 
         // Identical frame short-circuits without mutating or rebuilding.
-        #expect(!state.applyIfChanged(rows: initialA, projects: projectsA, from: hostA))
+        let unchangedResult = state.applyIfChanged(rows: initialA, projects: projectsA, from: hostA)
+        #expect(!unchangedResult)
         #expect(state.fullRebuildCount == rebuildsAfterInit)
 
         // Updating a single row's displayName/attention while preserving identity and relayDepth updates in-place.
-        var updatedFirst = initialA[0]
-        updatedFirst.displayName = "one-updated"
-        updatedFirst.attentionText = "Ready for review"
+        let updatedFirst = WorktreePanes(
+            path: initialA[0].path, displayName: "one-updated", repoDisplayName: "app", displayBranch: "one",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: "Ready for review",
+            layout: nil, origin: initialA[0].origin, sidebar: initialA[0].sidebar
+        )
         let updatedA = [updatedFirst, initialA[1]]
-        #expect(state.applyIfChanged(rows: updatedA, projects: projectsA, from: hostA))
+        let inPlaceResult = state.applyIfChanged(rows: updatedA, projects: projectsA, from: hostA)
+        #expect(inPlaceResult)
         #expect(state.fullRebuildCount == rebuildsAfterInit)
 
         // Must match a freshly built MultiHostFeedState bit-for-bit.
@@ -215,7 +219,8 @@ struct MultiHostFeedStateTests {
 
         // Changing row count falls back to full rebuild and still matches reference.
         let expandedA = updatedA + [row("four", device: deviceA)]
-        #expect(state.applyIfChanged(rows: expandedA, projects: projectsA, from: hostA))
+        let expandedResult = state.applyIfChanged(rows: expandedA, projects: projectsA, from: hostA)
+        #expect(expandedResult)
         #expect(state.fullRebuildCount == rebuildsAfterInit + 1)
         reference.apply(rows: expandedA, projects: projectsA, from: hostA)
         #expect(state == reference)

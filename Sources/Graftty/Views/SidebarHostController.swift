@@ -245,12 +245,12 @@ final class SidebarHostController: ObservableObject {
                 if let cached = precomputedDominantHues[id], cached.data == image {
                     ProjectHueRegistry.shared.set(cached.hue, for: id)
                 } else {
-                    Task.detached(priority: .utility) { [weak self] in
-                        let hue = WorktreeDrawingRenderer.dominantHue(ofImage: image)
-                        await MainActor.run {
-                            guard let self, self.icons[key] == image else { return }
-                            ProjectHueRegistry.shared.set(hue, for: id)
-                        }
+                    Task { @MainActor [weak self] in
+                        let hue = await Task.detached(priority: .utility) {
+                            WorktreeDrawingRenderer.dominantHue(ofImage: image)
+                        }.value
+                        guard let self, self.icons[key] == image else { return }
+                        ProjectHueRegistry.shared.set(hue, for: id)
                     }
                 }
             }

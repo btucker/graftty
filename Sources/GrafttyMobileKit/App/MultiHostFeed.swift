@@ -127,30 +127,29 @@ public final class MultiHostFeed {
         guard !targets.isEmpty else { return }
         for target in targets { loadedCacheDeviceIDs.insert(target.deviceID) }
         let cache = cache
-        Task.detached(priority: .utility) { [weak self] in
-            let loaded: [(UUID, RemoteDeviceID, HostSnapshotCache.Snapshot)] = targets.compactMap { target in
-                guard let snapshot = cache.load(hostID: target.deviceID) else { return nil }
-                return (target.hostID, target.deviceID, snapshot)
-            }
-            guard !loaded.isEmpty else { return }
-            await MainActor.run {
-                guard let self else { return }
-                var next = self.state
-                var changed = false
-                for (hostID, deviceID, snapshot) in loaded {
-                    guard self.hosts.contains(where: { $0.id == hostID && $0.remoteDeviceID == deviceID }) else { continue }
-                    if next.setCacheIfChanged(snapshot, for: hostID) {
-                        changed = true
-                        if let seed = snapshot.resumeState {
-                            self.coordinator?.recordResumeSeed(seed, for: deviceID)
-                        }
+        Task { @MainActor [weak self] in
+            let loaded: [(UUID, RemoteDeviceID, HostSnapshotCache.Snapshot)] = await Task.detached(priority: .utility) {
+                targets.compactMap { target in
+                    guard let snapshot = cache.load(hostID: target.deviceID) else { return nil }
+                    return (target.hostID, target.deviceID, snapshot)
+                }
+            }.value
+            guard let self, !loaded.isEmpty else { return }
+            var next = self.state
+            var changed = false
+            for (hostID, deviceID, snapshot) in loaded {
+                guard self.hosts.contains(where: { $0.id == hostID && $0.remoteDeviceID == deviceID }) else { continue }
+                if next.setCacheIfChanged(snapshot, for: hostID) {
+                    changed = true
+                    if let seed = snapshot.resumeState {
+                        self.coordinator?.recordResumeSeed(seed, for: deviceID)
                     }
                 }
-                if changed {
-                    self.state = next
-                    self.syncLiveHostIDs()
-                    self.scheduleStateChangeNotification()
-                }
+            }
+            if changed {
+                self.state = next
+                self.syncLiveHostIDs()
+                self.scheduleStateChangeNotification()
             }
         }
     }
