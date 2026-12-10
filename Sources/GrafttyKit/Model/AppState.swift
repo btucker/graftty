@@ -398,8 +398,9 @@ public struct AppState: Codable, Sendable, Equatable {
         try save(to: directory, historySync: nil)
     }
 
-    func save(to directory: URL, historySync: WorktreeHistorySyncCache?) throws {
+    func save(to configuredDirectory: URL, historySync: WorktreeHistorySyncCache?) throws {
         if let loadError { throw loadError }
+        let directory = configuredDirectory.resolvingSymlinksInPath()
         if pendingCorruptBackup?.isPending == true {
             historySync?.invalidate()
         }
@@ -550,6 +551,12 @@ public struct AppState: Codable, Sendable, Equatable {
     }
 
     public static var defaultDirectory: URL {
+        // The configured root may be a user-selected alias. Its managed
+        // subdirectories still receive no-follow checks before mode changes.
+        configuredDirectory.resolvingSymlinksInPath()
+    }
+
+    private static var configuredDirectory: URL {
         #if os(Linux)
         let environment = ProcessInfo.processInfo.environment
         if let override = environment["GRAFTTY_STATE_DIR"], override.hasPrefix("/") {

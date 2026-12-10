@@ -238,13 +238,39 @@ public final class RemoteIdentityKeyStore<Location: RemoteIdentityFileLocation>:
 
     private func _load() throws -> Curve25519.Signing.PrivateKey? {
         guard let keychain else { return try _loadFile() }
-        let existing = try keychain.read()
-        guard let legacy = try _loadFile() else {
-            return try existing.map { try Curve25519.Signing.PrivateKey(rawRepresentation: $0) }
+        var existing = try keychain.read()
+        let legacy = try _loadFile()
+        // The app container and its device ID disappear on reinstall. A Keychain
+        // item can survive, but presenting it with a new ID breaks host pairing.
+        let marker = file.fileURL.appendingPathExtension("installation")
+        do {
+            _ = try PrivateFile.read(from: marker)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            if legacy == nil, existing != nil {
+                try keychain.remove()
+                existing = nil
+            }
+            try PrivateFile.write(Data(), to: marker, createsDirectory: false)
         }
-        if existing == nil { _ = try keychain.insert(legacy.rawRepresentation) }
-        let saved = try existing ?? keychain.read()
-        guard saved == legacy.rawRepresentation else { throw IdentityMigrationError.conflictingKey }
+        guard let legacy else {
+            guard let existing else { return nil }
+            do {
+                return try Curve25519.Signing.PrivateKey(rawRepresentation: existing)
+            } catch is CryptoKitError {
+                try keychain.remove()
+                return nil
+            }
+        }
+        // A downgraded app may have paired hosts with a fresh file-backed key.
+        // Migrate that active identity just as on the initial upgrade.
+        if existing != legacy.rawRepresentation {
+            if existing == nil {
+                _ = try keychain.insert(legacy.rawRepresentation)
+            } else {
+                try keychain.update(legacy.rawRepresentation)
+            }
+            guard try keychain.read() == legacy.rawRepresentation else { throw IdentityMigrationError.conflictingKey }
+        }
         if unlink(file.fileURL.path) != 0, errno != ENOENT {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }

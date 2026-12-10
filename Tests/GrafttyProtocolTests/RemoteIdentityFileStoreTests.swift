@@ -84,8 +84,8 @@ struct RemoteIdentityFileStoreTests {
         #expect(try migrating.load() == nil)
     }
 
-    @Test("A conflicting Keychain identity preserves both copies for recovery")
-    func conflictingMigration() throws {
+    @Test("A legacy key created by a downgraded app migrates on the next upgrade")
+    func migrateAfterDowngrade() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = RemoteIdentityKeyStore<DeviceFile>(directory: dir)
@@ -93,9 +93,31 @@ struct RemoteIdentityFileStoreTests {
         let secured = RemoteIdentityKeyStore<DeviceFile>(directory: dir, keychain: keychain)
         let first = try secured.loadOrGenerateAndPersist()
         let other = try file.generateAndPersist()
-        #expect(throws: (any Error).self) { try secured.load() }
-        #expect(try file.load()?.rawRepresentation == other.rawRepresentation)
-        #expect(keychain.bytes == first.rawRepresentation)
+        #expect(first.rawRepresentation != other.rawRepresentation)
+        #expect(try secured.load()?.rawRepresentation == other.rawRepresentation)
+        #expect(keychain.bytes == other.rawRepresentation)
+        #expect(try file.load() == nil)
+    }
+
+    @Test("@spec PERSIST-5.25: When a new iOS installation has no legacy identity, the application shall generate a fresh SSH identity before pairing with a new device ID.")
+    func reinstallDoesNotReuseKey() throws {
+        let first = try makeTempDir()
+        let second = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: first)
+            try? FileManager.default.removeItem(at: second)
+        }
+        let keychain = TestKeychain()
+        let previous = try RemoteIdentityKeyStore<DeviceFile>(directory: first, keychain: keychain)
+            .loadOrGenerateAndPersist()
+        let reinstalled = RemoteIdentityKeyStore<DeviceFile>(directory: second, keychain: keychain)
+        #expect(try reinstalled.load() == nil)
+        let new = try reinstalled.loadOrGenerateAndPersist()
+        #expect(new.rawRepresentation != previous.rawRepresentation)
+        #expect(try reinstalled.load()?.rawRepresentation == new.rawRepresentation)
+        keychain.bytes = Data([0])
+        let recovered = try reinstalled.loadOrGenerateAndPersist()
+        #expect(keychain.bytes == recovered.rawRepresentation)
     }
 
     @Test("File-backed identities tighten legacy permissions and accept a custom directory alias")

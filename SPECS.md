@@ -1568,6 +1568,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERSIST-5.24** When persisting an SSH identity in the default location, the application shall use the device-only after-first-unlock Keychain on iOS and an owner-only identity file on macOS and Linux.
 
+**PERSIST-5.25** When a new iOS installation has no legacy identity, the application shall generate a fresh SSH identity before pairing with a new device ID.
+
 ## PWD — Manual Pane Routing
 
 ### PWD-1.x — User-Initiated Move
