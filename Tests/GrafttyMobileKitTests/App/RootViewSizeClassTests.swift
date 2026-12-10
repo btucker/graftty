@@ -109,7 +109,7 @@ struct RootViewSizeClassTests {
     }
 
     @Test("""
-@spec IPAD-1.1: When `horizontalSizeClass == .regular`, the iPad application shall render `IPadRootLayout` (NavigationSplitView, 2-column) in place of the compact-width `NavigationStack`.
+@spec IPAD-1.1: When `horizontalSizeClass == .regular`, the iPad application shall render `IPadRootLayout` (two-column tiled split view) in place of the compact-width `NavigationStack`.
 """)
     func ipad_1_1_regularRendersIPadRootLayout() {
         let store = HostStore(storeURL: URL(fileURLWithPath: "/tmp/RootViewSizeClassTests-\(UUID()).json"))

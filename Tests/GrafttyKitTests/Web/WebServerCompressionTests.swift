@@ -7,6 +7,22 @@ import Testing
 
 @Suite("WebServerCompression")
 struct WebServerCompressionTests {
+    @Test("@spec WEB-2.7: When the application sends an HTTP response, it shall set a Content-Security-Policy, deny framing, and disable MIME sniffing. Non-static responses shall use Cache-Control: no-store.")
+    func defensiveResponseHeaders() throws {
+        let channel = EmbeddedChannel()
+        defer { _ = try? channel.finish() }
+        try channel.pipeline.syncOperations.addHandler(ResponseCaptureHandler())
+        let context = try channel.pipeline.syncOperations.context(handlerType: ResponseCaptureHandler.self)
+        writeHTTPResponse(context: context, status: .ok, body: Data(), contentType: "application/json")
+
+        let part = try #require(try channel.readOutbound(as: HTTPServerResponsePart.self))
+        guard case .head(let head) = part else { Issue.record("Expected HTTP response head"); return }
+        #expect(head.headers["Cache-Control"] == ["no-store"])
+        #expect(head.headers["X-Frame-Options"] == ["DENY"])
+        #expect(head.headers["X-Content-Type-Options"] == ["nosniff"])
+        #expect(head.headers.first(name: "Content-Security-Policy")?.contains("frame-ancestors 'none'") == true)
+    }
+
     @Test("@spec WEB-9.12: When a client sends Accept-Encoding: gzip, writeHTTPResponse shall compress eligible text and JSON responses with Content-Encoding: gzip and preserve ETag and 304 Not Modified semantics.")
     func gzipAndETagResponses() throws {
         let jsPayload = Data(String(repeating: "function renderTerminal(row){return row.cells.join('');}\n", count: 80).utf8)
