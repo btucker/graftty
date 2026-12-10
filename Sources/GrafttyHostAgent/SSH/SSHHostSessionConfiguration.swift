@@ -68,7 +68,9 @@ struct SSHHostSessionConfiguration: Sendable {
             onEnrollmentPending: onEnrollmentPending,
             inboundChildChannelInitializer: { child, type in
                 if case .directTCPIP(let destination) = type {
-                    guard peerBox.terminalControlAllowed, peerBox.browserTunnelAllowed(host: destination.targetHost, port: destination.targetPort) else {
+                    guard let peer = peerBox.peer,
+                          peerBox.browserTunnelAllowed(host: destination.targetHost, port: destination.targetPort),
+                          SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore) else {
                         return child.eventLoop.makeFailedFuture(SSHHostSessionError.unsupportedChannelType)
                     }
                     return SSHTCPBridge.connect(host: destination.targetHost, port: destination.targetPort, channel: child)
@@ -124,7 +126,8 @@ struct SSHHostSessionConfiguration: Sendable {
                                 }
                             }
                             return await RunnerClaudeSetup.$client.withValue(peerBox.peer?.fingerprint) {
-                                await peerBox.manage(request, using: worktreeManagementMutator, placement: authenticatedPlacementMutator)
+                                await peerBox.manage(request, using: worktreeManagementMutator, placement: authenticatedPlacementMutator,
+                                    isCurrent: { SSHUserAuthDelegate.hasCurrentAuthorization($0, in: trustedPeerStore) })
                             }
                         },
                         chromeTabMutator: chromeTabMutator.map { mutator -> ChromeTabChannelHandler.Mutator in
@@ -273,7 +276,8 @@ final class AuthenticatedPeerBox: @unchecked Sendable {
     func manage(_ request: WorktreeManagementRequest,
                 using mutator: WorktreeManagementChannelHandler.Mutator,
                 placement: AuthenticatedPlacementMutator? = nil,
-                approvals: BrowserTunnelApprovalStore = .shared) async -> WorktreeManagementResponse {
+                approvals: BrowserTunnelApprovalStore = .shared,
+                isCurrent: @Sendable (TrustedPeer) -> Bool = { _ in true }) async -> WorktreeManagementResponse {
         if case .placement(let placementRequest) = request {
             guard let peer, peer.capabilities.worktreeManagement == .allowed else {
                 return .error(code: "placement-forbidden", message: "Placement requires authenticated worktree-management permission.", forceAllowed: false, shortStatus: nil)
@@ -285,43 +289,62 @@ final class AuthenticatedPeerBox: @unchecked Sendable {
         }
         guard case .openResource(_, let resource) = request else { return await mutator(request) }
         if case .authenticate(let url) = resource {
-            guard let peer, peer.capabilities.portTunnel != .disabled else {
+            guard let peer, peer.capabilities.portTunnel != .disabled, isCurrent(peer) else {
                 return .error(code: "authentication-tunnel-disabled", message: "This device needs browser tunnel permission to complete sign-in through the Mac.", forceAllowed: false, shortStatus: nil)
             }
             guard let authentication = WorktreeAuthenticationURL(url: url),
                   !WorktreeAuthenticationURL.isLoopbackHost(url.host ?? "") else {
                 return .error(code: "invalid-authentication", message: "This link has no supported local sign-in callback.", forceAllowed: false, shortStatus: nil)
             }
+            let revision = approvals.revision(for: peer.id)
             let response = await mutator(request)
-            guard let currentPeer = self.peer, currentPeer.id == peer.id,
-                  currentPeer.capabilities.portTunnel != .disabled else {
+            guard self.peer?.id == peer.id, self.peer?.capabilities == peer.capabilities, isCurrent(peer),
+                  approvals.revision(for: peer.id) == revision else {
                 return .error(code: "authentication-tunnel-disabled", message: "Browser tunnel permission changed while preparing sign-in.", forceAllowed: false, shortStatus: nil)
             }
             if case .openResource(.authentication(let approvedURL, let callbackHost)) = response,
                approvedURL == url, authentication.resolveCallbackHost(in: [
                    WorktreePort(port: authentication.callbackPort, scope: .loopback, processName: "", host: callbackHost)
                ]) == callbackHost {
-                approvals.approve(deviceID: peer.id, host: callbackHost, port: authentication.callbackPort, until: Date().addingTimeInterval(900))
+                guard approvals.approve(deviceID: peer.id, host: callbackHost, port: authentication.callbackPort,
+                    until: Date().addingTimeInterval(900), requiredRevision: revision) else {
+                    return .error(code: "authentication-tunnel-disabled", message: "Browser tunnel permission changed while preparing sign-in.", forceAllowed: false, shortStatus: nil)
+                }
             }
             return response
         }
         guard case .port(let port) = resource else { return await mutator(request) }
-        guard let peer, peer.capabilities.portTunnel != .disabled else {
+        guard let peer, peer.capabilities.portTunnel != .disabled, isCurrent(peer) else {
             return .error(code: "port-tunnel-disabled", message: "Port tunnels are disabled for this paired device.", forceAllowed: false, shortStatus: nil)
         }
-        let response = await mutator(request)
-        if case .openResource(.url(let url)) = response,
-           url.scheme == "http", let host = url.host, url.port == Int(port), port > 0 {
-            guard peer.capabilities.portTunnel != .allowedLoopback
-                || BrowserTunnelAuthorization.allows(capability: .allowedLoopback, host: host, hasUserApproval: false) else {
-                return .error(code: "port-tunnel-loopback-only", message: "This device can only open loopback ports. This listener uses a network interface.", forceAllowed: false, shortStatus: nil)
+        let revision = approvals.revision(for: peer.id)
+        let context = BrowserTunnelApprovalStore.PortRequestContext(deviceID: peer.id, capability: peer.capabilities.portTunnel)
+        let response = await BrowserTunnelApprovalStore.$portRequest.withValue(context) { await mutator(request) }
+        guard self.peer?.id == peer.id, self.peer?.capabilities == peer.capabilities, isCurrent(peer),
+              approvals.revision(for: peer.id) == revision else {
+            return .error(code: "port-tunnel-disabled", message: "Browser tunnel permission changed while resolving this port.", forceAllowed: false, shortStatus: nil)
+        }
+        if case .openResource(.url(let url)) = response {
+            guard let destination = BrowserDestination(url: url), destination.port == port, !destination.isBlocked else {
+                return .error(code: "invalid-port-destination", message: "The listener returned an invalid address.", forceAllowed: false, shortStatus: nil)
             }
-            approvals.approve(deviceID: peer.id, host: host, port: port, until: Date().addingTimeInterval(900))
+            let confirmed = approvals.isApproved(deviceID: peer.id, host: destination.host, port: Int(port),
+                                                   requiresHostConfirmation: true)
+            if destination.isLoopback {
+                if confirmed { return response }
+                guard approvals.approve(deviceID: peer.id, host: destination.host, port: port,
+                    until: Date().addingTimeInterval(900), requiredRevision: revision) else {
+                    return .error(code: "port-tunnel-disabled", message: "Browser tunnel permission changed while resolving this port.", forceAllowed: false, shortStatus: nil)
+                }
+            } else if peer.capabilities.portTunnel != .askEachTime || !confirmed {
+                return .error(code: "port-tunnel-loopback-only", message: "This network listener requires approval on the host.", forceAllowed: false, shortStatus: nil)
+            }
         }
         return response
     }
 
-    func browserTunnelAllowed(host: String, port: Int, protectedChromePorts: ChromeDebugPortRegistry = .shared) -> Bool {
+    func browserTunnelAllowed(host: String, port: Int, protectedChromePorts: ChromeDebugPortRegistry = .shared,
+                              approvals: BrowserTunnelApprovalStore = .shared) -> Bool {
         guard !protectedChromePorts.contains(port: port) else { return false }
         lock.lock()
         defer { lock.unlock() }
@@ -329,25 +352,19 @@ final class AuthenticatedPeerBox: @unchecked Sendable {
         return BrowserTunnelAuthorization.allows(
             capability: peer.capabilities.portTunnel,
             host: host,
-            hasUserApproval: BrowserTunnelApprovalStore.shared.isApproved(deviceID: peer.id, host: host, port: port)
+            hasUserApproval: approvals.isApproved(deviceID: peer.id, host: host, port: port)
         )
     }
 }
 
 enum BrowserTunnelAuthorization {
     static func allows(capability: PairedDeviceCapabilities.PortTunnel, host: String, hasUserApproval: Bool) -> Bool {
+        guard hasUserApproval, let destination = BrowserDestination(host: host, port: 1),
+              destination.numericHost != nil, !destination.isBlocked else { return false }
         switch capability {
         case .disabled: return false
-        case .askEachTime: return hasUserApproval
-        case .allowedLoopback:
-            let normalized = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-            guard normalized != "localhost", !normalized.hasSuffix(".localhost") else { return true }
-            guard let address = try? SocketAddress(ipAddress: normalized, port: 0) else { return false }
-            switch address {
-            case .v4: return address.ipAddress?.hasPrefix("127.") == true
-            case .v6: return address.ipAddress == "::1"
-            case .unixDomainSocket: return false
-            }
+        case .askEachTime: return true
+        case .allowedLoopback: return destination.isLoopback
         }
     }
 }

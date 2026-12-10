@@ -55,41 +55,86 @@ public final class HostAdministrationServer {
     public typealias Handler = @Sendable (HostAdminRequest) async -> HostAdminResponse
     private let socketPath: String
     private let handler: Handler
+    private let maxClients: Int
+    private let readTimeout: TimeAmount
     private var group: MultiThreadedEventLoopGroup?
     private var channel: Channel?
-    public init(configuration: HostConfiguration, handler: @escaping Handler) {
+    public convenience init(configuration: HostConfiguration, handler: @escaping Handler) {
+        self.init(configuration: configuration, maxClients: 32, readTimeout: .seconds(5), handler: handler)
+    }
+
+    init(configuration: HostConfiguration, maxClients: Int, readTimeout: TimeAmount, handler: @escaping Handler) {
         socketPath = Self.socketPath(configuration: configuration)
+        self.maxClients = maxClients
+        self.readTimeout = readTimeout
         self.handler = handler
     }
     public static func socketPath(configuration: HostConfiguration) -> String {
         configuration.runtimeDirectory.appendingPathComponent("host-admin.sock").path
     }
     public func start() throws {
+        guard channel == nil else { return }
+        let fd = try LocalIPC.makeUnixListener(path: socketPath, backlog: 32)
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let clients = ClientLimit(maxClients: maxClients)
         let handler = handler
+        let readTimeout = readTimeout
         do {
             channel = try ServerBootstrap(group: group)
+                .serverChannelOption(ChannelOptions.backlog, value: 32)
                 .childChannelInitializer { channel in
                     channel.eventLoop.makeCompletedFuture {
-                        try channel.pipeline.syncOperations.addHandler(ByteToMessageHandler(HostLineDecoder(maxLength: 65536)))
-                        try channel.pipeline.syncOperations.addHandler(RequestHandler(handler: handler))
+                        let pipeline = channel.pipeline.syncOperations
+                        let trusted = try pipeline.withUnsafeTransportIfAvailable(of: Int32.self) { fd in
+                            fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 && GrafttyPOSIX.peerUserID(fd) == geteuid()
+                        }
+                        guard trusted == true, let lease = clients.acquire() else {
+                            throw HostRuntimeError.busy("Host administration connection rejected")
+                        }
+                        try pipeline.addHandler(ByteToMessageHandler(HostLineDecoder(maxLength: 65536)))
+                        try pipeline.addHandler(RequestHandler(handler: handler, lease: lease, readTimeout: readTimeout))
                     }
                 }
-                .bind(unixDomainSocketPath: socketPath, cleanupExistingSocketFile: true).wait()
-            try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: socketPath)
+                .withBoundSocket(fd).wait()
             self.group = group
         } catch {
-            try? channel?.close().wait()
-            channel = nil
             try? group.syncShutdownGracefully()
+            unlink(socketPath)
             throw error
         }
     }
+
     public func stop() {
-        try? channel?.close().wait(); channel = nil
-        try? group?.syncShutdownGracefully(); group = nil
-        try? FileManager.default.removeItem(atPath: socketPath)
+        guard let channel else { return }
+        try? channel.close().wait()
+        self.channel = nil
+        try? group?.syncShutdownGracefully()
+        group = nil
+        unlink(socketPath)
     }
+
+    private final class ClientLimit: @unchecked Sendable {
+        final class Lease: Sendable {
+            private let limit: ClientLimit
+            init(limit: ClientLimit) { self.limit = limit }
+            deinit { limit.lock.withLock { limit.active -= 1 } }
+        }
+
+        private let lock = NSLock()
+        private let maxClients: Int
+        private var active = 0
+
+        init(maxClients: Int) { self.maxClients = maxClients }
+
+        func acquire() -> Lease? {
+            lock.withLock {
+                guard active < maxClients else { return nil }
+                active += 1
+                return Lease(limit: self)
+            }
+        }
+    }
+
     public static func request(_ request: HostAdminRequest, configuration: HostConfiguration) async throws -> HostAdminResponse {
         let path = socketPath(configuration: configuration)
         let encoded = try JSONEncoder().encode(request)
@@ -103,16 +148,9 @@ public final class HostAdministrationServer {
     }
 
     private static func performPOSIXRequest(encoded: Data, socketPath path: String) throws -> HostAdminResponse {
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let pathBytes = Array(path.utf8) + [0]
-        guard pathBytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
-            throw HostRuntimeError.invalid("Unix socket path is too long")
-        }
-        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: pathBytes) }
-        #if !os(Linux)
-        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-        #endif
+        var address = try LocalIPC.unixAddress(path)
+        let parent = try LocalIPC.openOwnedDirectory((path as NSString).deletingLastPathComponent)
+        defer { close(parent) }
         let fd = GrafttyPOSIX.socket(AF_UNIX, GrafttyPOSIX.streamSocket, 0)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { _ = GrafttyPOSIX.close(fd) }
@@ -135,6 +173,7 @@ public final class HostAdministrationServer {
             }
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ECONNREFUSED)
         }
+        guard GrafttyPOSIX.peerUserID(fd) == geteuid() else { throw POSIXError(.EACCES) }
         var payload = encoded
         payload.append(10)
         do {
@@ -183,8 +222,47 @@ public final class HostAdministrationServer {
         typealias InboundIn = ByteBuffer
         private enum Mode { case initial, awaitingHTTPHeaders(count: Int), dispatched }
         private let handler: Handler
+        private let lease: ClientLimit.Lease
+        private let readTimeout: TimeAmount
+        private var readDeadline: Scheduled<Void>?
         private var mode: Mode = .initial
-        init(handler: @escaping Handler) { self.handler = handler }
+
+        init(handler: @escaping Handler, lease: ClientLimit.Lease, readTimeout: TimeAmount) {
+            self.handler = handler
+            self.lease = lease
+            self.readTimeout = readTimeout
+        }
+
+        func handlerAdded(context: ChannelHandlerContext) {
+            let channel = context.channel
+            readDeadline = channel.eventLoop.scheduleTask(in: readTimeout) { channel.close(promise: nil) }
+        }
+
+        func handlerRemoved(context: ChannelHandlerContext) {
+            readDeadline?.cancel()
+        }
+
+        private func respond(
+            to request: HostAdminRequest,
+            context: ChannelHandlerContext,
+            encode: @escaping @Sendable (HostAdminResponse) throws -> ByteBuffer
+        ) {
+            readDeadline?.cancel()
+            let channel = context.channel
+            let responseDeadline = channel.eventLoop.scheduleTask(in: .seconds(40)) { channel.close(promise: nil) }
+            Task { [handler, lease] in
+                defer {
+                    responseDeadline.cancel()
+                    channel.close(promise: nil)
+                    withExtendedLifetime(lease) {}
+                }
+                let response = await handler(request)
+                guard let bytes = try? encode(response) else { return }
+                let writeDeadline = channel.eventLoop.scheduleTask(in: .seconds(5)) { channel.close(promise: nil) }
+                defer { writeDeadline.cancel() }
+                try? await channel.writeAndFlush(bytes).get()
+            }
+        }
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
             let payload = Data(unwrapInboundIn(data).readableBytesView)
             switch mode {
@@ -216,29 +294,23 @@ public final class HostAdministrationServer {
                 guard let request = try? JSONDecoder().decode(HostAdminRequest.self, from: payload) else {
                     context.close(promise: nil); return
                 }
-                let channel = context.channel
-                Task { [handler] in
-                    let response = await handler(request)
-                    guard var bytes = try? JSONEncoder().encode(response) else { channel.close(promise: nil); return }
+                respond(to: request, context: context) { response in
+                    var bytes = try JSONEncoder().encode(response)
                     bytes.append(10)
-                    try? await channel.writeAndFlush(channel.allocator.buffer(bytes: bytes)).get()
-                    try? await channel.close().get()
+                    return ByteBuffer(bytes: bytes)
                 }
             }
         }
         func errorCaught(context: ChannelHandlerContext, error: Error) { context.close(promise: nil) }
 
         private func respondToHealthProbe(context: ChannelHandlerContext) {
-            let channel = context.channel
-            Task { [handler] in
-                let response = await handler(.status)
+            respond(to: .status, context: context) { response in
                 let running: Bool
                 if case .status(let status) = response { running = status.running } else { running = false }
                 let reply = running
                     ? "HTTP/1.0 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
                     : "HTTP/1.0 503 Service Unavailable\r\nContent-Length: 11\r\nConnection: close\r\n\r\nunavailable"
-                try? await channel.writeAndFlush(channel.allocator.buffer(string: reply)).get()
-                try? await channel.close().get()
+                return ByteBuffer(string: reply)
             }
         }
 

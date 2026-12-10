@@ -85,9 +85,9 @@ struct GitWorktreeAddArgsTests {
     }
 
     @Test("""
-    @spec GIT-5.22: Worktrees created through GitWorktreeAdd shall allow Git's installed post-checkout hook to complete before the creation call returns, matching a direct `git worktree add`.
+    @spec GIT-5.22: When Graftty creates a worktree, the application shall disable Git hooks, including post-checkout hooks in the shared Git directory.
     """)
-    func worktreeAddRunsPostCheckoutHook() async throws {
+    func worktreeAddDisablesPostCheckoutHook() async throws {
         let root = try makeTempDir(prefix: "graftty-worktree-hook")
         defer { try? FileManager.default.removeItem(at: root) }
         let repo = root.appendingPathComponent("repo", isDirectory: true)
@@ -118,8 +118,8 @@ struct GitWorktreeAddArgsTests {
         )
 
         let marker = target.appendingPathComponent(".graftty-post-checkout-ran")
-        #expect(FileManager.default.fileExists(atPath: marker.path))
-        #expect(try String(contentsOf: marker, encoding: .utf8) == "post-checkout-ran\n")
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+        #expect(try await GitRunner.run(args: ["branch", "--show-current"], at: target.path) == "hooked-worktree\n")
     }
 
     @Test("A worktree-local base such as HEAD resolves in the invoking worktree")
@@ -233,13 +233,13 @@ struct GitWorktreeAddArgsTests {
         #expect(head.trimmingCharacters(in: .whitespacesAndNewlines) == "feature")
     }
 
-    @Test("@spec GIT-5.12: When BranchSelection.useExisting is submitted with a remoteOnly source, the application shall invoke `git worktree add --track -b <name> <path> origin/<name>` so a local branch is created and checked out (not detached HEAD).")
+    @Test("@spec GIT-5.12: When BranchSelection.useExisting is submitted with a remoteOnly source, the application shall invoke `git worktree add --track -b <name> -- <path> origin/<name>` so a local branch is created and checked out and Git treats the path as an operand.")
     func useExistingRemoteOnly() {
         let argv = GitWorktreeAdd.argvFor(
             branch: .useExisting(name: "feat-x", source: .remoteOnly),
             worktreePath: "/repo/.worktrees/feat-x",
             startPoint: nil
         )
-        #expect(argv == ["worktree", "add", "--track", "-b", "feat-x", "/repo/.worktrees/feat-x", "origin/feat-x"])
+        #expect(argv == ["worktree", "add", "--track", "-b", "feat-x", "--", "/repo/.worktrees/feat-x", "origin/feat-x"])
     }
 }

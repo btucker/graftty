@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 import Testing
-import GrafttyKit
+@testable import GrafttyKit
 import GrafttyProtocol
 @testable import Graftty
 
@@ -62,30 +62,29 @@ struct WorktreeManagementQueryTests {
     }
 
     @Test("@spec GIT-5.38: When Git worktree creation fails after leaving its directory on disk, the application shall preserve the Git failure for native alerts and web responses.")
-    func failedCheckoutHookRetainsGitFailure() async throws {
+    func failedCheckoutRetainsGitFailure() async throws {
         let root = try scratch()
         defer { try? FileManager.default.removeItem(at: root) }
         _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
         _ = try await GitRunner.run(args: ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
             "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-m", "initial"], at: root.path)
-        let hooks = root.appendingPathComponent("hooks")
-        try FileManager.default.createDirectory(at: hooks, withIntermediateDirectories: true)
-        let hook = hooks.appendingPathComponent("post-checkout")
-        try Data("#!/bin/sh\necho checkout-hook-failed >&2\nexit 1\n".utf8).write(to: hook)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
-        _ = try await GitRunner.run(args: ["config", "core.hooksPath", hooks.path], at: root.path)
+        let executable = root.appendingPathComponent("test-git")
+        try Data("#!/bin/sh\n/usr/bin/git \"$@\" || exit $?\necho checkout-failed >&2\nexit 1\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
         let box = StateBox(AppState(repos: [RepoEntry(path: root.path, displayName: "repo", worktrees: [
             WorktreeEntry(path: root.path, branch: "main")
         ])]))
         let management = service(box, root: root)
         await GrafttyApp.$appStatePersisterOverride.withValue(AppStatePersister(directory: root.appendingPathComponent("state"))) {
-            let result = await management.create(repoPath: root.path, worktreeName: "feature",
-                branch: .createNew(name: "feature"), entryPoint: .nativeSidebar, agent: .init(provider: "codex"))
+            let result = await GitWorktreeAdd.$gitExecutable.withValue(executable.path) {
+                await management.create(repoPath: root.path, worktreeName: "feature",
+                    branch: .createNew(name: "feature"), entryPoint: .nativeSidebar, agent: .init(provider: "codex"))
+            }
             guard case .failure(.gitFailed(let message)) = result else {
                 Issue.record("Expected Git failure, got \(result)")
                 return
             }
-            #expect(message.contains("checkout-hook-failed"))
+            #expect(message.contains("checkout-failed"))
             #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(".worktrees/feature/.git").path))
         }
     }
@@ -132,12 +131,12 @@ struct WorktreeManagementQueryTests {
         manager.recordPaneSessions(for: worktree.splitTree, paneSessions: worktree.paneSessions, worktreePath: worktree.path)
         let service = service(box, root: root, terminalManager: manager)
 
-        #expect(service.worktreePath(forSessionName: ZmxLauncher.sessionName(for: session)) == worktree.path)
-        #expect(service.worktreePath(forSessionName: ZmxLauncher.sessionName(for: PaneSessionID())) == nil)
+        #expect(service.registeredWebSession(named: ZmxLauncher.sessionName(for: session))?.worktreePath == worktree.path)
+        #expect(service.registeredWebSession(named: ZmxLauncher.sessionName(for: PaneSessionID())) == nil)
     }
 
     @Test("@spec WEB-4.12: If a web client attaches to a pane whose worktree has gone stale, then the application shall start its zmx attach child without the missing worktree directory as its working directory.")
-    func sessionLookupSkipsStaleWorktrees() throws {
+    func sessionLookupPreservesRegisteredStalePanes() throws {
         let root = try scratch()
         defer { try? FileManager.default.removeItem(at: root) }
         let pane = PaneSlotID()
@@ -154,7 +153,8 @@ struct WorktreeManagementQueryTests {
         manager.recordPaneSessions(for: worktree.splitTree, paneSessions: worktree.paneSessions, worktreePath: worktree.path)
         let service = service(box, root: root, terminalManager: manager)
 
-        #expect(service.worktreePath(forSessionName: ZmxLauncher.sessionName(for: session)) == nil)
+        let registration = try #require(service.registeredWebSession(named: ZmxLauncher.sessionName(for: session)))
+        #expect(registration.worktreePath == nil)
     }
 
     /// Relocation rewrites a running worktree's path but keeps its panes and
@@ -179,9 +179,9 @@ struct WorktreeManagementQueryTests {
         let service = service(box, root: root, terminalManager: manager)
         let name = ZmxLauncher.sessionName(for: session)
 
-        #expect(service.worktreePath(forSessionName: name) == "/new/repo/.worktrees/a")
+        #expect(service.registeredWebSession(named: name)?.worktreePath == "/new/repo/.worktrees/a")
         box.state.repos[0].worktrees[1].state = .closed
-        #expect(service.worktreePath(forSessionName: name) == nil)
+        #expect(service.registeredWebSession(named: name) == nil)
     }
 
     @Test("@spec WEB-7.14: When a web or paired-device client pulls a repository's default branch, the application shall fast-forward the main checkout and then refresh its divergence stats.")

@@ -471,7 +471,7 @@ struct TrustedPeerStoreTests {
         #expect(afterRecovery[0].displayName == "After Recovery")
     }
 
-    @Test("@spec PERF-1.68: When TrustedPeerStore reads an unchanged store file, the application shall serve lookups from a stat(2)-validated in-memory cache without re-reading disk and shall immediately reload when the file changes externally.")
+    @Test("@spec PERF-1.80: When TrustedPeerStore reads an unchanged store file, the application shall serve lookups from a stat(2)-validated in-memory cache without re-reading disk and shall immediately reload when the file changes externally.")
     func statValidatedCacheHitsAndInvalidatesOnExternalWrite() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -14,7 +14,7 @@ struct RemoteProjectEnvironment: Codable, Sendable {
 
         func validate() throws {
             for (_, value) in entries {
-                guard !value.isEmpty, value.utf8.count <= 1024,
+                guard !value.isEmpty, value.utf8.first != 0x2D, value.utf8.count <= 1024,
                       !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
                     throw RemoteSkillError("The configured Git author contains an invalid name or email.")
                 }
@@ -62,11 +62,11 @@ struct RemoteProjectEnvironment: Codable, Sendable {
         let lock = try ExclusiveFileLock(url: URL(fileURLWithPath: gitDirectory).appendingPathComponent("graftty-author.lock"), wait: false)
         defer { withExtendedLifetime(lock) {} }
         for (key, value) in author.entries {
-            _ = try await GitRunner.run(args: ["config", "--local", "--replace-all", key, value], at: path, timeout: .seconds(10))
+            _ = try await GitRunner.run(args: ["config", "--local", "--replace-all", "--", key, value], at: path, timeout: .seconds(10))
             let authorKey = key.replacingOccurrences(of: "user.", with: "author.")
             let override = try await GitRunner.capture(args: ["config", "--get", authorKey], at: path, timeout: .seconds(10))
             if override.exitCode == 0, override.stdout != value + "\n" {
-                _ = try await GitRunner.run(args: ["config", "--local", "--replace-all", authorKey, value], at: path, timeout: .seconds(10))
+                _ = try await GitRunner.run(args: ["config", "--local", "--replace-all", "--", authorKey, value], at: path, timeout: .seconds(10))
             }
         }
     }

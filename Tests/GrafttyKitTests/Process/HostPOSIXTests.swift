@@ -8,10 +8,16 @@ import Glibc
 #endif
 
 struct HostPOSIXTests {
-    @Test("@spec REMOTE-23.7: While running on Linux, the application shall place the private Attention handoff beneath the system temporary directory.")
-    func attentionHandoffUsesLinuxTemporaryDirectory() {
+    @Test("@spec REMOTE-23.7: While running on Linux, the application shall place the Attention handoff under a private XDG runtime directory or a private directory in the user's home.")
+    func attentionHandoffUsesPrivateLinuxRuntimeDirectory() throws {
         #if os(Linux)
-        #expect(AttentionFileHandoff.defaultRootDirectory.path == "/tmp/graftty-attention-\(geteuid())")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        #expect(AttentionFileHandoff.rootDirectory(environment: ["XDG_RUNTIME_DIR": root.path]).path
+                == root.appendingPathComponent("graftty/attention").path)
+        #expect(AttentionFileHandoff.rootDirectory(environment: [:]).path
+                == FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".graftty-runtime/attention").path)
         #endif
     }
 
@@ -41,6 +47,8 @@ struct HostPOSIXTests {
         defer { pair.forEach { GrafttyPOSIX.close($0) } }
         #expect(GrafttyPOSIX.peerUserID(pair[0]) == getuid())
         #expect(GrafttyPOSIX.peerUserID(-1) == nil)
+        #expect(GrafttyPOSIX.peerProcessID(pair[0]) == getpid())
+        #expect(GrafttyPOSIX.peerProcessID(-1) == nil)
     }
 
     @Test("@spec REMOTE-23.6: When opening instructions beneath an approved directory, the application shall reject symlinks in every path component and parent-directory traversal.")

@@ -180,9 +180,10 @@ struct AgentChatServiceTests {
         let state = AppState(repos: [RepoEntry(path: "/repo", displayName: "Repo", worktrees: [worktree])])
         let presence = TeamPresenceStorage(rootDirectory: directory)
         let pid = ProcessInfo.processInfo.processIdentifier
+        let start = try #require(ProcessIdentityReader.startTimeMicroseconds(ofPID: pid))
         try presence.write(TeamPresenceRecord(
             teamID: "/repo", worktree: "/repo/wt", runtime: .antigravity, paneSessionName: sessionName, pid: pid,
-            processStartTimeMicroseconds: ProcessIdentityReader.startTimeMicroseconds(ofPID: pid),
+            processStartTimeMicroseconds: start,
             registeredAt: Date(), runtimeSessionID: "conv-1",
             transport: .antigravity(port: 6100, conversationID: "conv-1", tokenPath: "/t/1.token")
         ))
@@ -199,7 +200,7 @@ struct AgentChatServiceTests {
             state: { state }
         )
         #expect(attached(await service.open(worktreePath: "/repo/wt", agentID: agent.id)) != nil)
-        #expect(opened.all == [.antigravity(port: 6100, conversationID: "conv-1", tokenPath: "/t/1.token")])
+        #expect(opened.all == [.antigravity(port: 6100, conversationID: "conv-1", tokenPath: "/t/1.token", pid: pid, processStart: start)])
     }
 
     @Test("@spec AGENT-6.234: When a viewer opens Chat on a Claude tab, the application shall attach only when Claude's live session file and transcript for the tab's conversation exist, and otherwise report that the session is not connected.")

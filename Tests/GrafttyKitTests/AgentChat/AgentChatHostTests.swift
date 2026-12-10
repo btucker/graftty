@@ -8,7 +8,7 @@ struct AgentChatHostTests {
     private func endpoint(agent: String = "codex-1", thread: String = "thread-1") -> AgentChatEndpoint {
         AgentChatEndpoint(
             binding: AgentChatBinding(agentID: agent, assignmentID: "A", conversationID: thread),
-            socketPath: "/tmp/\(agent).sock", binaryPath: "/usr/bin/codex"
+            socketPath: "/tmp/\(agent).sock"
         )
     }
 
@@ -139,7 +139,7 @@ struct AgentChatHostTests {
         #expect(resolved == .endpoint(AgentChatEndpoint(
             binding: AgentChatBinding(agentID: agent.id, assignmentID: agent.assignmentID.uuidString,
                                       conversationID: "thread-1"),
-            socketPath: "/tmp/a.sock", binaryPath: "/usr/bin/codex"
+            socketPath: "/tmp/a.sock"
         )))
 
         func unavailable(_ resolution: AgentChatResolution) -> Bool {
@@ -180,20 +180,25 @@ struct AgentChatHostTests {
         var agent = ManagedAgent(name: "Antigravity", provider: .antigravity, parent: nil)
         agent.providerSessionID = "conv-1"
         #expect(AgentChatHost.offers(agent))
+        func record(_ transport: TeamAgentTransport) -> TeamPresenceRecord {
+            .init(teamID: "/repo", worktree: "/repo/wt", runtime: .antigravity,
+                  paneSessionName: "pane", pid: 1, processStartTimeMicroseconds: 2,
+                  registeredAt: Date(), transport: transport)
+        }
         let transport = TeamAgentTransport.antigravity(port: 6100, conversationID: "conv-1", tokenPath: "/t/1.token")
 
-        #expect(AgentChatHost.resolveAntigravity(agent: agent, transport: transport, serverIsRunning: true)
+        #expect(AgentChatHost.resolveAntigravity(agent: agent, record: record(transport), serverIsRunning: true)
             == .endpoint(AgentChatEndpoint(
                 binding: AgentChatBinding(agentID: agent.id, assignmentID: agent.assignmentID.uuidString,
                                           conversationID: "conv-1"),
-                target: .antigravity(port: 6100, conversationID: "conv-1", tokenPath: "/t/1.token")
+                target: .antigravity(port: 6100, conversationID: "conv-1", tokenPath: "/t/1.token", pid: 1, processStart: 2)
             )))
         let switched = TeamAgentTransport.antigravity(port: 6100, conversationID: "conv-2", tokenPath: "/t/1.token")
-        #expect(AgentChatHost.resolveAntigravity(agent: agent, transport: switched, serverIsRunning: true)
+        #expect(AgentChatHost.resolveAntigravity(agent: agent, record: record(switched), serverIsRunning: true)
             == .unavailable("The agent switched conversations. Reopen Chat once it settles."))
-        #expect(AgentChatHost.resolveAntigravity(agent: agent, transport: nil, serverIsRunning: false)
+        #expect(AgentChatHost.resolveAntigravity(agent: agent, record: nil, serverIsRunning: false)
             == .unavailable("This Antigravity session is not connected to Graftty, so Chat cannot attach to it."))
-        #expect(AgentChatHost.resolveAntigravity(agent: agent, transport: transport, serverIsRunning: false)
+        #expect(AgentChatHost.resolveAntigravity(agent: agent, record: record(transport), serverIsRunning: false)
             == .unavailable("This Antigravity session is not connected to Graftty, so Chat cannot attach to it."))
     }
 

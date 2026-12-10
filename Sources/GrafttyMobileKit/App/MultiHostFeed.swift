@@ -376,9 +376,12 @@ public final class MultiHostFeed {
     /// An interaction needs this host. True once its live rows have arrived.
     public func wake(_ host: Host) async -> Bool {
         guard let coordinator, await coordinator.connection(for: host, wake: .now) != nil else { return false }
-        for _ in 0..<50 {
-            if state.isLive(host.id) { return true }
-            try? await Task.sleep(for: .milliseconds(200))
+        coordinator.wakeWorktreeUpdates(for: host.id)
+        if state.isLive(host.id) { return true }
+        if let rows = try? await coordinator.worktreePanes(for: host, wake: .now) {
+            let frame = await coordinator.navigationSnapshot(for: host, matching: rows) ?? .snapshot(rows)
+            guard !Task.isCancelled, let currentHost = self.host(id: host.id) else { return false }
+            receive(.frame(frame), from: currentHost)
         }
         return state.isLive(host.id)
     }

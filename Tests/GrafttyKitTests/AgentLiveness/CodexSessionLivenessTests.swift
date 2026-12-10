@@ -8,7 +8,7 @@ struct CodexSessionLivenessTests {
         var queried: [String] = []
         private var concurrent = 0
         private(set) var peak = 0
-        func turnLiveness(binaryPath: String, socketPath: String, expectedCWD: String,
+        func turnLiveness(socketPath: String, expectedCWD: String,
                           target: CodexAppServerTarget) async -> AgentLiveness? {
             queried.append(target.threadID)
             concurrent += 1
@@ -18,7 +18,7 @@ struct CodexSessionLivenessTests {
             if target.threadID == "missing" { return nil }
             return target.threadID == "busy" ? .busy : .idle
         }
-        func deliver(binaryPath: String, socketPath: String, expectedCWD: String,
+        func deliver(socketPath: String, expectedCWD: String,
                      message: String) async throws -> CodexAppServerDeliveryResult {
             Issue.record("Liveness polling must only read provider state")
             throw CancellationError()

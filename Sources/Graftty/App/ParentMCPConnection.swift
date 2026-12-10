@@ -21,7 +21,7 @@ enum ParentMCPConnection {
                 throw MCPConnectionFailure.authorization
             }
             try parent.validate()
-            _ = try MCPProxyPolicy.load(from: file)
+            try validatePolicy(at: file)
         } catch { throw MCPConnectionFailure.authorization }
         let plan: HostProviderConnection
         do { plan = try await registry.prepareConnection(binding: .init(provider: configuration.provider, operationID: configuration.operationID), parent: parent) }
@@ -71,7 +71,7 @@ enum ParentMCPConnection {
                     guard current == parent, currentKey.publicKey.rawRepresentation == key.publicKey.rawRepresentation else {
                         throw MCPConnectionFailure.authorization
                     }
-                    _ = try MCPProxyPolicy.load(from: file)
+                    try validatePolicy(at: file)
                 } catch { throw MCPConnectionFailure.authorization }
                 guard await connection.state == .connected, !(await broker.isClosed) else { throw MCPConnectionFailure.unavailable }
                 try await Task.sleep(for: .seconds(1))
@@ -80,6 +80,14 @@ enum ParentMCPConnection {
             await broker.close(); await owned?.close(); await proxy?.stop()
             if case HostProviderConnectionError.authorization = error { throw MCPConnectionFailure.authorization }
             throw error
+        }
+    }
+    private static func validatePolicy(at file: URL) throws {
+        do {
+            _ = try MCPProxyPolicy.load(from: file)
+        } catch {
+            NSLog("[Graftty] MCP policy could not be loaded: %@", error.localizedDescription)
+            throw MCPConnectionFailure.authorization
         }
     }
 }

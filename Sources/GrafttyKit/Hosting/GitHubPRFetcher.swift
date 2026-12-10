@@ -225,7 +225,7 @@ public struct GitHubPRFetcher: PRFetcher {
         // GitHub's SSH-over-443 endpoint uses github.com for API requests.
         let apiHost = origin.host.lowercased() == "ssh.github.com" ? "github.com" : origin.host
         return [
-            "api", "graphql", "--hostname", apiHost,
+            "api", "graphql", "--hostname=\(apiHost)",
             "-f", "owner=\(origin.owner)", "-f", "repo=\(origin.repo)",
             "-f", "query=\(pullRequestQuery)",
         ]

@@ -367,7 +367,7 @@ struct AgentHookInstallerWrapperTests {
         }
     }
 
-    @Test("Codex wrapper starts an app-server, registers metadata, runs remote TUI, and cleans up.")
+    @Test("@spec AGENT-6.246: When a managed Codex session starts, the wrapper shall create a private app-server directory beneath a verified user runtime directory and remove it at normal exit.")
     func codexWrapperStartsAppServerAndRegistersMetadata() throws {
         let script = try AgentHookInstaller.codexWrapperScript(
             wrapperDirectory: "/Users/x/agent-hooks/bin",
@@ -375,9 +375,9 @@ struct AgentHookInstallerWrapperTests {
             codexHomeDirectory: "/Users/x/agent-hooks/codex-home"
         )
 
-        #expect(script.contains(#"_graftty_codex_socket_dir="${TMPDIR:-/tmp}/graftty-codex-app-server""#))
-        #expect(script.contains(#"_graftty_codex_socket="$_graftty_codex_socket_dir/$$.sock""#))
-        #expect(script.contains(#"_graftty_codex_app_server_log="$_graftty_codex_socket_dir/$$.log""#))
+        #expect(script.contains(#"mktemp -d "$_graftty_runtime/c.XXXXXXXX""#))
+        #expect(script.contains(#"_graftty_codex_socket="$_graftty_codex_socket_dir/s""#))
+        #expect(script.contains(#"_graftty_codex_app_server_log="$_graftty_codex_socket_dir/server.log""#))
         #expect(script.contains(#"_graftty_codex_should_use_app_server() {"#))
         #expect(script.contains(#"while [ "$#" -gt 0 ]; do"#))
         #expect(script.contains(#"--help|-h|--version|-V|--remote|--remote=*)"#))
@@ -853,7 +853,7 @@ struct AgentHookInstallerWrapperTests {
         defer { try? FileManager.default.removeItem(at: root) }
         // Keep Unix socket paths below sockaddr_un's length limit.
         let socketRoot = URL(fileURLWithPath: "/private/tmp/gw-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: socketRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: socketRoot, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: socketRoot) }
         let wrapperDirectory = root.appendingPathComponent("wrapper-bin", isDirectory: true)
         let realDirectory = root.appendingPathComponent("real-bin", isDirectory: true)
@@ -1059,9 +1059,10 @@ struct AgentHookInstallerWrapperTests {
             try? String(contentsOf: appServerConfigFile, encoding: .utf8),
             wasBlockedByManagedHomeLock,
             ((try? FileManager.default.contentsOfDirectory(
-                at: socketRoot.appendingPathComponent("graftty-codex-app-server"),
+                at: socketRoot.appendingPathComponent("graftty"),
                 includingPropertiesForKeys: nil
-            )) ?? []).filter { $0.pathExtension == "log" }.map(\.path)
+            )) ?? []).map { $0.appendingPathComponent("server.log") }
+                .filter { FileManager.default.fileExists(atPath: $0.path) }.map(\.path)
         )
     }
 
@@ -1090,7 +1091,7 @@ struct AgentHookInstallerWrapperTests {
         GRAFTTY_FAKE_CODEX_MODE=direct
         if [ "$1" = "--remote" ]; then
           case "$2" in
-            unix://*graftty-codex-app-server*)
+            unix://*/graftty/c.*/s)
               shift 2
               GRAFTTY_FAKE_CODEX_MODE=remote
               ;;

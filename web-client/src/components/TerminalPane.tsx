@@ -198,6 +198,7 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
     // reconnect and would cause the effect to re-run if promoted to
     // state, tearing down the Terminal we want to keep alive.
     let currentWs: WebSocket | null = null;
+    let credentialRequest: AbortController | null = null;
     let attempt = 0;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let ended = false;
@@ -367,13 +368,40 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
       }
     };
 
-    const connect = () => {
+    function scheduleReconnect() {
       if (disposed || ended) return;
+      setStatus('reconnecting');
+      const delay = nextBackoffMs(attempt);
+      attempt += 1;
+      reconnectTimer = setTimeout(connect, delay);
+    }
+
+    async function connect() {
+      if (disposed || ended || credentialRequest) return;
       if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
       // A fresh attach starts its own replay.
       clearPendingOutput();
 
-      const ws = new WebSocket(wsUrl);
+      let ws: WebSocket;
+      const request = new AbortController();
+      credentialRequest = request;
+      try {
+        const response = await fetch('/ws-token', {
+          credentials: 'same-origin',
+          headers: { 'X-Graftty-Request': '1' },
+          cache: 'no-store',
+          signal: request.signal,
+        });
+        if (!response.ok) throw new Error('WebSocket credential unavailable');
+        const credential = await response.text();
+        if (request.signal.aborted || disposed || ended) return;
+        ws = new WebSocket(wsUrl, ['graftty', `graftty-auth.${credential}`]);
+      } catch {
+        if (!request.signal.aborted) scheduleReconnect();
+        return;
+      } finally {
+        if (credentialRequest === request) credentialRequest = null;
+      }
       const clientID = generateWebClientID();
       ws.binaryType = 'arraybuffer';
       currentWs = ws;
@@ -434,13 +462,9 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
         if (!isCurrentSocket()) return;
         currentWs = null;
         clearActiveConnection(ws);
-        if (ended) return;
-        setStatus('reconnecting');
-        const delay = nextBackoffMs(attempt);
-        attempt += 1;
-        reconnectTimer = setTimeout(connect, delay);
+        scheduleReconnect();
       };
-    };
+    }
 
     // Re-run immediately when the tab re-foregrounds, rather than
     // waiting out the current backoff. Mobile browsers freeze timers
@@ -453,6 +477,8 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
       if (disposed || ended) return;
       if (document.visibilityState !== 'visible') return;
       if (currentWs && currentWs.readyState === WebSocket.OPEN) return;
+      credentialRequest?.abort();
+      credentialRequest = null;
       if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
       // Invalidate the old socket before closing it so its callbacks cannot
       // affect the replacement connection.
@@ -604,6 +630,7 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
 
     return () => {
       disposed = true;
+      credentialRequest?.abort();
       clearPendingOutput();
       if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
       // Removes every listener and observer registered with

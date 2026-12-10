@@ -1,7 +1,7 @@
 import Foundation
 
 /// Maps a Node `codex.js` launcher to the platform-native Codex executable
-/// that delivery should spawn; any other path is returned unchanged.
+/// that the CLI launch wrapper should start. Any other path is returned unchanged.
 public enum CodexDeliveryBinaryResolver {
     static var targetTriple: String {
         #if os(macOS)
@@ -108,13 +108,12 @@ public enum TeamCodexAppServerCore {
         ownerProcessStartTimeMicroseconds: Int64? = nil,
         registeredAt: Date
     ) throws -> CodexAppServerSessionRecord {
-        let deliveryBinaryPath = CodexDeliveryBinaryResolver.resolve(realBinaryPath)
         let record = CodexAppServerSessionRecord(
             teamID: teamID,
             worktree: worktree,
             paneSessionName: paneSessionName,
             socketPath: socketPath,
-            realBinaryPath: deliveryBinaryPath,
+            realBinaryPath: realBinaryPath,
             appServerPID: appServerPID,
             appServerProcessStartTimeMicroseconds: appServerProcessStartTimeMicroseconds,
             ownerPID: ownerPID,

@@ -152,9 +152,13 @@ public final class TrustedPeerStore: @unchecked Sendable {
         }) else {
             throw Error.duplicateFingerprint
         }
+        let previous = envelope.peers.first { $0.id == peer.id }
         envelope.peers.removeAll { $0.id == peer.id }
         envelope.peers.append(peer)
         try _save(envelope)
+        if let previous, previous.publicKey != peer.publicKey || previous.capabilities.portTunnel != peer.capabilities.portTunnel {
+            BrowserTunnelApprovalStore.shared.revoke(deviceID: peer.id)
+        }
     }
 
     /// Provider enrollment may add a new identity, but must never replace a key
@@ -189,6 +193,7 @@ public final class TrustedPeerStore: @unchecked Sendable {
         }
         envelope.peers.remove(at: idx)
         try _save(envelope)
+        BrowserTunnelApprovalStore.shared.revoke(deviceID: id)
     }
 
     /// Replaces the stored peer with the updated value. Throws `.notFound` if
@@ -202,8 +207,12 @@ public final class TrustedPeerStore: @unchecked Sendable {
         guard let idx = envelope.peers.firstIndex(where: { $0.id == peer.id }) else {
             throw Error.notFound
         }
+        let previous = envelope.peers[idx]
         envelope.peers[idx] = peer
         try _save(envelope)
+        if previous.capabilities.portTunnel != peer.capabilities.portTunnel || previous.publicKey != peer.publicKey {
+            BrowserTunnelApprovalStore.shared.revoke(deviceID: peer.id)
+        }
     }
 
     /// Returns the peer with the given ID, or `nil` if not found.

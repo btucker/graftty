@@ -10,8 +10,18 @@ import Testing
 private final class ChromeSmokePage: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
+    private let redirect: String?
+
+    init(redirect: String? = nil) { self.redirect = redirect }
+
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         guard case .end = unwrapInboundIn(data) else { return }
+        if let redirect {
+            let headers = HTTPHeaders([("Location", redirect), ("Content-Length", "0")])
+            context.write(wrapOutboundOut(.head(.init(version: .http1_1, status: .found, headers: headers))), promise: nil)
+            context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
+            return
+        }
         let html = """
         <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
         <style>body{margin:0;height:4000px}input{position:absolute;left:0;top:0;width:300px;height:60px}i{position:fixed;top:80px;animation:a .3s infinite alternate}@keyframes a{to{transform:translateX(80px)}}</style>
@@ -27,7 +37,45 @@ private final class ChromeSmokePage: ChannelInboundHandler, @unchecked Sendable 
 
 @Suite(.serialized)
 struct DedicatedChromeBackendTests {
-    @Test("@spec CHROME-1.18: When a dedicated Chrome process is still starting, the application shall allow up to fifteen seconds for its DevTools endpoint to appear while honoring cancellation and detecting process exit.", .timeLimit(.minutes(1)))
+    @Test("@spec CHROME-1.21: If the dedicated Chrome child does not exit after the debugging pipe closes, then the application shall terminate and reap that child.", .timeLimit(.minutes(1)))
+    func reapsChildThatIgnoresPipeEOF() async throws {
+        let pipe = try ChromeDebugPipe.launch(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["60"])
+        pipe.stop()
+        #expect(await pipe.waitForExit())
+    }
+
+    @Test("@spec CHROME-1.20: When dedicated Chrome follows an HTTP redirect, the application shall enforce the same destination policy used for its initial connection.", .timeLimit(.minutes(1)))
+    func blocksUnapprovedRedirect() async throws {
+        let directory = URL.temporaryDirectory.appendingPathComponent("graftty-chrome-redirect-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let backend = DedicatedChromeBackend(testProfile: directory, allowLoopback: false)
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let destination = try await ServerBootstrap(group: group).childChannelInitializer { channel in
+            channel.pipeline.configureHTTPServerPipeline().flatMap { channel.pipeline.addHandler(ChromeSmokePage()) }
+        }.bind(host: "127.0.0.1", port: 0).get()
+        let destinationURL = "http://127.0.0.1:\(try #require(destination.localAddress?.port))/"
+        let redirect = try await ServerBootstrap(group: group).childChannelInitializer { channel in
+            channel.pipeline.configureHTTPServerPipeline().flatMap { channel.pipeline.addHandler(ChromeSmokePage(redirect: destinationURL)) }
+        }.bind(host: "127.0.0.1", port: 0).get()
+        do {
+            let redirectPort = try #require(redirect.localAddress?.port)
+            await backend.setLocalDestinationAuthorization {
+                Int($0.port) == redirectPort ? $0.numericHost : nil
+            }
+            _ = try await backend.perform(.launch(url: "http://127.0.0.1:\(redirectPort)/"), authorize: { true })
+            try await expectValue("location.href", equals: "chrome-error://chromewebdata/", backend: backend)
+        } catch {
+            await backend.shutdown()
+            try? await group.shutdownGracefully()
+            throw error
+        }
+        await backend.shutdown()
+        try await redirect.close().get()
+        try await destination.close().get()
+        try await group.shutdownGracefully()
+    }
+
+    @Test("@spec CHROME-1.18: When a dedicated Chrome process is still starting, the application shall allow up to fifteen seconds for the DevTools pipe to respond while honoring cancellation and detecting process exit.", .timeLimit(.minutes(1)))
     func slowColdLaunch() async throws {
         let root = URL.temporaryDirectory.appendingPathComponent("graftty-slow-chrome-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -81,7 +129,7 @@ struct DedicatedChromeBackendTests {
         try FileManager.default.removeItem(at: root)
     }
 
-    @Test("@spec CHROME-1.7: When a host Chrome OAuth launch succeeds but its viewer reply is lost, the application shall preserve the original state and callback URL and select the same host tab on reconnection without relaunching it.", .timeLimit(.minutes(1)))
+    @Test("@spec CHROME-1.7: When a host Chrome OAuth launch succeeds but its viewer reply is lost, the application shall preserve the original state and callback URL and select the same host tab if the viewer reconnects to the running profile.", .timeLimit(.minutes(1)))
     func nativeOfferLostReplyReconnect() async throws {
         let root = URL.temporaryDirectory.appendingPathComponent("graftty-native-offer-\(UUID())")
         let profile = root.appendingPathComponent(String(repeating: "b", count: 64))
@@ -110,13 +158,17 @@ struct DedicatedChromeBackendTests {
             #expect(retried.state?.selectedTabID == tab)
             #expect(retried.state?.tabs.count == lost.state?.tabs.count)
             #expect(try await backend.evaluateForTesting("location.href") == original)
-            // Recreate the production backend as after a host app restart while Chrome survives.
+            // A new host uses a new pipe and refuses to replay a recorded offer.
+            await backend.shutdownForTesting()
             rehydrated = DedicatedChromeBackend(testProfile: profile)
             let freshBroker = ChromeTabBroker(authorize: { _, _ in "/test-worktree" }, makeBackend: { [newBackend = rehydrated!] _ in newBackend })
-            let restored = await freshBroker.handle(request, peerID: "trusted", viewerID: UUID())
-            #expect(restored.error == nil)
-            #expect(restored.state?.selectedTabID == tab)
-            #expect(restored.state?.tabs.count == lost.state?.tabs.count)
+            let freshViewer = UUID()
+            let restored = await freshBroker.handle(request, peerID: "trusted", viewerID: freshViewer)
+            #expect(restored.error?.contains("Start a new sign-in on the host.") == true)
+            #expect(restored.state == nil)
+            let fresh = await freshBroker.handle(.init(target: "pane", action: .list), peerID: "trusted", viewerID: freshViewer)
+            #expect(fresh.error == nil)
+            #expect(fresh.state?.tabs.map(\.url) == ["about:blank"])
 
         } catch {
             await rehydrated?.shutdownForTesting()
@@ -143,16 +195,10 @@ struct DedicatedChromeBackendTests {
         let port = try #require(server.localAddress?.port)
         let broker = ChromeTabBroker(authorize: { _, peer in peer == "trusted" ? "/test-worktree" : nil }, makeBackend: { _ in backend })
         let viewer = UUID()
-        var debugPort: Int?
         do {
             let launched = await broker.handle(.init(target: "pane", action: .launch(url: "http://127.0.0.1:\(port)")), peerID: "trusted", viewerID: viewer)
             #expect(launched.error == nil)
-            let endpoint = try String(contentsOf: directory.appendingPathComponent("DevToolsActivePort"), encoding: .utf8)
-            debugPort = endpoint.split(separator: "\n").first.flatMap { Int($0) }
-            #expect(ChromeDebugPortRegistry.shared.contains(port: try #require(debugPort)))
-            // Simulate registry initialization in a restarted host app.
-            let restored = ChromeDebugPortRegistry(profileRoot: root)
-            #expect(restored.contains(port: try #require(debugPort)))
+            #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("DevToolsActivePort").path))
             let tab = try #require(launched.state?.selectedTabID)
             var frame: ChromeTabFrame?
             for _ in 0..<30 {
@@ -200,17 +246,10 @@ struct DedicatedChromeBackendTests {
             let stale = await broker.handle(.init(target: "pane", action: .text(tabID: "obsolete", text: "wrong")), peerID: "trusted", viewerID: secondViewer)
             #expect(stale.error != nil)
             await broker.disconnect(viewerID: secondViewer)
-            #expect(ChromeDebugPortRegistry.shared.contains(port: try #require(debugPort)))
             await backend.shutdownForTesting()
-            #expect(!ChromeDebugPortRegistry.shared.contains(port: try #require(debugPort)))
-            #expect(!restored.contains(port: try #require(debugPort)))
             let restarted = await broker.handle(.init(target: "pane", action: .launch(url: "http://127.0.0.1:\(port)")), peerID: "trusted", viewerID: UUID())
             #expect(restarted.error == nil)
-            let restartedEndpoint = try String(contentsOf: directory.appendingPathComponent("DevToolsActivePort"), encoding: .utf8)
-            let restartedPort = try #require(restartedEndpoint.split(separator: "\n").first.flatMap { Int($0) })
-            #expect(ChromeDebugPortRegistry.shared.contains(port: restartedPort))
-            if restartedPort != debugPort { #expect(!ChromeDebugPortRegistry.shared.contains(port: try #require(debugPort))) }
-            debugPort = restartedPort
+            #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("DevToolsActivePort").path))
         } catch {
             await backend.shutdownForTesting()
             try? await server.close().get(); try? await group.shutdownGracefully()
@@ -218,7 +257,6 @@ struct DedicatedChromeBackendTests {
             throw error
         }
         await backend.shutdownForTesting()
-        #expect(!ChromeDebugPortRegistry.shared.contains(port: try #require(debugPort)))
         try await server.close().get(); try await group.shutdownGracefully()
         try FileManager.default.removeItem(at: root)
     }

@@ -248,10 +248,19 @@ public final class GitAutoTracking {
         let deadline = GitCommandDeadline(timeout: .seconds(20))
         let resolved = await GitOriginDefaultBranch.resolve(repoPath: repo.path, deadline: deadline, using: executor)
         guard let branch = resolved ?? repo.defaultBranchHint, !branch.isEmpty else { return nil }
+        return await readTips(branch: branch, repoPath: repo.path, deadline: deadline, using: executor)
+    }
+
+    static func readTips(
+        branch: String,
+        repoPath: String,
+        deadline: GitCommandDeadline,
+        using executor: CLIExecutor?
+    ) async -> Snapshot {
         func commits(_ refs: [String]) async -> [String] {
             // A later corrupt object can fail the command after Git prints a valid tip.
             guard let result = try? await GitRunner.capture(
-                args: ["rev-parse", "--revs-only", "--end-of-options"] + refs, at: repo.path,
+                args: ["rev-parse", "--revs-only", "--end-of-options"] + refs, at: repoPath,
                 timeout: deadline.remaining(), using: executor
             ) else { return [] }
             let ids = result.stdout.split(separator: "\n")
@@ -297,7 +306,8 @@ public final class GitAutoTracking {
             func budgeted() -> GitCommand {
                 let deadline = GitCommandDeadline(timeout: timeout)
                 return { args in
-                    let out = try await GitRunner.captureAll(args: args, at: path, timeout: deadline.remaining(), using: executor)
+                    let out = try await GitRunner.captureAll(args: args, at: path, timeout: deadline.remaining(),
+                                                             allowSSH: args.first == "pull", using: executor)
                     guard out.exitCode == 0 else {
                         throw GitFailure(output: [out.stderr, out.stdout]
                             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -309,7 +319,7 @@ public final class GitAutoTracking {
             }
             let git = budgeted()
             // Never pull a feature branch in the main checkout.
-            guard try await git(["branch", "--show-current"])
+            guard !branch.isEmpty, branch.utf8.first != 0x2D, try await git(["branch", "--show-current"])
                 .trimmingCharacters(in: .whitespacesAndNewlines) == branch else { return false }
             // Stashing would discard a merge, cherry-pick, or revert that is
             // waiting to be committed.
@@ -364,7 +374,7 @@ public final class GitAutoTracking {
         do {
             // An explicit merge keeps unpushed main-checkout commits from
             // stopping the pull when no pull.rebase preference is set.
-            _ = try await git(["pull", "--no-edit", "--no-rebase", "origin", branch])
+            _ = try await git(["pull", "--no-edit", "--no-rebase", "--", "origin", "refs/heads/\(branch)"])
         } catch {
             let restore = restoring()
             // A conflicted merge needs resolving before the changes return.

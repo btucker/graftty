@@ -21,12 +21,15 @@ struct LinuxProcessStatTests {
         }
     }
 
-    @Test("@spec REMOTE-23.3: When querying a running host process, the application shall return a stable start identity, its parent PID, and its current working directory.")
+    @Test("@spec REMOTE-23.3: When querying a running host process, the application shall return a stable start identity, its parent PID, its process name, and its current working directory.")
     func readsOwnProcess() throws {
         let pid = ProcessInfo.processInfo.processIdentifier
         let identity = try #require(ProcessIdentityReader.startTimeMicroseconds(ofPID: pid))
         #expect(ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) == identity)
         #expect(ProcessAncestryReader.entry(forPID: pid)?.parentPID == getppid())
+        let name = try #require(ProcessAncestryReader.entry(forPID: pid)?.processName)
+        #expect(ProcessAncestryReader.processName(forPID: pid) == name)
+        #expect(ProcessAncestryReader.processName(forPID: Int32.max) == nil)
         #expect(PIDCwdReader.cwd(ofPID: pid) == FileManager.default.currentDirectoryPath)
         #expect(ProcessIdentityReader.startTimeMicroseconds(ofPID: Int32.max) == nil)
     }

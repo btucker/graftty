@@ -447,24 +447,29 @@ final class RemoteMacConnectionRegistry {
     func forwardedURL(identity: RemoteMacIdentity, host: String, port: Int) async throws -> URL {
         guard let entry = entries[identity] else { throw ConnectionError.notConnected(identity) }
         let key = ForwardKey(connectionID: entry.id, host: host, port: port)
-        let attempt: ForwardAttempt
-        if let existing = portForwards[key] { attempt = existing }
-        else {
-            attempt = ForwardAttempt(task: Task { try await entry.connection.forwardLocalPort(host: host, port: port) })
-            portForwards[key] = attempt
-        }
-        do {
-            let forward = try await attempt.task.value
-            guard entries[identity]?.id == entry.id else {
-                forward.stop()
-                throw ConnectionError.connectionTerminated(identity)
+        for _ in 0..<2 {
+            let attempt: ForwardAttempt
+            if let existing = portForwards[key] { attempt = existing }
+            else {
+                attempt = ForwardAttempt(task: Task { try await entry.connection.forwardLocalPort(host: host, port: port) })
+                portForwards[key] = attempt
             }
-            return URL(string: "http://127.0.0.1:\(forward.localPort)/")!
-        } catch {
-            if portForwards[key]?.id == attempt.id { portForwards[key] = nil }
-            if let forward = try? await attempt.task.value { forward.stop() }
-            throw error
+            do {
+                let forward = try await attempt.task.value
+                guard entries[identity]?.id == entry.id else {
+                    forward.stop()
+                    throw ConnectionError.connectionTerminated(identity)
+                }
+                if forward.refreshIdleTimeout() {
+                    return URL(string: "http://127.0.0.1:\(forward.localPort)/")!
+                }
+                if portForwards[key]?.id == attempt.id { portForwards[key] = nil }
+            } catch {
+                if portForwards[key]?.id == attempt.id { portForwards[key] = nil }
+                throw error
+            }
         }
+        throw ConnectionError.connectionTerminated(identity)
     }
 
     func sendPaneControl(

@@ -81,6 +81,20 @@ struct RemoteBranchStoreTests {
         #expect(snapshot.defaultBranch == "master")
     }
 
+    @Test func combinedRefScanRejectsLeadingDash() {
+        let snapshot = RemoteBranchStore.parseCombinedRefs("""
+        refs/heads/-topic\t1\t\t
+        refs/heads/main\t1\trefs/remotes/origin/-topic\t
+        refs/remotes/origin/-topic\t2\t\t
+        refs/remotes/origin/HEAD\t\t\trefs/remotes/origin/-topic
+        refs/remotes/origin/main\t1\t\t
+        """)
+        #expect(snapshot.localBranches.map(\.name) == ["main"])
+        #expect(snapshot.remoteBranches.map(\.name) == ["main"])
+        #expect(snapshot.upstreams.isEmpty)
+        #expect(snapshot.defaultBranch == "main")
+    }
+
     @Test("""
     @spec PERF-1.64: When the recurring branch poll parses Git ref output, the application shall scan UTF-8 delimiters and preserve branch order, names, dates, upstreams, tips, and the default branch.
     """, arguments: ["\n", "\r", "\r\n", "\u{B}", "\u{C}", "\u{85}", "\u{2028}", "\u{2029}"])
@@ -812,7 +826,7 @@ private final class CombinedRefScanExecutor: CLIExecutor, @unchecked Sendable {
         lock.withLock {
             _invocations.append(Invocation(
                 command: command,
-                args: args,
+                args: gitCommandArguments(args),
                 directory: directory
             ))
         }

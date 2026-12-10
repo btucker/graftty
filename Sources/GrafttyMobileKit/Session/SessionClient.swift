@@ -194,6 +194,8 @@ public final class SessionClient {
     // Each open owns the socket until hello completes.
     @ObservationIgnored private var wsReadyTask: Task<WebSocketClient?, Never>?
     @ObservationIgnored private var initialViewportWaiter: CheckedContinuation<Void, Never>?
+    @ObservationIgnored private var pendingPauseFlush: (id: UUID, wait: @Sendable (Duration) async -> Void)?
+    public nonisolated static let defaultPauseFlushTimeout: Duration = TerminalSessionClient.defaultPauseFlushTimeout
     private var receiveTask: Task<Void, Never>?
     /// Decoupled PTY binary consumer so control/page frames (`.ownership`,
     /// `.grid`, `.page`, `.unavailable`, `.resumeAck`) dispatch immediately
@@ -255,6 +257,8 @@ public final class SessionClient {
     /// layout tick; no view reads it, so don't churn observers.
     @ObservationIgnored
     private var lastIOSViewport: (cols: UInt16, rows: UInt16)?
+    @ObservationIgnored
+    private var seededInitialViewport: (cols: UInt16, rows: UInt16)?
     @ObservationIgnored
     private var hasInitialPhysicalViewport = false
     /// IOS-4.43: pixel size of `lastIOSViewport`'s grid, sent with owner
@@ -559,6 +563,21 @@ public final class SessionClient {
         resumeInitialViewportWaiter()
     }
 
+    /// Seeds a cached or estimated initial viewport before `start()` so
+    /// `spawnOpenTask` can begin `openTerminalSession` immediately in parallel
+    /// with UIKit view mount instead of blocking behind `initialViewportWaiter`.
+    /// Kept separate from `hasInitialPhysicalViewport` / `lastIOSViewport` so
+    /// pre-layout placeholder callbacks cannot overwrite it or emit premature
+    /// `ownerResize` frames; once layout finishes, `physicalViewportDidBecomeReady`
+    /// reconciles exact dimensions and pixel geometry.
+    public func seedInitialViewport(
+        cols: UInt16,
+        rows: UInt16
+    ) {
+        seededInitialViewport = (max(1, cols), max(1, rows))
+        resumeInitialViewportWaiter()
+    }
+
     private func resumeInitialViewportWaiter() {
         let waiter = initialViewportWaiter
         initialViewportWaiter = nil
@@ -570,6 +589,11 @@ public final class SessionClient {
         let cols = max(1, viewport.columns)
         let rows = max(1, viewport.rows)
         nativeGrid = GridSize(cols: cols, rows: rows)
+        // Before the mounted view confirms its real physical layout, ignore
+        // unconfirmed pre-layout placeholder sizes (e.g. 1x1 / 31x10) so they
+        // cannot overwrite the seeded viewport or trigger premature ownerResize.
+        guard confirmedPhysicalViewport || !requiresInitialPhysicalViewport
+                || role == .preview || hasInitialPhysicalViewport else { return }
         guard snapshotCanvasGrid == nil,
               !awaitingOwnerViewport || confirmedPhysicalViewport else { return }
         lastIOSViewport = (cols, rows)
@@ -1000,7 +1024,7 @@ public final class SessionClient {
             await withCheckedContinuation { continuation in
                 guard let self, self.isCurrentTransport(generation), !Task.isCancelled,
                       self.requiresInitialPhysicalViewport, self.role != .preview,
-                      !self.hasInitialPhysicalViewport else {
+                      !self.hasInitialPhysicalViewport, self.seededInitialViewport == nil else {
                     continuation.resume()
                     return
                 }
@@ -1078,6 +1102,9 @@ public final class SessionClient {
     private func helloGrid() -> (cols: UInt16, rows: UInt16) {
         if let viewport = lastIOSViewport {
             return viewport
+        }
+        if let seeded = seededInitialViewport {
+            return seeded
         }
         if let grid = authoritativeGrid {
             return (grid.cols, grid.rows)
@@ -1542,7 +1569,23 @@ public final class SessionClient {
         visibilitySendTask = nil
     }
 
+    public var hasPendingPauseFlush: Bool { pendingPauseFlush != nil }
+
+    public func waitForPendingPauseFlush(timeout: Duration = defaultPauseFlushTimeout) async {
+        guard let pending = pendingPauseFlush else { return }
+        await pending.wait(timeout)
+        if pendingPauseFlush?.id == pending.id {
+            pendingPauseFlush = nil
+        }
+    }
+
+    public func suspendAndFlush(timeout: Duration = defaultPauseFlushTimeout) async {
+        suspend()
+        await waitForPendingPauseFlush(timeout: timeout)
+    }
+
     public func stop() {
+        pendingPauseFlush = nil
         pendingResumeCursor = nil
         streamIncarnation = 0
         streamMutationEpoch = 0
@@ -1561,6 +1604,7 @@ public final class SessionClient {
     private func suspend(preserveForFastResume: Bool) {
         guard !stopped else { return }
         stopped = true
+        pendingPauseFlush = nil
         if preserveForFastResume, streamIncarnation != 0 {
             pendingResumeCursor = TerminalResumeCursor(
                 incarnation: streamIncarnation,
@@ -1591,7 +1635,11 @@ public final class SessionClient {
         if let activeWS = ws {
             ws = nil
             if preserveForFastResume, activeWS.supportsWebControlTextFrames {
-                activeWS.closeAfterPause()
+                if let flushing = activeWS as? any PauseFlushingWebSocketClient {
+                    pendingPauseFlush = (UUID(), flushing.beginCloseAfterPause())
+                } else {
+                    activeWS.closeAfterPause()
+                }
             } else {
                 activeWS.close()
             }
@@ -1635,6 +1683,7 @@ public final class SessionClient {
         // zmx session merely because a background/foreground cycle calls
         // suspendAll()/resumeAll().
         guard stopped, connectionState != .ended else { return }
+        pendingPauseFlush = nil
         stopped = false
         startTransport()
     }

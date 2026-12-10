@@ -1,5 +1,10 @@
 import Foundation
 import GrafttyProtocol
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 /// Parent-local definitions. Never encode this policy into worker configuration.
 public struct MCPProxyPolicy: Codable, Sendable {
@@ -20,11 +25,40 @@ public struct MCPProxyPolicy: Codable, Sendable {
     public var grants: [Grant]
     public init(servers: [String: Server], grants: [Grant]) { self.servers = servers; self.grants = grants }
 
+    private enum PolicyFileError: LocalizedError, CustomStringConvertible {
+        case unsafeDirectory
+        case unsafeFile
+
+        var description: String {
+            switch self {
+            case .unsafeDirectory:
+                "The MCP policy must be in a real directory owned by you with group and other write access disabled."
+            case .unsafeFile:
+                "The MCP policy must be a regular file you own with mode 0600, a single hard link, and a size at most 1 MiB."
+            }
+        }
+
+        var errorDescription: String? { description }
+    }
+
     public static func load(from file: URL) throws -> Self {
-        let metadata = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard metadata.isRegularFile == true, metadata.isSymbolicLink != true,
-              let size = metadata.fileSize, size <= 1024 * 1024 else { throw MCPProxyError.unauthorized }
-        return try JSONDecoder().decode(Self.self, from: Data(contentsOf: file))
+        guard file.isFileURL else { throw PolicyFileError.unsafeFile }
+        let parent: Int32
+        do {
+            parent = try LocalIPC.openOwnedDirectory(file.deletingLastPathComponent().path, disallowedMode: 0o022)
+        } catch let error as POSIXError where [.EACCES, .EINVAL, .ELOOP, .ENOTDIR].contains(error.code) {
+            throw PolicyFileError.unsafeDirectory
+        }
+        defer { close(parent) }
+        let data: Data
+        do {
+            data = try LocalIPC.readRegularFile(
+                directoryFD: parent, name: file.lastPathComponent, limit: 1 << 20, privateMode: true
+            )
+        } catch let error as POSIXError where [.EACCES, .EFBIG, .EINVAL, .ELOOP, .ENOTDIR].contains(error.code) {
+            throw PolicyFileError.unsafeFile
+        }
+        return try JSONDecoder().decode(Self.self, from: data)
     }
 
     public func authorize(_ scope: MCPProxyScope, peer: RemoteMacConnectionSummary.ID, now: Date = Date()) throws -> Server {

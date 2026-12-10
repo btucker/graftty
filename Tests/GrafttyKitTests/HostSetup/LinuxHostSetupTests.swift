@@ -158,13 +158,21 @@ struct LinuxHostSetupTests {
         #expect(LinuxHostSetupError.remoteFailure("Permission denied (publickey).").localizedDescription.contains("ssh-agent"))
     }
 
-    @Test("@spec REMOTE-21.6: When Linux setup validates a plan, the application shall reject overlapping destination names, relative destination roots, and origins containing private URL credentials.")
+    @Test("@spec REMOTE-21.6: When Linux setup validates a plan, the application shall reject overlapping destination names, relative destination roots, origins containing private URL credentials, origins starting with a hyphen, and invalid SSH URL usernames.")
     func planValidation() throws {
         let project = LinuxHostProject(localPath: "/tmp/repo", branch: "main", directoryName: "app")
         #expect(throws: LinuxHostSetupError.self) { try LinuxHostSetup.validateProjects([project, project], destinationRoot: "/tmp/projects") }
         #expect(throws: LinuxHostSetupError.self) { try LinuxHostSetup.validateProjects([project], destinationRoot: "relative") }
         #expect(throws: LinuxHostSetupError.self) { try LinuxHostSetup.validateOrigin("https://token@example.com/repo.git") }
         #expect(throws: LinuxHostSetupError.self) { try LinuxHostSetup.validateOrigin("https://alice:password@example.com/repo.git") }
+        #expect(throws: LinuxHostSetupError.self) { try LinuxHostSetup.validateOrigin("-origin") }
+        #expect(throws: LinuxHostSetupError.self) { try LinuxHostSetup.validateOrigin("ssh://-user@example.com/repo.git") }
+        #expect(throws: LinuxHostSetupError.self) { try LinuxHostSetup.validateOrigin("ssh://%2Duser@example.com/repo.git") }
+        #expect(throws: LinuxHostSetupError.self) { try LinuxHostSetup.validateOrigin("git+ssh://-user@example.com/repo.git") }
+        #expect(throws: LinuxHostSetupError.self) { try LinuxHostSetup.validateOrigin("ssh+git://-user@example.com/repo.git") }
+        #expect(throws: LinuxHostSetupError.self) { try LinuxHostSetup.validateOrigin("ssh://dev%20user@example.com/repo.git") }
+        #expect(throws: LinuxHostSetupError.self) { try PairedProjectSetup.source("ssh://-user@github.com/org/repo.git") }
+        try LinuxHostSetup.validateOrigin("ssh://dev_user-1@example.com/repo.git")
         try LinuxHostSetup.validateOrigin("git@example.com:org/repo.git")
     }
     @Test("@spec REMOTE-21.30: When setting up a new runner whose archive listens on Tailcat, the application shall bind its SSH and HTTP listeners to loopback; if the archive predates Tailcat, then the application shall bind them to all interfaces so the Mac can reach them directly.",

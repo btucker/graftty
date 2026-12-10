@@ -16,8 +16,8 @@ struct WebServerIntegrationTests {
         return dir
     }
 
-    @Test func webSocketAttachStartsInResolvedWorktreeDirectory() async throws {
-        if skipInCI() { return }
+    @Test("@spec WEB-3.8: While a client uses the browser WebSocket transport, the application shall assign it the web display client kind regardless of client declarations.")
+    func webSocketAttachesAsWebAndOutlivesTheAuthorizationDeadline() async throws {
         let root = URL(fileURLWithPath: "/tmp")
             .appendingPathComponent("zmx-web-cwd-\(UUID().uuidString.prefix(8))", isDirectory: true)
         let worktree = root.appendingPathComponent("repo/.worktrees/feature", isDirectory: true)
@@ -31,40 +31,49 @@ struct WebServerIntegrationTests {
         try """
         #!/bin/sh
         printf 'cwd:%s\\n' "$PWD"
+        sleep 3
+        printf 'after-authorization-deadline\\n'
         sleep 1
         """.write(to: fakeZmx, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeZmx.path)
 
         let sessionName = "graftty-cwd-test"
+        let ownershipStore = SessionDisplayOwnershipStore()
         let server = WebServer(
             config: WebServer.Config(
                 port: 0,
                 zmxExecutable: fakeZmx,
                 zmxDir: zmxDir,
-                sessionWorktreeProvider: { requested in
-                    requested == sessionName ? worktree.path : nil
-                }
+                registeredSessionProvider: { requested in
+                    requested == sessionName ? .init(worktreePath: worktree.path) : nil
+                },
+                displayOwnershipStore: ownershipStore
             ),
             auth: WebServer.AuthPolicy(isAllowed: { _ in true }),
             bindAddresses: ["127.0.0.1"],
             tlsProvider: try makeTestTLSProvider()
         )
+        server.preAuthDeadlineForTests = .seconds(2)
         try server.start()
         defer { server.stop() }
         guard case let .listening(_, port) = server.status else {
             Issue.record("server not listening"); return
         }
 
-        let url = URL(string: "wss://localhost:\(port)/ws?session=\(sessionName)")!
+        var request = try await fixtureWebSocketRequest(port: port, sessionName: sessionName)
+        request.setValue("ios", forHTTPHeaderField: "X-Graftty-Client-Kind")
         let wsSession = trustAllSession()
         defer { wsSession.invalidateAndCancel() }
-        let wsTask = wsSession.webSocketTask(with: url)
+        let wsTask = wsSession.webSocketTask(with: request)
         wsTask.resume()
-        let text = try await Self.readUntil(task: wsTask, marker: "repo/.worktrees/feature", deadline: 3.0)
-        wsTask.cancel(with: .goingAway, reason: nil)
+        defer { wsTask.cancel(with: .goingAway, reason: nil) }
+        try await Self.claimControl(task: wsTask, clientID: "fixture-web-client", declaredKind: .ios)
+        let text = try await Self.readUntil(task: wsTask, marker: "after-authorization-deadline", deadline: 6.0)
 
         #expect(expectedCwds.contains(where: { text.contains("cwd:\($0)") }),
                 "WebSocket zmx attach should start in resolved worktree; saw \(text.count) bytes: \(text)")
+        #expect(text.contains("after-authorization-deadline"))
+        #expect(ownershipStore.snapshot(sessionName: sessionName).ownerKind == .web)
     }
 
     /// `WEB-5.6`: The server must handle a client dropping its WebSocket
@@ -90,8 +99,13 @@ struct WebServerIntegrationTests {
         let zmxDir = try Self.scopedZmxDir()
         defer { try? FileManager.default.removeItem(at: zmxDir) }
 
+        let sessionName = "graftty-it\(UUID().uuidString.prefix(6).lowercased())"
+        let cwd = FileManager.default.currentDirectoryPath
         let server = WebServer(
-            config: WebServer.Config(port: 0, zmxExecutable: zmx, zmxDir: zmxDir),
+            config: WebServer.Config(
+                port: 0, zmxExecutable: zmx, zmxDir: zmxDir,
+                registeredSessionProvider: { $0 == sessionName ? .init(worktreePath: cwd) : nil }
+            ),
             auth: WebServer.AuthPolicy(isAllowed: { _ in true }),
             bindAddresses: ["127.0.0.1"],
             tlsProvider: try makeTestTLSProvider()
@@ -102,13 +116,12 @@ struct WebServerIntegrationTests {
             Issue.record("server not listening"); return
         }
 
-        let sessionName = "graftty-it\(UUID().uuidString.prefix(6).lowercased())"
-        let url = URL(string: "wss://localhost:\(port)/ws?session=\(sessionName)")!
+        let request = try await fixtureWebSocketRequest(port: port, sessionName: sessionName)
 
         // First attach — creates the daemon session.
         let wsSession = trustAllSession()
         defer { wsSession.invalidateAndCancel() }
-        let first = wsSession.webSocketTask(with: url)
+        let first = wsSession.webSocketTask(with: request)
         first.resume()
         try await Self.claimControl(task: first, clientID: "web-it-first")
         try await first.send(.data(Data("echo ONE\n".utf8)))
@@ -124,7 +137,7 @@ struct WebServerIntegrationTests {
         // re-attach by name.
         try await Task.sleep(nanoseconds: 500_000_000)
 
-        let second = wsSession.webSocketTask(with: url)
+        let second = wsSession.webSocketTask(with: request)
         second.resume()
         try await Self.claimControl(task: second, clientID: "web-it-second")
         try await second.send(.data(Data("echo TWO\n".utf8)))
@@ -148,7 +161,7 @@ struct WebServerIntegrationTests {
         deadline seconds: Double
     ) async throws -> String {
         let cancelTask = Task {
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            try await Task.sleep(for: .seconds(seconds))
             task.cancel(with: .goingAway, reason: nil)
         }
         defer { cancelTask.cancel() }
@@ -171,11 +184,13 @@ struct WebServerIntegrationTests {
         return String(data: collected, encoding: .utf8) ?? ""
     }
 
-    private static func claimControl(task: URLSessionWebSocketTask, clientID: String) async throws {
+    private static func claimControl(
+        task: URLSessionWebSocketTask, clientID: String, declaredKind: DisplayClientKind = .web
+    ) async throws {
         let id = DisplayClientID(clientID)
         try await task.send(.string(WebControlEnvelope.hello(
             clientID: id,
-            kind: .web,
+            kind: declaredKind,
             role: .interactive,
             visible: true,
             cols: 80,
@@ -183,7 +198,7 @@ struct WebServerIntegrationTests {
         ).encoded()))
         try await task.send(.string(WebControlEnvelope.takeControl(
             clientID: id,
-            kind: .web,
+            kind: declaredKind,
             cols: 80,
             rows: 24
         ).encoded()))
@@ -206,8 +221,13 @@ struct WebServerIntegrationTests {
         let zmxDir = try Self.scopedZmxDir()
         defer { try? FileManager.default.removeItem(at: zmxDir) }
 
+        let sessionName = "graftty-it\(UUID().uuidString.prefix(6).lowercased())"
+        let cwd = FileManager.default.currentDirectoryPath
         let server = WebServer(
-            config: WebServer.Config(port: 0, zmxExecutable: zmx, zmxDir: zmxDir),
+            config: WebServer.Config(
+                port: 0, zmxExecutable: zmx, zmxDir: zmxDir,
+                registeredSessionProvider: { $0 == sessionName ? .init(worktreePath: cwd) : nil }
+            ),
             auth: WebServer.AuthPolicy(isAllowed: { _ in true }),
             bindAddresses: ["127.0.0.1"],
             tlsProvider: try makeTestTLSProvider()
@@ -218,11 +238,10 @@ struct WebServerIntegrationTests {
             Issue.record("server not listening"); return
         }
 
-        let sessionName = "graftty-it\(UUID().uuidString.prefix(6).lowercased())"
-        let url = URL(string: "wss://localhost:\(port)/ws?session=\(sessionName)")!
+        let request = try await fixtureWebSocketRequest(port: port, sessionName: sessionName)
         let wsSession = trustAllSession()
         defer { wsSession.invalidateAndCancel() }
-        let wsTask = wsSession.webSocketTask(with: url)
+        let wsTask = wsSession.webSocketTask(with: request)
         wsTask.resume()
 
         try await Self.claimControl(task: wsTask, clientID: "web-it-echo")
