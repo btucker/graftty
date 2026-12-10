@@ -485,10 +485,10 @@ private final class OptCountingCLIExecutor: CLIExecutor, @unchecked Sendable {
     }
 
     func run(command: String, args: [String], at directory: String, timeout: Duration?) async throws -> CLIOutput {
-        let normalized = gitCommandArguments(args)
+        let subcommand = gitCommandArguments(args)
         let shouldFail: Bool = lock.withLock {
-            invocations.append(normalized)
-            if normalized.first == "for-each-ref", _failForEachRefOnce {
+            invocations.append(subcommand)
+            if subcommand.first == "for-each-ref", _failForEachRefOnce {
                 _failForEachRefOnce = false
                 return true
             }

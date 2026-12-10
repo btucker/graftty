@@ -158,6 +158,7 @@ final class AppServices {
         // recovery window can only be leftovers from a prior app crash.
         WorktreeAgentLaunchCommand.pruneStalePromptFiles()
         self.socketServer = SocketServer(socketPath: socketPath)
+        self.socketServer.allowsHostConfirmation = true
 
         self.worktreeMonitor = WorktreeMonitor()
         // The 5s stats, 10s remote-ref, and 30s PR ticks align every

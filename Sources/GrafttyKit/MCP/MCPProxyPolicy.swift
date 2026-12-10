@@ -12,12 +12,27 @@ public struct MCPProxyPolicy: Codable, Sendable {
         case stdio(executable: String, arguments: [String], environmentKeys: [String])
         case http(url: URL, bearerTokenEnvironment: String?)
     }
+    public struct Authorization: Equatable, Sendable {
+        public let server: Server
+        // MCP identifiers compare byte-for-byte, including across a policy reload.
+        let allowedTools: Set<Data>?
+
+        public init(server: Server, allowedTools: [String]? = nil) {
+            self.server = server
+            self.allowedTools = allowedTools.map { Set($0.map { Data($0.utf8) }) }
+        }
+    }
+
     public struct Grant: Codable, Sendable {
         public var scope: MCPProxyScope
         public var host: RemoteMacConnectionSummary.ID
         public var expiresAt: Date
         public var revoked: Bool
-        public init(scope: MCPProxyScope, host: RemoteMacConnectionSummary.ID, expiresAt: Date, revoked: Bool = false) {
+        /// Restricts tools/list and tools/call. An omitted list permits all tools and an
+        /// empty list permits none. Other MCP methods retain their normal behavior.
+        public var allowedTools: [String]?
+        public init(scope: MCPProxyScope, host: RemoteMacConnectionSummary.ID, expiresAt: Date, revoked: Bool = false, allowedTools: [String]? = nil) {
+            self.allowedTools = allowedTools
             self.scope = scope; self.host = host; self.expiresAt = expiresAt; self.revoked = revoked
         }
     }
@@ -62,6 +77,13 @@ public struct MCPProxyPolicy: Codable, Sendable {
     }
 
     public func authorize(_ scope: MCPProxyScope, peer: RemoteMacConnectionSummary.ID, now: Date = Date()) throws -> Server {
+        let grant = try authorizeGrant(scope, peer: peer, now: now)
+        // Legacy callers cannot enforce tool restrictions.
+        guard grant.allowedTools == nil else { throw MCPProxyError.unauthorized }
+        return grant.server
+    }
+
+    public func authorizeGrant(_ scope: MCPProxyScope, peer: RemoteMacConnectionSummary.ID, now: Date = Date()) throws -> Authorization {
         guard grants.count <= 4096, servers.count <= 256,
               Set(grants.map(\.scope.grantID)).count == grants.count,
               let grant = grants.first(where: { $0.scope.grantID == scope.grantID }), !grant.revoked,
@@ -75,6 +97,6 @@ public struct MCPProxyPolicy: Codable, Sendable {
               let entry = servers.first(where: { $0.key.utf8.elementsEqual(scope.serverID.utf8) }) else {
             throw MCPProxyError.unauthorized
         }
-        return entry.value
+        return Authorization(server: entry.value, allowedTools: grant.allowedTools)
     }
 }

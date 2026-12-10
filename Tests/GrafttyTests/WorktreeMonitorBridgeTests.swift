@@ -622,7 +622,8 @@ private final class CountingBridgeCLIExecutor: CLIExecutor, @unchecked Sendable 
     private var invocations: [[String]] = []
 
     var forEachRefCount: Int {
-        lock.withLock { invocations.filter { $0.first == "for-each-ref" }.count }
+        let prefix = GitRunner.arguments(["for-each-ref"])
+        return lock.withLock { invocations.filter { $0.starts(with: prefix) }.count }
     }
 
     func run(command: String, args: [String], at directory: String) async throws -> CLIOutput {
