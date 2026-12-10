@@ -2,31 +2,6 @@ import AppKit
 import Combine
 import GrafttyKit
 
-/// Tracks whether any paired device or remote viewer is actively observing
-/// this Mac's workspace state (panes-state subscriptions or remote terminal
-/// attachments), so background pollers can back off while the Mac is inactive
-/// without delaying paired-device updates.
-@MainActor
-final class RemoteObserverActivity {
-    private var activeSources: Set<String> = []
-    var onChange: (@MainActor (_ hasActiveObserver: Bool) -> Void)?
-
-    var hasActiveObserver: Bool { !activeSources.isEmpty }
-
-    func setActive(_ active: Bool, for source: String) {
-        let wasActive = !activeSources.isEmpty
-        if active {
-            activeSources.insert(source)
-        } else {
-            activeSources.remove(source)
-        }
-        let isActive = !activeSources.isEmpty
-        if isActive != wasActive {
-            onChange?(isActive)
-        }
-    }
-}
-
 /// A one-shot GCD timer tracks the next deadline independently of the Swift
 /// executor. Only one tick runs at a time, including when a pressure change
 /// or an explicit refresh arrives while an asynchronous tick is in flight.
@@ -39,13 +14,14 @@ final class PollingTicker: PollingTickerLike {
     private let inactiveInterval: Duration?
     private let pressure: MacMemoryPressure
     private let criticalBehavior: CriticalBehavior
+    private let notificationCenter: NotificationCenter
+    private let initialIsActiveProvider: @MainActor () -> Bool
     private let pauseWhenInactive: @MainActor () -> Bool
     private let keepActiveCadence: @MainActor () -> Bool
-    private let isAppActive: @MainActor () -> Bool
     private var timer: DispatchSourceTimer?
     private var tickTask: Task<Void, Never>?
     private var observers = Set<AnyCancellable>()
-    private var isInactive = false
+    private var isAppActive: Bool
     private var paused = false
     private var pulseRequested = false
     private var lastTick: ContinuousClock.Instant?
@@ -55,17 +31,20 @@ final class PollingTicker: PollingTickerLike {
         inactiveInterval: Duration? = nil,
         pressure: MacMemoryPressure? = nil,
         criticalBehavior: CriticalBehavior = .pause,
+        notificationCenter: NotificationCenter = .default,
+        initialIsActive: @MainActor @escaping () -> Bool = { true },
         pauseWhenInactive: @MainActor @escaping () -> Bool = { true },
-        keepActiveCadence: @MainActor @escaping () -> Bool = { false },
-        isAppActive: @MainActor @escaping () -> Bool = { !(NSApp?.isRunning == true && NSApp?.isActive == false) }
+        keepActiveCadence: @MainActor @escaping () -> Bool = { false }
     ) {
         self.interval = interval
         self.inactiveInterval = inactiveInterval
         self.pressure = pressure ?? .shared
         self.criticalBehavior = criticalBehavior
+        self.notificationCenter = notificationCenter
+        self.initialIsActiveProvider = initialIsActive
+        self.isAppActive = initialIsActive()
         self.pauseWhenInactive = pauseWhenInactive
         self.keepActiveCadence = keepActiveCadence
-        self.isAppActive = isAppActive
     }
 
     /// Agent activity also supplies Mobile snapshots while the Mac is inactive.
@@ -77,6 +56,8 @@ final class PollingTicker: PollingTickerLike {
         guard timer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
         self.timer = timer
+        self.isAppActive = initialIsActiveProvider()
+        self.paused = !isAppActive && pauseWhenInactive()
         timer.setEventHandler { [weak self, weak timer] in
             guard let self, let timer, self.timer === timer, self.tickTask == nil else { return }
             self.tickTask = Task { @MainActor [weak self] in
@@ -94,8 +75,6 @@ final class PollingTicker: PollingTickerLike {
             }
         }
         installObservers()
-        isInactive = !isAppActive()
-        paused = isInactive && pauseWhenInactive()
         scheduleNextTick()
         timer.activate()
     }
@@ -108,8 +87,8 @@ final class PollingTicker: PollingTickerLike {
         observers.removeAll()
         lastTick = nil
         pulseRequested = false
-        isInactive = false
         paused = false
+        isAppActive = initialIsActiveProvider()
     }
 
     func pulse() {
@@ -117,16 +96,19 @@ final class PollingTicker: PollingTickerLike {
         scheduleNextTick()
     }
 
-    /// Re-evaluates the scheduled deadline after an external cadence input
-    /// (such as a paired device connecting or disconnecting) changes.
-    func refreshCadence() {
+    /// Re-evaluates `pauseWhenInactive()` and `keepActiveCadence()` against the
+    /// current app activation state so external observer transitions (such as a
+    /// paired client connecting or disconnecting while the Mac app is inactive)
+    /// can wake, pause, or adjust cadence immediately.
+    func reevaluatePauseState() {
+        paused = !isAppActive && pauseWhenInactive()
         scheduleNextTick()
     }
 
     func delayUntilTick(after lastTick: ContinuousClock.Instant?, now: ContinuousClock.Instant = .now) -> Duration? {
         guard !paused else { return nil }
         let baseInterval: Duration
-        if isInactive, let inactiveInterval, !keepActiveCadence() {
+        if !isAppActive, let inactiveInterval, !keepActiveCadence() {
             baseInterval = inactiveInterval
         } else {
             baseInterval = interval
@@ -157,19 +139,18 @@ final class PollingTicker: PollingTickerLike {
     private func installObservers() {
         pressure.changes.removeDuplicates().sink { [weak self] _ in self?.scheduleNextTick() }
             .store(in: &observers)
-        let center = NotificationCenter.default
+        let center = notificationCenter
         center.publisher(for: NSApplication.didBecomeActiveNotification).receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.isInactive = false
-                self?.paused = false
-                self?.scheduleNextTick()
+                guard let self else { return }
+                self.isAppActive = true
+                self.reevaluatePauseState()
             }.store(in: &observers)
         center.publisher(for: NSApplication.didResignActiveNotification).receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self else { return }
-                self.isInactive = true
-                self.paused = self.pauseWhenInactive()
-                self.scheduleNextTick()
+                self.isAppActive = false
+                self.reevaluatePauseState()
             }.store(in: &observers)
     }
 }

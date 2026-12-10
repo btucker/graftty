@@ -67,10 +67,12 @@ final class AppServices {
     /// web (/ws) and SSH-over-WebRTC attach paths; consulted by Mac pane
     /// backends to scope the IOS-12.1 silent gate to multi-device sessions.
     let remoteAttachmentRegistry: RemoteAttachmentRegistry
-    /// Tracks whether any paired device or remote viewer is actively observing
-    /// workspace state so inactive background pollers keep full cadence for
-    /// paired devices and back off when idle.
-    let remoteObserverActivity = RemoteObserverActivity()
+    /// Tracks active remote/paired observers (SSH feeds, authenticated peers,
+    /// attached remote terminals, and Web Access `/worktrees/panes` pollers)
+    /// so inactive background pollers (ports and divergence stats) can pause or
+    /// back off with no observers and resume immediately when a paired client
+    /// connects.
+    let portScanObservers = PortScanObserverTracker()
     /// Process-wide display ownership state shared by web/iOS bridge
     /// connections and, once wired, native Mac panes.
     let displayOwnershipStore: SessionDisplayOwnershipStore
@@ -180,18 +182,7 @@ final class AppServices {
             let records = (try? await OffMainIO.run { try codexSessions.listAll() }) ?? []
             return await codexLiveness.sample(records: records, client: CodexAppServerClient(timeout: 2))
         })
-        let remoteAttachmentRegistry = RemoteAttachmentRegistry()
-        self.remoteAttachmentRegistry = remoteAttachmentRegistry
-        let remoteObserverActivity = self.remoteObserverActivity
-        remoteAttachmentRegistry.onHasActiveAttachmentsChange = { [weak remoteObserverActivity, weak remoteAttachmentRegistry] _ in
-            Task { @MainActor in
-                guard let remoteObserverActivity, let remoteAttachmentRegistry else { return }
-                remoteObserverActivity.setActive(
-                    remoteAttachmentRegistry.hasActiveAttachments,
-                    for: "terminal-attachments"
-                )
-            }
-        }
+        self.remoteAttachmentRegistry = RemoteAttachmentRegistry()
         self.displayOwnershipStore = SessionDisplayOwnershipStore()
         self.cliWorktreeCreations = CLIWorktreeCreationStore()
         self.cliWorktreeRemovals = CLIWorktreeRemovalStore()

@@ -64,23 +64,23 @@ struct PollingTickerTests {
     @Test("@spec DIVERGE-4.8: While the Mac is inactive and memory pressure is below critical, the application shall continue polling divergence stats.")
     func statsTickerBacksOffWhenInactiveAndWakesPromptlyForActiveOrPairedDevice() async throws {
         let pressure = MacMemoryPressure()
-        let observerActivity = RemoteObserverActivity()
+        let center = NotificationCenter()
+        let observerActivity = PortScanObserverTracker()
         let ticker = PollingTicker(
             interval: .seconds(5),
             inactiveInterval: .seconds(15),
             pressure: pressure,
+            notificationCenter: center,
+            initialIsActive: { true },
             pauseWhenInactive: { false },
-            keepActiveCadence: { observerActivity.hasActiveObserver }
+            keepActiveCadence: { observerActivity.hasRemoteObservers }
         )
-        observerActivity.onChange = { [weak ticker] _ in
-            ticker?.refreshCadence()
+        observerActivity.addObserver { [weak ticker] _ in
+            ticker?.reevaluatePauseState()
         }
         var ticks = 0
         ticker.start { ticks += 1 }
-        defer {
-            ticker.stop()
-            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
-        }
+        defer { ticker.stop() }
 
         let lastTick = ContinuousClock.now
         let atThreeSeconds = lastTick.advanced(by: .seconds(3))
@@ -91,7 +91,7 @@ struct PollingTickerTests {
 
         // Inactive Mac without a paired device keeps polling (not paused),
         // backing off to the 15-second inactive cadence.
-        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+        center.post(name: NSApplication.didResignActiveNotification, object: nil)
         try await Task.sleep(for: .milliseconds(30))
         #expect(ticker.delayUntilTick(after: lastTick, now: atThreeSeconds) == .seconds(12))
         #expect(ticker.delayUntilTick(after: lastTick, now: atSixSeconds) == .seconds(9))
@@ -105,16 +105,16 @@ struct PollingTickerTests {
 
         // When a paired device / remote observer connects while inactive,
         // cadence returns to 5s immediately (0 delay once >= 5s has elapsed).
-        observerActivity.setActive(true, for: "local-panes")
+        observerActivity.setPanesFeedSubscribers(feed: .local, count: 1)
         #expect(ticker.delayUntilTick(after: lastTick, now: atThreeSeconds) == .seconds(2))
         #expect(ticker.delayUntilTick(after: lastTick, now: atSixSeconds) == .zero)
 
         // Disconnecting the paired device restores the 15s inactive backoff.
-        observerActivity.setActive(false, for: "local-panes")
+        observerActivity.setPanesFeedSubscribers(feed: .local, count: 0)
         #expect(ticker.delayUntilTick(after: lastTick, now: atSixSeconds) == .seconds(9))
 
         // Returning to active wakes immediately when >= 5s elapsed since lastTick.
-        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
         try await Task.sleep(for: .milliseconds(30))
         #expect(ticker.delayUntilTick(after: lastTick, now: atSixSeconds) == .zero)
 
@@ -123,9 +123,10 @@ struct PollingTickerTests {
             interval: .seconds(5),
             inactiveInterval: .seconds(15),
             pressure: pressure,
+            notificationCenter: center,
+            initialIsActive: { false },
             pauseWhenInactive: { false },
-            keepActiveCadence: { false },
-            isAppActive: { false }
+            keepActiveCadence: { false }
         )
         backgroundTicker.start {}
         defer { backgroundTicker.stop() }

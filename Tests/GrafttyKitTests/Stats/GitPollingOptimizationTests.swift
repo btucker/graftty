@@ -434,26 +434,6 @@ struct GitPollingOptimizationTests {
         #expect(shallowCounter.commandCount("rev-list") == revListsFirstShallow * 2, "shallow headless repo must bypass commit stats cache")
     }
 
-    @Test func remoteAttachmentRegistryReportsGlobalActiveTransitions() {
-        let registry = RemoteAttachmentRegistry()
-        let transitions = MutableBox<[Bool]>([])
-        registry.onHasActiveAttachmentsChange = { value in
-            transitions.withValue { $0.append(value) }
-        }
-
-        #expect(!registry.hasActiveAttachments)
-        registry.attach(sessionName: "s1")
-        #expect(registry.hasActiveAttachments)
-        registry.attach(sessionName: "s2")
-        registry.attach(sessionName: "s1")
-        registry.detach(sessionName: "s1")
-        registry.detach(sessionName: "s2")
-        #expect(registry.hasActiveAttachments)
-        registry.detach(sessionName: "s1")
-        #expect(!registry.hasActiveAttachments)
-        #expect(transitions.value == [true, false])
-    }
-
     private func makeClonedRepoWithPeer() throws -> (root: URL, clone: URL, other: URL) {
         let (root, clone, upstream) = try makeClonedRepo(defaultBranch: "main")
         let other = root.appendingPathComponent("other")
