@@ -6,10 +6,7 @@ import GrafttyRemoteClient
 import SwiftUI
 
 /// @spec IPAD-1.1
-/// Regular-width iPad layout. NavigationSplitView with a worktree
-/// sidebar (host header + WorktreeListContent) and a detail column
-/// showing the selected worktree's live sessions in device-local tabs,
-/// splits, and a terminal drawer.
+/// When `horizontalSizeClass == .regular`, the iPad application shall render `IPadRootLayout` (two-column tiled split view) in place of the compact-width `NavigationStack`.
 public struct IPadRootLayout: View {
     private var railIsCollapsed: Bool {
         SidebarLayoutPolicy.railCollapsed(preference: appState.sidebarNavigation.railCollapsed, isMobile: true, windowWidth: appState.navigationWindowWidth)
@@ -60,20 +57,25 @@ public struct IPadRootLayout: View {
         let selectionGeneration = appState.worktreeList.selectionGeneration
         let displayedHostID = selectedHost?.id
         let displayedWorktreePath = appState.selectedWorktreePath
-        // `.balanced` locks in column-style (sidebar permanently to the
-        // left of the detail) rather than letting iPad heuristics pick
-        // `.prominentDetail` (overlay). `columnVisibility` is bound to
-        // appState so the system's sidebar-toggle button can flip it back
-        // to `.all` after a user collapse — without the binding there'd
-        // be no way to re-show a hidden sidebar.
+        // `RegularSplitView` configures `UISplitViewController` with `.tile`
+        // split behavior (sidebar permanently beside detail) rather than letting
+        // iPad heuristics pick an overlay presentation. `columnVisibility` is
+        // bound to `appState` so the system's sidebar-toggle button can flip it
+        // back to `.all` after a user collapse.
         //
         // @spec IPAD-1.20: While `IPadRootLayout` is presented, iPad shall paint the terminal theme background behind the sidebar while keeping terminal content bounded to the detail column.
         ZStack {
             appState.theme.background.ignoresSafeArea()
-            NavigationSplitView(columnVisibility: Binding(
-                get: { appState.columnVisibility },
-                set: { appState.columnVisibility = $0 }
-            )) {
+            RegularSplitView(
+                columnVisibility: Binding(
+                    get: { appState.columnVisibility },
+                    set: { appState.columnVisibility = $0 }
+                ),
+                minSidebarWidth: projectRailWidth + 220,
+                idealSidebarWidth: max(projectRailWidth + 280, appState.sidebarWidth),
+                maxSidebarWidth: 676,
+                isDarkTheme: appState.theme.isDark
+            ) {
                 Group {
                     if let feed, !feed.hosts.isEmpty {
                         WorktreeListContent(
@@ -113,19 +115,13 @@ public struct IPadRootLayout: View {
                 }
                 // IPAD-1.12: explicit 1pt trailing border separates the
                 // sidebar from the detail column (Mac's NSSplitView draws
-                // this automatically; iPad's NavigationSplitView does not).
+                // this automatically; iPad's split view does not).
                 .overlay(alignment: .trailing) {
                     Rectangle()
                         .fill(appState.theme.foreground.opacity(0.15))
                         .frame(width: 1)
                         .ignoresSafeArea()
                 }
-                .publishSidebarWidth()
-                .navigationSplitViewColumnWidth(
-                    min: projectRailWidth + 220,
-                    ideal: max(projectRailWidth + 280, appState.sidebarWidth),
-                    max: 676
-                )
             } detail: {
                 IPadDetailColumn(
                     host: selectedHost,
@@ -158,16 +154,16 @@ public struct IPadRootLayout: View {
                 .background(appState.theme.background)
             }
         }
-        .navigationSplitViewStyle(.balanced)
         // IPAD-1.8: route the host's ghostty theme through SwiftUI's
         // color scheme so the system-rendered sidebar-toggle button
         // (and other built-in chrome) picks contrast that matches the
         // sidebar text color rather than the OS-level appearance.
         .preferredColorScheme(appState.theme.isDark ? .dark : .light)
-        .background(GeometryReader { geometry in
-            Color.clear.onAppear { appState.navigationWindowWidth = geometry.size.width }
-                .onChange(of: geometry.size.width) { _, width in appState.navigationWindowWidth = width }
-        })
+        .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { width in
+            if appState.navigationWindowWidth != width {
+                appState.navigationWindowWidth = width
+            }
+        }
         .persistSidebarWidth(to: Binding(
             get: { appState.sidebarWidth },
             set: { width in
