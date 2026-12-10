@@ -414,7 +414,7 @@ struct MainWindow: View {
             ensureVisibleSurfaces(for: path)
             setWorktreeSurfacesVisible(!NSApp.isHidden, worktreePath: path)
         }
-        .onChange(of: remoteMacsModel.worktreePanesByRemote) { _, snapshots in
+        .onReceive(remoteMacsModel.worktreePanesDidChange) { snapshots in
             remoteViewer.reconcile(worktreePanesByRemote: snapshots)
             retryPendingRemoteNotificationActivation()
         }

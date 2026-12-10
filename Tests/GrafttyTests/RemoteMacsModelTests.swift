@@ -437,6 +437,63 @@ struct RemoteMacsModelTests {
         #expect(!(await model.sidebarRelaySnapshot()).worktrees.isEmpty)
     }
 
+    @Test func identicalPaneSnapshotDoesNotPublishObjectWillChange() async throws {
+        let remote = try remoteMac()
+        let identity = RemoteMacIdentity(remote)
+        let recorder = RemoteMacsModelManagementRecorder(response: .repositories([]))
+        let (model, registry) = try await projectControlModel(remotes: [remote], recorder: recorder)
+        defer { model.disconnect(identity: identity) }
+        let row = WorktreePanes(
+            path: "/repo/worktree", displayName: "branch", repoDisplayName: "Project",
+            repositoryID: "/repo", displayBranch: "branch", state: .running,
+            isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil
+        )
+        registry.onPaneSnapshot(identity, [row])
+        var notifications = 0
+        var paneChanges = 0
+        let subscription = model.objectWillChange.sink { notifications += 1 }
+        let changeSubscription = model.worktreePanesDidChange.sink { _ in paneChanges += 1 }
+        defer {
+            subscription.cancel()
+            changeSubscription.cancel()
+        }
+
+        for _ in 0..<5 {
+            registry.onPaneSnapshot(identity, [row])
+        }
+        #expect(notifications == 0)
+        #expect(paneChanges == 0)
+
+        let updated = WorktreePanes(
+            path: "/repo/worktree", displayName: "branch", repoDisplayName: "Project",
+            repositoryID: "/repo", displayBranch: "branch-2", state: .running,
+            isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil
+        )
+        registry.onPaneSnapshot(identity, [updated])
+        #expect(notifications == 1)
+        #expect(paneChanges == 1)
+
+        // Recovering a failed pane feed with the same snapshot clears the failure and restores relay authority.
+        registry.onPaneFeedFailure(identity, "snapshot timed out")
+        #expect((await model.sidebarRelaySnapshot()).worktrees.isEmpty)
+        let paneChangesBeforeRecovery = paneChanges
+        registry.onPaneSnapshot(identity, [updated])
+        #expect(model.paneFeedFailure(for: identity) == nil)
+        #expect(!(await model.sidebarRelaySnapshot()).worktrees.isEmpty)
+        #expect(paneChanges == paneChangesBeforeRecovery)
+
+        // Disconnecting clears cached rows and emits once; a repeated disconnect emits nothing.
+        let paneChangesBeforeDisconnect = paneChanges
+        model.disconnect(identity: identity)
+        #expect(paneChanges == paneChangesBeforeDisconnect + 1)
+        #expect(model.worktreePanesByRemote[identity] == nil)
+
+        let notificationsBeforeRepeatDisconnect = notifications
+        model.disconnect(identity: identity)
+        #expect(paneChanges == paneChangesBeforeDisconnect + 1)
+        #expect(notifications == notificationsBeforeRepeatDisconnect)
+    }
+
     @Test("pane-only recovery restores health and relay authority, and manual disconnect cancels its retries", .timeLimit(.minutes(1)))
     func paneFeedRecoversWithoutRedialAndStopsAfterDisconnect() async throws {
         let remote = try remoteMac()

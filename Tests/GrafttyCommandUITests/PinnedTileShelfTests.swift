@@ -163,5 +163,99 @@ struct PinnedTileShelfTests {
         let grid = NSHostingView(rootView: Color.clear.frame(width: 200, height: 120).pinnedTileShelf())
         #expect(grid.fittingSize == CGSize(width: 200 + 2 * PinnedTileShelf.inset, height: 120 + 2 * PinnedTileShelf.inset))
     }
+
+    private func mergedPinnedRow(
+        path: String,
+        name: String,
+        hostID: String,
+        hostLabel: String,
+        isMainCheckout: Bool
+    ) -> MergedWorktreeRow {
+        let panes = WorktreePanes(
+            path: path, displayName: name, repoDisplayName: "App", repositoryID: "/repo",
+            displayBranch: name, state: .running, isMainCheckout: isMainCheckout, prBadge: nil, stats: nil,
+            attentionText: nil, layout: nil,
+            origin: WorktreeOrigin(deviceID: RemoteDeviceID(value: hostID), deviceLabel: hostLabel, relayDepth: 0),
+            sidebar: SidebarWorktreeMetadata(id: "\(hostID):\(path)", projectID: "\(hostID):/repo", isPinned: true)
+        )
+        return MergedWorktreeList.build(
+            rows: [panes],
+            availability: { _ in .reachable },
+            projectIsOnSeveralHosts: true
+        ).pinned[0]
+    }
+
+    @Test func shelfContentCollapsesOnlyWhenExpandedPileDisappears() async throws {
+        let localID = RemoteDeviceID(value: "local")
+        let localMain = mergedPinnedRow(path: "/repo", name: "main", hostID: "local", hostLabel: "Mac", isMainCheckout: true)
+        let remoteMain = mergedPinnedRow(path: "/repo", name: "main", hostID: "remote", hostLabel: "Studio", isMainCheckout: true)
+        let singleRow = mergedPinnedRow(path: "/repo/wt", name: "feature", hostID: "local", hostLabel: "Mac", isMainCheckout: false)
+
+        var collapses = 0
+        func makeContent(items: [PinnedTileItem], expandedPileID: String?) -> some View {
+            PinnedTileShelfContent(
+                items: items,
+                expandedPileID: expandedPileID,
+                columns: PinnedTile.macColumns,
+                spacing: 6,
+                onCollapse: { collapses += 1 },
+                single: { row in Text(row.relativeName) },
+                pile: { pile in Text(pile.baseWord) },
+                fanned: { _, row in Text(row.relativeName) }
+            )
+            .frame(width: 240, height: 140)
+        }
+
+        let withPile = PinnedTilePile.items(from: [localMain, remoteMain], localDeviceID: localID)
+        let host = NSHostingView(rootView: makeContent(items: withPile, expandedPileID: "main"))
+        host.frame = CGRect(x: 0, y: 0, width: 240, height: 140)
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(collapses == 0)
+
+        // Updating items while keeping the expanded pile must not trigger collapse.
+        let withExtraSingle = PinnedTilePile.items(from: [localMain, remoteMain, singleRow], localDeviceID: localID)
+        host.rootView = makeContent(items: withExtraSingle, expandedPileID: "main")
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(collapses == 0)
+
+        // Removing the second host dissolves the pile and must collapse it.
+        let withoutPile = PinnedTilePile.items(from: [localMain, singleRow], localDeviceID: localID)
+        host.rootView = makeContent(items: withoutPile, expandedPileID: "main")
+        host.layoutSubtreeIfNeeded()
+        for _ in 0..<40 where collapses == 0 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(collapses == 1)
+    }
+
+    @Test func pinnedTileShelfCacheMemoizesPerProjectionAndUpdatesLabelsOnSelectionChange() {
+        let localID = RemoteDeviceID(value: "local")
+        let rowA = mergedPinnedRow(path: "/repo", name: "main", hostID: "local", hostLabel: "Mac", isMainCheckout: true)
+        let rowB = mergedPinnedRow(path: "/repo", name: "feature", hostID: "remote", hostLabel: "Studio", isMainCheckout: true)
+        let clashingSingle = mergedPinnedRow(path: "/repo/wt", name: "feature", hostID: "local", hostLabel: "Mac", isMainCheckout: false)
+        let rows = [rowA, rowB, clashingSingle]
+        final class Token {}
+        let token1 = Token()
+        let cache = PinnedTileShelfCache()
+
+        let first = cache.entry(for: token1, projectID: "p", rows: rows, localDeviceID: localID, selectedRowID: nil)
+        let second = cache.entry(for: token1, projectID: "p", rows: rows, localDeviceID: localID, selectedRowID: nil)
+        #expect(first.items == second.items)
+        #expect(first.labels.words == second.labels.words)
+        // With rowA ("main") on top of pile, clashingSingle ("feature") does not clash.
+        #expect(first.labels.badges[clashingSingle.id] ?? nil == nil)
+
+        // Selecting rowB ("feature") puts "feature" on top of the pile, so clashingSingle now needs its host badge.
+        let selected = cache.entry(for: token1, projectID: "p", rows: rows, localDeviceID: localID, selectedRowID: rowB.id)
+        #expect(selected.items == first.items)
+        #expect(selected.labels.badges[clashingSingle.id] ?? nil == "Mac")
+
+        // New projection token invalidates old entries cleanly.
+        let token2 = Token()
+        let refreshed = cache.entry(for: token2, projectID: "p", rows: [clashingSingle], localDeviceID: localID, selectedRowID: nil)
+        #expect(refreshed.items.count == 1)
+    }
 }
 #endif

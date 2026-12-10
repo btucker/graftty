@@ -160,6 +160,18 @@ private struct StageDropDelegate: DropDelegate {
 }
 
 #if os(macOS)
+final class WorkspaceTabDragPasteboardWriter: LazyJSONPasteboardWriter {
+    static let pasteboardType = NSPasteboard.PasteboardType(WorkspaceTabDrag.contentType.identifier)
+    let session: String
+
+    init(session: String) {
+        self.session = session
+        super.init(pasteboardType: Self.pasteboardType) {
+            try? JSONEncoder().encode(WorkspaceTabDrag(session))
+        }
+    }
+}
+
 /// Buttons can consume the mouse press before SwiftUI starts a drag on Mac.
 /// Reuse the sidebar's native press/drag handling while keeping the Button's
 /// keyboard and accessibility action and passing through contextual clicks.
@@ -174,12 +186,8 @@ private struct WorkspaceTabDragSourceOverlay: NSViewRepresentable {
     }
 
     func updateNSView(_ view: SidebarRowDragSourceView, context: Context) {
-        let item = NSPasteboardItem()
-        if let data = try? JSONEncoder().encode(WorkspaceTabDrag(session)),
-           item.setData(data, forType: .init(WorkspaceTabDrag.contentType.identifier)) {
-            view.pasteboardWriter = item
-        } else {
-            view.pasteboardWriter = nil
+        if (view.pasteboardWriter as? WorkspaceTabDragPasteboardWriter)?.session != session {
+            view.pasteboardWriter = WorkspaceTabDragPasteboardWriter(session: session)
         }
         view.onClick = onSelect
     }

@@ -42,6 +42,7 @@ final class RemoteMacsModel: ObservableObject {
     private var hostSnapshotSavedAt: [RemoteDeviceID: Date] = [:]
     private var pinGeneration: UInt64 = 0
     @Published private(set) var worktreePanesByRemote: [RemoteMacIdentity: [WorktreePanes]] = [:]
+    let worktreePanesDidChange = PassthroughSubject<[RemoteMacIdentity: [WorktreePanes]], Never>()
     @Published private(set) var repositoriesByRemote:
         [RemoteMacIdentity: [RemoteRepositoryInfo]] = [:]
     @Published private(set) var notificationActivation:
@@ -169,10 +170,7 @@ final class RemoteMacsModel: ObservableObject {
             guard self.connectionStates[identity] != .needsPairing else {
                 self.stopPaneFeedRecovery(identity: identity)
                 self.invalidatePaneControlQueue(for: identity)
-                self.worktreePanesByRemote[identity] = nil
-                self.repositoriesByRemote[identity] = nil
-                self.resetNotificationSnapshot(for: identity)
-                self.refreshRelayRoutes()
+                self.clearRemoteState(for: identity)
                 return
             }
             switch state {
@@ -186,10 +184,7 @@ final class RemoteMacsModel: ObservableObject {
             self.conversationBackups.removeValue(forKey: identity)?.cancel()
             self.stopPaneFeedRecovery(identity: identity)
             self.invalidatePaneControlQueue(for: identity)
-            self.worktreePanesByRemote[identity] = nil
-            self.repositoriesByRemote[identity] = nil
-            self.resetNotificationSnapshot(for: identity)
-            self.refreshRelayRoutes()
+            self.clearRemoteState(for: identity)
         }
     }
 
@@ -263,7 +258,9 @@ final class RemoteMacsModel: ObservableObject {
 
     private func stopPaneFeedRecovery(identity: RemoteMacIdentity) {
         paneFeedRecoveries.removeValue(forKey: identity)?.task.cancel()
-        paneFeedFailures[identity] = nil
+        if paneFeedFailures[identity] != nil {
+            paneFeedFailures[identity] = nil
+        }
     }
 
     deinit { for recovery in paneFeedRecoveries.values { recovery.task.cancel() } }
@@ -528,10 +525,7 @@ final class RemoteMacsModel: ObservableObject {
     private func prepareForExplicitReconnect(identity: RemoteMacIdentity) {
         stopPaneFeedRecovery(identity: identity)
         invalidatePaneControlQueue(for: identity)
-        worktreePanesByRemote[identity] = nil
-        repositoriesByRemote[identity] = nil
-        resetNotificationSnapshot(for: identity)
-        refreshRelayRoutes()
+        clearRemoteState(for: identity)
     }
 
     private func performConnect(
@@ -575,10 +569,7 @@ final class RemoteMacsModel: ObservableObject {
             if attemptIsCurrent || terminalCallbackFinishedAttempt {
                 connectAttemptIDs[identity] = nil
                 connectionStates[identity] = requiresPairing ? .needsPairing : .failed
-                worktreePanesByRemote[identity] = nil
-                repositoriesByRemote[identity] = nil
-                resetNotificationSnapshot(for: identity)
-                refreshRelayRoutes()
+                clearRemoteState(for: identity)
             }
             if connectAttempts[identity]?.id == attemptID {
                 connectAttempts[identity] = nil
@@ -612,11 +603,10 @@ final class RemoteMacsModel: ObservableObject {
         connectAttempts.removeValue(forKey: identity)?.task.cancel()
         invalidatePaneControlQueue(for: identity)
         connectionRegistry.disconnect(identity: identity)
-        connectionStates[identity] = .offline
-        worktreePanesByRemote[identity] = nil
-        repositoriesByRemote[identity] = nil
-        resetNotificationSnapshot(for: identity)
-        refreshRelayRoutes()
+        if connectionStates[identity] != .offline {
+            connectionStates[identity] = .offline
+        }
+        clearRemoteState(for: identity)
     }
 
     /// Forgets a saved host: disconnects it, then deletes its trust pin, saved
@@ -1600,18 +1590,46 @@ final class RemoteMacsModel: ObservableObject {
         try RelayedPagedTerminalStream(client: await relayedTerminalClient(alias: alias, preferPaged: true, initialGrid: initialGrid))
     }
 
+    private func clearRemoteState(for identity: RemoteMacIdentity) {
+        let removedPanes = worktreePanesByRemote[identity] != nil
+        if removedPanes {
+            worktreePanesByRemote[identity] = nil
+        }
+        if repositoriesByRemote[identity] != nil {
+            repositoriesByRemote[identity] = nil
+        }
+        resetNotificationSnapshot(for: identity)
+        refreshRelayRoutes()
+        if removedPanes {
+            worktreePanesDidChange.send(worktreePanesByRemote)
+        }
+    }
+
     private func applyPaneSnapshot(
         _ snapshot: [WorktreePanes],
         from identity: RemoteMacIdentity
     ) {
-        paneFeedFailures[identity] = nil
+        let recoveredFeed = paneFeedFailures[identity] != nil
+        if recoveredFeed {
+            paneFeedFailures[identity] = nil
+        }
         let ownerLabel = savedRemoteMacs.first { RemoteMacIdentity($0) == identity }?.label ?? identity.id.value
         let normalized = snapshot.map {
             RemoteWorktreeRelayRouter.normalizingSidebarIdentity($0, ownerID: identity.id, ownerLabel: ownerLabel)
         }
-        worktreePanesByRemote[identity] = normalized
-        processAttentionTransitions(normalized, from: identity)
-        refreshRelayRoutes()
+        let snapshotChanged = worktreePanesByRemote[identity] != normalized
+        if snapshotChanged {
+            worktreePanesByRemote[identity] = normalized
+        }
+        if snapshotChanged || recoveredFeed || !notificationSnapshotsPrimed.contains(identity) {
+            processAttentionTransitions(normalized, from: identity)
+        }
+        if snapshotChanged || recoveredFeed {
+            refreshRelayRoutes()
+        }
+        if snapshotChanged {
+            worktreePanesDidChange.send(worktreePanesByRemote)
+        }
     }
 
     private func processAttentionTransitions(
@@ -1819,8 +1837,13 @@ final class RemoteMacsModel: ObservableObject {
         path: String,
         from identity: RemoteMacIdentity
     ) {
-        worktreePanesByRemote[identity]?.removeAll { $0.path == path }
+        guard var rows = worktreePanesByRemote[identity] else { return }
+        let before = rows.count
+        rows.removeAll { $0.path == path }
+        guard rows.count != before else { return }
+        worktreePanesByRemote[identity] = rows
         refreshRelayRoutes()
+        worktreePanesDidChange.send(worktreePanesByRemote)
     }
 
     func pairedKind(for remote: RemoteMac) -> RemoteDeviceKind? {
