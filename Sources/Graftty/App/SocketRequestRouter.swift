@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import LocalAuthentication
 import GrafttyCommandUI
 import GrafttyHostAgent
 import GrafttyKit
@@ -108,11 +109,165 @@ final class SocketRequestRouter {
     /// create/remove messages (routing `graftty-mac:` recipients through
     /// `remoteTeamRouter`) and hands the rest to `handlePaneRequest`.
     func handleRequest(_ message: NotificationMessage) async -> ResponseMessage? {
-        await ControlRequestCore.handleRequest(message, platform: self)
+        if let peer = SocketServer.requestPeer {
+            switch message {
+            case .addPane(let request) where request.managedAgent != nil:
+                return .error("Pane and session reservations are host-managed.")
+            case .createWorktree(let request) where request.managedAgent != nil:
+                return .error("Pane and session reservations are host-managed.")
+            case .createWorktree(let request):
+                let detail = Self.launchDetail(command: request.command, runtime: request.agentRuntime?.rawValue ?? "the configured agent",
+                                               prompt: request.agentPrompt)
+                let reason = "Create worktree \(Self.quoted(request.worktreeName)) from \(Self.quoted(request.callerWorktree)) and launch \(detail)."
+                guard await authorizeSocketWorktree(request.callerWorktree, peer: peer, reason: reason) else { return approvalRefusal }
+            case .agent(let request) where request.action == .add:
+                let scope = request.worktree ?? request.callerWorktree
+                let detail = Self.launchDetail(command: nil, runtime: request.provider?.rawValue ?? "the configured agent", prompt: request.prompt)
+                let destination = request.worktree.map(Self.quoted) ??
+                    "new worktree \(Self.quoted(request.name ?? "")) from \(Self.quoted(request.callerWorktree))"
+                guard await authorizeSocketWorktree(scope, peer: peer, reason: "Launch \(detail) in \(destination).") else {
+                    return approvalRefusal
+                }
+            case .agent(let request) where request.action == .resume:
+                // AgentControl may close a pane and save new assignment state before its nested addPane.
+                func target() -> (path: String, agent: ManagedAgent)? {
+                    guard let repo = state.repo(forWorktreePath: request.callerWorktree) else { return nil }
+                    for tree in repo.worktrees {
+                        if let agent = tree.agents.first(where: { $0.id == request.agentID }) { return (tree.path, agent) }
+                    }
+                    return nil
+                }
+                guard let before = target() else { return .error(AgentControlError.unknownAgent.localizedDescription) }
+                let reason = "Resume \(Self.quoted(before.agent.name)) in \(Self.quoted(before.path))."
+                guard await authorizeSocketWorktree(before.path, peer: peer, reason: reason) else { return approvalRefusal }
+                guard let current = target(), current.path == before.path, current.agent.assignmentID == before.agent.assignmentID else {
+                    return .error("The target agent changed. Retry the request.")
+                }
+            default: break
+            }
+        }
+        return await ControlRequestCore.handleRequest(message, platform: self)
+    }
+
+    var confirmSocketAction: (String) async -> Bool = { reason in
+        let context = LAContext()
+        let expiry = Task {
+            try await Task.sleep(for: .seconds(60))
+            context.invalidate()
+        }
+        defer { expiry.cancel(); context.invalidate() }
+        return (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) == true
+    }
+    private var awaitingSocketConfirmation = false
+    private var approvalRefusal: ResponseMessage {
+        awaitingSocketConfirmation ? .error("Another host approval is pending. Retry after it finishes.") : .error("Host approval required.")
+    }
+
+    /// Match the kernel peer's ancestry to a live zmx shell in the requested
+    /// worktree. Neither cwd nor the caller's claimed pane session grants access.
+    private func ownsPane(in path: String, peer: SocketServer.RequestPeer) async -> Bool {
+        guard let pid = peer.pid, let start = peer.startTime,
+              let tree = state.worktree(forPath: path), let launcher = terminalManager.zmxLauncher else { return false }
+        let sessions = Set(tree.paneSessions.values.map { ZmxLauncher.sessionName(for: $0) })
+        let matched = await Task.detached(priority: .userInitiated) { () -> String? in
+            guard ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) == start,
+                  let live = try? launcher.listSessionShellPIDs() else { return nil }
+            var ancestor = pid
+            for _ in 0..<128 {
+                guard ancestor > 1 else { break }
+                if let session = live.first(where: { $0.value == ancestor && sessions.contains($0.key) })?.key,
+                   ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) == start { return session }
+                guard let parent = ProcessAncestryReader.entry(forPID: ancestor)?.parentPID else { break }
+                ancestor = parent
+            }
+            return nil
+        }.value
+        guard let matched else { return false }
+        return state.worktree(forPath: path)?.paneSlot(forSessionName: matched) != nil
+    }
+
+    /// Keep action descriptions readable in the system dialog and escape embedded control characters.
+    private static func quoted(_ value: String) -> String {
+        let limit = 240
+        let scalars = value.unicodeScalars
+        let preview = scalars.prefix(limit).map { scalar in
+            if scalar.properties.generalCategory == .format { return "\\u{\(String(scalar.value, radix: 16))}" }
+            return String(scalar)
+        }.joined().debugDescription
+        return scalars.count > limit ? "\(preview) (first \(limit) of \(scalars.count) Unicode scalars)" : preview
+    }
+
+    private static func launchDetail(command: String?, runtime: String, prompt: String?) -> String {
+        if let command { return "command \(quoted(command))" }
+        var detail = runtime
+        if let prompt { detail += " with prompt \(quoted(prompt))" }
+        return detail
+    }
+
+    private func authorizeSocketWorktree(_ path: String, peer: SocketServer.RequestPeer, reason: String) async -> Bool {
+        if await ownsPane(in: path, peer: peer) { return SocketServer.requestIsActive() }
+        return await requestHostConfirmation(reason)
+    }
+
+    private func requestHostConfirmation(_ reason: String) async -> Bool {
+        guard SocketServer.requestIsActive(), !awaitingSocketConfirmation else { return false }
+        awaitingSocketConfirmation = true
+        defer { awaitingSocketConfirmation = false }
+        return await confirmSocketAction(reason) && SocketServer.requestIsActive()
+    }
+
+    struct PaneBinding: Equatable {
+        let slot: PaneSlotID
+        let session: PaneSessionID?
+
+        init?(tree: WorktreeEntry?, index: Int) {
+            guard let tree, let slot = tree.splitTree.leaf(atPaneID: index) else { return nil }
+            self.slot = slot
+            session = tree.paneSessions[slot]
+        }
+    }
+
+    private func authorizeSocketAction(_ message: NotificationMessage, peer: SocketServer.RequestPeer) async -> Bool {
+        let reason: String
+        switch message {
+        case .mcpConnection(.start(let config)):
+            reason = "Start a parent MCP connection for \(Self.quoted(config.provider)), enrollment \(config.operationID), using policy \(Self.quoted(config.policyPath))."
+        case .mcpConnection(.stop(let provider, let id)):
+            reason = "Stop the parent MCP connection for \(Self.quoted(provider)), enrollment \(id)."
+        case .completeLinuxSetup(let result):
+            reason = "Register Linux host \(Self.quoted(result.openSSH.hostname)) as \(Self.quoted(result.identity.deviceID)) with public key \(Self.quoted(result.identity.publicKey))."
+        case .addInvitedRunner(let identity, _, let kind):
+            reason = "Enroll \(kind?.rawValue ?? "linux") runner \(Self.quoted(identity.deviceID)) with public key \(Self.quoted(identity.publicKey))."
+        case .remoteWorktree(let host, .create(let request)), .remoteWorktree(let host, .createDefaultAgent(let request)):
+            let detail = Self.launchDetail(command: request.command, runtime: request.agentRuntime?.rawValue ?? "the configured agent",
+                                           prompt: request.agentPrompt)
+            let project = request.project.map(Self.quoted) ?? "the project matching \(Self.quoted(request.callerWorktree))"
+            reason = "Create worktree \(Self.quoted(request.worktreeName)) in \(project) on host \(Self.quoted(host)) and launch \(detail)."
+        case .addPane(let request):
+            // Only AgentControl supplies reservations, after targeted add/resume passed the wire gate.
+            if request.managedAgent != nil { return SocketServer.requestIsActive() }
+            let detail = Self.launchDetail(command: request.command, runtime: request.agentRuntime?.rawValue ?? "the default shell", prompt: request.agentPrompt)
+            return await authorizeSocketWorktree(request.path, peer: peer, reason: "Open a pane in \(Self.quoted(request.path)) with \(detail).")
+        case .sendPane(let path, let index, let text, let enter):
+            let action = "Send \(Self.quoted(text)) to pane \(index) in \(Self.quoted(path))\(enter ? " and press Enter" : "")."
+            return await authorizeSocketWorktree(path, peer: peer, reason: action)
+        default: return true
+        }
+        return await requestHostConfirmation(reason)
     }
 
     /// Mac-specific dispatch for requests the shared core does not own.
     func handlePaneRequest(_ message: NotificationMessage) async -> ResponseMessage? {
+        var targetBinding: PaneBinding?
+        if let peer = SocketServer.requestPeer {
+            if case .sendPane(let path, let index, _, _) = message {
+                guard let target = PaneBinding(tree: state.worktree(forPath: path), index: index) else {
+                    return .error("No such pane in this worktree.")
+                }
+                targetBinding = target
+            }
+            guard await authorizeSocketAction(message, peer: peer) else { return approvalRefusal }
+        }
         if case .addProject(let path) = message {
             do {
                 let repoPath = try await registerProject(path: path)
@@ -132,7 +287,8 @@ final class SocketRequestRouter {
             terminalManager: terminalManager,
             teamInbox: teamInbox,
             remoteMacsModel: remoteMacsModel,
-            remoteTeamRouter: remoteTeamRouter
+            remoteTeamRouter: remoteTeamRouter,
+            expectedSendTarget: targetBinding
         )
         if case .linuxSetupIdentity(let identity) = response {
             return .linuxSetupIdentity(.init(deviceID: identity.deviceID, displayName: identity.displayName,
@@ -191,8 +347,13 @@ extension SocketRequestRouter {
         terminalManager: TerminalManager,
         teamInbox: TeamInbox,
         remoteMacsModel: RemoteMacsModel,
-        remoteTeamRouter: RemoteTeamRouter
+        remoteTeamRouter: RemoteTeamRouter,
+        expectedSendTarget: PaneBinding? = nil
     ) async -> ResponseMessage? {
+        if case .sendPane(let path, let index, _, _) = message, let expectedSendTarget,
+           PaneBinding(tree: appState.wrappedValue.worktree(forPath: path), index: index) != expectedSendTarget {
+            return .error("The target pane changed. Retry the request.")
+        }
         switch message {
         case .offerResource(let path, _, let session), .previewImage(let path, _, let session), .previewFiles(let path, _, let session):
             guard let worktree = OpenResourceRouting.worktree(path: path, paneSessionName: session, state: appState.wrappedValue) else {
@@ -221,12 +382,12 @@ extension SocketRequestRouter {
                 // Load persisted identities before checking for conflicting pins.
                 await remoteMacsModel.loadSavedRemotes()
                 try Task.checkCancellation()
+                guard SocketServer.requestIsActive() else { return .error("The socket request expired.") }
                 let controller = LinuxHostSetupConnectionController(
                     pinnedHostStore: PinnedHostStore(directory: PinnedHostStore.defaultDirectory)
                 )
                 let saved = try controller.save(result, model: remoteMacsModel)
-                // Socket handlers have a five-second limit. Connection progress
-                // and failures are reflected by the model after acknowledging save.
+                // Acknowledge the save before waiting on the network connection.
                 Task { _ = try? await remoteMacsModel.connect(to: saved) }
                 return .ok
             } catch { return .error(LinuxHostSetupError.message(for: error)) }
@@ -234,6 +395,7 @@ extension SocketRequestRouter {
             do {
                 await remoteMacsModel.loadSavedRemotes()
                 try Task.checkCancellation()
+                guard SocketServer.requestIsActive() else { return .error("The socket request expired.") }
                 let client = TailcatInviteClient(pinnedHostStore: PinnedHostStore(directory: PinnedHostStore.defaultDirectory))
                 let saved = try RunnerInviteRedemption(client: client).save(identity: identity, endpoint: endpoint, hostKind: hostKind ?? .linux, model: remoteMacsModel)
                 // Connection progress is reflected by the model after acknowledging the save.
@@ -251,7 +413,7 @@ extension SocketRequestRouter {
                 return .error("Run graftty open from a tracked worktree.")
             }
             do {
-                let url = try OpenResourceTarget.resolve(target)
+                let resource = try await OffMainIO.run { try OpenResourceTarget.prepare(target) }
                 let destination: OpenResourceRouting.Destination
                 if let ownershipStore = terminalManager.displayOwnershipStore {
                     destination = OpenResourceRouting.destination(
@@ -262,8 +424,8 @@ extension SocketRequestRouter {
                 } else {
                     destination = .mac
                 }
-                switch destination {
-                case .mobile:
+                switch (destination, resource) {
+                case (.mobile, .web(let url)):
                     let ownerClientID = paneSessionName.flatMap {
                         terminalManager.displayOwnershipStore?.snapshot(sessionName: $0).ownerClientID
                     }
@@ -271,10 +433,19 @@ extension SocketRequestRouter {
                         file: url, worktree: worktree.path, browserOwnerClientID: ownerClientID,
                         paneSessionName: paneSessionName
                     )
-                case .mac:
-                    guard NSWorkspace.shared.open(url) else {
-                        return .error("macOS could not open this resource.")
+                case (.mobile, .document(let document)):
+                    let snapshot = try await OffMainIO.run { try document.snapshot() }
+                    _ = try await RemoteOpenStore.shared.offerSnapshot(
+                        bytes: snapshot.bytes, filename: snapshot.filename, worktree: worktree.path, paneSessionName: paneSessionName
+                    )
+                case (.mac, .document(let document)):
+                    defer { withExtendedLifetime(document) {} }
+                    guard let application = NSWorkspace.shared.urlForApplication(toOpen: document.contentType) else {
+                        return .error("No application is available for this document type.")
                     }
+                    _ = try await NSWorkspace.shared.open([document.referenceURL], withApplicationAt: application, configuration: .init())
+                case (.mac, .web(let url)):
+                    guard NSWorkspace.shared.open(url) else { return .error("macOS could not open this resource.") }
                 }
                 return .ok
             } catch {
