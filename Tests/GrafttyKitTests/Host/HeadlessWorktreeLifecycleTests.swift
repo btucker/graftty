@@ -388,7 +388,7 @@ struct HeadlessWorktreeLifecycleTests {
         #expect(await remoteTeam(.worktree(.status(operationID: operationID)), deviceID: other)
             == .worktreeCreate(second))
 
-        var peer = try #require(store.get(id: owner))
+        var peer = try #require(try store.get(id: owner))
         peer.capabilities.worktreeManagement = .disabled
         try store.update(peer)
         #expect(await remoteTeam(.worktree(.status(operationID: operationID)), deviceID: owner) == denied)
