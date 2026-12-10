@@ -159,7 +159,8 @@ enum SocketClient {
     private static func sendExpectingResponseOnce(
         _ message: NotificationMessage
     ) throws -> ResponseMessage {
-        let fd = try openConnectedSocket()
+        let timeout = message.hostConfirmationTimeoutSeconds.map { $0 + 1 } ?? socketTimeoutSeconds
+        let fd = try openConnectedSocket(receiveTimeoutSeconds: timeout)
         defer { close(fd) }
         let writeFailure: Error?
         do {
@@ -186,7 +187,7 @@ enum SocketClient {
             }
             throw writeFailure
         }
-        return try decodeResponse(read)
+        return try decodeResponse(read, receiveTimeoutSeconds: timeout)
     }
 
     private static func busyResponseIfPresent(
@@ -201,7 +202,7 @@ enum SocketClient {
         return response
     }
 
-    static func decodeResponse(_ read: SocketIO.CappedRead) throws -> ResponseMessage {
+    static func decodeResponse(_ read: SocketIO.CappedRead, receiveTimeoutSeconds: Int = socketTimeoutSeconds) throws -> ResponseMessage {
         guard !read.exceededCap else {
             throw CLIError.responseTooLarge(maxBytes: maxResponseBytes)
         }
@@ -209,21 +210,22 @@ enum SocketClient {
         case .success(let msg):
             return msg
         case .failure(.timeout):
-            throw readFailure(read.readError)
+            throw readFailure(read.readError, seconds: receiveTimeoutSeconds)
         case .failure(.unparseable):
             if let readError = read.readError {
-                throw readFailure(readError)
+                throw readFailure(readError, seconds: receiveTimeoutSeconds)
             }
             throw CLIError.socketError("Unparseable response from app")
         }
     }
 
-    private static func readFailure(_ readError: Int32?) -> CLIError {
+    private static func readFailure(_ readError: Int32?, seconds: Int = socketTimeoutSeconds) -> CLIError {
         guard let readError else {
             return .socketClosedWithoutResponse
         }
         if readError == EAGAIN || readError == EWOULDBLOCK {
-            return .socketTimeout
+            if seconds == socketTimeoutSeconds { return .socketTimeout }
+            return .socketError("Connection timed out after \(seconds) seconds")
         }
         return .socketError("Failed to read response (errno \(readError))")
     }

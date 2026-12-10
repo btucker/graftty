@@ -12,6 +12,25 @@ import GrafttyTestSupport
 // fail spuriously.
 @Suite("Socket Integration Tests", .serialized)
 struct SocketIntegrationTests {
+    @Test func approvalRequestCarriesKernelPeerIdentity() async throws {
+        let directory = URL(fileURLWithPath: "/tmp/g-peer-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("s").path
+        let server = SocketServer(socketPath: path)
+        server.allowsHostConfirmation = true
+        server.onAsyncRequest = { _ in
+            guard let peer = SocketServer.requestPeer, peer.pid == getpid(), let start = peer.startTime,
+                  ProcessIdentityReader.startTimeMicroseconds(ofPID: getpid()) == start else { return .error("missing socket peer") }
+            return .ok
+        }
+        try server.start()
+        defer { server.stop() }
+        let request = NotificationMessage.sendPane(path: "/fixture", index: 1, text: "", pressEnter: false)
+        let json = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+        #expect(try await Self.sendRequestOnThread(socketPath: path, json: json) == .ok)
+    }
+
     @Test func serverReceivesMessage() async throws {
         // Use /tmp (short path) to keep the socket path under the 104-byte
         // sockaddr_un.sun_path limit. See startReplacesStaleSocketFile for
@@ -1039,7 +1058,7 @@ struct SocketIntegrationTests {
     /// `read()` sees EOF within the server's timeout window + small margin,
     /// not after the handler's full duration.
     @Test("""
-    @spec ATTN-2.10: When a request-style socket message hands its handler to the main actor, the application shall wait at most `SocketServer.onRequestTimeout` (5 seconds in production) before terminating that client connection without a response, and neither later request lines nor a handler that completes late shall write to the closed connection.
+    @spec ATTN-2.10: When a socket handler exceeds its deadline, the application shall close the connection and discard late responses and remaining request lines, allowing five seconds for ordinary requests and 75 seconds for requests that may require Mac host confirmation.
     """)
     func slowRequestHandlerClosesClientFDAtTimeout() async throws {
         let dir = URL(fileURLWithPath: "/tmp").appendingPathComponent("graftty-slow-\(UUID().uuidString.prefix(8))")

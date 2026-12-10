@@ -40,9 +40,9 @@ enum ParentMCPConnection {
             let fresh = DirectSSHHostConnection(clientKey: key, expectedHostFingerprint: fingerprint)
             owned = fresh; connection = fresh
         }
-        let broker = MCPProxyBroker(peer: peer, authorize: { scope, peer in
+        let broker = MCPProxyBroker(peer: peer, authorizeGrant: { scope, peer in
             try registry.authorize(plan, parent: parent)
-            return try MCPProxyPolicy.load(from: file).authorize(scope, peer: peer)
+            return try MCPProxyPolicy.load(from: file).authorizeGrant(scope, peer: peer)
         }, makeTransport: { try await MCPProxyUpstream.open($0, processScope: processScope) })
         var proxy: DuplexSubprocess?
         do {
