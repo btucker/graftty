@@ -20,12 +20,23 @@ public actor RemoteOpenStore {
     }
     private var entries: [Entry] = []
     private var pendingRemovals = Set<String>()
+    private var pendingPreviewRequests: [UUID: String] = [:]
+
+    public func beginPreviewRequest(worktree: String) -> UUID {
+        let token = UUID()
+        pendingPreviewRequests[token] = worktree
+        return token
+    }
+
+    public func endPreviewRequest(_ token: UUID) { pendingPreviewRequests.removeValue(forKey: token) }
+
     private var catalog: WorktreePreviewCatalog
     public init(previewDirectory: URL? = nil) { catalog = WorktreePreviewCatalog(directory: previewDirectory) }
 
     public func publishPreviews(_ snapshots: [FilePreviewLoader.Snapshot], worktree: String,
                                 paneSessionName: String, ownerDeviceID: RemoteDeviceID?,
-                                previewRevision: UInt64 = 0, now: Date = Date()) throws -> [RemoteOpenOffer] {
+                                previewRevision: UInt64 = 0, request: UUID? = nil, now: Date = Date()) throws -> [RemoteOpenOffer] {
+        if let request, pendingPreviewRequests.removeValue(forKey: request) != worktree { throw Failure.superseded }
         try finishRemovalIfNeeded(worktree)
         purge(now: now)
         guard !entries.contains(where: { $0.worktree == worktree && $0.offer.paneSessionName == paneSessionName
@@ -170,8 +181,14 @@ public actor RemoteOpenStore {
 
     public func removeWorktree(_ worktree: String) throws {
         entries.removeAll { $0.worktree == worktree }
+        pendingPreviewRequests = pendingPreviewRequests.filter { $0.value != worktree }
         pendingRemovals.insert(worktree)
         try finishRemovalIfNeeded(worktree)
+    }
+
+    public func worktreeRemoved(_ worktree: String) {
+        do { try removeWorktree(worktree) }
+        catch { NSLog("[Graftty] Preview cleanup is pending: %@", error.localizedDescription) }
     }
 
     private func finishRemovalIfNeeded(_ worktree: String) throws {

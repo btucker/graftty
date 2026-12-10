@@ -176,7 +176,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
     private var imageUploadEpoch: UInt64?
     /// The current upload's file name; nil for an image upload.
     private var imageUploadFileName: String?
-    private var pendingImageCommit: UUID?
+    private var pendingImageCommit: HostUploadBudget.Reservation?
 
     public init(
         sessionName: String,
@@ -316,7 +316,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                 }
                 if case .cancel = message {
                     cancelUpload(id)
-                    if pendingImageCommit == id { pendingImageCommit = nil }
+                    if pendingImageCommit?.id == id { pendingImageCommit = nil }
                     return nil
                 }
                 guard pendingImageCommit == nil else { throw ImagePasteUpload.UploadError.invalidUpload }
@@ -347,7 +347,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                     let data = try imageUpload.finish(id: id)
                     let name = imageUploadFileName
                     discardUpload()
-                    pendingImageCommit = id
+                    pendingImageCommit = reservation
                     return (data, name, reservation)
                 default:
                     break
@@ -365,10 +365,10 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                 guard let self else { return }
                 let error: String? = self.lock.withLock {
                     let snapshot = self.ownershipStore.snapshot(sessionName: self.sessionName)
-                    guard !self.detached, self.pendingImageCommit == id,
+                    guard !self.detached, self.pendingImageCommit === reservation,
                           self.ownershipStore.isAttachedOwner(sessionName: self.sessionName, clientID: self.clientID),
                           snapshot.epoch == self.imageUploadEpoch else {
-                        if self.pendingImageCommit == id { self.pendingImageCommit = nil }
+                        if self.pendingImageCommit === reservation { self.pendingImageCommit = nil }
                         return "Pane control changed before the image could be pasted."
                     }
                     guard self.pasteImage(image) else {
@@ -381,7 +381,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                     self.sendText(WebControlEnvelope.imagePaste(.result(id: id, error: error)).encoded())
                 } else {
                     self.dispatchImageCommit { [weak self] in
-                        _ = self?.enqueuePaste(id: id, input: Data([0x16]))
+                        _ = self?.enqueuePaste(reservation: reservation, input: Data([0x16]))
                     }
                 }
             }
@@ -420,7 +420,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                 staged = try staging.stageForPaste(data, named: name, id: id)
             } catch {
                 guard let self else { return }
-                self.lock.withLock { if self.pendingImageCommit == id { self.pendingImageCommit = nil } }
+                self.lock.withLock { if self.pendingImageCommit === reservation { self.pendingImageCommit = nil } }
                 self.sendText(WebControlEnvelope.imagePaste(.result(
                     id: id, error: "The host could not save this file."
                 )).encoded())
@@ -435,7 +435,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
             }
             self.dispatchImageCommit { [weak self] in
                 defer { withExtendedLifetime(staged) {} }
-                if self?.enqueuePaste(id: id, input: input) != true {
+                if self?.enqueuePaste(reservation: reservation, input: input) != true {
                     try? FileManager.default.removeItem(at: folder)
                 }
             }
@@ -444,11 +444,12 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
 
     /// Types `input` for the upload `id` if this client still owns the pane
     /// at the upload's epoch, and reports whether it did.
-    private func enqueuePaste(id: UUID, input: Data) -> Bool {
+    private func enqueuePaste(reservation: HostUploadBudget.Reservation, input: Data) -> Bool {
+        let id = reservation.id
         let error: String? = lock.withLock {
-            defer { if pendingImageCommit == id { pendingImageCommit = nil } }
+            defer { if pendingImageCommit === reservation { pendingImageCommit = nil } }
             let snapshot = ownershipStore.snapshot(sessionName: sessionName)
-            guard !detached, pendingImageCommit == id,
+            guard !detached, pendingImageCommit === reservation,
                   ownershipStore.isAttachedOwner(sessionName: sessionName, clientID: clientID),
                   snapshot.epoch == imageUploadEpoch else {
                 return "Pane control changed before the paste could finish."

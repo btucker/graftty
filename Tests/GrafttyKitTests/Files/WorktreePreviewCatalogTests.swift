@@ -29,6 +29,17 @@ struct WorktreePreviewCatalogTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["index.json"])
     }
 
+    @Test func deletedWorktreeRevokesAnUnpublishedRequest() async throws {
+        let store = RemoteOpenStore()
+        let request = await store.beginPreviewRequest(worktree: "/a")
+        try await store.removeWorktree("/a")
+        await #expect(throws: RemoteOpenStore.Failure.superseded) {
+            try await store.publishPreviews([.init(filename: "one", bytes: Data())], worktree: "/a",
+                paneSessionName: "p", ownerDeviceID: nil, request: request)
+        }
+        #expect(await store.list(worktree: "/a").isEmpty)
+    }
+
     @Test func enforcesGlobalByteAndCollectionLimits() async throws {
         let store = RemoteOpenStore()
         let payload = FilePreviewLoader.Snapshot(filename: "large", bytes: Data(count: 16 * 1024 * 1024))

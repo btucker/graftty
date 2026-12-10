@@ -8,7 +8,7 @@ import WebKit
 @testable import GrafttyMobileKit
 
 @MainActor
-@Suite("@spec IOS-12.7: When an offered file has a native Quick Look preview, the application shall show it with Quick Look; otherwise, it shall present the system sharing and Open In interface.")
+@Suite("@spec IOS-12.7: When displaying an offered file, the application shall use the sandboxed document viewer for HTML and Markdown, Quick Look for other supported files, and the system sharing interface for other file types.")
 struct NativeFilePreviewTests {
     @Test func standaloneHTMLUsesWebView() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".html")

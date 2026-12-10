@@ -300,13 +300,13 @@ public enum WorktreeDrawingSVG {
         private static func validAttribute(_ key: String, _ value: String) -> Bool {
             switch key {
             case "d": return validPath(value)
-            case "points": return numbers(value).map { $0.count <= 512 && $0.reduce(0) { $0 + abs($1) } <= 32_768 } ?? false
+            case "points": return validPath("M" + value) && value.utf8.allSatisfy { "0123456789eE+-., \t\r\n".utf8.contains($0) }
             case "stroke-dasharray":
                 return value == "none" || numbers(value).map { $0.count <= 32 && $0.allSatisfy { $0 >= 0.25 } } == true
             case "opacity", "fill-opacity", "stroke-opacity", "stop-opacity":
                 return bounded(value, limit: 1).map { $0 >= 0 } ?? false
             case "font-size", "stroke-width", "stroke-miterlimit":
-                let raw = key == "font-size" && value.hasSuffix("px") ? String(value.dropLast(2)) : value
+                let raw = key != "stroke-miterlimit" && value.hasSuffix("px") ? String(value.dropLast(2)) : value
                 return bounded(raw, limit: 128).map { $0 >= 0 } ?? false
             case "width", "height", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "fx", "fy",
                  "dx", "dy", "stroke-dashoffset", "offset", "letter-spacing":
@@ -325,7 +325,12 @@ public enum WorktreeDrawingSVG {
                 guard name == "svg", Canvas(viewBox: attributes["viewBox"]) != nil else {
                     return fail(.malformed, parser)
                 }
-                guard !sawRoot, attributes["width"] == nil, attributes["height"] == nil else { return fail(.malformed, parser) }
+                guard !sawRoot else { return fail(.malformed, parser) }
+                for key in ["width", "height"] {
+                    if let raw = attributes[key], Self.bounded(raw, limit: 256).map({ $0 > 0 }) != true {
+                        return fail(.attribute(key), parser)
+                    }
+                }
                 sawRoot = true
             } else if name == "svg" { return fail(.element(name), parser) }
             let opacity = Double(attributes["opacity"] ?? "1") ?? 1

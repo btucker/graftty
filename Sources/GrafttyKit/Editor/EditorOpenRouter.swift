@@ -47,8 +47,11 @@ public enum EditorOpenRouter {
         if let parsed, let scheme = parsed.scheme {
             switch scheme.lowercased() {
             case "http", "https", "mailto": return .browser(parsed)
-            case "file" where scheme == "file" && ["", "localhost"].contains(parsed.host?.lowercased() ?? "")
-                && parsed.user == nil && parsed.password == nil && parsed.port == nil: break
+            case "file" where scheme == "file":
+                let host = parsed.host?.lowercased() ?? ""
+                let localHost = ProcessInfo.processInfo.hostName.lowercased()
+                guard host.isEmpty || host == "localhost" || host == localHost,
+                      parsed.user == nil, parsed.password == nil, parsed.port == nil else { return .invalid }
             default: return .invalid
             }
         }
@@ -189,9 +192,10 @@ public enum EditorOpenRouter {
             return .noOp
 
         case .editorOpen(let absolutePath, let line, _):
-            if requiresReveal(absolutePath) { return .revealInFinder(absolutePath) }
-            if isBinaryFile(absolutePath) {
-                return .openWithDefaultApp(absolutePath)
+            let binary = isBinaryFile(absolutePath)
+            if binary || editor == nil {
+                if requiresReveal(absolutePath) { return .revealInFinder(absolutePath) }
+                return binary ? .openWithDefaultApp(absolutePath) : .noOp
             }
             guard let editor else { return .noOp }
             switch editor.kind {

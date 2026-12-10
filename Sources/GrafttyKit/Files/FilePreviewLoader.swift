@@ -23,9 +23,10 @@ public enum FilePreviewLoader {
     }
 
     public enum Failure: LocalizedError {
-        case unreadable, tooLarge, invalidCollection
+        case unreadable, outsideWorktree, tooLarge, invalidCollection
         public var errorDescription: String? {
             switch self {
+            case .outsideWorktree: "Save the file inside the originating worktree and outside Graftty or SSH private state."
             case .unreadable: "Choose readable regular files."
             case .tooLarge: "Previews are limited to 20 MB per file and 50 MB total."
             case .invalidCollection: "Choose between 1 and 20 files to preview."
@@ -58,7 +59,7 @@ public enum FilePreviewLoader {
             }
             directory = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             prefix = physical.path + "/"
-            excluded = [HostIdentityFile.defaultDirectory.deletingLastPathComponent(),
+            excluded = [AppState.defaultDirectory,
                         HostConfiguration.defaultStateDirectory(),
                         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh")]
                 .map { ((try? Self.physical($0)) ?? $0.standardizedFileURL).path.lowercased() + "/" }
@@ -75,7 +76,7 @@ public enum FilePreviewLoader {
                 guard url.isFileURL, !url.path.utf8.contains(0) else { throw Failure.unreadable }
                 let path = try Self.physical(url).path
                 guard path.hasPrefix(prefix), !excluded.contains(where: path.lowercased().hasPrefix) else {
-                    throw Failure.unreadable
+                    throw Failure.outsideWorktree
                 }
                 let fd = GrafttyPOSIX.openBeneath(directoryFD: directory.fileDescriptor,
                                                   relativePath: String(path.dropFirst(prefix.count)))

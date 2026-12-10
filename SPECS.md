@@ -3126,7 +3126,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-12.6** If a browser tunnel cannot connect before its deadline, then the application shall fail that browser connection without disconnecting terminal panes sharing the host transport.
 
-**IOS-12.7** When an offered file has a native Quick Look preview, the application shall show it with Quick Look; otherwise, it shall present the system sharing and Open In interface.
+**IOS-12.7** When displaying an offered file, the application shall use the sandboxed document viewer for HTML and Markdown, Quick Look for other supported files, and the system sharing interface for other file types.
 
 **IOS-12.8** When graftty open runs in a pane led by GrafttyMobile, the host shall offer its resource to mobile; when Mac or another client leads or no pane session is supplied, the host shall open it with macOS.
 
@@ -3888,7 +3888,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **EDITOR-1.8** If `$EDITOR` is unset, the application shall fall back to `vi`.
 
-**EDITOR-1.9** When a terminal link targets a local binary document, the application shall open it with its default app and reveal executable files, scripts and active bundles in Finder.
+**EDITOR-1.9** When a terminal link targets a local binary document, the application shall route the document to its default app and reveal executable or active targets before default-app dispatch.
 
 **EDITOR-1.10** When a native terminal restores a snapshot containing an OSC 7 working-directory URI, the application shall resolve local relative file links without aborting, preserve absolute and OSC8 link activation, and remain usable after repeated restoration.
 
@@ -3899,6 +3899,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **EDITOR-1.13** If the login-shell probe exceeds its timeout, then the application shall kill the shell with SIGKILL, because an interactive shell ignores SIGTERM.
 
 **EDITOR-1.14** While login-shell rc files run, the application shall give them and the jobs they start /dev/null as stdout and write the probed value to a private result file only from the final command, so a profile background job can never hold or grow the result capture.
+
+**EDITOR-1.15** While a terminal pane is relayed from another host, the application shall allow web and mail links and reject local paths before filesystem access.
 
 ## REMOTE — Secure Remote Access
 

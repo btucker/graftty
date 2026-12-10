@@ -36,12 +36,18 @@ final class EditorOpenRouterClassifyTests: XCTestCase {
         XCTAssertEqual(url.absoluteString, "https://example.com")
     }
 
+    /// @spec EDITOR-1.15: While a terminal pane is relayed from another host, the application shall allow web and mail links and reject local paths before filesystem access.
     func testRemotePaneAllowsHTTPSButNeverProbesLocalPaths() {
         for link in ["/document", "file:///document", "notes.md:7"] {
             XCTAssertEqual(EditorOpenRouter.classify(urlString: link, paneCwd: "/", allowsLocalFiles: false) { _ in
                 XCTFail("Resolved local file for remote pane")
                 return true
             }, .invalid)
+        }
+        for host in ["localhost", ProcessInfo.processInfo.hostName] {
+            guard case .editorOpen = EditorOpenRouter.classify(urlString: "file://\(host)/document", paneCwd: nil, fileExists: { _ in true }) else {
+                return XCTFail("Expected a local-authority file to reach the editor")
+            }
         }
         let url = URL(string: "HTTPS://example.org")!
         XCTAssertEqual(EditorOpenRouter.classify(urlString: url.absoluteString, paneCwd: nil, allowsLocalFiles: false), .browser(url))
@@ -300,7 +306,7 @@ final class EditorOpenRouterResolveTests: XCTestCase {
         XCTAssertEqual(app, dummyApp)
     }
 
-    /// @spec EDITOR-1.9: When a terminal link targets a local binary document, the application shall open it with its default app and reveal executable files, scripts and active bundles in Finder.
+    /// @spec EDITOR-1.9: When a terminal link targets a local binary document, the application shall route the document to its default app and reveal executable or active targets before default-app dispatch.
     func test_binaryFile_usesSystemDefaultApp() throws {
         let cases: [(String, Data)] = [
             ("program", Data([0x7f, 0x45, 0x4c, 0x46, 0, 0xff])),
@@ -337,6 +343,14 @@ final class EditorOpenRouterResolveTests: XCTestCase {
                 XCTAssertEqual(EditorOpenRouter.resolve(target: .editorOpen(absolutePath: file, line: nil, column: nil),
                                                         editor: nil), .revealInFinder(file))
             }
+        }
+    }
+
+    func testScriptSourceStillOpensInConfiguredEditor() throws {
+        try withTemporaryFile(name: "main.py", contents: Data("print(1)".utf8)) { file in
+            let editor = ResolvedEditor(kind: .cli(command: "vim"), source: .shellEnv)
+            XCTAssertEqual(EditorOpenRouter.resolve(target: .editorOpen(absolutePath: file, line: 2, column: nil), editor: editor),
+                           .openInPane(initialInput: EditorOpenRouter.buildCliCommand(editor: "vim", path: file.path, line: 2)))
         }
     }
 

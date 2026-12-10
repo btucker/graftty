@@ -46,7 +46,7 @@ enum StaleWorktreeDismissal {
         clearPRStatus(worktree.path)
         clearStats(worktree.path)
         guard appState.wrappedValue.removeWorktree(atPath: worktree.path) != nil else { return false }
-        try? await RemoteOpenStore.shared.removeWorktree(worktree.path)
+        await RemoteOpenStore.shared.worktreeRemoved(worktree.path)
         return true
     }
 

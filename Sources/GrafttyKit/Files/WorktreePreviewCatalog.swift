@@ -44,7 +44,7 @@ struct WorktreePreviewCatalog {
 
     private var indexURL: URL? { directory?.appendingPathComponent("index.json") }
 
-    private mutating func load(now: Date) throws {
+    private mutating func load(now: Date, forWriting: Bool = false) throws {
         let signature = indexURL.flatMap { TeamFileSignature(path: $0.path) }
         if !loaded || signature != indexSignature {
             if let indexURL, signature != nil {
@@ -56,7 +56,10 @@ struct WorktreePreviewCatalog {
             loaded = true
         }
         if nextExpiry <= now { try replace(with: retained(records, now: now)) }
-        if needsBlobCleanup { try cleanBlobs() }
+        if needsBlobCleanup {
+            if forWriting { try cleanBlobs() }
+            else { try? cleanBlobs() } // Readable, indexed files survive an unrelated failed unlink.
+        }
     }
 
     /// Retry interrupted or failed eviction before admitting more bytes.
@@ -75,7 +78,7 @@ struct WorktreePreviewCatalog {
                           paneSessionName: String, now: Date) throws -> [RemoteOpenOffer] {
         let lock = try transaction(create: true)
         defer { withExtendedLifetime(lock) {} }
-        try load(now: now)
+        try load(now: now, forWriting: true)
         try validate(snapshots)
         let group = UUID()
         let offers = snapshots.map {
@@ -85,6 +88,7 @@ struct WorktreePreviewCatalog {
         }
         let record = Record(worktree: worktree, offers: offers)
         try replace(with: retained(records + [record], now: now), offers: offers, snapshots: snapshots)
+        if needsBlobCleanup { try cleanBlobs() }
         return offers
     }
 
@@ -95,7 +99,7 @@ struct WorktreePreviewCatalog {
         let lock = try transaction()
         defer { withExtendedLifetime(lock) {} }
         let now = Date()
-        try load(now: now)
+        try load(now: now, forWriting: true)
         try validate(snapshots)
         guard let index = records.firstIndex(where: { $0.worktree == worktree && $0.offers.first?.previewGroupID == group }) else {
             throw RemoteOpenStore.Failure.expired
@@ -109,6 +113,7 @@ struct WorktreePreviewCatalog {
         let kept = retained(revised, now: now)
         guard kept.contains(where: { $0.offers.first?.previewGroupID == group }) else { throw RemoteOpenStore.Failure.expired }
         try replace(with: kept, offers: offers, snapshots: snapshots)
+        if needsBlobCleanup { try cleanBlobs() }
         return offers
     }
 
@@ -136,6 +141,7 @@ struct WorktreePreviewCatalog {
         defer { withExtendedLifetime(lock) {} }
         try load(now: Date())
         try replace(with: records.filter { $0.worktree != worktree })
+        if needsBlobCleanup { try cleanBlobs() }
     }
 
     private mutating func replace(with kept: [Record], offers: [RemoteOpenOffer] = [],
@@ -155,7 +161,6 @@ struct WorktreePreviewCatalog {
         records = kept
         offerIDs = ids
         nextExpiry = kept.compactMap { $0.offers.first?.createdAt }.min()?.addingTimeInterval(Self.lifetime) ?? .distantFuture
-        if needsBlobCleanup { try cleanBlobs() }
     }
 
     /// Each revision has its own files, so the index alone commits it and a failure

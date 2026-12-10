@@ -150,7 +150,6 @@ enum DeleteWorktreeFlow {
         }
         prStatusStore.clear(worktreePath: wt.path)
         statsStore.clear(worktreePath: wt.path)
-        try? await RemoteOpenStore.shared.removeWorktree(wt.path)
         let leaverBranch = wt.branch
         appState.wrappedValue.removeWorktree(atPath: wt.path)
         if let repo = appState.wrappedValue.repo(forWorktreePath: repoPath) {
@@ -162,5 +161,6 @@ enum DeleteWorktreeFlow {
                 dispatcher: teamEventDispatcher
             )
         }
+        await RemoteOpenStore.shared.worktreeRemoved(wt.path)
     }
 }
