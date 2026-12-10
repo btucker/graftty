@@ -5702,7 +5702,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.37** When an Attention report carries a drawing that fails validation, the CLI shall reject the report with the specific reason before staging it.
 
-**AGENT-3.38** When an agent reports a recap carrying a drawing of up to 16384 bytes, the application shall deliver that recap and its stopped turn through the file handoff.
+**AGENT-3.38** When an agent reports a recap carrying a valid drawing of up to 16384 bytes, the application shall deliver that recap and its stopped turn through the file handoff.
 
 **AGENT-3.39** When an agent reports a need with a catch-up, the application shall retain the catch-up, limited to 600 characters and allowing line breaks, while decoding older recaps without one.
 
