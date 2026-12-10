@@ -686,11 +686,18 @@ extension GrafttyApp {
     ) -> HostStreamServerFactory {
         let trustedPeerStore = services.trustedPeerStore
         let sshConnectionRegistry = services.sshConnectionRegistry
-        let localPanesFeed = SharedPanesStateFeed(changes: services.appStateChanges, snapshot: {
-            let projects = SidebarHostController.shared.localProjects(appStateBinding.wrappedValue.repos, owner: localWorktreeOrigin)
-            let navigation = SidebarSnapshot(projects: (appStateBinding.wrappedValue.sidebarNavigation?.order ?? .init()).sorted(projects))
-            return .snapshot(buildWorktreePanesSnapshot(), sidebar: navigation)
-        })
+        let portScanObservers = services.portScanObservers
+        let localPanesFeed = SharedPanesStateFeed(
+            changes: services.appStateChanges,
+            onSubscriberCountChanged: { [weak portScanObservers] count in
+                portScanObservers?.setPanesFeedSubscribers(feed: .local, count: count)
+            },
+            snapshot: {
+                let projects = SidebarHostController.shared.localProjects(appStateBinding.wrappedValue.repos, owner: localWorktreeOrigin)
+                let navigation = SidebarSnapshot(projects: (appStateBinding.wrappedValue.sidebarNavigation?.order ?? .init()).sorted(projects))
+                return .snapshot(buildWorktreePanesSnapshot(), sidebar: navigation)
+            }
+        )
         let panesStateSubscribe: PanesStateChannelHandler.Subscribe = { await localPanesFeed.subscribe($0) }
 
         let buildRelayedSnapshot: @Sendable @MainActor (Set<RemoteDeviceID>, Bool) async -> PanesStateMessage = { excludedDeviceIDs, mutateAppState in
@@ -727,14 +734,23 @@ extension GrafttyApp {
             return .snapshot(sorted, sidebar: navigation)
         }
 
-        let relayedPanesFeed = SharedPanesStateFeed(changes: services.appStateChanges, snapshot: {
-            await buildRelayedSnapshot([], true)
-        })
+        let relayedPanesFeed = SharedPanesStateFeed(
+            changes: services.appStateChanges,
+            onSubscriberCountChanged: { [weak portScanObservers] count in
+                portScanObservers?.setPanesFeedSubscribers(feed: .relayed, count: count)
+            },
+            snapshot: {
+                await buildRelayedSnapshot([], true)
+            }
+        )
         let panesStateV2Subscribe: PanesStateChannelHandler.Subscribe = { await relayedPanesFeed.subscribe($0) }
 
         let v3PanesFeed = SharedPanesStateV3Feed(
             localDeviceID: localWorktreeOrigin.deviceID,
             changes: services.appStateChanges,
+            onSubscriberCountChanged: { [weak portScanObservers] count in
+                portScanObservers?.setPanesFeedSubscribers(feed: .relayedV3, count: count)
+            },
             snapshot: { excludedDeviceIDs in
                 await buildRelayedSnapshot(excludedDeviceIDs, false)
             }
@@ -790,6 +806,11 @@ extension GrafttyApp {
         // Every device gets a fully configured connection agent. Shared
         // registries keep revocation and routing consistent across devices.
         let activeRemotePeers = ActiveRemotePeerRegistry()
+        activeRemotePeers.onCountChanged = { [weak portScanObservers, weak activeRemotePeers] in
+            Task { @MainActor in
+                portScanObservers?.setActiveRemotePeerCount(activeRemotePeers?.count ?? 0)
+            }
+        }
         let streamFactory: @Sendable (String, DisplayGrid?) async throws -> GrafttyKit.TerminalByteStream = {
             [registry = services.remoteAttachmentRegistry, terminalManager, remoteMacsModel = services.remoteMacsModel, zmxExe = zmxBinary, zmxDir] sessionName, initialGrid in
             if sessionName.hasPrefix("relay-pane-") {

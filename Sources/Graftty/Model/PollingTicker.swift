@@ -13,10 +13,13 @@ final class PollingTicker: PollingTickerLike {
     private let interval: Duration
     private let pressure: MacMemoryPressure
     private let criticalBehavior: CriticalBehavior
+    private let notificationCenter: NotificationCenter
+    private let initialIsActiveProvider: @MainActor () -> Bool
     private let pauseWhenInactive: @MainActor () -> Bool
     private var timer: DispatchSourceTimer?
     private var tickTask: Task<Void, Never>?
     private var observers = Set<AnyCancellable>()
+    private var isAppActive: Bool
     private var paused = false
     private var pulseRequested = false
     private var lastTick: ContinuousClock.Instant?
@@ -25,11 +28,16 @@ final class PollingTicker: PollingTickerLike {
         interval: Duration,
         pressure: MacMemoryPressure? = nil,
         criticalBehavior: CriticalBehavior = .pause,
+        notificationCenter: NotificationCenter = .default,
+        initialIsActive: @MainActor @escaping () -> Bool = { true },
         pauseWhenInactive: @MainActor @escaping () -> Bool = { true }
     ) {
         self.interval = interval
         self.pressure = pressure ?? .shared
         self.criticalBehavior = criticalBehavior
+        self.notificationCenter = notificationCenter
+        self.initialIsActiveProvider = initialIsActive
+        self.isAppActive = initialIsActive()
         self.pauseWhenInactive = pauseWhenInactive
     }
 
@@ -42,6 +50,8 @@ final class PollingTicker: PollingTickerLike {
         guard timer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
         self.timer = timer
+        self.isAppActive = initialIsActiveProvider()
+        self.paused = !isAppActive && pauseWhenInactive()
         timer.setEventHandler { [weak self, weak timer] in
             guard let self, let timer, self.timer === timer, self.tickTask == nil else { return }
             self.tickTask = Task { @MainActor [weak self] in
@@ -72,10 +82,22 @@ final class PollingTicker: PollingTickerLike {
         lastTick = nil
         pulseRequested = false
         paused = false
+        isAppActive = initialIsActiveProvider()
     }
 
     func pulse() {
         pulseRequested = true
+        scheduleNextTick()
+    }
+
+    /// Re-evaluates `pauseWhenInactive()` against the current app activation
+    /// state so external observer transitions (such as a paired client
+    /// connecting or disconnecting while the Mac app is inactive) can wake or
+    /// pause the ticker immediately.
+    func reevaluatePauseState() {
+        let shouldPause = !isAppActive && pauseWhenInactive()
+        guard shouldPause != paused else { return }
+        paused = shouldPause
         scheduleNextTick()
     }
 
@@ -107,17 +129,18 @@ final class PollingTicker: PollingTickerLike {
     private func installObservers() {
         pressure.changes.removeDuplicates().sink { [weak self] _ in self?.scheduleNextTick() }
             .store(in: &observers)
-        let center = NotificationCenter.default
+        let center = notificationCenter
         center.publisher(for: NSApplication.didBecomeActiveNotification).receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.paused = false
-                self?.scheduleNextTick()
+                guard let self else { return }
+                self.isAppActive = true
+                self.reevaluatePauseState()
             }.store(in: &observers)
         center.publisher(for: NSApplication.didResignActiveNotification).receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self else { return }
-                self.paused = self.pauseWhenInactive()
-                self.scheduleNextTick()
+                self.isAppActive = false
+                self.reevaluatePauseState()
             }.store(in: &observers)
     }
 }
