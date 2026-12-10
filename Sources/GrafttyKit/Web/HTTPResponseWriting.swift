@@ -45,7 +45,8 @@ func writeHTTPResponse(
     contentType: String,
     acceptsGzip: Bool = false,
     etag: String? = nil,
-    cacheControl: String? = nil
+    cacheControl: String = "no-store",
+    webSocketSource: String? = nil
 ) {
     var payload = status == .notModified ? Data() : body
     var headers = HTTPHeaders()
@@ -68,9 +69,16 @@ func writeHTTPResponse(
     if let etag {
         headers.add(name: "ETag", value: etag)
     }
-    if let cacheControl {
-        headers.add(name: "Cache-Control", value: cacheControl)
+    var policy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    if let webSocketSource {
+        // Ghostty fetches its bundled data: WASM and sets inline sizes and colors.
+        policy += "; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'"
+        policy += "; connect-src 'self' \(webSocketSource) data:; img-src 'self' data:; font-src 'self'"
     }
+    headers.add(name: "Content-Security-Policy", value: policy)
+    headers.add(name: "X-Frame-Options", value: "DENY")
+    headers.add(name: "X-Content-Type-Options", value: "nosniff")
+    headers.add(name: "Cache-Control", value: cacheControl)
     if status != .notModified {
         headers.add(name: "Content-Length", value: "\(payload.count)")
     }

@@ -235,11 +235,13 @@ final class WorktreeManagement: CLIWorktreeCreationPlatform, CLIWorktreeRemovalP
     /// because the one `TerminalManager` recorded with the pane goes stale
     /// when a repository is relocated (WEB-4.13). A stale worktree's panes
     /// stay live (GIT-3.4) but have no directory to start in (WEB-4.12).
-    func worktreePath(forSessionName sessionName: String) -> String? {
+    func registeredWebSession(named sessionName: String) -> WebServer.RegisteredSession? {
         guard let pane = terminalManager.paneID(forSessionName: sessionName).map(PaneSlotID.init(id:)) else { return nil }
         for repo in appState.wrappedValue.repos {
-            for worktree in repo.worktrees where worktree.state == .running && worktree.splitTree.containsLeaf(pane) {
-                return worktree.paneSessions[pane].map(ZmxLauncher.sessionName(for:)) == sessionName ? worktree.path : nil
+            for worktree in repo.worktrees where worktree.state == .running || worktree.state == .stale {
+                guard worktree.splitTree.containsLeaf(pane),
+                      worktree.paneSessions[pane].map(ZmxLauncher.sessionName(for:)) == sessionName else { continue }
+                return .init(worktreePath: worktree.state == .running ? worktree.path : nil)
             }
         }
         return nil

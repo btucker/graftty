@@ -1082,6 +1082,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-2.13** While the monitor's owner has not opted in to content-change events, the application shall not arm the working-tree content watcher from `GIT-2.6`, because only the headless host's maintenance loop consumes those events and an unconsumed recursive stream still runs its path filter on every build-output write.
 
+**GIT-2.14** When GitRunner launches a host Git command, the application shall override repository hooks, filesystem monitor, external diff, and SSH command configuration and enable system SSH only for an explicit transport operation.
+
 ### GIT-3.x — Change Handling
 
 **GIT-3.1** When a new worktree is detected, the application shall add a new entry in the closed state and briefly flash its background highlight.
@@ -1178,7 +1180,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.3** When the user submits the Add Worktree sheet, the application shall additionally strip leading and trailing `-`, `.`, and whitespace from both values before invoking `git worktree add`. Live editing intentionally preserves those characters (trimming them as-you-type would swallow the separator between words); the final submit trim ensures no request ever asks git to create `-foo` or `foo.` as a branch.
 
-**GIT-5.4** When the user submits the Add Worktree sheet and validation passes (the target repository is still tracked and no entry already exists at `<repoPath>/.worktrees/<name>`), the application shall (a) insert a placeholder `WorktreeEntry` for the target path in the `.creating` state, (b) dismiss the sheet immediately, and (c) run `git worktree add` in a detached `Task` so a slow git invocation — typically blocked on `pre-commit` / `post-checkout` hooks that can take seconds — does not hold the sheet open. Without this, the sheet's `ProgressView` would block all sidebar interaction for the duration of the hook chain.
+**GIT-5.4** When the user submits the Add Worktree sheet and validation passes (the target repository is still tracked and no entry already exists at `<repoPath>/.worktrees/<name>`), the application shall (a) insert a placeholder `WorktreeEntry` for the target path in the `.creating` state, (b) dismiss the sheet immediately, and (c) run `git worktree add` in a detached `Task` so a slow Git invocation does not hold the sheet open.
 
 **GIT-5.5** While a worktree is creating, the application shall show a working indicator, hide terminal panes and Git statistics, suppress worktree actions, and allow selecting the row to inspect creation in the terminal content area.
 
@@ -1194,7 +1196,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.11** When BranchSelection.useExisting is submitted and the same repo already has the branch mounted in another worktree, the application shall reject the create with branchAlreadyMounted(at:) before invoking git.
 
-**GIT-5.12** When BranchSelection.useExisting is submitted with a remoteOnly source, the application shall invoke `git worktree add --track -b <name> <path> origin/<name>` so a local branch is created and checked out (not detached HEAD).
+**GIT-5.12** When BranchSelection.useExisting is submitted with a remoteOnly source, the application shall invoke `git worktree add --track -b <name> -- <path> origin/<name>` so a local branch is created and checked out and Git treats the path as an operand.
 
 **GIT-5.13** While the user is in existing-branch mode, the application shall display branches sorted by last-commit date descending in an always-visible list, with branches mounted in another worktree dimmed and unselectable.
 
@@ -1214,19 +1216,19 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.21** When worktree creation launches an agent or originates from the CLI, the application shall start the first terminal backend before reporting success. When native sidebar or web creation explicitly requests only a shell, the application shall defer the first Mac attach until the terminal view has a nonzero layout or the web client attaches.
 
-**GIT-5.22** Worktrees created through GitWorktreeAdd shall allow Git's installed post-checkout hook to complete before the creation call returns, matching a direct `git worktree add`.
+**GIT-5.22** When Graftty creates a worktree, the application shall disable Git hooks, including post-checkout hooks in the shared Git directory.
 
 **GIT-5.23** When a paired client creates a worktree, the application shall register its first pane for terminal attachment and listening-port discovery without requiring a Mac terminal renderer or changing the Mac's selected worktree.
 
 **GIT-5.24** When a local or paired client opens an ordinary terminal, the application shall start a shell without executing a legacy default command or launching the default agent.
 
-**GIT-5.25** While Git and its worktree hooks are running, the application shall publish bounded stdout and stderr before Git exits, without waiting for a CLI connection.
+**GIT-5.25** While Git is creating a worktree, the application shall publish bounded stdout and stderr before Git exits, without waiting for a CLI connection.
 
 **GIT-5.26** While creation is pending, discovery shall preserve the creating row and its progress whether Git has registered the worktree yet or not.
 
-**GIT-5.27** When creation moves from Git and hooks to pane startup and then finishes or fails, the application shall retain the bounded output with a fixed completion time and the terminal outcome.
+**GIT-5.27** When creation moves from Git to pane startup and then finishes or fails, the application shall retain the bounded output with a fixed completion time and the terminal outcome.
 
-**GIT-5.28** When saved creation progress was pending at host shutdown, the application shall restore it as interrupted, retain its output, and state that Git or hooks may still run without automatic pane launch.
+**GIT-5.28** When saved creation progress was pending at host shutdown, the application shall restore it as interrupted, retain its output, and state that Git may still run without automatic pane launch.
 
 **GIT-5.29** When a creation operation is inspected, the application shall expose only that operation's output, including for paired callers and after a host restart.
 
@@ -1295,6 +1297,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **GIT-6.12** When Auto-Track Remote reapplies stashed main-checkout changes whose staged part still applies to the pulled commit, the application shall restore those changes as staged.
 
 **GIT-6.13** While the main checkout has a merge, cherry-pick, or revert waiting to be committed, Auto-Track Remote shall neither stash nor pull it.
+
+**GIT-6.14** While auto-tracking is enabled, recurring polling ticks shall check each repository on a 30-second fallback cadence using the cached origin default branch while event-driven ref changes and fetches continue triggering immediate checks.
 
 ## ATTN — Attention Notification System
 
@@ -1417,6 +1421,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **ATTN-2.27** When the CLI sends `capabilities`, the application shall answer with the name of every control capability its dispatcher supports, and shall answer each older single-capability probe from that same set: `ok` when supported, an error otherwise.
 
 **ATTN-2.28** When a control-socket request lists team members or teams, the application shall read and decode presence files off the main thread while preserving member responses and request errors.
+
+**ATTN-2.29** When the control socket starts, the application shall require a private user-owned parent directory, publish the socket with mode 0600, and accept only peers with its effective user ID.
 
 ### ATTN-3.x — Error Handling
 
@@ -1856,6 +1862,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIVERGE-4.15** When an origin-ref notification arrives after a completed repository fetch without any subsequent on-disk origin-ref change, the application shall reuse the fetch's refresh instead of starting a duplicate stats pass; if origin refs change after the fetch (including while Git is running), the application shall preserve the trailing refresh.
 
+**DIVERGE-4.16** When RemoteBranchStore already holds a fresh ref snapshot captured at or after the repository's last invalidation, WorktreeStatsStore and GitAutoTracking shall reuse it without spawning a duplicate ref scan; when refs are invalidated or a shared scan fails transiently, WorktreeStatsStore shall run a fresh scan or preserve last-known stats without resurrecting a cleared repository.
+
+**DIVERGE-4.17** When determining whether a normal, linked, or bare repository is shallow, the application shall inspect its common Git directory's shallow file without spawning Git and shall immediately reflect shallow, deepen, and unshallow transitions.
+
 ## TECH — Technology Constraints
 
 ### TECH-1.x
@@ -2112,6 +2122,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIST-4.23** If the runner does not come online before the invite timeout, then the runner bootstrap script shall stop within that timeout even when an invite request never returns, and print the last runner error with the command that issues an invite later.
 
+**DIST-4.24** When a Linux installer unpacks a release, it shall reject absolute or parent paths, hardlinks, special files, setuid and setgid modes, and symlinks that resolve outside the unpack directory before running archive code.
+
 ## WEB — Web Access
 
 ### WEB-1.x — Binding
@@ -2170,13 +2182,19 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-2.5** _(Removed; superseded by WEB-1.1.)_ The prior loopback-bypass carve-out existed because `WEB-1.1` bound `127.0.0.1`; with that bind gone, local connections now arrive as Tailscale peers via the MagicDNS hostname (WEB-8.1) and are accepted under the normal `WEB-2.2` same-user check.
 
+**WEB-2.6** When a client sends a POST request, the application shall require the configured Host and HTTPS Origin, same-origin fetch metadata, the Graftty request header, and an application/json content type before invoking a route.
+
+**WEB-2.7** When the application sends an HTTP response, it shall set a Content-Security-Policy, deny framing, and disable MIME sniffing. Non-static responses shall use Cache-Control: no-store.
+
+**WEB-2.8** While the web server is listening, the application shall cap total connections and pending connections per peer IP, and shall close pending connections that exceed the idle timeout or deadline.
+
 ### WEB-3.x — Protocol
 
 **WEB-3.1** The application shall serve a single static page at `/` (and `/index.html`) that bootstraps the bundled web client.
 
-**WEB-3.2** When a client requests any path that does not match a bundled static asset and does not begin with `/ws`, the application shall respond with the bundled `index.html` body and `Content-Type: text/html; charset=utf-8`. This serves the SPA fallback for client-side-routed URLs such as `/session/<name>`.
+**WEB-3.2** When a client requests a path outside the API and bundled asset routes, the application shall serve `index.html` with `Content-Type: text/html; charset=utf-8` so the web client can resolve routes such as `/session/<name>`.
 
-**WEB-3.3** The application shall upgrade `/ws?session=<name>` to WebSocket after the authorization check passes.
+**WEB-3.3** When a client requests a WebSocket upgrade to /ws, the application shall require the configured Host and HTTPS Origin, a valid WebSocket credential, Tailscale peer authorization, and a registered pane before starting its terminal attachment.
 
 **WEB-3.4** WebSocket binary frames shall carry raw PTY bytes in both directions.
 
@@ -2185,6 +2203,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WEB-3.6** When the application responds to an HTTP request with `Connection: close`, it shall transmit exactly the number of body bytes declared in its `Content-Length` header to the client before closing the TCP connection, so clients never observe a truncated response (`ERR_CONTENT_LENGTH_MISMATCH`). This requirement applies even on links (e.g., Tailscale `utun`, MTU ~1280) whose kernel TCP send buffer cannot absorb the full response in a single non-blocking write.
 
 **WEB-3.7** The web/iOS bridge shall propagate ownership mutations that originate from any transport — including the Mac host mutating the shared SessionDisplayOwnershipStore directly — to every connected WebSocket client, so a follower learns when the Mac takes or releases the display.
+
+**WEB-3.8** While a client uses the browser WebSocket transport, the application shall assign it the web display client kind regardless of client declarations.
 
 ### WEB-4.x — Lifecycle
 
@@ -2248,7 +2268,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-6.2** Phase 2 shall not implement multi-pane layout, mouse events, OSC 52 clipboard sync, or reboot survival. (A minimal session-list picker is provided by `WEB-5.4`; worktree creation is provided by `WEB-7`.)
 
-**WEB-6.3** Phase 2 shall not implement rate limiting, URL tokens, or cookies; authorization shall be via Tailscale WhoIs only.
+**WEB-6.3** When the bundled web client requests a WebSocket credential, the application shall issue it only to a Tailscale-authorized peer using the configured host and the Graftty request header, and shall send the credential with Cache-Control: no-store.
 
 ### WEB-7.x — Adding worktrees from the web client
 
@@ -2508,6 +2528,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-4.5** When the user adds a repository whose origin's host CLI (`gh` for github, `glab` for gitlab) is not available on the application's PATH, the application shall present an informational nudge with installation guidance. The nudge shall fire at most once per provider per process and shall be permanently suppressible per provider via a "Don't show again" affordance persisted in UserDefaults.
 
+**PR-4.6** When detecting hosting from an SCP-style Git origin, the application shall accept only RFC 1123 hostname labels.
+
 ### PR-5.x — PR Fetching
 
 **PR-5.1** For GitHub origins, the application shall fetch open PRs via `gh pr list --repo <owner>/<repo> --head <branch> --state open --limit 5 --json number,title,url,state,headRefName,headRepositoryOwner` and take the first result whose `headRepositoryOwner.login` matches the origin owner. Merged PRs shall use the same shape with `--state merged` and the additional `mergedAt` JSON field. The limit is 5 (rather than 1) so a fork PR returned first by `gh`'s default sort cannot crowd out a same-repo PR that the owner filter would otherwise accept.
@@ -2686,7 +2708,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.25** When a visible interactive iOS client attaches without an active leader, the application shall make it the display owner without requiring a Take Control action.
 
-**IOS-4.26** When a visible interactive iOS WebSocket client sends a hello without an active leader, the application shall return an ownership snapshot naming that client as leader without requiring a Take Control frame.
+**IOS-4.26** When a visible interactive iOS terminal client sends a hello without an active leader, the application shall return an ownership snapshot naming that client as leader without requiring a Take Control frame.
 
 **IOS-4.27** When an ownership snapshot arrives with the same epoch as the last applied snapshot but a lower revision, the application shall ignore it, so a reordered same-epoch owner resize cannot roll the grid back to a stale size. A same-epoch snapshot with an equal or higher revision is still applied.
 
@@ -2908,9 +2930,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-7.1** When the application enters the background, it shall close every active authenticated terminal channel and invalidate each paired host connection while preserving each mounted `InMemoryTerminalSession` and Ghostty surface. The zmx daemon remains alive per `ZMX-4.4`, so reconnect picks up the same session without freeing a renderer that QuartzCore may still reference.
 
-**IOS-7.2** When the application foregrounds and the biometric gate is satisfied (either the ≥5 min path with re-prompt per `IOS-3.2` or the within-5-min fast path), the application shall fetch a fresh authenticated panes-state snapshot for each paired Mac whose panes were previously active and re-dial every pane whose session name is still present through its preserved `SessionClient` and mounted `TerminalView`. Per `PERSIST-4.1` the application does not persist scrollback itself; whatever the zmx daemon still has is what the user sees.
+**IOS-7.2** When the application foregrounds and the biometric gate is satisfied (either the ≥5 min path with re-prompt per `IOS-3.2` or the within-5-min fast path), the application shall fetch a fresh authenticated panes-state snapshot for each paired Mac whose panes were previously active and concurrently re-dial every preserved `SessionClient` and mounted `TerminalView` so foreground resume does not serialize terminal attach behind panes-state. Per `PERSIST-4.1` the application does not persist scrollback itself; whatever the zmx daemon still has is what the user sees.
 
-**IOS-7.3** When a previously active pane's session name is absent from the fresh authenticated panes-state snapshot (e.g., the worktree was stopped on the Mac while the iOS app was backgrounded), the application shall mark that pane as `sessionEnded` with a non-retryable banner and shall not open a terminal channel for it. The banner shall offer "Back to worktrees" as the only action.
+**IOS-7.3** When a previously active pane's session name is absent from the fresh authenticated panes-state snapshot (e.g., the worktree was stopped on the Mac while the iOS app was backgrounded), the application shall mark that pane as `sessionEnded` with a non-retryable banner and tear down any concurrent resume dial for it. The banner shall offer "Back to worktrees" as the only action.
 
 **IOS-7.4** On authenticated terminal-channel failure for a pane whose session name is still present in the latest paired panes-state snapshot, the application shall display a per-pane "disconnected" banner with "Reconnect" and "Back to worktrees" buttons. While the host view is visible, the application shall retry automatically with exponential backoff: the delay starts at 1 second, doubles after each successive failure, and is capped at 30 seconds. Each successful connect resets the delay to 1 second. When the host view is not visible, no automatic retry shall occur.
 
@@ -2929,6 +2951,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-7.11** When a retained pane is detached into the background cache or retained offscreen in a workspace, the mobile application shall report `hidden` visibility so live PTY streaming pauses; when attached on screen it shall report `visible`; and multi-pane preview tiles shall report `preview` while active and `hidden` when suspended.
 
 **IOS-7.12** While a paged mobile terminal's parser backlog gate holds live binary output, the application shall continue dispatching history page and control frames from the receive loop without waiting for the parser backlog to clear.
+
+**IOS-7.13** When mobile backgrounds or locks with retained panes, `RetainedPaneClientPool.suspendAllAndFlush(timeout:)` shall synchronously suspend every pane and await their `.pause` flush completions within the bounded timeout before parent SSH transports close.
+
+**IOS-7.14** When a paired host's `RemoteHostPresentation` is fetched, `RemoteConnectionCoordinator` shall cache it persistently by `host.id` across reconnects, return the cached presentation immediately while refreshing asynchronously in the background, and wake sleeping `RemoteWorktreeUpdates` retry loops immediately when a connection registers.
+
+**IOS-7.15** When a fullscreen mobile terminal seeds a cached or estimated initial viewport before starting, `SessionClient` shall start `openTerminalSession` immediately in parallel with view mount rather than blocking on `initialViewportWaiter`, and adopt the confirmed physical viewport once layout completes.
 
 ### IOS-8.x — Non-goals (recorded for future specs)
 
@@ -3086,9 +3114,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-12.3** When the user runs graftty open with a file path, the CLI shall send the caller's pane session with the file in its tracked worktree and report request failures.
 
-**IOS-12.4** When graftty open receives an HTTP or HTTPS URL on a directly paired host, the application shall preserve its origin, offer it to mobile, and carry its browser connections through the authenticated host connection so localhost and DNS resolve on the host.
+**IOS-12.4** When graftty open receives an HTTP or HTTPS URL on a directly paired host, the application shall preserve its origin and offer it to mobile with tunnel approval limited to the offered loopback endpoint.
 
-**IOS-12.5** When a mobile browser requests a URL through its authenticated SOCKS proxy, the application shall relay HTTP bytes through authenticated SSH to a TCP connection on the paired host.
+**IOS-12.5** When a mobile browser requests an approved loopback endpoint through its authenticated SOCKS proxy, the application shall relay HTTP bytes through authenticated SSH to the paired host.
 
 **IOS-12.6** If a browser tunnel cannot connect before its deadline, then the application shall fail that browser connection without disconnecting terminal panes sharing the host transport.
 
@@ -3156,7 +3184,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.28** While a mobile worktree row offers removal, the application shall align the trash icon to the trailing edge of the row.
 
-**IOS-13.29** When the user deletes or dismisses a worktree from its row or tile on iPhone or iPad, the application shall anchor the confirmation to that row or tile, and to no other row, including a same-path worktree on another host.
+**IOS-13.29** When the user deletes or dismisses a worktree from its row or tile on iPhone or iPad, the application shall anchor the confirmation to that row (or its trailing trash icon when shown) or tile, and to no other row, including a same-path worktree on another host.
 
 **IOS-13.30** While a mobile worktree delete confirmation is open, the application shall keep its row in its section and position through live activity updates.
 
@@ -3166,11 +3194,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.35** While the phone shows an agent workspace, the application shall open one sidebar from the header's sidebar button, holding the worktree's purpose, a card for every agent, the new-agent tile and Terminal, and shall offer no second agent switcher on the agent's name.
 
+**IOS-13.36** When the user deletes a merged mobile worktree whose row shows the trailing trash icon, the application shall anchor the confirmation popover to that trash icon rather than the whole row.
+
+**IOS-13.37** When the user triggers delete or dismiss from a mobile worktree row's trailing swipe action, the application shall keep the confirmation popover presented until the user confirms or cancels it.
+
 ## IPAD — iPad Layout
 
 ### IPAD-1.x — Root Layout and Sidebar
 
-**IPAD-1.1** When `horizontalSizeClass == .regular`, the iPad application shall render `IPadRootLayout` (NavigationSplitView, 2-column) in place of the compact-width `NavigationStack`.
+**IPAD-1.1** When `horizontalSizeClass == .regular`, the iPad application shall render `IPadRootLayout` (two-column tiled split view) in place of the compact-width `NavigationStack`.
 
 **IPAD-1.3** While `IPadRootLayout` is presented, the sidebar shall render `WorktreeListContent` extracted from `WorktreePickerView`, preserving `WorktreePickerGrouping`, swipe actions, PR badges, and attention pills.
 
@@ -3178,7 +3210,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-1.5** While `IPadRootLayout` is presented, the sidebar's row text (worktree name, secondary branch label, type icon for closed/creating/deleting states, pane `↳` arrow and pane title, section titles, and the Section repository header) shall be colored from `appState.theme` rather than system label colors, sharing the same opacity ladder the Mac sidebar applies via `GhosttyThemeColors.sidebarPrimaryText`/`sidebarSecondaryText`/`sidebarDimIcon`/`sidebarStaleText`/`paneArrow`/`paneTitle`.
 
-**IPAD-1.6** While `IPadRootLayout` is presented, the sidebar and detail shall render side-by-side as a permanent two-column layout (NavigationSplitView with `.balanced` style and an initial `columnVisibility` of `.all`) rather than the system's overlay default, mirroring the Mac sidebar's always-visible behavior.
+**IPAD-1.6** While `IPadRootLayout` is presented, the sidebar and detail shall render side-by-side as a permanent two-column layout (tiled two-column split view with an initial `columnVisibility` of `.all`) rather than the system's overlay default, mirroring the Mac sidebar's always-visible behavior.
 
 **IPAD-1.7** While `IPadRootLayout`'s detail column is rendering a session via `SingleSessionView`, the application shall keep the terminal edge-to-edge (`.ignoresSafeArea()`) but render the navigation bar with a transparent background (`.toolbarBackground(.hidden, for: .navigationBar)`) instead of hiding it. The system-provided sidebar-toggle button then floats over the terminal — preserving full terminal height while keeping a way to re-show a collapsed sidebar. The iPhone compact path keeps the existing fullscreen chrome (hidden navigation bar).
 
@@ -3249,6 +3281,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IPAD-1.43** When the user taps the collapsed-sidebar attention dot while a worktree is selected, the application shall continue after the selected host's row, even when another host has a worktree at the same path.
 
 **IPAD-1.44** When a notification, recent pane, or context link resolves from a separate snapshot, the application shall open the resolved target and show the selected host's live rows by its next frame, even if that frame repeats.
+
+**IPAD-1.45** When the regular-width mobile split layout mounts cold, the application shall settle its committed split geometry within a bounded layout pass budget without detaching the root controller.
 
 ### IPAD-2.x — Multi-Pane Detail View
 
@@ -3614,7 +3648,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEAM-10.14** When the installed Codex command is a Node shim, the application shall launch its app-server from the native executable so the tracked PID belongs to the server itself.
 
-**TEAM-10.15** When a wrapped Codex session loses its owning wrapper, the application shall stop its still-running app-server after verifying both process identities and retain its record until the server exits.
+**TEAM-10.15** When a wrapped Codex session loses its owning wrapper, the application shall stop its still-running app-server after verifying both process identities and that a Codex process owns the registered socket and retain its record until the server exits.
 
 **TEAM-10.16** When a Codex hook binds an app-server record without owner identity, the application shall restore the wrapper PID and start time from the matching presence record.
 
@@ -3624,7 +3658,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEAM-10.19** If a periodic presence refresh finishes after a newer foreground presence update or removal, then the application shall preserve the newer records and use them for delivery liveness.
 
-**TEAM-10.20** When a Codex Node launcher has a nested npm platform package, the application shall register that package's native binary before sibling or in-package vendor fallbacks.
+**TEAM-10.20** When a Codex Node launcher has a nested npm platform package, the launch wrapper shall choose that package's native binary before sibling or in-package vendor fallbacks.
 
 **TEAM-10.21** When agent hooks are disabled and CODEX_HOME is unset, the application shall run Codex administration in the durable home and coordinate with the managed-home rebuild lock.
 
@@ -3940,17 +3974,21 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### REMOTE-4.x — Port Tunnels
 
-**REMOTE-4.1** If a paired client requests a port tunnel under the default ask-each-time policy, then the host shall require an active approval created by graftty open URL or a discovered worktree port tap before connecting to the target.
+**REMOTE-4.1** If a paired client requests a port tunnel under the default ask-each-time policy, then the host shall require active approval for the exact destination and shall require host confirmation for a non-loopback address.
 
-**REMOTE-4.2** While a paired client has loopback-only port-tunnel permission, the host shall reject non-loopback targets before connecting to them.
+**REMOTE-4.2** While a paired client has loopback-only port-tunnel permission, the host shall require an approved loopback endpoint before connecting.
 
-**REMOTE-4.3** When graftty open offers a URL to a mobile pane, the application shall approve browser tunnels only for the paired device owning that pane until the offer expires.
+**REMOTE-4.3** When graftty open offers a URL to a mobile pane, the application shall grant an expiring tunnel approval only for the offered loopback host and port and the paired device owning the pane.
 
 **REMOTE-4.4** When a paired device opens a discovered worktree port, the application shall approve only that device's connections to the advertised listening endpoint until the approval expires.
 
+**REMOTE-4.5** If a browser tunnel targets a link-local or cloud metadata address, then the host shall deny the request even when the paired peer has destination approval.
+
+**REMOTE-4.6** When an ask-each-time peer requests a LAN-bound listener, the host shall require an explicit approval for the advertised endpoint, including wildcard listeners advertised on loopback.
+
 ### REMOTE-5.x — Web Terminal Endpoint (`/ws`)
 
-**REMOTE-5.1** When a client requests a WebSocket upgrade to `/ws`, the application shall gate the upgrade on the same `AuthPolicy` (Tailscale-whois) check applied to every other path, rejecting the upgrade for a disallowed peer without attaching it to a terminal.
+**REMOTE-5.1** When a client requests a WebSocket upgrade to `/ws`, the application shall check Tailscale peer authorization even if the client has a valid WebSocket credential.
 
 **REMOTE-5.2** While a session terminal is served over `/ws`, the application shall route its terminal and ownership traffic through the same `SessionDisplayOwnershipStore` instance used by SSH-attached clients, so a take-control transition originating from either transport is visible identically to the other.
 
@@ -4354,7 +4392,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-21.5** If OpenSSH rejects the host key or authentication, then the application shall explain how to resolve it with system SSH without disabling host-key verification.
 
-**REMOTE-21.6** When Linux setup validates a plan, the application shall reject overlapping destination names, relative destination roots, and origins containing private URL credentials.
+**REMOTE-21.6** When Linux setup validates a plan, the application shall reject overlapping destination names, relative destination roots, origins containing private URL credentials, origins starting with a hyphen, and invalid SSH URL usernames.
 
 **REMOTE-21.7** While Linux host setup is running, the application shall display its current step, prevent duplicate starts, and offer cancellation; after failure it shall retain the plan for retry.
 
@@ -4562,13 +4600,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-22.70** If Git refuses to remove a vanished worktree on a paired runner, then the application shall dismiss its row without overriding Git's lock.
 
+**REMOTE-22.71** While the host administration socket is at its client limit, the application shall promptly reject new clients and release idle or stalled connections at their I/O deadlines.
+
 ### REMOTE-23.x
 
 **REMOTE-23.1** When reading Linux process identity, the application shall parse process names containing spaces and closing parentheses without shifting the parent PID or start time fields.
 
 **REMOTE-23.2** If Linux process metadata is missing or malformed, then the application shall report no process identity.
 
-**REMOTE-23.3** When querying a running host process, the application shall return a stable start identity, its parent PID, and its current working directory.
+**REMOTE-23.3** When querying a running host process, the application shall return a stable start identity, its parent PID, its process name, and its current working directory.
 
 **REMOTE-23.4** When writing host control data, the application shall support both Unix sockets and regular file descriptors.
 
@@ -4576,7 +4616,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-23.6** When opening instructions beneath an approved directory, the application shall reject symlinks in every path component and parent-directory traversal.
 
-**REMOTE-23.7** While running on Linux, the application shall place the private Attention handoff beneath the system temporary directory.
+**REMOTE-23.7** While running on Linux, the application shall place the Attention handoff under a private XDG runtime directory or a private directory in the user's home.
 
 **REMOTE-23.8** When the host ignores termination signals for its event loop, the application shall restore normal termination signals in spawned terminal processes.
 
@@ -4786,6 +4826,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-28.29** When preparing a remote provider configuration, the application shall install the source's compatible user-level skills in the provider's native discovery locations before launch and report skills it cannot copy.
 
+**REMOTE-28.30** When applying Git author configuration to a remote checkout, the application shall reject author names and email addresses that begin with a hyphen.
+
 ### REMOTE-29.x — AWS Spot evacuation
 
 **REMOTE-29.1** When configuring AWS compute, the application shall support Spot instances in the initial AWS provider implementation.
@@ -4859,6 +4901,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-30.24** When an upstream MCP transport ends after delivering complete messages, the application shall reject further sends, allow still-authorized receives to drain those messages once before reporting the terminal error, and discard them immediately on authority changes, teardown, or protocol-limit failures.
 
 **REMOTE-30.25** When launching MCP servers or provider proxies from a thread with blocked signals, the application shall give the child an empty signal mask and default signal dispositions, preserve the launching thread's mask, and allow the child to receive SIGTERM and SIGCHLD.
+
+**REMOTE-30.26** When the host loads an MCP proxy policy, it shall read a private, single-link regular file of at most 1 MiB from a user-owned directory that only the owner can write.
 
 ### REMOTE-31.x — Provider preferences and placement
 
@@ -5170,6 +5214,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-36.13** When a Mac relay forwards compressed `PagedTerminalBinary` checkpoints and pages between peers sharing the same binary paging version, `RelayedPagedTerminalStream` and `TerminalSessionHandler` shall forward the opaque compressed wire bytes without inflating or re-encoding the payload.
 
+**REMOTE-36.14** When `TerminalSessionClient.closeAfterPause(flushTimeout:)` runs immediately before the parent SSH connection closes, the client shall flush `.pause` ahead of channel close within the bounded timeout so the host parks the warm stream in `TerminalWarmSessionStore` and replays only missed delta bytes on reconnect.
+
 **REMOTE-36.15** When TailcatPipe creates its internal AF_UNIX socketpair, the application shall configure SO_SNDBUF and SO_RCVBUF to 262,144 bytes on both ends and use at least a 64 KiB SocketBridge staging buffer.
 
 **REMOTE-36.16** When a cached warm Tailcat peer stalls on dial, the pool shall time out within the short warm-peer timeout and replace it with a fresh peer; concurrent cold dials for the same address shall deduplicate makePeer; and network path transitions or system wake shall evict cached warm peers without evicting on the initial path snapshot.
@@ -5194,13 +5240,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-37.7** When RemoteWorktreeRelayRouter promotes snapshots with excludingDeviceIDs and updateRoutes disabled, it shall omit excluded remote Macs without clobbering existing alias routes, and MultiHostFeedState shall report live directly-connected device IDs.
 
+**REMOTE-37.8** When `PanesStateChannelClient.open()` opens a `panes-state-v3` channel, the client shall pipeline `.hello` on the same event-loop turn as `SubsystemRequest` while still surfacing `subsystemRejected` on older hosts, and `DirectSSHHostConnection` shall cache negotiated capability tiers for `panesState`, `agentChatV2`, and `chromeTabs` so subsequent opens skip rejected subsystems.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership
 
-**CHROME-1.1** If a Chrome request lacks live pane ownership for its authenticated peer, then the application shall reject it before accessing a dedicated profile.
+**CHROME-1.1** If a Chrome request lacks live pane ownership or browser tunnel permission for its authenticated peer, then the application shall reject it before accessing a dedicated profile.
 
-**CHROME-1.2** When an authorized viewer reconnects, the application shall list the persistent host tabs without relaunching Chrome.
+**CHROME-1.2** When an authorized viewer reconnects to a running Chrome profile, the application shall list its existing host tabs without relaunching Chrome.
 
 **CHROME-1.3** If a viewer sends an unsupported launch URL or oversized input, then the application shall reject it before calling Chrome.
 
@@ -5210,7 +5258,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHROME-1.6** If an OAuth offer launch reply is lost, then the application shall bind its identity to the original URL and host tab, return that tab on retry, and refuse an ambiguous launch replay.
 
-**CHROME-1.7** When a host Chrome OAuth launch succeeds but its viewer reply is lost, the application shall preserve the original state and callback URL and select the same host tab on reconnection without relaunching it.
+**CHROME-1.7** When a host Chrome OAuth launch succeeds but its viewer reply is lost, the application shall preserve the original state and callback URL and select the same host tab if the viewer reconnects to the running profile.
 
 **CHROME-1.8** If pane ownership changes while an OAuth dispatch receipt is persisted, then the application shall recheck ownership before Chrome navigation and release the unsent receipt for a later authorized retry.
 
@@ -5232,7 +5280,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHROME-1.17** When a high-entropy page produces an oversized JPEG at an allowed host viewport, the application shall provide a frame within 512 KiB without changing its CSS dimensions and allow input after that fresh frame.
 
-**CHROME-1.18** When a dedicated Chrome process is still starting, the application shall allow up to fifteen seconds for its DevTools endpoint to appear while honoring cancellation and detecting process exit.
+**CHROME-1.18** When a dedicated Chrome process is still starting, the application shall allow up to fifteen seconds for the DevTools pipe to respond while honoring cancellation and detecting process exit.
+
+**CHROME-1.19** When a dedicated Chrome profile has no viewer for its idle interval or its worktree is deleted, the application shall shut down and release the backend.
+
+**CHROME-1.20** When dedicated Chrome follows an HTTP redirect, the application shall enforce the same destination policy used for its initial connection.
+
+**CHROME-1.21** If the dedicated Chrome child does not exit after the debugging pipe closes, then the application shall terminate and reap that child.
 
 ### CHROME-2.x — Phone controls
 
@@ -5676,6 +5730,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.54** When an Antigravity session exports ANTIGRAVITY_CONVERSATION_ID, the application shall derive the same canonical report identity from it that a registered presence record carries and scope pane ownership to that conversation.
 
+**AGENT-3.55** When the application reads an Attention event, report, or context snapshot, it shall accept only a bounded regular file opened beneath its private handoff directory.
+
 ### AGENT-4.x
 
 **AGENT-4.1** When `graftty notify` is given `--session <zmx-session>`, the application shall target that pane's attention overlay.
@@ -6102,9 +6158,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.174** When inbox rows are deliverable to a reachable Antigravity agent whose presence records a local agent server, the application shall send all of those rows as one message to that agent's conversation through the server and update shared delivery state only after the server accepts the message; if the server credential is unavailable or the server rejects the message, then the rows shall remain unread for hook delivery or retry.
 
-**AGENT-6.175** When an Antigravity hook registers a session launched with a Graftty server credential, the application shall record the provider process's listening local port that accepts that credential for the session's conversation and shall store the credential in a file that only the user can read; if no listening port accepts the credential, then the application shall record no local agent server.
+**AGENT-6.175** When an Antigravity hook registers a session launched with a Graftty server credential, the application shall record the provider process's listening local port that accepts that credential for the session's conversation using the wrapper's private PID-keyed credential file. If the credential or the matching loopback listener is unavailable, then the application shall record no local agent server.
 
-**AGENT-6.176** When `agy` is launched from a Graftty terminal, the wrapper shall start the real `agy` outside the wrapper directory with the caller's arguments and a server credential that Graftty's hooks can read, minting a new credential for each launch unless the caller already supplied one.
+**AGENT-6.176** When `agy` is launched from a Graftty terminal, the wrapper shall start the real `agy` outside the wrapper directory with the caller's arguments and store its server credential in a 0600 file keyed by the provider PID before exec. The wrapper shall mint a new credential for each launch unless the caller supplied one.
 
 **AGENT-6.177** While rows remain unread for a worktree whose Antigravity presence records a local agent server, the application shall retry native delivery on every presence refresh, so rows that arrived before a hook recorded the server or whose send failed are delivered without waiting for another message.
 
@@ -6237,6 +6293,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.241** When a viewer reopens AgentChat with `sinceSequence` and `binding` matching an active host session whose update ring buffer still covers `sinceSequence`, the host shall reply with only missed updates rather than re-sending the full snapshot, and shall fall back to a full snapshot when the binding differs, the sequence was evicted, or the peer is older.
 
 **AGENT-6.242** When Graftty discovers or refreshes Codex plugin state from config.toml, the application shall parse enabled and disabled plugin switches consistently across macOS and Linux for quoted tables, dotted keys, comments, multiline strings, and LF or CRLF line endings while leaving config.toml untouched.
+
+**AGENT-6.243** When the application reads an Antigravity server credential, it shall require a private PID-keyed file directly under the credential directory and reject links, non-regular files, and files larger than 256 bytes.
+
+**AGENT-6.244** When an Antigravity presence record names a loopback server, the application shall send credentials only if the live recorded process owns the listener.
+
+**AGENT-6.245** When the application connects to a registered Codex app server, it shall require a user-owned Unix socket in a directory with mode 0700 and verify that the peer has the application's effective user ID.
+
+**AGENT-6.246** When a managed Codex session starts, the wrapper shall create a private app-server directory beneath a verified user runtime directory and remove it at normal exit.
 
 ## CLI — CLI
 
@@ -6818,7 +6882,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.43** When an origin-ref follow-up discovers the newly created pull request, the application shall skip subsequent retries for that branch.
 
-**PERF-1.44** While the HEAD and upstream commit IDs stay fixed, recurring Git polls shall reuse committed counts for up to one minute and still read working-tree status.
+**PERF-1.44** While the HEAD and upstream commit IDs stay fixed, recurring Git polls shall reuse committed counts for up to ten minutes and still read working-tree status.
 
 **PERF-1.45** While a Mac terminal window is occluded, the application shall keep its renderer hidden through focus and layout changes and repaint a selected pane when the window is exposed.
 
@@ -6830,7 +6894,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.52** While a Codex registration file is unchanged, the application shall reuse its decoded record and observe replacements and removals on the next scan.
 
-**PERF-1.53** When a Codex registration fits a native Unix socket address, the Mac shall query its thread activity directly without launching a proxy.
+**PERF-1.53** When Codex thread activity is queried, the Mac shall use the verified Unix socket directly.
 
 **PERF-1.60** When a Mac sidebar stops referencing a drawing revision, the application shall release its image and discard a pending reply for that revision.
 
@@ -6848,11 +6912,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.67** While the sidebar projection inputs stay unchanged, the application shall reuse its merged rows, counts and sections and build each distinct row context at most once.
 
+**PERF-1.68** When the headless host refreshes a non-shallow repository, it shall reuse the combined remote-branch ref snapshot and commit-derived stats cache across unchanged tips instead of probing each worktree's upstream ref or recounting unchanged commits.
+
 ## PORTS — PORTS
 
 ### PORTS-1.x
 
-**PORTS-1.1** While a pane is registered and memory pressure is normal, the application shall scan its process subtree's TCP listening sockets every two seconds, including while the Mac application is inactive.
+**PORTS-1.1** While a pane is registered, memory pressure is normal, and either the Mac application is active or a remote observer is connected, the application shall scan its process subtree's TCP listening sockets every two seconds, pausing inactive scans when no remote observer is attached and resuming immediately when the application becomes active or a remote observer connects.
 
 **PORTS-1.3** Tick during in-flight scan is dropped (single-flight invariant)
 
@@ -6863,6 +6929,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-1.6** The application shall bound each `lsof` port-scan subprocess with a 5-second timeout, and if that timeout expires, then the application shall treat the scan as an lsof failure so the next tick can scan again.
 
 **PORTS-1.7** When no registered pane has a resolved shell PID, the scanner shall skip process and socket enumeration.
+
+**PORTS-1.8** While scanning macOS panes, the application shall discover TCP IPv4 and IPv6 listening sockets owned by the requested process subtree in-process via libproc without spawning lsof, excluding non-listening, non-TCP, and port-zero sockets and ignoring inaccessible or exited PIDs.
+
+**PORTS-1.9** While multiple panes await shell PID resolution, the application shall batch their live-session lookup into one pass per tick and apply bounded backoff to persistently unresolved panes while immediately retrying on re-registration or on-demand port refresh.
 
 ### PORTS-2.x
 
@@ -6894,7 +6964,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-4.4** Tick clears bindings when previous scan had them but new scan has none
 
-**PORTS-4.5** When a pane is registered before its shell PID can be resolved (e.g., the zmx daemon log has not yet written the `pty spawned` line), the application shall record the pane as pending and re-attempt resolution on each scan tick until it succeeds; once resolved, the pane shall begin participating in scans.
+**PORTS-4.5** When a pane is registered before its shell PID can be resolved (e.g., the zmx daemon log has not yet written the `pty spawned` line), the application shall record the pane as pending and re-attempt resolution on scan ticks with bounded backoff for persistently absent sessions until it succeeds; once resolved, the pane shall begin participating in scans.
 
 **PORTS-4.6** If a pane is unregistered or its shell is replaced during a port scan, then the application shall discard that scan's obsolete bindings and shall not restore the removed registration.
 
@@ -6936,7 +7006,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.13** When the host browser loads a worktree URL, the application shall send WebKit's HTTP request through the paired host's authenticated tunnel and render the host's response.
 
-**PORTS-5.14** When a host browser sign-in page redirects to its loopback OAuth callback, the application shall forward the unchanged callback path and query through the same paired Mac.
+**PORTS-5.14** When a host browser sign-in page redirects to its loopback OAuth callback, the application shall load the provider on the phone and forward the unchanged callback path and query through the paired Mac.
 
 **PORTS-5.15** When a terminal offers an OAuth authorization URL with one HTTP(S) loopback redirect, the application shall preserve the authorization and callback URLs and reject ambiguous or non-loopback redirects.
 
@@ -6974,7 +7044,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.32** When Linux setup enrolls a Mac, the application shall permit loopback port forwarding while preserving an existing explicit tunnel denial.
 
-**PORTS-5.33** When the host changes a paired device's port permission, the application shall persist that permission before closing its existing connection, and shall not close a connection after a failed update.
+**PORTS-5.33** When the host changes a paired device's port permission, the application shall persist that permission, clear endpoint approvals, and close its existing connection only after a successful update.
 
 **PORTS-5.34** If a peer's authenticated identity or permissions change before SSH registration completes, then the application shall close the stale connection while preserving connections whose only changes are descriptive metadata.
 
@@ -7001,6 +7071,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-5.45** When an already patched Codex source tree is supplied, the patch tool shall reject repeated application without modifying source and preserve successful patch validation.
 
 **PORTS-5.46** When successive TUI browser handoffs overlap, the application shall enqueue them without blocking the TUI and preserve submission order even when the first helper stalls.
+
+**PORTS-5.47** When a local port forward has no active connections for its idle interval, the application shall close its listener without closing the SSH transport.
+
+**PORTS-5.48** When the mobile host browser configures its proxy, the application shall route loopback domains and the selected private origin through the authenticated host tunnel.
+
+**PORTS-5.49** When a direct TCP tunnel uses a localhost name, the application shall connect only to numeric loopback addresses and shall support listeners on either IP family.
 
 ## PROJECT — PROJECT
 

@@ -23,12 +23,11 @@ enum LinuxHostScripts {
     static let detect = """
     set -eu
     test "$(uname -s)" = Linux || { echo 'GRAFTTY_MISSING:Linux kernel' >&2; exit 70; }
-    for tool in git tar systemctl loginctl id mktemp sha256sum flock bash timeout mv cp readlink awk grep; do
+    for tool in git python3 systemctl loginctl id mktemp sha256sum flock bash timeout mv cp readlink awk grep; do
       command -v "$tool" >/dev/null 2>&1 || { echo "GRAFTTY_MISSING:$tool" >&2; exit 70; }
     done
     systemctl --user show-environment >/dev/null 2>&1 || { echo 'GRAFTTY_MISSING:systemd-user-session' >&2; exit 70; }
     mv --version 2>/dev/null | grep -q 'GNU coreutils' || { echo 'GRAFTTY_MISSING:GNU coreutils' >&2; exit 70; }
-    tar --version 2>/dev/null | grep -q 'GNU tar' || { echo 'GRAFTTY_MISSING:GNU tar' >&2; exit 70; }
     ID=unknown
     VERSION_ID=unknown
     if test -r /etc/os-release; then . /etc/os-release; fi
@@ -56,13 +55,8 @@ enum LinuxHostScripts {
         umask 077
         cd \(quote(staging))
         \(download)
-        tar -tzf archive.tar.gz > archive.list
-        if grep -E '(^/|(^|/)\\.\\.(/|$))' archive.list >/dev/null; then
-          echo 'Unsafe paths in Linux archive' >&2; exit 71
-        fi
-        mkdir unpacked
-        tar -xzf archive.tar.gz -C unpacked --no-same-owner
-        test -f unpacked/install.sh || { echo 'Linux archive is missing install.sh' >&2; exit 71; }
+        \(releaseExtraction)
+        { test -f unpacked/install.sh && test ! -L unpacked/install.sh; } || { echo 'Linux archive is missing a regular install.sh' >&2; exit 71; }
         test -e unpacked/bin/graftty-runner || { echo 'GRAFTTY_ARCHIVE_PREDATES_RUNNER: this Linux archive predates graftty-runner; choose a newer release' >&2; exit 71; }
         for binary in graftty-runner graftty zmx; do
           if test "$binary" = zmx; then argument=--version; else argument=--help; fi
@@ -82,6 +76,90 @@ enum LinuxHostScripts {
         \(maintenancePreflight == nil ? "" : "GRAFTTY_MAINTENANCE_PREFLIGHT_FILE=\"$PWD/preflight.sh\" ")/bin/bash unpacked/install.sh \(maintenanceInstaller == nil ? "--bind-address \"$bind_address\" --ssh-port 8801 --http-port 8800" : "--maintenance")
         """
     }
+
+    // Keep this extractor in sync with scripts/linux/install-runner.sh.
+    private static let releaseExtraction = """
+    python3 -I - archive.tar.gz unpacked <<'GRAFTTY_EXTRACT' || exit 71
+    import shutil
+    import sys
+    import tarfile
+    from collections import deque
+    from pathlib import Path, PurePosixPath
+
+    def validate_link(path, target, members):
+        resolved = list(path.parent.parts)
+        remaining = deque(PurePosixPath(target).parts)
+        followed = 1
+        while remaining:
+            component = remaining.popleft()
+            if component == "..":
+                if not resolved:
+                    raise ValueError("symlink target escapes the archive")
+                resolved.pop()
+                continue
+            resolved.append(component)
+            member = members.get(PurePosixPath(*resolved))
+            if member is not None and member.issym():
+                followed += 1
+                if followed > 40:  # Linux's limit for a single path lookup.
+                    raise ValueError("symlink chain is too long or forms a loop")
+                resolved.pop()
+                remaining.extendleft(reversed(PurePosixPath(member.linkname).parts))
+
+    def unpack(archive, root):
+        with tarfile.open(archive, "r:gz") as bundle:
+            members = {}
+            expanded = 0
+            for member in bundle:
+                path = PurePosixPath(member.name)
+                if not member.name or path.is_absolute() or ".." in path.parts or path in members:
+                    raise ValueError("invalid or duplicate member path")
+                if not (member.isfile() or member.isdir() or member.issym()):
+                    raise ValueError("unsupported member type")
+                if member.mode & 0o6000:
+                    raise ValueError("setuid or setgid permissions")
+                if not path.parts and not member.isdir():
+                    raise ValueError("archive root must be a directory")
+                if member.issym() and (not member.linkname or member.linkname.startswith("/")):
+                    raise ValueError("invalid symlink target")
+                members[path] = member
+                if member.size < 0:
+                    raise ValueError("invalid member size")
+                expanded += member.size
+                if len(members) > 100_000 or expanded > 4 * 1024**3:
+                    raise ValueError("archive exceeds the entry or expanded-size limit")
+
+            for path, member in members.items():
+                for parent in path.parents:
+                    if parent in members and not members[parent].isdir():
+                        raise ValueError("member nested below a non-directory")
+                if member.issym():
+                    validate_link(path, member.linkname, members)
+
+            # Write files before creating any symlinks.
+            root.mkdir(mode=0o700)
+            for path, member in members.items():
+                destination = root / path
+                if member.isdir():
+                    destination.mkdir(parents=True, exist_ok=True)
+                elif member.isfile():
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    with bundle.extractfile(member) as source, destination.open("xb") as output:
+                        shutil.copyfileobj(source, output)
+                    destination.chmod(0o600 | (member.mode & 0o755))
+
+            for path, member in members.items():
+                if member.issym():
+                    destination = root / path
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.symlink_to(member.linkname)
+
+    try:
+        unpack(sys.argv[1], Path(sys.argv[2]).absolute())
+    except (EOFError, OSError, ValueError, tarfile.TarError) as error:
+        sys.exit(f"Unsafe Linux archive: {error}")
+    GRAFTTY_EXTRACT
+    """
 
     /// Sets `bind_address` for a fresh install of the unpacked archive. A
     /// runner that listens on Tailcat needs no inbound port, so it binds
@@ -113,16 +191,17 @@ enum LinuxHostScripts {
 
     static func importRepository(bundle: String, destination: String, snapshot: LinuxHostRepositorySnapshot) -> String {
         let marker = "\(snapshot.importKey)\n\(snapshot.commit)\n\(snapshot.branch)\n"
-        let originSetup = snapshot.origin.map { "git -C \"$stage/repository\" remote set-url origin \(quote($0))" }
+        let git = "git " + GitRunner.arguments([]).map(quote).joined(separator: " ")
+        let originSetup = snapshot.origin.map { "git -C \"$stage/repository\" remote set-url -- origin \(quote($0))" }
             ?? "git -C \"$stage/repository\" remote remove origin"
         func setAuthor(in directory: String) -> String {
             snapshot.author.entries.map { key, value in
                 let prefix = "git -C \"" + directory + "\" config"
                 let authorKey = key.replacingOccurrences(of: "user.", with: "author.")
                 return """
-                \(prefix) --local --replace-all \(key) \(quote(value))
+                \(prefix) --local --replace-all -- \(key) \(quote(value))
                 if \(prefix) --get \(authorKey) >/dev/null; then
-                  \(prefix) --local --replace-all \(authorKey) \(quote(value))
+                  \(prefix) --local --replace-all -- \(authorKey) \(quote(value))
                 fi
                 """
             }.joined(separator: "\n")
@@ -147,14 +226,14 @@ enum LinuxHostScripts {
           cmp -s "$stage/expected" "$destination/.git/graftty-import" &&
           test "$(git -C "$destination" rev-parse HEAD)" = \(quote(snapshot.commit)) &&
           test "$(git -C "$destination" symbolic-ref --short HEAD)" = \(quote(snapshot.branch)) &&
-          status=$(git -C "$destination" status --porcelain --untracked-files=all --ignored) &&
+          status=$(\(git) -C "$destination" status --porcelain --untracked-files=all --ignored) &&
           test -z "$status" || {
             echo "GRAFTTY_REPOSITORY_CONFLICT:$destination" >&2; exit 72;
           }
           \(setAuthor(in: "$destination"))
           exit 0
         fi
-        git -c core.hooksPath=/dev/null clone --no-hardlinks --branch \(quote(snapshot.branch)) -- \(quote(bundle)) "$stage/repository"
+        \(git) clone --no-hardlinks --branch \(quote(snapshot.branch)) -- \(quote(bundle)) "$stage/repository"
         test "$(git -C "$stage/repository" rev-parse HEAD)" = \(quote(snapshot.commit))
         # clone puts nonselected heads under refs/remotes/origin. Materialize
         # all original local branches before removing or repointing that remote.

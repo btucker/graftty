@@ -221,12 +221,25 @@ public struct LinuxHostSetup: Sendable {
     }
 
     static func validateOrigin(_ origin: String) throws {
-        if let url = URLComponents(string: origin), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+        guard origin.utf8.first != 0x2D else {
+            throw LinuxHostSetupError.invalidPlan("The origin URL cannot start with a hyphen.")
+        }
+        let url = URLComponents(string: origin)
+        if let url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
            url.user != nil || url.password != nil || url.query != nil || url.fragment != nil {
             throw LinuxHostSetupError.invalidPlan("The origin URL contains credentials or URL parameters. Remove private credentials from the local origin before importing.")
         }
-        if let url = URLComponents(string: origin), url.password != nil {
+        if url?.password != nil {
             throw LinuxHostSetupError.invalidPlan("The origin URL contains a password. Remove it before importing.")
+        }
+        let lowercaseOrigin = origin.lowercased()
+        if ["ssh://", "git+ssh://", "ssh+git://"].contains(where: { lowercaseOrigin.hasPrefix($0) }) {
+            guard let url, let host = url.host, !host.isEmpty, host.utf8.first != 0x2D,
+                  url.user.map({ user in
+                      user.utf8.first != 0x2D && user.range(of: #"\A[A-Za-z0-9._-]+\z"#, options: .regularExpression) != nil
+                  }) ?? true else {
+                throw LinuxHostSetupError.invalidPlan("The SSH origin contains an invalid hostname or username.")
+            }
         }
     }
 

@@ -29,6 +29,7 @@ struct WorktreeBlock: View {
     var eyebrow: String? = nil
     let onReport: () -> Void
     var onRemove: (() -> Void)? = nil
+    var removeConfirmation: WorktreeDeleteConfirmation? = nil
     var onRename: (() -> Void)? = nil
     /// Hides the row's current request on this device (LAYOUT-2.216).
     var onDismissRequest: () -> Void = {}
@@ -118,7 +119,7 @@ struct WorktreeBlock: View {
                     // A 44-point target that takes only the heading's height, so the
                     // row doesn't grow (IOS-13.18); taps above and below still reach it.
                     Button(action: onRemove) {
-                        Image(systemName: "trash")
+                        removeGlyph
                             .frame(width: 44, height: 44, alignment: .trailing)
                             .contentShape(Rectangle())
                     }.buttonStyle(.borderless)
@@ -128,6 +129,16 @@ struct WorktreeBlock: View {
                 }
             }
             .disabled(isOpening)
+        }
+    }
+
+    @ViewBuilder
+    private var removeGlyph: some View {
+        let icon = Image(systemName: "trash")
+        if let removeConfirmation {
+            icon.modifier(removeConfirmation)
+        } else {
+            icon
         }
     }
 

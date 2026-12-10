@@ -10,6 +10,7 @@ public struct CodexAppServerSessionRecord: Codable, Equatable, Sendable {
     public let worktree: String
     public let paneSessionName: String
     public let socketPath: String
+    /// Legacy registration metadata. Host IPC uses only the socket.
     public let realBinaryPath: String
     public let appServerPID: Int32
     public let appServerProcessStartTimeMicroseconds: Int64?
@@ -240,13 +241,14 @@ public struct CodexAppServerSessionStorage: Sendable {
     }
 }
 
-/// @spec TEAM-10.15: When a wrapped Codex session loses its owning wrapper, the application shall stop its still-running app-server after verifying both process identities and retain its record until the server exits.
+/// @spec TEAM-10.15: When a wrapped Codex session loses its owning wrapper, the application shall stop its still-running app-server after verifying both process identities and that a Codex process owns the registered socket and retain its record until the server exits.
 public enum CodexAppServerSessionMonitor {
     public static func cleanupOrphans(
         storage: CodexAppServerSessionStorage,
         processStartTimeMicroseconds: (Int32) -> Int64? = { ProcessIdentityReader.startTimeMicroseconds(ofPID: $0) },
         isAlive: (Int32) -> Bool = { TeamPresenceMonitor.kernelIsAlive($0) },
-        terminate: ((Int32, Int64) -> Void)? = nil
+        terminate: ((Int32, Int64) -> Void)? = nil,
+        verifyServer: ((CodexAppServerSessionRecord) -> Bool)? = nil
     ) {
         guard let records = try? storage.listAll() else { return }
         for record in records {
@@ -269,6 +271,7 @@ public enum CodexAppServerSessionMonitor {
 
             let currentServerStart = processStartTimeMicroseconds(record.appServerPID)
             if currentServerStart == serverStart {
+                guard (verifyServer ?? isRegisteredServer)(record) else { continue }
                 (terminate ?? terminateOrphan)(record.appServerPID, serverStart)
                 continue
             }
@@ -277,11 +280,22 @@ public enum CodexAppServerSessionMonitor {
         }
     }
 
+    private static func isRegisteredServer(_ record: CodexAppServerSessionRecord) -> Bool {
+        let pid = record.appServerPID
+        guard pid > 1, ProcessAncestryReader.processName(forPID: pid) == TeamHookRuntime.codex.executable,
+              let connection = try? CodexAppServerWebSocketConnection(
+                  socketPath: record.socketPath, deadline: Date().addingTimeInterval(0.25)
+              ) else { return false }
+        return connection.peerProcessID == pid
+    }
+
     private static func terminateOrphan(pid: Int32, start: Int64) {
-        guard ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) == start else { return }
+        guard ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) == start,
+              ProcessAncestryReader.processName(forPID: pid) == TeamHookRuntime.codex.executable else { return }
         _ = kill(pid, SIGTERM)
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
-            guard ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) == start else { return }
+            guard ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) == start,
+                  ProcessAncestryReader.processName(forPID: pid) == TeamHookRuntime.codex.executable else { return }
             _ = kill(pid, SIGKILL)
         }
     }

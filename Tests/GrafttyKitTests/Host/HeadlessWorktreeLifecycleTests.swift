@@ -121,22 +121,25 @@ struct HeadlessWorktreeLifecycleTests {
         return status.worktreePath
     }
 
-    @Test("Creation status and snapshots expose live hook output, then retain the final result", arguments: [false, true])
+    @Test("Creation status and snapshots expose live Git output, then retain the final result", arguments: [false, true])
     func creationDiagnosticsEndToEnd(fail: Bool) async throws {
         let host = try await host()
         defer { try? FileManager.default.removeItem(at: host.root) }
         // A branch collision makes Git fail before pane startup.
         if fail { try await git(["branch", "feature"], at: host.repo) }
-        let hook = host.root.appendingPathComponent(".git/hooks/post-checkout")
-        let release = host.root.appendingPathComponent("release-hook")
+        let executable = host.root.appendingPathComponent("test-git")
+        let release = host.root.appendingPathComponent("release-git")
         try """
         #!/bin/sh
+        /usr/bin/git "$@" || exit $?
         echo 'setting up environment'
         echo 'waiting for setup lock' >&2
         while [ ! -f '\(release.path)' ]; do sleep 0.02; done
-        """.write(to: hook, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
-        let response = await create(host, name: "feature")
+        """.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let response = await GitWorktreeAdd.$gitExecutable.withValue(executable.path) {
+            await create(host, name: "feature")
+        }
         guard case .worktreeCreate(let admitted) = response else { Issue.record("not admitted"); return }
         if !fail {
             let deadline = ContinuousClock.now + .seconds(5)
@@ -149,7 +152,7 @@ struct HeadlessWorktreeLifecycleTests {
                 }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            // Release before assertions so a failing test cannot leave its hook running.
+            // Release before assertions so a failing test cannot leave Git running.
             try Data().write(to: release)
             #expect(observed?.state == .pending)
             #expect(observed?.progress?.phase == .git)
@@ -179,14 +182,17 @@ struct HeadlessWorktreeLifecycleTests {
         #expect(retained.progress == completed.progress)
     }
 
-    @Test("A nonzero post-checkout hook retains the actual checkout and its diagnostics")
-    func failedHookRetainsCheckout() async throws {
+    @Test("A Git failure after checkout retains the actual checkout and its diagnostics")
+    func failedGitRetainsCheckout() async throws {
         let host = try await host()
         defer { try? FileManager.default.removeItem(at: host.root) }
-        let hook = host.root.appendingPathComponent(".git/hooks/post-checkout")
-        try "#!/bin/sh\necho 'environment setup failed' >&2\nexit 7\n".write(to: hook, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
-        let completed = try await finished(host, await create(host, name: "hook-failed"))
+        let executable = host.root.appendingPathComponent("test-git")
+        try "#!/bin/sh\n/usr/bin/git \"$@\" || exit $?\necho 'environment setup failed' >&2\nexit 7\n"
+            .write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let completed = try await GitWorktreeAdd.$gitExecutable.withValue(executable.path) {
+            try await finished(host, await create(host, name: "git-failed"))
+        }
         #expect(completed.state == .failed)
         #expect(completed.progress?.output.contains("environment setup failed") == true)
         #expect(host.runtime.state.worktree(forPath: completed.worktreePath)?.state == .closed)

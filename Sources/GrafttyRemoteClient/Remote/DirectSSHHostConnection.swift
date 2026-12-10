@@ -41,6 +41,7 @@ public actor DirectSSHHostConnection {
     private var supportsTerminalPagedV3: Bool?
     private var supportsTerminalPagedV2: Bool?
     private var supportsWorktreeManagementV2: Bool?
+    private let capabilityCache = ChannelCapabilityCache()
     /// Persistent worktree-management channel reused across RPCs (avoids 3 RTTs/call).
     private var sharedWorktreeManagementV2: WorktreeManagementV2ChannelClient?
     private var sharedWorktreeManagementV2Opening: Task<WorktreeManagementV2ChannelClient, Error>?
@@ -173,16 +174,37 @@ public actor DirectSSHHostConnection {
     ) throws -> PanesStateChannelClient {
         let (channel, handler) = try connectedTransport()
         let subsystem: String
+        let outcomeHandler: (@Sendable (Bool) -> Void)?
         if originAware && compressed {
+            if requestReply, capabilityCache.supportsPanesStateV2Compressed == false {
+                throw PanesStateChannelClient.ClientError.subsystemRejected
+            }
             subsystem = SSHChannelTypeNames.panesStateV2Compressed
+            if requestReply {
+                let cache = capabilityCache
+                outcomeHandler = { cache.setPanesStateV2Compressed($0) }
+            } else {
+                outcomeHandler = nil
+            }
         } else if originAware {
+            if requestReply, capabilityCache.supportsPanesStateV2 == false {
+                throw PanesStateChannelClient.ClientError.subsystemRejected
+            }
             subsystem = SSHChannelTypeNames.panesStateV2
+            if requestReply {
+                let cache = capabilityCache
+                outcomeHandler = { cache.setPanesStateV2($0) }
+            } else {
+                outcomeHandler = nil
+            }
         } else {
             subsystem = SSHChannelTypeNames.panesState
+            outcomeHandler = nil
         }
         return PanesStateChannelClient(parentChannel: channel, parentHandler: handler.handler,
             subsystemName: subsystem, compressed: originAware && compressed,
-            requestReply: requestReply, onSnapshot: onSnapshot, onClosed: onClosed, onSidebarSnapshot: onSidebarSnapshot)
+            requestReply: requestReply, onSubsystemOutcome: outcomeHandler,
+            onSnapshot: onSnapshot, onClosed: onClosed, onSidebarSnapshot: onSidebarSnapshot)
     }
 
     public func makePanesStateV3Client(
@@ -192,6 +214,10 @@ public actor DirectSSHHostConnection {
         onSidebarSnapshot: @escaping @Sendable (SidebarSnapshot?) async -> Void = { _ in }
     ) throws -> PanesStateChannelClient {
         let (channel, handler) = try connectedTransport()
+        if capabilityCache.supportsPanesStateV3 == false {
+            throw PanesStateChannelClient.ClientError.subsystemRejected
+        }
+        let cache = capabilityCache
         return PanesStateChannelClient(
             parentChannel: channel,
             parentHandler: handler.handler,
@@ -199,6 +225,7 @@ public actor DirectSSHHostConnection {
             compressed: true,
             v3Options: options,
             requestReply: true,
+            onSubsystemOutcome: { cache.setPanesStateV3($0) },
             onSnapshot: onSnapshot,
             onClosed: onClosed,
             onSidebarSnapshot: onSidebarSnapshot
@@ -206,12 +233,26 @@ public actor DirectSSHHostConnection {
     }
     public func makeAgentChatClient() throws -> AgentChatChannelClient {
         let (channel, handler) = try connectedTransport()
-        return AgentChatChannelClient(parentChannel: channel, parentHandler: handler.handler)
+        let cache = capabilityCache
+        return AgentChatChannelClient(
+            parentChannel: channel,
+            parentHandler: handler.handler,
+            preferV2: { cache.supportsAgentChatV2 != false },
+            onV2Outcome: { cache.setAgentChatV2($0) }
+        )
     }
 
     public func makeChromeTabClient() throws -> ChromeTabChannelClient {
         let (channel, handler) = try connectedTransport()
-        return ChromeTabChannelClient(parentChannel: channel, parentHandler: handler.handler)
+        let cache = capabilityCache
+        return ChromeTabChannelClient(
+            parentChannel: channel,
+            parentHandler: handler.handler,
+            preferV3: { cache.supportsChromeTabsV3 != false },
+            preferV2: { cache.supportsChromeTabsV2 != false },
+            onV3Outcome: { cache.setChromeTabsV3($0) },
+            onV2Outcome: { cache.setChromeTabsV2($0) }
+        )
     }
 
     public func makePaneControlClient() throws -> PaneControlChannelClient {
@@ -582,6 +623,33 @@ private final class DirectProjectSetupChannelLifetime: Sendable {
     let channel: any WorktreeManagementChannelDriver
     init(_ channel: any WorktreeManagementChannelDriver) { self.channel = channel }
     deinit { channel.close() }
+}
+
+/// Thread-safe per-connection negotiated capability tier cache shared across
+/// `panesState`, `agentChatV2`, and `chromeTabs` child channels so renewals and
+/// repeated opens skip subsystems already rejected by this host.
+private final class ChannelCapabilityCache: @unchecked Sendable {
+    private let lock = NIOLock()
+    private var _supportsPanesStateV3: Bool?
+    private var _supportsPanesStateV2Compressed: Bool?
+    private var _supportsPanesStateV2: Bool?
+    private var _supportsAgentChatV2: Bool?
+    private var _supportsChromeTabsV3: Bool?
+    private var _supportsChromeTabsV2: Bool?
+
+    var supportsPanesStateV3: Bool? { lock.withLock { _supportsPanesStateV3 } }
+    var supportsPanesStateV2Compressed: Bool? { lock.withLock { _supportsPanesStateV2Compressed } }
+    var supportsPanesStateV2: Bool? { lock.withLock { _supportsPanesStateV2 } }
+    var supportsAgentChatV2: Bool? { lock.withLock { _supportsAgentChatV2 } }
+    var supportsChromeTabsV3: Bool? { lock.withLock { _supportsChromeTabsV3 } }
+    var supportsChromeTabsV2: Bool? { lock.withLock { _supportsChromeTabsV2 } }
+
+    func setPanesStateV3(_ value: Bool) { lock.withLock { _supportsPanesStateV3 = value } }
+    func setPanesStateV2Compressed(_ value: Bool) { lock.withLock { _supportsPanesStateV2Compressed = value } }
+    func setPanesStateV2(_ value: Bool) { lock.withLock { _supportsPanesStateV2 = value } }
+    func setAgentChatV2(_ value: Bool) { lock.withLock { _supportsAgentChatV2 = value } }
+    func setChromeTabsV3(_ value: Bool) { lock.withLock { _supportsChromeTabsV3 = value } }
+    func setChromeTabsV2(_ value: Bool) { lock.withLock { _supportsChromeTabsV2 = value } }
 }
 
 private final class DirectSSHAuthenticationHandler: ChannelInboundHandler, Sendable {

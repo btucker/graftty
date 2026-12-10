@@ -59,11 +59,6 @@ struct WebTodo {
     func web_2_5() async throws { }
 
     @Test("""
-@spec WEB-3.3: The application shall upgrade `/ws?session=<name>` to WebSocket after the authorization check passes.
-""", .disabled("not yet implemented"))
-    func web_3_3() async throws { }
-
-    @Test("""
 @spec WEB-3.4: WebSocket binary frames shall carry raw PTY bytes in both directions.
 """, .disabled("not yet implemented"))
     func web_3_4() async throws { }
@@ -98,11 +93,6 @@ struct WebTodo {
 @spec WEB-6.2: Phase 2 shall not implement multi-pane layout, mouse events, OSC 52 clipboard sync, or reboot survival. (A minimal session-list picker is provided by `WEB-5.4`; worktree creation is provided by `WEB-7`.)
 """, .disabled("not yet implemented"))
     func web_6_2() async throws { }
-
-    @Test("""
-@spec WEB-6.3: Phase 2 shall not implement rate limiting, URL tokens, or cookies; authorization shall be via Tailscale WhoIs only.
-""", .disabled("not yet implemented"))
-    func web_6_3() async throws { }
 
     @Test("""
 @spec WEB-7.2: When a client sends `POST /worktrees` with a JSON body `{repoPath, worktreeName, branchName}`, the application shall create a new worktree under `<repoPath>/.worktrees/<worktreeName>` on a fresh branch named `<branchName>`, starting from the repo's resolved default branch (same `GitOriginDefaultBranch` resolution the native sheet uses); discover the new worktree into `AppState.repos` so it appears in the sidebar immediately; spawn its first ghostty surface via the same `TerminalManager.createSurfaces` path the native sheet uses; and respond with `200` and `{sessionName, worktreePath}`. The `sessionName` is the `ZMX-2.1`-derived name of the first leaf, suitable for use as `/session/<sessionName>`.

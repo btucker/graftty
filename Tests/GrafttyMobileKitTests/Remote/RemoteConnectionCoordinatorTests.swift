@@ -5,6 +5,8 @@ import Observation
 import GrafttyProtocol
 import GrafttyRemoteClient
 import GrafttyRemoteTestSupport
+import NIOCore
+import NIOSSH
 import Testing
 @testable import GrafttyMobileKit
 
@@ -1130,6 +1132,113 @@ struct RemoteConnectionCoordinatorTests {
             connectionsAllowedInitially: connectionsAllowedInitially
         )
     }
+
+    @Test("""
+    @spec IOS-7.14: When a paired host's `RemoteHostPresentation` is fetched, `RemoteConnectionCoordinator` shall cache it persistently by `host.id` across reconnects, return the cached presentation immediately while refreshing asynchronously in the background, and wake sleeping `RemoteWorktreeUpdates` retry loops immediately when a connection registers.
+    """, .timeLimit(.minutes(1)))
+    func persistentPresentationCachingAndImmediateWorktreeRetryWake() async throws {
+        let dir = try RemoteConnectionTestSupport.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let hostKey = Curve25519.Signing.PrivateKey()
+        let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir, serverKey: hostKey)
+        let pres1 = RemoteHostPresentation(
+            ghosttyConfig: "font-size = 14\nbackground = #111111\n",
+            keybindings: GhosttyKeybindingsResponse(bindings: [:])
+        )
+        let pres2 = RemoteHostPresentation(
+            ghosttyConfig: "font-size = 16\nbackground = #222222\n",
+            keybindings: GhosttyKeybindingsResponse(bindings: [:])
+        )
+        let presentationBox = LockedValueBox(pres1)
+        let rpcCount = CallCounter()
+        let server = try await LoopbackSSHServer.start(
+            hostKey: hostKey,
+            userAuthDelegate: { AcceptAllSSHUserAuthDelegate() }
+        ) { child, _ in
+            child.eventLoop.makeCompletedFuture {
+                try child.pipeline.syncOperations.addHandler(PresentationAndPanesMockHandler(
+                    presentation: {
+                        rpcCount.increment()
+                        return presentationBox.get()
+                    }
+                ))
+            }
+        }
+        defer { Task { await server.stop() } }
+        let endpoint = TailcatEndpoint(address: "127.0.0.1", port: UInt16(server.port))
+        let allowDial = LockedValueBox(true)
+        let makeTestCoordinator = {
+            Self.makeCoordinator(
+                directory: dir,
+                tailcatEndpoint: { _ in endpoint },
+                dialEndpoint: { connection, target in
+                    guard allowDial.get() else { throw Self.unreachable }
+                    try await connection.connect(host: target.address, port: Int(target.port))
+                }
+            )
+        }
+
+        // 1. Initial fetch populates memory + disk cache.
+        let firstCoord = makeTestCoordinator()
+        defer { Task { await firstCoord.invalidateAll() } }
+        #expect(firstCoord.cachedPresentation(for: host) == nil)
+        let fetched = await firstCoord.presentation(for: host)
+        #expect(fetched == pres1)
+        #expect(rpcCount.count == 1)
+
+        // Survives invalidate (reconnect) and returns cached immediately while refreshing asynchronously.
+        await firstCoord.invalidate(host: host)
+        #expect(firstCoord.cachedPresentation(for: host) == pres1)
+        presentationBox.set(pres2)
+        let immediateAfterInvalidate = await firstCoord.presentation(for: host)
+        #expect(immediateAfterInvalidate == pres1)
+        try await RemoteConnectionTestSupport.pollUntil(timeout: .seconds(5)) {
+            firstCoord.cachedPresentation(for: host) == pres2
+        }
+        await firstCoord.flushPresentationPersistenceForTesting()
+
+        // Survives cold restart via disk cache on a brand new coordinator pointed at `dir`.
+        let secondCoord = makeTestCoordinator()
+        defer { Task { await secondCoord.invalidateAll() } }
+        #expect(secondCoord.cachedPresentation(for: host) == pres2)
+
+        // 2. Immediate worktreeUpdates retry wake when a connection registers:
+        //    Even with a 10s retry delay, registering a connection wakes the sleeping loop in <1s.
+        secondCoord.worktreeUpdateRetryDelayForTesting = Duration.seconds(10)
+        allowDial.set(false)
+        let updates = secondCoord.worktreeUpdates(for: host, wake: .never)
+        var iterator = updates.makeAsyncIterator()
+        // First quiet dial fails -> yields .unavailable and enters the 10s retry wait.
+        let firstUpdate = await iterator.next()
+        #expect(firstUpdate == .unavailable)
+
+        // Now allow dialing and wake via connection(for: host, wake: .now).
+        allowDial.set(true)
+        let wakeStart = ContinuousClock.now
+        let conn = await secondCoord.connection(for: host, wake: .now)
+        #expect(conn != nil)
+        let secondUpdate = await iterator.next()
+        let elapsed = wakeStart.duration(to: .now)
+        if case .frame(.snapshot) = secondUpdate {
+            #expect(elapsed < Duration.seconds(3), "retry loop should wake immediately on registration, not wait 10s (took \(elapsed))")
+        } else {
+            Issue.record("expected live snapshot immediately after registration, got \(String(describing: secondUpdate))")
+        }
+
+        // 3. MultiHostFeed.wake(host) returns live without 200ms polling or 1s retry sleep.
+        let feed = MultiHostFeed(coordinator: secondCoord)
+        feed.setHosts([host])
+        let feedWakeStart = ContinuousClock.now
+        let woke = await feed.wake(host)
+        let feedWakeElapsed = feedWakeStart.duration(to: .now)
+        #expect(woke)
+        #expect(feed.state.isLive(host.id))
+        #expect(feedWakeElapsed < Duration.seconds(2))
+
+        // forget(_:) removes persistent presentation cache.
+        try await secondCoord.forget(host)
+        #expect(secondCoord.cachedPresentation(for: host) == nil)
+    }
 }
 
 // MARK: - Shared test helpers (also used by `RemoteConnectionReconnectTests`)
@@ -1296,6 +1405,84 @@ private actor Gate {
         for continuation in pending {
             continuation.resume()
         }
+    }
+}
+
+private final class LockedValueBox<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+
+    init(_ value: Value) { self.value = value }
+    func get() -> Value { lock.withLock { value } }
+    func set(_ next: Value) { lock.withLock { value = next } }
+}
+
+/// Minimal SSH child channel handler answering uncompressed v1 `worktree-management`
+/// `.hostPresentation` RPCs and `panes-state` snapshots (rejecting v2/v3 compressed tiers).
+private final class PresentationAndPanesMockHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = SSHChannelData
+    typealias OutboundOut = SSHChannelData
+
+    private let presentation: @Sendable () -> RemoteHostPresentation
+    private var activeSubsystem: String?
+    private var inboundBuffer = Data()
+
+    init(presentation: @escaping @Sendable () -> RemoteHostPresentation) {
+        self.presentation = presentation
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        guard let req = event as? SSHChannelRequestEvent.SubsystemRequest else {
+            context.fireUserInboundEventTriggered(event)
+            return
+        }
+        switch req.subsystem {
+        case SSHChannelTypeNames.worktreeManagement:
+            activeSubsystem = req.subsystem
+            if req.wantReply { context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil) }
+        case SSHChannelTypeNames.panesState:
+            activeSubsystem = req.subsystem
+            if req.wantReply { context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil) }
+            if let body = try? JSONEncoder().encode(PanesStateMessage.snapshot([])) {
+                writeLengthPrefixed(body, context: context)
+            }
+        default:
+            if req.wantReply { context.triggerUserOutboundEvent(ChannelFailureEvent(), promise: nil) }
+            context.close(promise: nil)
+        }
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard activeSubsystem == SSHChannelTypeNames.worktreeManagement else { return }
+        let sshData = unwrapInboundIn(data)
+        guard case .byteBuffer(let buffer) = sshData.data else { return }
+        inboundBuffer.append(contentsOf: buffer.readableBytesView)
+        while inboundBuffer.count >= 4 {
+            let len = inboundBuffer.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            guard inboundBuffer.count >= 4 + Int(len) else { break }
+            let frame = Data(inboundBuffer.dropFirst(4).prefix(Int(len)))
+            inboundBuffer.removeFirst(4 + Int(len))
+            if let request = try? JSONDecoder().decode(WorktreeManagementRequest.self, from: frame) {
+                let response: WorktreeManagementResponse
+                switch request {
+                case .hostPresentation:
+                    response = .hostPresentation(presentation())
+                default:
+                    response = .ok
+                }
+                if let responseBytes = try? JSONEncoder().encode(response) {
+                    writeLengthPrefixed(responseBytes, context: context)
+                }
+            }
+        }
+    }
+
+    private func writeLengthPrefixed(_ body: Data, context: ChannelHandlerContext) {
+        var buffer = context.channel.allocator.buffer(capacity: 4 + body.count)
+        buffer.writeInteger(UInt32(body.count), endianness: .big)
+        buffer.writeBytes(body)
+        let sshData = SSHChannelData(type: .channel, data: .byteBuffer(buffer))
+        context.writeAndFlush(wrapOutboundOut(sshData), promise: nil)
     }
 }
 #endif

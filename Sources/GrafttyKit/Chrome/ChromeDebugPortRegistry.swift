@@ -5,7 +5,7 @@ import Darwin
 import Glibc
 #endif
 
-/// Protects local CDP sockets from the general authenticated TCP tunnel.
+/// Protects legacy Chrome CDP ports and dedicated Chrome proxy ports from browser tunnels.
 public final class ChromeDebugPortRegistry: @unchecked Sendable {
     public static let shared = ChromeDebugPortRegistry(profileRoot:
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?

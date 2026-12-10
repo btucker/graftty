@@ -5,6 +5,40 @@ import GrafttyProtocol
 
 @Suite("Attention file handoff")
 struct AttentionFileHandoffTests {
+    @Test("@spec AGENT-3.55: When the application reads an Attention event, report, or context snapshot, it shall accept only a bounded regular file opened beneath its private handoff directory.")
+    func rejectsLinkedAndOversizedHandoffFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let files = FileManager.default
+        defer { try? files.removeItem(at: root) }
+        let handoff = AttentionFileHandoff(rootDirectory: root)
+        let recap = AttentionRecap(title: "Review", completed: "Ready", next: "Check", emoji: "🔒")
+        try handoff.publish(recap, worktree: "/repo", agentID: "agent")
+        #expect(handoff.publishedReport(worktree: "/repo", agentID: "agent")?.recap == recap)
+
+        let entries = try files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        let report = try #require(entries.first { $0.lastPathComponent.hasPrefix("report-") })
+        let original = root.appendingPathComponent("saved-report")
+        try files.moveItem(at: report, to: original)
+        try files.createSymbolicLink(at: report, withDestinationURL: original)
+        #expect(handoff.publishedReport(worktree: "/repo", agentID: "agent") == nil)
+
+        let oversized = root.appendingPathComponent("recap-oversized.json")
+        try Data(count: 131_073).write(to: oversized)
+        let unrelatedDirectory = root.appendingPathComponent("recap-directory.json")
+        try files.createDirectory(at: unrelatedDirectory, withIntermediateDirectories: false)
+        #expect(try handoff.consumeActivities { _ in } == 1)
+        #expect(!handoff.hasPendingEventFiles())
+
+        try handoff.publishContext(nil, worktree: "/repo", emoji: "🔒")
+        let context = handoff.contextURL(worktree: "/repo")
+        let savedContext = root.appendingPathComponent("saved-context")
+        try files.moveItem(at: context, to: savedContext)
+        try files.createSymbolicLink(at: context, withDestinationURL: savedContext)
+        #expect(throws: AttentionFileHandoffError.self) {
+            try handoff.context(worktree: "/repo")
+        }
+    }
+
     @Test func completionSurvivesAcknowledgingAnOlderResponse() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

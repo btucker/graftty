@@ -146,11 +146,11 @@ struct WebServerRouteGoldenTests {
     private static func transcript(_ calls: [Call], port: Int) async throws -> String {
         var lines: [String] = []
         for call in calls {
-            var request = URLRequest(url: URL(string: "https://localhost:\(port)\(call.path)")!)
+            let url = URL(string: "https://localhost:\(port)\(call.path)")!
+            var request = call.method == "POST" ? fixtureJSONPost(to: url) : URLRequest(url: url)
             request.httpMethod = call.method
             for (name, value) in call.headers { request.setValue(value, forHTTPHeaderField: name) }
             if let body = call.body {
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.httpBody = Data(body.utf8)
             }
             let (data, response) = try await trustAllData(for: request)

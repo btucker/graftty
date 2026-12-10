@@ -71,7 +71,7 @@ public final class MobileAppModel {
         consumedFocusRequestCount = focusRequestCount
     }
 
-    /// Sidebar/detail visibility for the iPad NavigationSplitView.
+    /// Sidebar/detail visibility for the iPad split view.
     /// In-memory only — a fresh launch always lands on both columns
     /// visible; user-driven hide/show during a session lives here so the
     /// binding survives view-tree rebuilds.

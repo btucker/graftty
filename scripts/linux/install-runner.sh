@@ -11,7 +11,7 @@
 # the latest release.
 #
 # The runner binds loopback and is reached over Tailcat, so the host needs
-# outbound internet access only. Requires systemd, curl, GNU tar and coreutils.
+# outbound internet access only. Requires systemd, curl, Python 3 and coreutils.
 # This bootstrap downloads a release, verifies its checksum, and runs the
 # archive's own install.sh, which owns the service and upgrade logic.
 set -euo pipefail
@@ -40,7 +40,7 @@ main() {
         *) fail "No Graftty Linux release supports this CPU ($(uname -m)); use x86_64 or ARM64." ;;
     esac
     local tool
-    for tool in curl tar sha256sum flock systemctl loginctl git awk grep timeout; do
+    for tool in curl python3 sha256sum flock systemctl loginctl git awk grep timeout; do
         command -v "$tool" >/dev/null 2>&1 || fail "Install $tool, then rerun this installer."
     done
     # WSL and containers can ship systemctl without systemd running as init.
@@ -78,12 +78,89 @@ main() {
     [[ ${#expected} == 64 ]] || fail 'The release checksum is invalid.'
     printf '%s  archive.tar.gz\n' "$expected" | sha256sum --check --quiet - \
         || fail 'The downloaded archive does not match its published checksum.'
-    if tar -tzf archive.tar.gz | grep -E '(^/|(^|/)\.\.(/|$))' >/dev/null; then
-        fail 'The archive contains unsafe paths.'
-    fi
-    mkdir unpacked
-    tar -xzf archive.tar.gz -C unpacked --no-same-owner
-    [[ -f unpacked/install.sh ]] || fail 'The archive is missing install.sh.'
+    # Keep this extractor in sync with LinuxHostScripts.releaseExtraction.
+    umask 077
+    python3 -I - archive.tar.gz unpacked <<'GRAFTTY_EXTRACT'
+import shutil
+import sys
+import tarfile
+from collections import deque
+from pathlib import Path, PurePosixPath
+
+def validate_link(path, target, members):
+    resolved = list(path.parent.parts)
+    remaining = deque(PurePosixPath(target).parts)
+    followed = 1
+    while remaining:
+        component = remaining.popleft()
+        if component == "..":
+            if not resolved:
+                raise ValueError("symlink target escapes the archive")
+            resolved.pop()
+            continue
+        resolved.append(component)
+        member = members.get(PurePosixPath(*resolved))
+        if member is not None and member.issym():
+            followed += 1
+            if followed > 40:  # Linux's limit for a single path lookup.
+                raise ValueError("symlink chain is too long or forms a loop")
+            resolved.pop()
+            remaining.extendleft(reversed(PurePosixPath(member.linkname).parts))
+
+def unpack(archive, root):
+    with tarfile.open(archive, "r:gz") as bundle:
+        members = {}
+        expanded = 0
+        for member in bundle:
+            path = PurePosixPath(member.name)
+            if not member.name or path.is_absolute() or ".." in path.parts or path in members:
+                raise ValueError("invalid or duplicate member path")
+            if not (member.isfile() or member.isdir() or member.issym()):
+                raise ValueError("unsupported member type")
+            if member.mode & 0o6000:
+                raise ValueError("setuid or setgid permissions")
+            if not path.parts and not member.isdir():
+                raise ValueError("archive root must be a directory")
+            if member.issym() and (not member.linkname or member.linkname.startswith("/")):
+                raise ValueError("invalid symlink target")
+            members[path] = member
+            if member.size < 0:
+                raise ValueError("invalid member size")
+            expanded += member.size
+            if len(members) > 100_000 or expanded > 4 * 1024**3:
+                raise ValueError("archive exceeds the entry or expanded-size limit")
+
+        for path, member in members.items():
+            for parent in path.parents:
+                if parent in members and not members[parent].isdir():
+                    raise ValueError("member nested below a non-directory")
+            if member.issym():
+                validate_link(path, member.linkname, members)
+
+        # Write files before creating any symlinks.
+        root.mkdir(mode=0o700)
+        for path, member in members.items():
+            destination = root / path
+            if member.isdir():
+                destination.mkdir(parents=True, exist_ok=True)
+            elif member.isfile():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with bundle.extractfile(member) as source, destination.open("xb") as output:
+                    shutil.copyfileobj(source, output)
+                destination.chmod(0o600 | (member.mode & 0o755))
+
+        for path, member in members.items():
+            if member.issym():
+                destination = root / path
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.symlink_to(member.linkname)
+
+try:
+    unpack(sys.argv[1], Path(sys.argv[2]).absolute())
+except (EOFError, OSError, ValueError, tarfile.TarError) as error:
+    sys.exit(f"Unsafe Linux archive: {error}")
+GRAFTTY_EXTRACT
+    [[ -f unpacked/install.sh && ! -L unpacked/install.sh ]] || fail 'The archive is missing a regular install.sh.'
     # A loopback runner without invites would be unreachable.
     unpacked/bin/graftty-runner invite --help </dev/null >/dev/null 2>&1 \
         || fail "Graftty $version predates runner invites or cannot run on this host. Install a newer release."

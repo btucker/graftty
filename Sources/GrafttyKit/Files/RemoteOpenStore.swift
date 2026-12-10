@@ -75,18 +75,21 @@ public actor RemoteOpenStore {
         now: Date = Date()
     ) throws -> RemoteOpenOffer {
         if !file.isFileURL {
-            guard ["http", "https"].contains(file.scheme?.lowercased() ?? ""),
-                  file.host != nil, file.user == nil, file.password == nil else { throw Failure.invalidFile }
+            guard let destination = BrowserDestination(url: file), !destination.isBlocked else { throw Failure.invalidFile }
             purge(now: now)
             let expires = now.addingTimeInterval(900)
             guard let browserOwnerClientID,
-                  let deviceID = BrowserTunnelApprovalStore.deviceID(for: browserOwnerClientID),
-                  BrowserTunnelApprovalStore.shared.approve(ownerClientID: browserOwnerClientID, until: expires) else {
+                  let deviceID = BrowserTunnelApprovalStore.deviceID(for: browserOwnerClientID) else {
                 throw Failure.invalidBrowserOwner
+            }
+            if destination.isLoopback {
+                BrowserTunnelApprovalStore.shared.approve(
+                    deviceID: deviceID, host: destination.host, port: destination.port, until: expires
+                )
             }
             if entries.count >= 20 { evictOldest() }
             let offer = RemoteOpenOffer(id: UUID(), filename: file.absoluteString, byteCount: 0, url: file,
-                                        paneSessionName: paneSessionName, browserOwnerDeviceID: deviceID)
+                                        paneSessionName: paneSessionName, browserOwnerDeviceID: deviceID, createdAt: now)
             entries.append(Entry(offer: offer, worktree: worktree, bytes: Data(), expires: expires, previewRevision: nil))
             return offer
         }
@@ -195,36 +198,89 @@ public actor RemoteOpenStore {
 /// The SSH host still applies each paired device's port-tunnel capability;
 /// this store only supplies the approval required by `askEachTime`.
 public final class BrowserTunnelApprovalStore: @unchecked Sendable {
-    public static let shared = BrowserTunnelApprovalStore()
-    private let lock = NSLock()
-    private var approvedUntil: [RemoteDeviceID: Date] = [:]
-    private struct Endpoint: Hashable {
-        let host: String
-        let port: UInt16
+    public struct PortRequestContext: Sendable {
+        public let deviceID: RemoteDeviceID
+        public let capability: PairedDeviceCapabilities.PortTunnel
+
+        public init(deviceID: RemoteDeviceID, capability: PairedDeviceCapabilities.PortTunnel) {
+            self.deviceID = deviceID
+            self.capability = capability
+        }
     }
-    private var portApprovals: [RemoteDeviceID: [Endpoint: Date]] = [:]
+
+    @TaskLocal public static var portRequest: PortRequestContext?
+
+    public static let shared = BrowserTunnelApprovalStore()
+    private struct Approval {
+        var expires = Date.distantPast
+        var confirmedUntil = Date.distantPast
+    }
+    private let lock = NSLock()
+    private var approvals: [RemoteDeviceID: [BrowserDestination: Approval]] = [:]
+    private var revisions: [RemoteDeviceID: UInt64] = [:]
+    private var subscribers: [UUID: AsyncStream<RemoteDeviceID>.Continuation] = [:]
 
     public init() {}
 
-    public func approve(deviceID: RemoteDeviceID, host: String = "localhost", port: UInt16, until expiry: Date) {
-        guard port > 0 else { return }
-        lock.lock()
-        defer { lock.unlock() }
-        let endpoint = Endpoint(host: Self.approvalHost(host), port: port)
-        portApprovals[deviceID, default: [:]][endpoint] = max(portApprovals[deviceID]?[endpoint] ?? .distantPast, expiry)
+    public func permits(_ listener: WorktreePort, request: PortRequestContext? = BrowserTunnelApprovalStore.portRequest) -> Bool {
+        guard let url = listener.url, let destination = BrowserDestination(url: url), !destination.isBlocked else { return false }
+        if listener.scope == .loopback { return destination.isLoopback }
+        guard let request else { return false }
+        if request.capability == .allowedLoopback { return destination.isLoopback }
+        return request.capability == .askEachTime && isApproved(deviceID: request.deviceID, host: destination.host,
+            port: Int(destination.port), requiresHostConfirmation: true)
     }
 
-    public func isApproved(deviceID: RemoteDeviceID, host: String, port: Int, now: Date = Date()) -> Bool {
-        if isApproved(deviceID: deviceID, now: now) { return true }
-        guard let port = UInt16(exactly: port), port > 0 else { return false }
-        lock.lock()
-        defer { lock.unlock() }
-        portApprovals[deviceID] = portApprovals[deviceID]?.filter { $0.value > now }
-        return (portApprovals[deviceID]?[Endpoint(host: Self.approvalHost(host), port: port)] ?? .distantPast) > now
+    public func revision(for deviceID: RemoteDeviceID) -> UInt64 {
+        lock.withLock { revisions[deviceID, default: 0] }
     }
 
-    private static func approvalHost(_ host: String) -> String {
-        host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    /// Non-loopback endpoints require host confirmation of the numeric address and port.
+    @discardableResult
+    public func approve(deviceID: RemoteDeviceID, host: String = "localhost", port: UInt16, until expiry: Date,
+                        requiredRevision: UInt64? = nil, hostConfirmed: Bool = false) -> Bool {
+        guard let destination = BrowserDestination(host: host, port: Int(port)),
+              destination.numericHost != nil, !destination.isBlocked,
+              destination.isLoopback || hostConfirmed else { return false }
+        return lock.withLock {
+            if let requiredRevision, requiredRevision != revisions[deviceID, default: 0] { return false }
+            var approval = approvals[deviceID]?[destination] ?? Approval()
+            approval.expires = max(approval.expires, expiry)
+            if hostConfirmed { approval.confirmedUntil = max(approval.confirmedUntil, expiry) }
+            approvals[deviceID, default: [:]][destination] = approval
+            return true
+        }
+    }
+
+    public func isApproved(deviceID: RemoteDeviceID, host: String, port: Int, now: Date = Date(),
+                           requiresHostConfirmation: Bool = false) -> Bool {
+        guard let destination = BrowserDestination(host: host, port: port) else { return false }
+        return lock.withLock {
+            let active = approvals[deviceID]?.filter { $0.value.expires > now } ?? [:]
+            approvals[deviceID] = active.isEmpty ? nil : active
+            guard let approval = active[destination] else { return false }
+            return !requiresHostConfirmation || approval.confirmedUntil > now
+        }
+    }
+
+    public func revoke(deviceID: RemoteDeviceID) {
+        let streams = lock.withLock {
+            approvals[deviceID] = nil
+            revisions[deviceID, default: 0] &+= 1
+            return Array(subscribers.values)
+        }
+        for stream in streams { stream.yield(deviceID) }
+    }
+
+    func revocations() -> AsyncStream<RemoteDeviceID> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<RemoteDeviceID>.makeStream()
+        continuation.onTermination = { [weak self] _ in
+            guard let self else { return }
+            self.lock.withLock { self.subscribers[id] = nil }
+        }
+        lock.withLock { subscribers[id] = continuation }
+        return stream
     }
 
     public static func deviceID(for ownerClientID: DisplayClientID) -> RemoteDeviceID? {
@@ -238,20 +294,4 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
         return RemoteDeviceID(value: device)
     }
 
-    public func approve(ownerClientID: DisplayClientID, until expiry: Date) -> Bool {
-        guard let deviceID = Self.deviceID(for: ownerClientID) else { return false }
-        lock.lock()
-        approvedUntil[deviceID] = max(approvedUntil[deviceID] ?? .distantPast, expiry)
-        lock.unlock()
-        return true
-    }
-
-    public func isApproved(deviceID: RemoteDeviceID, now: Date = Date()) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let expiry = approvedUntil[deviceID] else { return false }
-        if expiry > now { return true }
-        approvedUntil.removeValue(forKey: deviceID)
-        return false
-    }
 }

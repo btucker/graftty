@@ -329,8 +329,8 @@ public final class ProjectSetupSessions {
         try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: false)
         @discardableResult func git(_ args: [String]) async throws -> String {
             try Task.checkCancellation()
-            return try await runner.run(command: "/usr/bin/env", args: ["GIT_ALLOW_PROTOCOL=file", "GIT_LFS_SKIP_SMUDGE=1",
-                "git", "-c", "core.hooksPath=/dev/null"] + args, at: checkout.path, timeout: .seconds(600)).stdout
+            return try await runner.run(command: "/usr/bin/env", args: ["GIT_ALLOW_PROTOCOL=file", "GIT_LFS_SKIP_SMUDGE=1", "git"]
+                + GitRunner.arguments(args), at: checkout.path, timeout: .seconds(600)).stdout
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
         try await git(["init", "--object-format=" + (info.commit.count == 64 ? "sha256" : "sha1")])
@@ -619,8 +619,8 @@ extension ProjectSetupSessions {
             let runner = CLIRunner(terminatesOnCancellation: true)
             @discardableResult func git(_ args: [String], at path: String) async throws -> String {
                 try await runner.run(command: "/usr/bin/env", args: ["GIT_ALLOW_PROTOCOL=file", "GIT_NO_LAZY_FETCH=1",
-                    "GIT_LFS_SKIP_SMUDGE=1", "GIT_TERMINAL_PROMPT=0", "git", "-c", "core.hooksPath=/dev/null",
-                    "-c", "submodule.recurse=false"] + args, at: path, timeout: .seconds(600)).stdout
+                    "GIT_LFS_SKIP_SMUDGE=1", "GIT_TERMINAL_PROMPT=0", "git"]
+                    + GitRunner.arguments(["-c", "submodule.recurse=false"] + args), at: path, timeout: .seconds(600)).stdout
             }
             if let mounted {
                 // Git returns the physical checkout path even when Graftty registered its filesystem alias.
