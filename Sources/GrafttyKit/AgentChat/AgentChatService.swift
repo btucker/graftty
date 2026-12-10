@@ -157,6 +157,6 @@ public final class AgentChatService {
                 ProcessIdentityReader.startTimeMicroseconds(ofPID: record.pid) == $0
             } ?? false
         } ?? false
-        return AgentChatHost.resolveAntigravity(agent: agent, transport: record?.transport, serverIsRunning: running)
+        return AgentChatHost.resolveAntigravity(agent: agent, record: record, serverIsRunning: running)
     }
 }

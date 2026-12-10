@@ -911,6 +911,7 @@ struct GrafttyApp: App {
                 services: services
             )
             socketRouter.installManagedPaneClose()
+            try SocketPathResolver.prepareMacDefaultDirectory()
             try SocketServerStartup.start(
                 server: services.socketServer,
                 onMessage: { message in

@@ -126,43 +126,11 @@ public final class SocketServer: @unchecked Sendable {
             throw SocketServerError.socketPathTooLong(bytes: pathBytes, maxBytes: Self.maxPathBytes)
         }
 
-        unlink(socketPath)
-        let fd = socket(AF_UNIX, GrafttyPOSIX.streamSocket, 0)
-        guard fd >= 0 else { throw SocketServerError.socketCreationFailed }
-        var sourceOwnsFD = false
-        var boundPath = false
-        defer {
-            if !sourceOwnsFD {
-                close(fd)
-                if boundPath {
-                    unlink(socketPath)
-                }
-            }
-        }
-
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        socketPath.withCString { ptr in
-            withUnsafeMutablePointer(to: &addr.sun_path) { pathPtr in
-                pathPtr.withMemoryRebound(to: CChar.self, capacity: 104) { dest in _ = strlcpy(dest, ptr, 104) }
-            }
-        }
-
-        let bindResult = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in GrafttyPOSIX.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size)) }
-        }
-        guard bindResult == 0 else {
-            throw SocketServerError.bindFailed(errno: errno)
-        }
-        boundPath = true
-        // Listen backlog of 64 (ATTN-2.8): small enough to not over-commit
-        // kernel resources, large enough that a user running parallel
-        // `graftty notify` invocations from several shell scripts won't
-        // start hitting ECONNREFUSED under burst load. The prior backlog
-        // of 5 was the historical `listen(2)` default and had effectively
-        // no headroom.
-        guard GrafttyPOSIX.listen(fd, Self.listenBacklog) == 0 else {
-            throw SocketServerError.listenFailed(errno: errno)
+        let fd: Int32
+        do {
+            fd = try LocalIPC.makeUnixListener(path: socketPath, backlog: Self.listenBacklog, replaceNonSocket: true)
+        } catch let error as POSIXError {
+            throw SocketServerError.socketSetupFailed(errno: error.code.rawValue)
         }
 
         let src = DispatchSource.makeReadSource(
@@ -183,7 +151,6 @@ public final class SocketServer: @unchecked Sendable {
         isRunning = true
         self.source = src
         src.resume()
-        sourceOwnsFD = true
     }
 
     public func stop() {
@@ -226,6 +193,13 @@ public final class SocketServer: @unchecked Sendable {
     private func acceptConnection(listenFD: Int32) {
         let clientFD = GrafttyPOSIX.accept(listenFD, nil, nil)
         guard clientFD >= 0 else { return }
+        let flags = fcntl(clientFD, F_GETFL)
+        guard fcntl(clientFD, F_SETFD, FD_CLOEXEC) == 0,
+              GrafttyPOSIX.peerUserID(clientFD) == geteuid(),
+              flags >= 0, fcntl(clientFD, F_SETFL, flags & ~O_NONBLOCK) == 0 else {
+            close(clientFD)
+            return
+        }
 
         let configured = Self.configureAcceptedSocket(
             clientFD,
@@ -437,7 +411,10 @@ public final class SocketServer: @unchecked Sendable {
             guard let base = buffer.baseAddress?
                 .assumingMemoryBound(to: UInt8.self) else { return false }
             do {
-                try SocketIO.writeAll(fd: fd, bytes: base, count: buffer.count)
+                try SocketIO.writeAllSocket(
+                    fd: fd, bytes: base, count: buffer.count,
+                    deadline: .now.advanced(by: .seconds(clientSendTimeoutSeconds))
+                )
                 return true
             } catch {
                 return false
@@ -626,6 +603,7 @@ private struct ActiveRequest: Equatable {
 
 public enum SocketServerError: Error {
     case socketCreationFailed
+    case socketSetupFailed(errno: Int32)
     case bindFailed(errno: Int32)
     case listenFailed(errno: Int32)
     case socketPathTooLong(bytes: Int, maxBytes: Int)

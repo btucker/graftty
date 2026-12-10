@@ -114,8 +114,7 @@ final class WorktreeAutoSleepController {
               ProcessIdentityReader.startTimeMicroseconds(ofPID: record.appServerPID) == start else { return }
         let evidenceUptime = providerEvidence[session]?.uptime
         Task { [weak self] in
-            let activity = await CodexAppServerClient().sleepActivity(binaryPath: record.realBinaryPath,
-                socketPath: record.socketPath, expectedCWD: path,
+            let activity = await CodexAppServerClient().sleepActivity(socketPath: record.socketPath, expectedCWD: path,
                 target: CodexAppServerTarget(threadID: threadID, activeTurnID: record.activeTurnID))
             guard let self, self.providerEvidence[session]?.sessionID == threadID,
                   self.providerEvidence[session]?.uptime == evidenceUptime else { return }

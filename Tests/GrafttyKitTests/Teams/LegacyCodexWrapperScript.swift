@@ -89,6 +89,9 @@ enum LegacyCodexWrapperScript {
           fi
           \(shellLiteral(grafttyCLIPath)) team unregister --runtime \(runtime.rawValue) 2>/dev/null || true
         \(codexCleanupBlock)
+          if [ -n "${_graftty_codex_socket_dir:-}" ]; then
+            rmdir "$_graftty_codex_socket_dir" 2>/dev/null || true
+          fi
         }
         """
 
@@ -346,11 +349,48 @@ enum LegacyCodexWrapperScript {
           if [ ! -x "$_graftty_codex_native_binary" ]; then
             _graftty_codex_native_binary="$real_binary"
           fi
-          _graftty_codex_socket_dir="${TMPDIR:-/tmp}/graftty-codex-app-server"
-          mkdir -p "$_graftty_codex_socket_dir"
-          _graftty_codex_socket="$_graftty_codex_socket_dir/$$.sock"
-          _graftty_codex_app_server_log="$_graftty_codex_socket_dir/$$.log"
-          rm -f "$_graftty_codex_socket" "$_graftty_codex_app_server_log"
+          _graftty_private_directory() {
+            [ -d "$1" ] && [ ! -L "$1" ] || return 1
+            case "$_graftty_system" in
+              Darwin) _graftty_directory_mode="$(stat -f '%u:%Lp' "$1")" ;;
+              *) _graftty_directory_mode="$(stat -c '%u:%a' "$1")" ;;
+            esac
+            [ "$_graftty_directory_mode" = "$_graftty_uid:700" ]
+          }
+          _graftty_system="$(uname -s)"
+          _graftty_uid="$(id -u)"
+          case "$_graftty_system" in
+            Darwin) _graftty_runtime="${TMPDIR:-}" ;;
+            *) _graftty_runtime="${XDG_RUNTIME_DIR:-}" ;;
+          esac
+          _graftty_runtime="${_graftty_runtime%/}"
+          case "$_graftty_runtime" in
+            /*) _graftty_private_directory "$_graftty_runtime" || _graftty_runtime="" ;;
+            *) _graftty_runtime="" ;;
+          esac
+          if [ -z "$_graftty_runtime" ] && [ "$_graftty_system" = Darwin ]; then
+            _graftty_runtime="$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)"
+            _graftty_runtime="${_graftty_runtime%/}"
+            _graftty_private_directory "$_graftty_runtime" || _graftty_runtime=""
+          fi
+          if [ -n "$_graftty_runtime" ]; then
+            _graftty_runtime="$_graftty_runtime/graftty"
+          else
+            _graftty_runtime="${HOME:+$HOME/.graftty-runtime}"
+          fi
+          if ! _graftty_codex_socket_dir="$(
+            umask 077
+            [ "${_graftty_runtime#/}" != "$_graftty_runtime" ] || exit 1
+            [ -d "$_graftty_runtime" ] || mkdir "$_graftty_runtime" || [ -d "$_graftty_runtime" ] || exit 1
+            _graftty_private_directory "$_graftty_runtime" || exit 1
+            mktemp -d "$_graftty_runtime/c.XXXXXXXX"
+          )"; then
+            printf '%s\\n' "graftty: could not create a private Codex app-server directory" >&2
+            cleanup_after_runtime
+            exit 1
+          fi
+          _graftty_codex_socket="$_graftty_codex_socket_dir/s"
+          _graftty_codex_app_server_log="$_graftty_codex_socket_dir/server.log"
           env CODEX_HOME="$_graftty_codex_runtime_home" "$_graftty_codex_native_binary" --enable hooks app-server --listen "unix://$_graftty_codex_socket" </dev/null >>"$_graftty_codex_app_server_log" 2>&1 &
           _graftty_codex_app_server_pid=$!
           _graftty_wait_for_codex_socket() {

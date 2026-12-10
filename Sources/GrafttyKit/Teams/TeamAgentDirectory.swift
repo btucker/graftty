@@ -68,6 +68,8 @@ public struct TeamAgentDescriptor: Equatable, Sendable {
     public let registeredAt: Date
     public let isReachable: Bool
     public let transport: TeamAgentTransport?
+    let pid: Int32
+    let processStartTimeMicroseconds: Int64?
 
     public func address(worktreeAddress: String) -> String {
         "\(worktreeAddress)#\(id.rawValue)"
@@ -112,7 +114,9 @@ public struct TeamAgentDirectory: Sendable {
                 paneSessionName: record.paneSessionName,
                 registeredAt: record.registeredAt,
                 isReachable: isReachable(record),
-                transport: record.transport
+                transport: record.transport,
+                pid: record.pid,
+                processStartTimeMicroseconds: record.processStartTimeMicroseconds
             )
         }.sorted(by: Self.isOrderedBefore)
     }

@@ -170,7 +170,7 @@ struct ClaudePeerReplyBridgeTests {
     }
 
     private func recipient() -> TeamAgentDescriptor {
-        TeamAgentDescriptor(id: TeamAgentIdentity(runtime: .claude, nativeSessionID: "recipient"), teamID: TeamLookup.id(forRepoPath: "/repo"), worktreePath: "/repo/worker", runtime: .claude, identitySource: "recipient", displayName: "same-name", paneSessionName: nil, registeredAt: Date(timeIntervalSince1970: 0), isReachable: true, transport: .claude(socketPath: peerSocket, protocolVersion: 1))
+        TeamAgentDescriptor(id: TeamAgentIdentity(runtime: .claude, nativeSessionID: "recipient"), teamID: TeamLookup.id(forRepoPath: "/repo"), worktreePath: "/repo/worker", runtime: .claude, identitySource: "recipient", displayName: "same-name", paneSessionName: nil, registeredAt: Date(timeIntervalSince1970: 0), isReachable: true, transport: .claude(socketPath: peerSocket, protocolVersion: 1), pid: 1, processStartTimeMicroseconds: nil)
     }
 
     private func connectSocket(_ path: String) throws -> Int32 {
