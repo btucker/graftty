@@ -21,17 +21,24 @@ ADD graftty-linux.tar.gz /opt/graftty/
 ENV HOME=/home/runner \
     SHELL=/bin/bash \
     PATH=/opt/graftty/bin:/home/runner/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    TERMINFO_DIRS=/opt/graftty/share/terminfo \
+    GHOSTTY_RESOURCES_DIR=/opt/graftty/share/ghostty \
     GRAFTTY_STATE_DIR=/home/runner/.local/share/graftty \
     XDG_RUNTIME_DIR=/tmp/graftty-runtime \
-    GRAFTTY_SOCK=/tmp/graftty-runtime/graftty/graftty.sock
+    GRAFTTY_SOCK=/tmp/graftty-runtime/graftty/graftty.sock \
+    GOGC=50
 
 USER runner
 WORKDIR /home/runner/projects
-HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=3 \
-    CMD graftty-runner status --json | grep -q '"running":true'
+# Probe the Unix admin socket directly with curl instead of booting bash +
+# Swift + Tailcat's Go runtime every healthcheck interval.
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["sh", "-c", "exec curl -fsS --max-time 3 --noproxy '*' --unix-socket \"${XDG_RUNTIME_DIR:-/tmp/graftty-runtime}/graftty/host-admin.sock\" http://localhost/health"]
 
 # zmx daemons fork; tini reaps them and forwards termination to the runner.
-ENTRYPOINT ["/usr/bin/tini", "--", "/opt/graftty/bin/graftty-runner"]
+# Invoke the ELF binary directly (linked with DT_RPATH=$ORIGIN/../lib) so no
+# bash wrapper or leaked LD_LIBRARY_PATH sits between tini and the runner.
+ENTRYPOINT ["/usr/bin/tini", "--", "/opt/graftty/libexec/graftty-runner"]
 # Macs reach the runner over Tailcat. The direct listener stays on all
 # interfaces inside the container's own namespace, so a container paired
 # earlier through a published port keeps working; nothing is reachable unless

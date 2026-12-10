@@ -2,11 +2,8 @@ import ArgumentParser
 import Foundation
 import GrafttyKit
 import GrafttyProtocol
+#if os(macOS)
 import GrafttyRemoteClient
-#if canImport(Darwin)
-import Darwin
-#else
-import Glibc
 #endif
 
 struct RemoteSetupLinux: AsyncParsableCommand {
@@ -116,6 +113,7 @@ struct RemoteSetupLinux: AsyncParsableCommand {
         #endif
     }
 
+    #if os(macOS)
     private func provision() async throws -> LinuxHostSetupResult {
         try Task.checkCancellation()
         let response = try CLIEnv.sendRequest(.linuxSetupIdentity)
@@ -135,7 +133,6 @@ struct RemoteSetupLinux: AsyncParsableCommand {
         return result
     }
 
-    #if os(macOS)
     /// Enrolls this Mac's key over Tailcat, then asks the app to save the
     /// runner. The invite's secret never leaves this process.
     private func redeem(_ invite: RunnerInvite) async throws {
