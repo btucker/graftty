@@ -939,8 +939,8 @@ extension GrafttyApp {
         let validateWarmTarget: WarmSessionTargetValidator = { [terminalManager, remoteMacsModel = services.remoteMacsModel] sessionName in
             if sessionName.hasPrefix("relay-pane-") {
                 _ = try await remoteMacsModel.pairedRelayTerminalTarget(alias: sessionName)
-            } else {
-                _ = try await terminalManager.remoteSpawnConfiguration(forSessionName: sessionName)
+            } else if await terminalManager.worktreePath(forSessionName: sessionName) == nil {
+                throw HostRuntimeError.notFound(sessionName)
             }
         }
 

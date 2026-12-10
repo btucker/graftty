@@ -343,6 +343,9 @@ struct ProtocolPhase4LoopbackTests {
             trustedPeerStore: fx.store,
             streamFactory: { _, _ in DummyByteStream() },
             pagedFactory: { _, _ in stream },
+            validateWarmTarget: { target in
+                guard target == "s-bg-race" else { throw HostRuntimeError.notFound(target) }
+            },
             panesStateSubscribe: { _ in .init {} },
             paneControlMutator: { _ in .ok },
             displayOwnershipStore: .init()

@@ -379,7 +379,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         // tearing down the forwarding queue so zero stream items can drop in
         // transit between channelInactive and warm-store registration.
         var parkedWarmHub: (TerminalWarmSessionStore, TerminalWarmSessionStore.Key, TerminalStreamHub)?
-        if isPausedForPark, let hub, let store = warmSessionStore, let sessionName, hub.park() {
+        if isPausedForPark, validateWarmTarget != nil, let hub, let store = warmSessionStore, let sessionName, hub.park() {
             parkedWarmHub = (store, TerminalWarmSessionStore.Key(deviceID: deviceID, sessionName: sessionName), hub)
         }
 
@@ -1439,8 +1439,8 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                 var preparedForwardStream: AsyncStream<ForwardCommand>?
                 let backpressureGate = OutputBackpressureGate()
 
-                if let resumeCursor, let warmStore, pagedFactory != nil {
-                    try await validateWarmTarget?(sessionName)
+                if let resumeCursor, let warmStore, let validateWarmTarget, pagedFactory != nil {
+                    try await validateWarmTarget(sessionName)
                     let (streamPipe, cont) = AsyncStream<ForwardCommand>.makeStream()
                     let key = TerminalWarmSessionStore.Key(deviceID: deviceID, sessionName: sessionName)
                     if let claimed = await warmStore.claim(key: key, cursor: resumeCursor, backpressureGate: backpressureGate, handler: { event in
