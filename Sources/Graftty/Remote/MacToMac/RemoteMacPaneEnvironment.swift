@@ -22,6 +22,8 @@ struct RemoteMacPaneEnvironment: Sendable {
 
     static func build(
         remoteHost: any RemoteHostLink,
+        resumeSeed: (@Sendable () async -> PanesStateResumeSeed?)? = nil,
+        directDeviceIDs: (@Sendable () async -> [RemoteDeviceID])? = nil,
         onSnapshot: @escaping @Sendable ([WorktreePanes]) async -> Void = { _ in },
         onClosed: @escaping @Sendable (String) async -> Void = { _ in }
     ) async -> RemoteMacPaneEnvironment {
@@ -29,6 +31,8 @@ struct RemoteMacPaneEnvironment: Sendable {
         do {
             let panesStore = try await PanesStateSubscription.open(
                 on: remoteHost,
+                resumeSeed: resumeSeed,
+                directDeviceIDs: directDeviceIDs,
                 onSnapshot: onSnapshot,
                 onClosed: onClosed
             )

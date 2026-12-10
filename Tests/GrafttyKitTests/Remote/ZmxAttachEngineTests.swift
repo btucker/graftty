@@ -235,6 +235,7 @@ struct ZmxAttachEngineTests {
         var lateGrid: String?
         engine.onPTYSize = { cols, rows in lateGrid = "\(cols)x\(rows)" }
         #expect(lateGrid == "80x24")
+        #expect(!engine.sizePollerStartedForTesting)
     }
 
     @Test(.timeLimit(.minutes(1)))

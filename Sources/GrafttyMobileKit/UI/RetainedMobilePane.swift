@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import GhosttyTerminal
+import GrafttyProtocol
 import Observation
 import SwiftUI
 
@@ -49,6 +50,7 @@ final class RetainedMobilePane: PanePreviewClienting {
     func start() { client.start() }
     func resume() { requiresValidation = false; client.resume() }
     func suspend() { requiresValidation = true; client.suspend() }
+    func setVisibility(_ visibility: TerminalVisibility) { client.setVisibility(visibility) }
     func stop() {
         client.stop()
         detachControls()

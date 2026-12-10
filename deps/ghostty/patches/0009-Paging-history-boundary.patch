@@ -54,7 +54,7 @@ index 510199398065be96e917afdd004b335bdcb925ab..06db846fbd4bd3cfa0954f5bf57d0a55
          core.io.terminal_stream.handler.queueRender() catch {};
          return 1;
 diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
-index f0b00ccf23fd95031beb40c960db350221497c93..35b1ecb74d7e1223b88bc16d6f3ff9463f943930 100644
+index ee56075ccba5e8392a2d8f0be5ebfe8f50830273..85258ddcabeadcbb8df11e3c6a62deff5779782b 100644
 --- a/src/terminal/PageList.zig
 +++ b/src/terminal/PageList.zig
 @@ -430,6 +430,11 @@ page_serial: u64,
@@ -78,7 +78,7 @@ index f0b00ccf23fd95031beb40c960db350221497c93..35b1ecb74d7e1223b88bc16d6f3ff946
      // Reset discards all scrollback, so there is nothing left to compress.
      self.page_compression.reset();
  
-@@ -4107,6 +4114,8 @@ pub fn grow(self: *PageList) Allocator.Error!?*List.Node {
+@@ -4304,6 +4311,8 @@ pub fn grow(self: *PageList) Allocator.Error!?*List.Node {
              }
          }
  
@@ -87,7 +87,7 @@ index f0b00ccf23fd95031beb40c960db350221497c93..35b1ecb74d7e1223b88bc16d6f3ff946
          // Update any tracked pins that point to this page to point to the
          // new first page to the top-left, and mark them as garbage.
          const pin_keys = self.tracked_pins.keys();
-@@ -6059,6 +6068,8 @@ pub fn eraseHistory(
+@@ -6306,6 +6315,8 @@ pub fn eraseHistory(
      self: *PageList,
      bl_pt: ?point.Point,
  ) void {
@@ -96,7 +96,7 @@ index f0b00ccf23fd95031beb40c960db350221497c93..35b1ecb74d7e1223b88bc16d6f3ff946
      self.eraseRows(.{ .history = .{} }, bl_pt);
  }
  
-@@ -7652,6 +7663,8 @@ const Limits = struct {
+@@ -7900,6 +7911,8 @@ const Limits = struct {
                  if (p.node == first) p.garbage = true;
              }
  
@@ -105,7 +105,7 @@ index f0b00ccf23fd95031beb40c960db350221497c93..35b1ecb74d7e1223b88bc16d6f3ff946
              // erasePage updates the list, pin targets, and byte accounting.
              // Row accounting belongs to the caller because erasePage is also used
              // by paths that already adjusted total_rows.
-@@ -22209,3 +22222,38 @@ test "PageList grow shrinks a mostly unused capacity to its headroom" {
+@@ -22713,3 +22726,38 @@ test "PageList grow shrinks a mostly unused capacity to its headroom" {
      try testing.expect(next.string_bytes > standard.string_bytes and
          next.string_bytes < 16 * standard.string_bytes);
  }

@@ -1,0 +1,149 @@
+import Foundation
+import GrafttyProtocol
+import GrafttyRemoteClient
+import Testing
+@testable import GrafttyMobileKit
+
+@MainActor
+@Suite("Phase4MobileSession")
+struct Phase4MobileSessionTests {
+    private final class VisibilitySpyClient: PanePreviewClienting {
+        let sessionName: String
+        var visibilities: [TerminalVisibility] = []
+        var started = 0
+        var suspended = 0
+        var resumed = 0
+        var stopped = 0
+
+        init(sessionName: String) {
+            self.sessionName = sessionName
+        }
+
+        func start() { started += 1 }
+        func suspend() { suspended += 1 }
+        func resume() { resumed += 1 }
+        func stop() { stopped += 1 }
+        func setVisibility(_ visibility: TerminalVisibility) {
+            visibilities.append(visibility)
+        }
+    }
+
+    @Test("""
+    @spec IOS-7.11: When a retained pane is detached into the background cache or retained offscreen in a workspace, the mobile application shall report `hidden` visibility so live PTY streaming pauses; when attached on screen it shall report `visible`; and multi-pane preview tiles shall report `preview` while active and `hidden` when suspended.
+    """)
+    func poolsReportVisibilityTransitions() {
+        let hostID = UUID()
+        let retained = RetainedPaneClientPool<VisibilitySpyClient>(capacity: 4)
+        let keyA = RetainedPaneClientPool<VisibilitySpyClient>.Key(hostID: hostID, sessionName: "pane-a")
+        let keyB = RetainedPaneClientPool<VisibilitySpyClient>.Key(hostID: hostID, sessionName: "pane-b")
+        let mountOwner = UUID()
+        let workspaceOwner = UUID()
+
+        retained.attach(keyA, owner: mountOwner)
+        let clientA = retained.acquire(keyA) { VisibilitySpyClient(sessionName: "pane-a") }
+        #expect(clientA.visibilities.last == .visible)
+
+        // Detaching into background cache marks pane-a hidden without stopping it.
+        retained.detach(keyA, owner: mountOwner)
+        #expect(clientA.visibilities.last == .hidden)
+        #expect(clientA.stopped == 0)
+
+        // Retaining workspace keeps unmounted tabs hidden.
+        let clientB = retained.acquire(keyB) { VisibilitySpyClient(sessionName: "pane-b") }
+        retained.retainWorkspace([keyA, keyB], owner: workspaceOwner)
+        #expect(clientA.visibilities.last == .hidden)
+        #expect(clientB.visibilities.last == .hidden)
+
+        // Re-attaching pane-a restores visible.
+        retained.attach(keyA, owner: mountOwner)
+        #expect(clientA.visibilities.last == .visible)
+
+        // Preview pool reports .preview while live and .hidden when suspended.
+        let previews = PanePreviewClientPool<VisibilitySpyClient> { VisibilitySpyClient(sessionName: $0) }
+        previews.update(sessions: ["tile-1", "tile-2"])
+        #expect(previews.clients["tile-1"]?.visibilities.last == .preview)
+        #expect(previews.clients["tile-2"]?.visibilities.last == .preview)
+        previews.suspendAll()
+        #expect(previews.clients["tile-1"]?.visibilities.last == .hidden)
+        previews.resumeAll()
+        #expect(previews.clients["tile-1"]?.visibilities.last == .preview)
+    }
+
+    @Test("ChromeTabViewerModel applies server-pushed binary JPEG frames with zero polling requests")
+    func chromeTabViewerConsumesServerPushWithoutPolling() async throws {
+        final class PushMockDriver: ChromeTabChannelDriver, @unchecked Sendable {
+            let stream: AsyncStream<ChromeTabFrame>
+            let continuation: AsyncStream<ChromeTabFrame>.Continuation
+            private let lock = NSLock()
+            private var _actions: [ChromeTabAction] = []
+            var actions: [ChromeTabAction] { lock.withLock { _actions } }
+            var pushedFrames: AsyncStream<ChromeTabFrame>? { stream }
+
+            init() {
+                let (s, c) = AsyncStream<ChromeTabFrame>.makeStream()
+                stream = s
+                continuation = c
+            }
+
+            func open() async throws {}
+            func close() { continuation.finish() }
+            func send(_ request: ChromeTabRequest) async throws -> ChromeTabResponse {
+                lock.withLock { _actions.append(request.action) }
+                let tab = ChromeTab(id: "tab-1", title: "Docs", url: "https://example.com")
+                return ChromeTabResponse(state: ChromeTabState(
+                    tabs: [tab],
+                    selectedTabID: "tab-1",
+                    frame: nil,
+                    width: ChromeTabFrame.viewportWidth,
+                    height: ChromeTabFrame.viewportHeight,
+                    viewportID: 1
+                ))
+            }
+        }
+
+        let driver = PushMockDriver()
+        let model = ChromeTabViewerModel()
+        let runTask = Task {
+            await model.run(target: "pane-1", initialLaunch: nil, onLaunch: {}, makeDriver: { driver })
+        }
+        defer {
+            driver.close()
+            model.close()
+            runTask.cancel()
+        }
+
+        // Wait until initial list + select complete.
+        for _ in 0..<50 {
+            if model.state.selectedTabID == "tab-1" { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.state.selectedTabID == "tab-1")
+
+        // Push a frame directly from CDP arrival and verify it lands immediately without any .frame poll.
+        let pushed = ChromeTabFrame(
+            tabID: "tab-1",
+            jpeg: Data([0xFF, 0xD8, 0xFF, 0xD9]),
+            sequence: 7,
+            width: ChromeTabFrame.viewportWidth,
+            height: ChromeTabFrame.viewportHeight,
+            viewportID: 1
+        )
+        driver.continuation.yield(pushed)
+        for _ in 0..<50 {
+            if model.state.frame?.sequence == 7 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.state.frame?.sequence == 7)
+        // Sleep past the legacy 250ms poll interval and verify ZERO .frame polls were sent!
+        try await Task.sleep(for: .milliseconds(320))
+        let sawFramePoll = driver.actions.contains { action in
+            if case .frame = action { return true }
+            return false
+        }
+        #expect(!sawFramePoll)
+
+        driver.close()
+        model.close()
+        await runTask.value
+    }
+}

@@ -74,3 +74,87 @@ final class SharedPanesStateFeed {
 
     deinit { observer?.cancel() }
 }
+
+/// Mac host producer for `panes-state-v3@graftty.dev`, backed by `PanesStateV3Broker`.
+/// Passes the common `directDeviceIDs` intersection into `snapshot` so the relay
+/// router skips SHA-256 alias work for remote Macs already directly connected to
+/// every active v3 viewer.
+@MainActor
+final class SharedPanesStateV3Feed {
+    private let changes: AppStateChanges
+    private let settle: @Sendable (Duration) async -> Void
+    private let ticks: @Sendable () -> AsyncStream<Void>
+    private let snapshot: @Sendable @MainActor (Set<RemoteDeviceID>) async -> PanesStateMessage
+    private let localDeviceID: RemoteDeviceID
+    private var broker: PanesStateV3Broker?
+    private var observer: Task<Void, Never>?
+    private var generation = UUID()
+
+    init(
+        localDeviceID: RemoteDeviceID,
+        changes: AppStateChanges,
+        settle: @escaping @Sendable (Duration) async -> Void = AppStateChanges.waitToSettle,
+        ticks: @escaping @Sendable () -> AsyncStream<Void> = { AppStateChanges.ticks(every: AppStateChanges.safetyNetInterval) },
+        snapshot: @escaping @Sendable @MainActor (Set<RemoteDeviceID>) async -> PanesStateMessage
+    ) {
+        self.localDeviceID = localDeviceID
+        self.changes = changes
+        self.settle = settle
+        self.ticks = ticks
+        self.snapshot = snapshot
+    }
+
+    private func ensureBroker() -> PanesStateV3Broker {
+        if let existing = broker { return existing }
+        let snapshot = self.snapshot
+        let created = PanesStateV3Broker(
+            localDeviceID: localDeviceID,
+            onSubscriberCountChanged: { [weak self] _ in
+                await self?.reconcileObserver()
+            },
+            fetchSnapshot: { excluded in
+                await snapshot(excluded)
+            }
+        )
+        broker = created
+        return created
+    }
+
+    func subscribe(
+        _ hello: PanesStateChannelHandler.V3ClientHello,
+        _ onChange: @escaping @Sendable (PanesStatePublication) async -> Void
+    ) async -> PanesStateChannelHandler.V3SubscriptionHandle {
+        let broker = ensureBroker()
+        let handle = await broker.subscribe(hello, onChange: onChange)
+        await reconcileObserver()
+        return handle
+    }
+
+    private func reconcileObserver() async {
+        guard let broker else { return }
+        let subscriberCount = await broker.subscriberCount
+        if subscriberCount > 0 {
+            guard observer == nil else { return }
+            let generation = self.generation
+            let changes = self.changes
+            let settle = self.settle
+            let ticks = self.ticks
+            let snapshot = self.snapshot
+            observer = Task { [weak self] in
+                await changes.observe(settle: settle, ticks: ticks()) { [weak self] in
+                    guard let self, self.generation == generation else { return }
+                    let excluded = await broker.commonExcludedDeviceIDs
+                    let message = await snapshot(excluded)
+                    guard !Task.isCancelled, self.generation == generation else { return }
+                    await broker.publish(message, fetchedExcluding: excluded)
+                }
+            }
+        } else {
+            generation = UUID()
+            observer?.cancel()
+            observer = nil
+        }
+    }
+
+    deinit { observer?.cancel() }
+}

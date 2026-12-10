@@ -575,7 +575,14 @@ struct RemoteMacsSection: View {
             }
         } belowIdentity: {
             AgentLogoStack(logos: AgentLogo.logos(in: context, isCached: isCached), background: theme.background, preview: { logo in
-                AnyView(AgentCardPreview(context: context, logo: logo, foreground: theme.foreground, background: theme.background))
+                let hydrated = model.hydrated(context.worktree, identity: identity, cacheWorktreePath: worktree.path)
+                let previewContext = context.replacingWorktree(hydrated)
+                return AnyView(
+                    AgentCardPreview(context: previewContext, logo: logo, foreground: theme.foreground, background: theme.background)
+                        .task(id: "\(identity.id.value)\u{0}\(worktree.path)\u{0}\(worktree.sidebar?.detailRevision ?? "")") {
+                            await model.ensureDetailLoaded(for: worktree, identity: identity)
+                        }
+                )
             }) { agentID in
                 onSelectRemoteAgent(remoteMac, worktree.path, agentID)
             }

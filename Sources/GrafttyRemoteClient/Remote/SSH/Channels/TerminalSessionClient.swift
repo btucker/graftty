@@ -56,6 +56,7 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
     private var childChannel: Channel?
     private var openingChannel: Channel?
     private var openingWaiter: SSHReplyWaiter<Channel>?
+    private var attachAckWaiter: SSHReplyWaiter<Void>?
     // REMOTE-9.17: reads stop above the high mark, which closes the SSH window
     // and pauses the host. Each channel grants a 16 MiB window (REMOTE-9.26). A read hands
     // over everything it holds and re-grants that window, and a close hands
@@ -71,6 +72,7 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
     private let outputWindowBytes: Int?
     private var outputPacing: TerminalOutputPacing?
     private let useBinaryPaging: Bool
+    private let passThroughBinaryPaging: Bool
     private var consumedOutputBytes: UInt64 = 0
     private var acknowledgedOutputBytes: UInt64 = 0
     /// NIOSSH delivers channel requests ahead of data it still holds, so an
@@ -86,6 +88,8 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
 
     public var supportsWebControlTextFrames: Bool { true }
     public private(set) var usesPagedHistory = false
+    public private(set) var supportsPipelinedPaging = false
+    public private(set) var didBundleHello = false
     public var supportsPagedHistory: Bool { usesPagedHistory }
 
     /// Adaptive output credit is an opt-in experiment for a serial receiver.
@@ -93,23 +97,42 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
     /// the caller queues work. Both apps retain fixed credit by default.
     public init(parentChannel: Channel, parentHandler: NIOSSHHandler, sessionName: String,
                 outputWindowBytes: Int? = TerminalOutputCredit.clientWindowBytes,
-                useBinaryPaging: Bool = true, adaptiveOutputWindow: Bool = false) {
+                useBinaryPaging: Bool = true, adaptiveOutputWindow: Bool = false,
+                passThroughBinaryPaging: Bool = false) {
         self.parentChannel = parentChannel
         self.parentHandler = parentHandler
         self.sessionName = sessionName
         self.outputWindowBytes = outputWindowBytes.flatMap { TerminalOutputCredit.parseWindow(String($0)) }
         outputPacing = self.outputWindowBytes.map { TerminalOutputPacing(windowBytes: $0, adaptive: adaptiveOutputWindow) }
         self.useBinaryPaging = useBinaryPaging
+        self.passThroughBinaryPaging = passThroughBinaryPaging
     }
 
-    /// Opens the SSH session child channel and completes env+pty+shell.
-    /// Resolves only after the server acknowledges the shell request
-    /// (ChannelSuccessEvent), ensuring the server-side stream is attached
-    /// before the caller sends any terminal bytes.
-    public func connect(paged: Bool = false, compressedOutput: Bool = false, initialGrid: DisplayGrid? = nil) async throws {
+    /// Opens the SSH session child channel and completes attach negotiation.
+    /// When `singleRTT` is true, sends `terminal-paged-v3@graftty.dev` and a
+    /// single `TerminalAttachRequest` frame in one round trip (combining
+    /// subsystem, session, viewport, credit window, capabilities, visibility,
+    /// resume cursor, and optional ownership `.hello`).
+    public func connect(
+        paged: Bool = false,
+        compressedOutput: Bool = false,
+        singleRTT: Bool = false,
+        initialGrid: DisplayGrid? = nil,
+        hello: TerminalAttachHello? = nil,
+        visibility: TerminalVisibility? = nil,
+        resume: TerminalResumeCursor? = nil
+    ) async throws {
         try await withTaskCancellationHandler {
             do {
-                try await connectChild(paged: paged, compressedOutput: compressedOutput, initialGrid: initialGrid)
+                try await connectChild(
+                    paged: paged,
+                    compressedOutput: compressedOutput,
+                    singleRTT: singleRTT,
+                    initialGrid: initialGrid,
+                    hello: hello,
+                    visibility: visibility,
+                    resume: resume
+                )
                 try Task.checkCancellation()
             } catch {
                 if Task.isCancelled { throw CancellationError() }
@@ -120,7 +143,15 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
         }
     }
 
-    private func connectChild(paged: Bool, compressedOutput: Bool, initialGrid: DisplayGrid?) async throws {
+    private func connectChild(
+        paged: Bool,
+        compressedOutput: Bool,
+        singleRTT: Bool,
+        initialGrid: DisplayGrid?,
+        hello: TerminalAttachHello?,
+        visibility: TerminalVisibility?,
+        resume: TerminalResumeCursor?
+    ) async throws {
         let waiter = SSHReplyWaiter<Channel>()
         let shouldOpen = lock.withLock {
             guard !closed else { return false }
@@ -135,6 +166,7 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
         }
         let child: Channel
         do {
+            let passThrough = passThroughBinaryPaging
             child = try await openChildChannel(
                 parentChannel: parentChannel,
                 parentHandler: parentHandler,
@@ -148,7 +180,12 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
                 }
                 guard accepted else { return child.eventLoop.makeFailedFuture(ClientError.channelClosed) }
                 child.closeFuture.whenComplete { [weak self] _ in self?.handleChildClose() }
-                return InboundRelay.install(on: child, owner: self, compressedOutput: paged && compressedOutput)
+                return InboundRelay.install(
+                    on: child,
+                    owner: self,
+                    compressedOutput: paged && compressedOutput,
+                    passThroughBinaryPaging: passThrough
+                )
             }
         } catch {
             throw ClientError.openFailed(error)
@@ -164,6 +201,84 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
             lock.withLock {
                 if openingChannel === child { openingChannel = nil }
             }
+        }
+
+        if paged && singleRTT {
+            let ackWaiter = SSHReplyWaiter<Void>()
+            lock.withLock { attachAckWaiter = ackWaiter }
+            defer {
+                lock.withLock {
+                    if attachAckWaiter === ackWaiter { attachAckWaiter = nil }
+                }
+            }
+            let grid = initialGrid ?? .daemonFallback
+            let encoding = useBinaryPaging
+                ? (compressedOutput ? PagedTerminalBinary.encodingNameV2 : PagedTerminalBinary.encodingName)
+                : "json"
+            let attachRequest = TerminalAttachRequest(
+                sessionName: sessionName,
+                cols: grid.cols,
+                rows: grid.rows,
+                outputWindow: outputWindowBytes,
+                pagingEncoding: encoding,
+                compressedOutput: compressedOutput,
+                visibility: visibility,
+                resume: resume,
+                hello: hello
+            )
+            do {
+                let subsystemWaiter = SSHSubsystemReplyWaiter()
+                try await child.pipeline.addHandler(SubsystemAckRelay(
+                    waiter: subsystemWaiter, rejected: ClientError.pagingUnsupported, closed: ClientError.channelClosed
+                ))
+                let reqBytes = try attachRequest.encoded()
+                guard let framed = StdErrControlFraming.encode(reqBytes) else {
+                    throw PagedTerminalEnvelope.Error.tooLarge
+                }
+                // Pipeline subsystem request + AttachRequest in one flight (1 RTT).
+                // Await subsystemWaiter before checking writePromise so an older
+                // host that rejects `terminal-paged-v3` always surfaces
+                // `ClientError.pagingUnsupported` rather than a racing write error.
+                let writePromise = child.eventLoop.makePromise(of: Void.self)
+                try await subsystemWaiter.wait(
+                    timeout: RemoteLinkDeadlines.childChannelOpen,
+                    timeoutError: ClientError.channelClosed,
+                    onAbort: { child.close(promise: nil) },
+                    start: {
+                        child.eventLoop.execute {
+                            let subsystemEvent = SSHChannelRequestEvent.SubsystemRequest(
+                                subsystem: SSHChannelTypeNames.terminalPagedV3,
+                                wantReply: true
+                            )
+                            child.triggerUserOutboundEvent(subsystemEvent, promise: nil)
+                            let attachData = SSHChannelData(type: .stdErr, data: .byteBuffer(child.allocator.buffer(bytes: framed)))
+                            child.writeAndFlush(attachData, promise: writePromise)
+                        }
+                    }
+                )
+                try await writePromise.futureResult.get()
+                try await ackWaiter.wait(
+                    timeout: RemoteLinkDeadlines.childChannelOpen,
+                    timeoutError: ClientError.channelClosed,
+                    onAbort: { child.close(promise: nil) },
+                    start: {}
+                )
+            } catch {
+                child.close(promise: nil)
+                throw error
+            }
+
+            usesPagedHistory = true
+            supportsPipelinedPaging = true
+            didBundleHello = (hello != nil)
+            let accepted = lock.withLock {
+                guard !closed else { return false }
+                childChannel = child
+                if openingChannel === child { openingChannel = nil }
+                return true
+            }
+            guard accepted else { child.close(promise: nil); throw ClientError.channelClosed }
+            return
         }
 
         if paged {
@@ -264,7 +379,7 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
             // control carrier too, not as `.channel` PTY bytes (which
             // would corrupt terminal output on the wire).
             try await sendRawControlFrame(payload)
-        case .paged:
+        case .paged, .rawPaged:
             // Paging events flow host-to-client; requests remain JSON.
             throw PagedTerminalEnvelope.Error.invalid
         }
@@ -308,9 +423,17 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
         terminate(discardOutput: true)
     }
 
+    public func closeAfterPause() {
+        terminate(discardOutput: true, sendPauseBeforeClose: true)
+    }
+
     /// Explicit close, overflow and transport failure release retained output
     /// immediately. A deliberate remote exit preserves its final bounded bytes.
-    private func terminate(discardOutput: Bool, error: any Error = ClientError.channelClosed) {
+    private func terminate(
+        discardOutput: Bool,
+        error: any Error = ClientError.channelClosed,
+        sendPauseBeforeClose: Bool = false
+    ) {
         let result = lock.withLock {
             closed = true
             if didFailReceive == nil { didFailReceive = error }
@@ -319,16 +442,31 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
             pendingReceivers.removeAll()
             let channels = (childChannel, openingChannel)
             let waiter = openingWaiter
+            let ack = attachAckWaiter
             childChannel = nil
             openingChannel = nil
             openingWaiter = nil
+            attachAckWaiter = nil
             parkedReads.removeAll()
-            return (pending, channels, didFailReceive!, waiter)
+            return (pending, channels, didFailReceive!, waiter, ack)
         }
         result.3?.finish(.failure(result.2))
+        result.4?.finish(.failure(result.2))
         for waiter in result.0 { waiter.continuation.resume(throwing: result.2) }
         result.1.1?.close(promise: nil)
-        result.1.0?.close(promise: nil)
+        if let activeChild = result.1.0 {
+            if sendPauseBeforeClose {
+                let payload = WebControlEnvelope.pause.encoded()
+                activeChild.eventLoop.execute {
+                    if let data = Self.controlData(payload, on: activeChild) {
+                        activeChild.writeAndFlush(data, promise: nil)
+                    }
+                    activeChild.close(promise: nil)
+                }
+            } else {
+                activeChild.close(promise: nil)
+            }
+        }
     }
 
     public func resize(cols: Int, rows: Int) async {
@@ -394,6 +532,22 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
         ))
     }
 
+    public func sendVisibility(_ visibility: TerminalVisibility) async {
+        await sendControlEnvelope(.visibility(visibility))
+    }
+
+    public func sendPause() async {
+        await sendControlEnvelope(.pause)
+    }
+
+    public func sendResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async {
+        await sendControlEnvelope(.resume(
+            incarnation: incarnation,
+            mutationEpoch: mutationEpoch,
+            lastSeq: lastSeq
+        ))
+    }
+
     /// Every current caller (`SessionClient`) derives cols/rows from
     /// `UInt16`-typed grids, so this is a no-op today — but these are
     /// public `Int`-taking API and a trapping `UInt16(_:)` conversion
@@ -455,6 +609,19 @@ public final class TerminalSessionClient: WebSocketClient, @unchecked Sendable {
 
     func deliverInboundPaging(_ event: PagedTerminalEvent) {
         deliverInbound(.paged(event))
+    }
+
+    func deliverInboundRawPaging(_ raw: PagedTerminalBinary.RawFrame) {
+        deliverInbound(.rawPaged(raw))
+    }
+
+    func deliverAttachAck() {
+        let waiter = lock.withLock { () -> SSHReplyWaiter<Void>? in
+            let current = attachAckWaiter
+            attachAckWaiter = nil
+            return current
+        }
+        waiter?.finish(.success(()))
     }
 
     private func deliverInbound(_ frame: WebSocketFrame) {
@@ -628,18 +795,29 @@ private final class InboundRelay: ChannelInboundHandler, @unchecked Sendable {
     /// instead of hanging silently forever.
     private var stdErrPoisoned = false
     private let inflateStream: WireInflateStream?
+    private let passThroughBinaryPaging: Bool
     private var inflatePoisoned = false
 
-    init(owner: TerminalSessionClient, compressedOutput: Bool = false) throws {
+    init(owner: TerminalSessionClient, compressedOutput: Bool = false, passThroughBinaryPaging: Bool = false) throws {
         self.owner = owner
         self.inflateStream = compressedOutput ? try WireInflateStream() : nil
+        self.passThroughBinaryPaging = passThroughBinaryPaging
     }
 
     /// Every read is explicit, so an unconsumed backlog closes the SSH window.
-    static func install(on child: Channel, owner: TerminalSessionClient, compressedOutput: Bool = false) -> EventLoopFuture<Void> {
+    static func install(
+        on child: Channel,
+        owner: TerminalSessionClient,
+        compressedOutput: Bool = false,
+        passThroughBinaryPaging: Bool = false
+    ) -> EventLoopFuture<Void> {
         let handler: InboundRelay
         do {
-            handler = try InboundRelay(owner: owner, compressedOutput: compressedOutput)
+            handler = try InboundRelay(
+                owner: owner,
+                compressedOutput: compressedOutput,
+                passThroughBinaryPaging: passThroughBinaryPaging
+            )
         } catch {
             return child.eventLoop.makeFailedFuture(error)
         }
@@ -703,11 +881,23 @@ private final class InboundRelay: ChannelInboundHandler, @unchecked Sendable {
         let (frames, oversized) = stdErrDecoder.drain()
         for payload in frames {
             if PagedTerminalBinary.isBinary(payload) {
+                if passThroughBinaryPaging {
+                    guard let metadata = try? PagedTerminalBinary.decodeMetadata(payload) else {
+                        poisonAndClose(context: context)
+                        return
+                    }
+                    owner.deliverInboundRawPaging(PagedTerminalBinary.RawFrame(wire: payload, metadata: metadata))
+                    continue
+                }
                 guard let event = try? PagedTerminalBinary.decode(payload) else {
                     poisonAndClose(context: context)
                     return
                 }
                 owner.deliverInboundPaging(event)
+                continue
+            }
+            if TerminalAttachRequest.isAck(payload) {
+                owner.deliverAttachAck()
                 continue
             }
             guard let text = String(data: payload, encoding: .utf8) else { continue }

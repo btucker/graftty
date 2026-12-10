@@ -259,7 +259,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
         case .imagePaste(let message):
             handleImagePaste(message)
 
-        case .grid, .ownership:
+        case .grid, .ownership, .visibility, .pause, .resume, .streamSync, .resumeAck:
             break
         }
     }

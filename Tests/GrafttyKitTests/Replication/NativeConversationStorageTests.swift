@@ -181,7 +181,7 @@ extension NativeConversationStorageTests {
             case let .projectSetup(.conversations(.inventory(path, generation))) where path == sourcePath && generation == delegated.generation:
                 let rows = try store.discover(.init(path: path, branch: "main"))
                 return .projectSetup(.conversations(.inventory(commit: commit, rows: rows)))
-            case let .projectSetup(.conversations(.export(path, key, destination))) where path == sourcePath && destination == nil:
+            case let .projectSetup(.conversations(.export(path, key, destination, _, _))) where path == sourcePath && destination == nil:
                 let row = try #require([claude, codex].first(where: { $0.id == key }))
                 let (snapshot, bytes) = try store.snapshot(row, path: path, resumeIssue: nil)
                 let token = UUID()

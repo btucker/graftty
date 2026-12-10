@@ -32,6 +32,8 @@ public enum AgentControl {
         var accessed: Date
     }
     private static var detailSnapshots: [UUID: DetailSnapshot] = [:]
+    private static var lastDetailCleanupByRoot: [String: ContinuousClock.Instant] = [:]
+    private static let detailCleanupInterval: Duration = .seconds(30)
 
     /// Paired-viewer operations always resolve the exact agent within the supplied worktree.
     public static func conversation(path: String, agentID: String, action: AgentConversationAction,
@@ -540,14 +542,25 @@ public enum AgentControl {
     }
 
     /// Invoked by host restore and periodic delivery maintenance, even without a CLI request.
-    public static func reconcileOutbox(platform: any ControlPlatform) async {
-        expireDetailSnapshots()
+    public static func reconcileOutbox(
+        platform: any ControlPlatform,
+        liveSessions: Set<String>? = nil,
+        presenceRecords: [TeamPresenceRecord]? = nil
+    ) async {
         let identity = platform.teamInbox.rootDirectory.path
         guard outboxDrains.insert(identity).inserted else { return }
         defer { outboxDrains.remove(identity) }
+        let expiredAny = expireDetailSnapshots()
         let archives = platform.agentArchives
-        let activeFiles = Set(detailSnapshots.values.map(\.file))
-        try? await OffMainIO.run { try archives.removeExpiredDetails(excluding: activeFiles) }
+        let archiveRoot = archives.directory.path
+        let now = ContinuousClock.now
+        let shouldCleanDetails = expiredAny || lastDetailCleanupByRoot[archiveRoot].map { now - $0 >= detailCleanupInterval } ?? true
+        if shouldCleanDetails {
+            let activeFiles = Set(detailSnapshots.values.map(\.file))
+            if (try? await OffMainIO.run { try archives.removeExpiredDetails(excluding: activeFiles) }) != nil {
+                lastDetailCleanupByRoot[archiveRoot] = now
+            }
+        }
         try? await migrateTranscripts(platform: platform)
         for worktree in platform.state.repos.flatMap(\.worktrees) {
             for var agent in worktree.agents where agent.status == .starting && agent.resumingSessionID != nil {
@@ -563,7 +576,7 @@ public enum AgentControl {
             guard let index = platform.state.repos.firstIndex(where: { $0.path == path }) else { continue }
             try? await reconcileCompletions(repoIndex: index, platform: platform)
         }
-        await refreshProcessObservations(platform: platform)
+        await refreshProcessObservations(platform: platform, liveSessions: liveSessions, presenceRecords: presenceRecords)
     }
 
     /// @spec AGENT-6.157
@@ -706,14 +719,43 @@ public enum AgentControl {
         }
     }
 
-    private static func refreshProcessObservations(platform: any ControlPlatform) async {
-        guard let live = try? await platform.agentSessionNames() else { return }
+    private static func refreshProcessObservations(
+        platform: any ControlPlatform,
+        liveSessions: Set<String>? = nil,
+        presenceRecords: [TeamPresenceRecord]? = nil
+    ) async {
+        let hasActiveManagedAgents = platform.state.repos.contains { repo in
+            repo.worktrees.contains { worktree in
+                worktree.agents.contains { agent in
+                    agent.status != .closed && agent.status != .starting
+                        && !closingAgents.contains(agent.id)
+                        && agent.paneSlotID.flatMap { worktree.paneSessions[$0] } != nil
+                }
+            }
+        }
+        guard hasActiveManagedAgents else { return }
+        let live: Set<String>
+        if let liveSessions {
+            live = liveSessions
+        } else if let queried = try? await platform.agentSessionNames() {
+            live = queried
+        } else {
+            return
+        }
         let presence = platform.teamPresence
-        let reachable = await OffMainIO.run {
-            Set(((try? presence.listAll()) ?? []).filter {
+        let suppliedRecords = presenceRecords != nil
+        let initialRecords: [TeamPresenceRecord]
+        if let presenceRecords {
+            initialRecords = presenceRecords
+        } else {
+            initialRecords = await OffMainIO.run { (try? presence.listAll()) ?? [] }
+        }
+        var reachable = await OffMainIO.run {
+            Set(initialRecords.filter {
                 $0.isSubagent != true && TeamAgentReachability.isReachable($0)
             }.map { TeamAgentDirectory.identity(for: $0).rawValue })
         }
+        var refreshedFromDisk = !suppliedRecords
         for worktree in platform.state.repos.flatMap(\.worktrees) {
             for candidate in worktree.agents {
                 // Earlier teardown may suspend while this assignment changes.
@@ -745,7 +787,25 @@ public enum AgentControl {
                 } else {
                     sessionsSeenLive.insert(sessionName)
                     if agent.processObservation != .exited, let native = agent.nativeAgentID {
-                        let observation: AgentProcessObservation = reachable.contains(native) ? .reachable : .disconnected
+                        var isReachable = reachable.contains(native)
+                        if !isReachable, !refreshedFromDisk {
+                            refreshedFromDisk = true
+                            reachable = await OffMainIO.run {
+                                let fresh = (try? presence.listAll()) ?? []
+                                return Set(fresh.filter {
+                                    $0.isSubagent != true && TeamAgentReachability.isReachable($0)
+                                }.map { TeamAgentDirectory.identity(for: $0).rawValue })
+                            }
+                            guard !closingAgents.contains(agent.id),
+                                  let currentAgent = platform.state.worktree(forPath: worktree.path)?.agents.first(where: {
+                                      $0.id == agent.id && $0.paneSlotID == slot && $0.status != .closed
+                                          && $0.assignmentID == agent.assignmentID && $0.processObservation != .exited
+                                  }),
+                                  let currentNative = currentAgent.nativeAgentID else { continue }
+                            agent = currentAgent
+                            isReachable = reachable.contains(currentNative)
+                        }
+                        let observation: AgentProcessObservation = isReachable ? .reachable : .disconnected
                         if agent.processObservation != observation {
                             agent.processObservation = observation
                             try? save(agent, path: worktree.path, platform: platform)
@@ -820,10 +880,14 @@ public enum AgentControl {
         try? FileManager.default.removeItem(at: snapshot.file)
     }
 
-    private static func expireDetailSnapshots() {
+    @discardableResult
+    private static func expireDetailSnapshots() -> Bool {
+        var expired = false
         for (token, snapshot) in detailSnapshots where Date().timeIntervalSince(snapshot.accessed) >= 60 {
             removeDetailSnapshot(token)
+            expired = true
         }
+        return expired
     }
 
     private static func save(_ agent: ManagedAgent, path: String, platform: any ControlPlatform) throws {

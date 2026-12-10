@@ -167,7 +167,26 @@ public final class SessionClient {
         public let rows: UInt16
     }
 
-    nonisolated private let webSocketFactory: @Sendable (DisplayGrid?) async throws -> WebSocketClient
+    public struct AttachOptions: Sendable {
+        public let initialGrid: DisplayGrid?
+        public let hello: TerminalAttachHello?
+        public let visibility: TerminalVisibility?
+        public let resume: TerminalResumeCursor?
+
+        public init(
+            initialGrid: DisplayGrid? = nil,
+            hello: TerminalAttachHello? = nil,
+            visibility: TerminalVisibility? = nil,
+            resume: TerminalResumeCursor? = nil
+        ) {
+            self.initialGrid = initialGrid
+            self.hello = hello
+            self.visibility = visibility
+            self.resume = resume
+        }
+    }
+
+    nonisolated private let webSocketFactory: @Sendable (AttachOptions) async throws -> WebSocketClient
     nonisolated private let requiresInitialPhysicalViewport: Bool
     nonisolated internal let clock: any Clock
     nonisolated internal let backoffSchedule: [TimeInterval]
@@ -176,6 +195,34 @@ public final class SessionClient {
     @ObservationIgnored private var wsReadyTask: Task<WebSocketClient?, Never>?
     @ObservationIgnored private var initialViewportWaiter: CheckedContinuation<Void, Never>?
     private var receiveTask: Task<Void, Never>?
+    /// Decoupled PTY binary consumer so control/page frames (`.ownership`,
+    /// `.grid`, `.page`, `.unavailable`, `.resumeAck`) dispatch immediately
+    /// even when Ghostty's parser backlog gate pauses live output feeding.
+    /// Bounded at `maxQueuedBinaryBytes` so sustained floods still apply
+    /// backpressure to `TerminalSessionClient`'s output-credit window.
+    private static let maxQueuedBinaryBytes = 2 * 1024 * 1024
+    @ObservationIgnored private var binaryOutputQueue: [Data] = []
+    @ObservationIgnored private var binaryOutputQueuedBytes: Int = 0
+    @ObservationIgnored private var binaryOutputPumpTask: Task<Void, Never>?
+    @ObservationIgnored private var binaryOutputCapacityWaiter: CheckedContinuation<Void, Never>?
+    @ObservationIgnored private var binaryOutputDrainWaiters: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var currentVisibility: TerminalVisibility = .visible
+    @ObservationIgnored private var pendingVisibilityToSend: TerminalVisibility?
+    @ObservationIgnored private var visibilitySendTask: Task<Void, Never>?
+    @ObservationIgnored private var streamIncarnation: UInt64 = 0
+    @ObservationIgnored private var streamMutationEpoch: UInt64 = 0
+    @ObservationIgnored private var streamSeq: UInt64 = 0
+    @ObservationIgnored private var pendingResumeCursor: TerminalResumeCursor?
+    /// Exposed for tests verifying fast-resume cursor continuity.
+    internal var lastResumeCursorForTesting: TerminalResumeCursor? {
+        guard streamIncarnation != 0 else { return nil }
+        return TerminalResumeCursor(
+            incarnation: streamIncarnation,
+            mutationEpoch: streamMutationEpoch,
+            lastSeq: streamSeq
+        )
+    }
+    internal var didFastResumeForTesting = false
     private enum TerminalWrite {
         case frames([Data])
         case ownerResize(cols: UInt16, rows: UInt16, pixels: TerminalPixelSize, epoch: UInt64)
@@ -379,14 +426,26 @@ public final class SessionClient {
         backoffSchedule: [TimeInterval] = SessionClient.productionBackoffSchedule(),
         role: Role = .fullscreen,
         pagedRenderer: (any PagedTerminalRenderer)? = nil,
-        webSocketFactoryWithInitialGrid: (@Sendable (DisplayGrid?) async throws -> WebSocketClient)? = nil
+        webSocketFactoryWithInitialGrid: (@Sendable (DisplayGrid?) async throws -> WebSocketClient)? = nil,
+        webSocketFactoryWithAttachOptions: (@Sendable (AttachOptions) async throws -> WebSocketClient)? = nil
     ) {
         self.sessionName = sessionName
-        self.webSocketFactory = webSocketFactoryWithInitialGrid ?? { _ in try await webSocketFactory() }
-        self.requiresInitialPhysicalViewport = webSocketFactoryWithInitialGrid != nil
+        if let webSocketFactoryWithAttachOptions {
+            self.webSocketFactory = webSocketFactoryWithAttachOptions
+            self.requiresInitialPhysicalViewport = true
+        } else if let webSocketFactoryWithInitialGrid {
+            self.webSocketFactory = { options in
+                try await webSocketFactoryWithInitialGrid(options.initialGrid)
+            }
+            self.requiresInitialPhysicalViewport = true
+        } else {
+            self.webSocketFactory = { _ in try await webSocketFactory() }
+            self.requiresInitialPhysicalViewport = false
+        }
         self.clock = clock
         self.backoffSchedule = backoffSchedule
         self.role = role
+        self.currentVisibility = role == .preview ? .preview : .visible
         self.lastActivityAt = clock.now
         self.rendererOverride = pagedRenderer
         let box = NativeCallbacks()
@@ -560,7 +619,11 @@ public final class SessionClient {
     }
 
     private func startTransport() {
-        stopHistoryPaging()
+        if pendingResumeCursor != nil {
+            paging?.suspendForFastResume()
+        } else {
+            stopHistoryPaging()
+        }
         resetImagePaste()
         resetTerminalWrites()
         transportGeneration &+= 1
@@ -629,35 +692,64 @@ public final class SessionClient {
                                     continue
                                 }
                                 guard try await self.receiveNonPagedOutput(data, generation: generation) else { return }
+                                self.streamSeq &+= UInt64(data.count)
                             } else {
                                 #if DEBUG && GRAFTTY_PAGED_HISTORY
                                 if let grid = self.snapshotGrid, !self.session.gridMatches(columns: grid.cols, rows: grid.rows), self.diagnosticPagedGridMismatches.count < 32 {
                                     self.diagnosticPagedGridMismatches.append("source=\(grid.cols)x\(grid.rows) native=\(self.gridTraceLabel(self.nativeGrid)) owner=\(self.isOwner) bytes=\(data.count)")
                                 }
                                 #endif
-                                await self.waitForParserBacklog()
-                                guard self.isCurrentTransport(generation) else { return }
-                                self.session.receive(data)
                                 if self.paging?.status == .requiresRecovery {
+                                    await self.drainBinaryOutputQueue(generation: generation)
+                                    guard self.isCurrentTransport(generation) else { return }
+                                    await self.waitForParserBacklog()
+                                    guard self.isCurrentTransport(generation) else { return }
+                                    self.session.receive(data)
+                                    self.streamSeq &+= UInt64(data.count)
                                     // Screen switches can preserve scrollbar values.
                                     // Query the active boundary after native parsing.
                                     try await self.terminalRenderer?.flushOutput()
                                     guard self.isCurrentTransport(generation) else { return }
                                     await self.paging?.viewportDidChange(requestHistory: false)
+                                } else {
+                                    // Decouple paged PTY parsing backpressure from the receive loop so
+                                    // .page, .unavailable, and control frames never stall behind
+                                    // up to 1s waitForParserBacklog() pauses.
+                                    await self.enqueuePagedBinaryOutput(data, generation: generation)
                                 }
                             }
                         case .paged(let event):
                             guard self?.usesPagedHistory == true else { throw URLError(.badServerResponse) }
+                            if case .checkpoint = event {
+                                self?.resetBinaryOutputPump()
+                            } else if case .grid = event {
+                                await self?.drainBinaryOutputQueue(generation: generation)
+                            }
+                            try await handlePaging(event)
+                        case .rawPaged(let raw):
+                            guard self?.usesPagedHistory == true else { throw URLError(.badServerResponse) }
+                            let event = try raw.decodeEvent()
+                            if case .checkpoint = event {
+                                self?.resetBinaryOutputPump()
+                            } else if case .grid = event {
+                                await self?.drainBinaryOutputQueue(generation: generation)
+                            }
                             try await handlePaging(event)
                         case .text(let text):
                             if self?.usesPagedHistory == true,
                                let envelope = try? PagedTerminalEnvelope.parse(text), let event = envelope.event {
+                                if case .checkpoint = event {
+                                    self?.resetBinaryOutputPump()
+                                } else if case .grid = event {
+                                    await self?.drainBinaryOutputQueue(generation: generation)
+                                }
                                 try await handlePaging(event)
                             } else {
                                 guard let self,
                                       try await self.receiveTextFrame(text, generation: generation) else { return }
                                 if !initialReplay.isEmpty, self.authoritativeGrid != nil {
                                     guard try await self.receiveNonPagedOutput(initialReplay, generation: generation) else { return }
+                                    self.streamSeq &+= UInt64(initialReplay.count)
                                     initialReplay.removeAll()
                                 }
                             }
@@ -672,8 +764,13 @@ public final class SessionClient {
                     guard let self, self.isCurrentTransport(generation) else { return }
                     self.resetImagePaste()
                     self.resetTerminalWrites()
+                    self.resetBinaryOutputPump()
                     NSLog("Graftty terminal channel failed: %@", String(describing: error))
-                    self.stopHistoryPaging()
+                    if self.pendingResumeCursor == nil {
+                        self.stopHistoryPaging()
+                    } else {
+                        self.paging?.suspendForFastResume()
+                    }
                     // Replay failures can leave the SSH channel itself open.
                     // Release it before backoff, including any cached ready task,
                     // so retries cannot strand owners or write to the old channel.
@@ -728,6 +825,106 @@ public final class SessionClient {
         grid.map { "\($0.cols)x\($0.rows)" } ?? "nil"
     }
 
+    private func enqueuePagedBinaryOutput(_ data: Data, generation: UInt64) async {
+        guard !data.isEmpty else { return }
+        // Bound the decoupled queue so sustained PTY floods still exert
+        // credit-window backpressure on TerminalSessionClient without blocking
+        // normal bursts or control/page dispatch.
+        while binaryOutputQueuedBytes >= Self.maxQueuedBinaryBytes,
+              isCurrentTransport(generation), !Task.isCancelled {
+            await withCheckedContinuation { continuation in
+                binaryOutputCapacityWaiter = continuation
+            }
+        }
+        guard isCurrentTransport(generation), !Task.isCancelled else { return }
+        binaryOutputQueue.append(data)
+        binaryOutputQueuedBytes += data.count
+        guard binaryOutputPumpTask == nil else { return }
+        binaryOutputPumpTask = Task { @MainActor [weak self] in
+            defer { self?.finishBinaryOutputPump(generation: generation) }
+            while let next = self?.dequeuePagedBinaryOutput(generation: generation) {
+                if let (gate, pendingBytes) = self?.parserBacklogSnapshot() {
+                    gate.holdIfPendingBytes(pendingBytes, highWater: Self.parserBacklogHighWater)
+                    await gate.waitUntilClear(timeout: Self.parserBacklogWait)
+                    self?.clearStaleParserBacklogIfBelowLowWater(gate)
+                }
+                guard self?.isCurrentTransport(generation) == true, !Task.isCancelled else { return }
+                self?.applyPagedBinaryOutput(next)
+                if self?.paging?.status == .requiresRecovery {
+                    let renderer = self?.terminalRenderer
+                    try? await renderer?.flushOutput()
+                    guard self?.isCurrentTransport(generation) == true, !Task.isCancelled else { return }
+                    let paging = self?.paging
+                    await paging?.viewportDidChange(requestHistory: false)
+                }
+            }
+        }
+    }
+
+    private func dequeuePagedBinaryOutput(generation: UInt64) -> Data? {
+        guard isCurrentTransport(generation), !Task.isCancelled, !binaryOutputQueue.isEmpty else {
+            return nil
+        }
+        let next = binaryOutputQueue.removeFirst()
+        binaryOutputQueuedBytes = max(0, binaryOutputQueuedBytes - next.count)
+        if binaryOutputQueuedBytes < Self.maxQueuedBinaryBytes {
+            resumeBinaryOutputCapacityWaiter()
+        }
+        return next
+    }
+
+    private func parserBacklogSnapshot() -> (TerminalOutputBacklogGate, Int) {
+        (outputBacklog, session.pendingOutputByteCount)
+    }
+
+    private func clearStaleParserBacklogIfBelowLowWater(_ gate: TerminalOutputBacklogGate) {
+        if session.pendingOutputByteCount <= Self.parserBacklogLowWater {
+            gate.setBacklogged(false)
+        }
+    }
+
+    private func applyPagedBinaryOutput(_ data: Data) {
+        session.receive(data)
+        streamSeq &+= UInt64(data.count)
+    }
+
+    private func finishBinaryOutputPump(generation: UInt64) {
+        guard isCurrentTransport(generation) else { return }
+        binaryOutputPumpTask = nil
+        resumeBinaryOutputDrainWaiters()
+        resumeBinaryOutputCapacityWaiter()
+    }
+
+    private func drainBinaryOutputQueue(generation: UInt64) async {
+        while (!binaryOutputQueue.isEmpty || binaryOutputPumpTask != nil),
+              isCurrentTransport(generation), !Task.isCancelled {
+            await withCheckedContinuation { continuation in
+                binaryOutputDrainWaiters.append(continuation)
+            }
+        }
+    }
+
+    private func resumeBinaryOutputCapacityWaiter() {
+        let waiter = binaryOutputCapacityWaiter
+        binaryOutputCapacityWaiter = nil
+        waiter?.resume()
+    }
+
+    private func resumeBinaryOutputDrainWaiters() {
+        let waiters = binaryOutputDrainWaiters
+        binaryOutputDrainWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
+    private func resetBinaryOutputPump() {
+        binaryOutputPumpTask?.cancel()
+        binaryOutputPumpTask = nil
+        binaryOutputQueue.removeAll()
+        binaryOutputQueuedBytes = 0
+        resumeBinaryOutputCapacityWaiter()
+        resumeBinaryOutputDrainWaiters()
+    }
+
     private func waitForParserBacklog() async {
         let gate = outputBacklog
         gate.holdIfPendingBytes(session.pendingOutputByteCount,
@@ -770,7 +967,8 @@ public final class SessionClient {
         switch envelope {
         case .grid, .ownership:
             // Publishing an observable grid schedules layout independently of
-            // the receive loop. Finish earlier VT parsing before that resize.
+            // the receive loop. Drain queued bytes and finish earlier VT parsing before that resize.
+            await drainBinaryOutputQueue(generation: generation)
             try await terminalRenderer?.flushOutput()
             try Task.checkCancellation()
             guard isCurrentTransport(generation) else { return false }
@@ -808,17 +1006,38 @@ public final class SessionClient {
                 }
                 self.initialViewportWaiter = continuation
             }
-            guard !Task.isCancelled, self?.isCurrentTransport(generation) == true,
-                  let grid = self?.helloGrid() else { return nil }
+            guard !Task.isCancelled,
+                  let attach = self?.prepareAttachOptions(generation: generation) else { return nil }
             do {
-                let client = try await factory(try? DisplayGrid(cols: grid.cols, rows: grid.rows))
-                guard let (id, preview, grid) = self?.installSocket(client, generation: generation) else {
+                let client = try await factory(attach.options)
+                guard let installed = self?.installSocket(
+                    client,
+                    generation: generation,
+                    clientID: client.didBundleHello ? attach.clientID : nil
+                ) else {
                     client.close()
                     return nil
                 }
-                if client.supportsWebControlTextFrames {
-                    await client.sendHello(clientID: id, kind: .ios, role: preview ? .preview : .interactive,
-                                           visible: !preview, cols: Int(grid.cols), rows: Int(grid.rows))
+                if client.supportsWebControlTextFrames && !client.didBundleHello {
+                    await client.sendHello(
+                        clientID: installed.clientID,
+                        kind: .ios,
+                        role: installed.preview ? .preview : .interactive,
+                        visible: !installed.preview && installed.visibility == .visible,
+                        cols: Int(installed.grid.cols),
+                        rows: Int(installed.grid.rows)
+                    )
+                    if let postHelloVisibility = self?.currentVisibility,
+                       self?.isCurrentTransport(generation) == true,
+                       postHelloVisibility != .visible {
+                        await client.sendVisibility(postHelloVisibility)
+                    }
+                } else if client.supportsWebControlTextFrames,
+                          let updatedVisibility = self?.currentVisibility,
+                          self?.isCurrentTransport(generation) == true,
+                          updatedVisibility != attach.visibility {
+                    // Visibility changed while the single-RTT attach was in flight.
+                    await client.sendVisibility(updatedVisibility)
                 }
                 guard self?.isCurrentTransport(generation) == true, !Task.isCancelled else { return nil }
                 return client
@@ -828,6 +1047,32 @@ public final class SessionClient {
         }
         wsReadyTask = task
         return task
+    }
+
+    private func prepareAttachOptions(
+        generation: UInt64
+    ) -> (options: AttachOptions, clientID: DisplayClientID, visibility: TerminalVisibility)? {
+        guard isCurrentTransport(generation) else { return nil }
+        let grid = helloGrid()
+        let newDisplayClientID = Self.makeDisplayClientID()
+        let preview = role == .preview
+        let visibility = currentVisibility
+        let resumeCursor = pendingResumeCursor
+        let hello = TerminalAttachHello(
+            clientID: newDisplayClientID,
+            kind: .ios,
+            role: preview ? .preview : .interactive,
+            visible: !preview && visibility == .visible,
+            cols: grid.cols,
+            rows: grid.rows
+        )
+        let options = AttachOptions(
+            initialGrid: try? DisplayGrid(cols: grid.cols, rows: grid.rows),
+            hello: hello,
+            visibility: visibility,
+            resume: resumeCursor
+        )
+        return (options, newDisplayClientID, visibility)
     }
 
     private func helloGrid() -> (cols: UInt16, rows: UInt16) {
@@ -842,10 +1087,11 @@ public final class SessionClient {
 
     private func installSocket(
         _ client: WebSocketClient,
-        generation: UInt64
-    ) -> (DisplayClientID, Bool, (cols: UInt16, rows: UInt16))? {
+        generation: UInt64,
+        clientID: DisplayClientID? = nil
+    ) -> (clientID: DisplayClientID, preview: Bool, grid: (cols: UInt16, rows: UInt16), visibility: TerminalVisibility)? {
         guard isCurrentTransport(generation), !Task.isCancelled else { return nil }
-        displayClientID = Self.makeDisplayClientID()
+        displayClientID = clientID ?? Self.makeDisplayClientID()
         ownershipSnapshot = nil
         legacyServerGrid = nil
         legacyEngaged = false
@@ -853,9 +1099,14 @@ public final class SessionClient {
         ownershipTransportMode = client.supportsWebControlTextFrames ? .webControl : .legacy
         terminalReplay.transportDidOpen()
         usesPagedHistory = client.supportsPagedHistory
+        if !client.supportsPagedHistory {
+            pendingResumeCursor = nil
+            paging?.disconnect()
+        }
+        paging?.setMaxInFlightPages(client.supportsPipelinedPaging ? 2 : 1)
         hasPagedCheckpoint = false
         ws = client
-        return (displayClientID, role == .preview, helloGrid())
+        return (displayClientID, role == .preview, helloGrid(), currentVisibility)
     }
 
     @MainActor
@@ -1261,21 +1512,72 @@ public final class SessionClient {
         sendControlByte(byte)
     }
 
-    isolated deinit { suspend() }
+    isolated deinit { suspend(preserveForFastResume: false) }
 
-    public func stop() {
-        suspend()
+    public func setVisibility(_ visibility: TerminalVisibility) {
+        let effective: TerminalVisibility = role == .preview && visibility == .visible ? .preview : visibility
+        guard currentVisibility != effective else { return }
+        currentVisibility = effective
+        guard !stopped, ws != nil else { return }
+        pendingVisibilityToSend = effective
+        guard visibilitySendTask == nil else { return }
+        let generation = transportGeneration
+        visibilitySendTask = Task { @MainActor [weak self] in
+            defer { self?.finishVisibilitySend(generation: generation) }
+            while let (next, ws) = self?.takePendingVisibility(generation: generation) {
+                await ws.sendVisibility(next)
+            }
+        }
     }
 
-    /// Close authenticated transport without releasing `session`. The same
-    /// client can resume after foreground verification, which keeps the
-    /// `UITerminalView` and Ghostty renderer mounted across scene suspension.
+    private func takePendingVisibility(generation: UInt64) -> (TerminalVisibility, WebSocketClient)? {
+        guard isCurrentTransport(generation), !Task.isCancelled,
+              let next = pendingVisibilityToSend, let ws else { return nil }
+        pendingVisibilityToSend = nil
+        return (next, ws)
+    }
+
+    private func finishVisibilitySend(generation: UInt64) {
+        guard isCurrentTransport(generation) else { return }
+        visibilitySendTask = nil
+    }
+
+    public func stop() {
+        pendingResumeCursor = nil
+        streamIncarnation = 0
+        streamMutationEpoch = 0
+        streamSeq = 0
+        suspend(preserveForFastResume: false)
+    }
+
+    /// Close authenticated transport without releasing `session`. Preserves
+    /// the current stream cursor and loaded scrollback so brief background →
+    /// foreground transitions fast-resume with only missed delta bytes instead
+    /// of wiping scrollback and re-downloading a full checkpoint.
     public func suspend() {
+        suspend(preserveForFastResume: true)
+    }
+
+    private func suspend(preserveForFastResume: Bool) {
         guard !stopped else { return }
         stopped = true
-        stopHistoryPaging()
+        if preserveForFastResume, streamIncarnation != 0 {
+            pendingResumeCursor = TerminalResumeCursor(
+                incarnation: streamIncarnation,
+                mutationEpoch: streamMutationEpoch,
+                lastSeq: streamSeq
+            )
+            paging?.suspendForFastResume()
+        } else {
+            pendingResumeCursor = nil
+            stopHistoryPaging()
+        }
         resetImagePaste()
         resetTerminalWrites()
+        resetBinaryOutputPump()
+        visibilitySendTask?.cancel()
+        visibilitySendTask = nil
+        pendingVisibilityToSend = nil
         transportGeneration &+= 1
         receiveTask?.cancel()
         receiveTask = nil
@@ -1286,8 +1588,14 @@ public final class SessionClient {
         paceWatchdogTask = nil
         renderPace = .reduced(interval: Self.reducedRenderPaceInterval)
         clearPendingInput()
-        ws?.close()
-        ws = nil
+        if let activeWS = ws {
+            ws = nil
+            if preserveForFastResume, activeWS.supportsWebControlTextFrames {
+                activeWS.closeAfterPause()
+            } else {
+                activeWS.close()
+            }
+        }
         ownershipTransportMode = .pending
         ownershipSnapshot = nil
     }
@@ -1295,8 +1603,12 @@ public final class SessionClient {
     private func finishPagingEvent(_ event: PagedTerminalEvent, appliedGrid: DisplayGrid?, generation: UInt64) {
         self.tracePagedEvent(event)
         guard self.isCurrentTransport(generation) else { return }
-        if case .checkpoint = event, appliedGrid != nil {
+        if case .checkpoint(let checkpoint) = event, appliedGrid != nil {
+            self.pendingResumeCursor = nil
             self.hasPagedCheckpoint = true
+            self.streamIncarnation = checkpoint.incarnation
+            self.streamSeq = 0
+            self.didFastResumeForTesting = false
             self.terminalReplay.snapshotDidInstall()
         }
         if let appliedGrid {
@@ -1634,7 +1946,20 @@ public final class SessionClient {
                     break
                 }
             }
-        case .hello, .takeControl, .ownerResize:
+        case .streamSync(let incarnation, let mutationEpoch, let seq):
+            streamIncarnation = incarnation
+            streamMutationEpoch = mutationEpoch
+            streamSeq = seq
+        case .resumeAck(let incarnation, let mutationEpoch, let fromSeq, _):
+            pendingResumeCursor = nil
+            paging?.completeFastResume()
+            streamIncarnation = incarnation
+            streamMutationEpoch = mutationEpoch
+            streamSeq = fromSeq
+            hasPagedCheckpoint = true
+            didFastResumeForTesting = true
+            terminalReplay.snapshotDidInstall()
+        case .hello, .takeControl, .ownerResize, .visibility, .pause, .resume:
             break
         }
     }

@@ -62,6 +62,12 @@ actor AntigravityChatSession: AgentChatBackend {
         }
     }
 
+    func subscribe(features: AgentChatFeatures, resume: AgentChatResumeCursor?) -> AgentChatFeed {
+        feed.subscribe(features: features, resume: resume) { [weak self] id in
+            Task { await self?.removeSubscriber(id) }
+        }
+    }
+
     func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
         if let earlier = feed.rememberedResult(for: submission.submissionID) { return earlier }
         guard !feed.isEnded else { return .rejected(.ended) }

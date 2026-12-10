@@ -27,6 +27,32 @@ struct RepoTeardownTests {
         #expect(!remoteBranchStore.hasRemote(repoPath: "/repo", branch: "feature"))
     }
 
+    @MainActor
+    @Test func clearsStatsStoreRepoCachesAndInvalidatesInFlightFetch() async throws {
+        let statsStore = WorktreeStatsStore(compute: { _, _, _, _ in
+            WorktreeStatsStore.ComputeResult(defaultBranch: "main", stats: nil)
+        }, fetch: { _ in })
+        statsStore.seedDefaultBranchForTesting("main", forRepo: "/repo")
+        _ = statsStore.seedInFlightRepoForTesting(Date(), forRepo: "/repo")
+        #expect(statsStore.cachedDefaultBranchForTesting("/repo") == .resolved("main"))
+        #expect(statsStore.isInFlightRepoForTesting("/repo"))
+
+        RepoTeardown.stopWatchersAndClearCaches(
+            repo: RepoEntry(
+                path: "/repo",
+                displayName: "repo",
+                worktrees: [WorktreeEntry(path: "/repo/wt", branch: "feature")]
+            ),
+            worktreeMonitor: WorktreeMonitor(),
+            statsStore: statsStore,
+            prStatusStore: PRStatusStore(),
+            remoteBranchStore: nil
+        )
+
+        #expect(statsStore.cachedDefaultBranchForTesting("/repo") == nil)
+        #expect(!statsStore.isInFlightRepoForTesting("/repo"))
+    }
+
     private func waitUntil(
         timeout: TimeInterval,
         condition: @MainActor @escaping @Sendable () -> Bool

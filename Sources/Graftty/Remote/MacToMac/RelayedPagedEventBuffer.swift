@@ -1,17 +1,19 @@
 import Foundation
+import GrafttyKit
 import GrafttyProtocol
 
 /// One consumer drains this attachment's ordered events. Adjacent output can
-/// share a batch; checkpoints, grids and history remain ordering barriers.
+/// share a batch; checkpoints, grids, raw binary frames, and history remain
+/// ordering barriers.
 final class RelayedPagedEventBuffer: @unchecked Sendable {
     enum EnqueueResult: Equatable { case accepted, overflow, finished }
     static let byteLimit = 4 * 1024 * 1024
     private static let eventLimit = 256
     private static let batchByteLimit = 256 * 1024
     private let lock = NSLock()
-    private var buffered: [PagedTerminalEvent] = []
+    private var buffered: [PagedTerminalRelayItem] = []
     private var bufferedBytes = 0
-    private var waiter: CheckedContinuation<PagedTerminalEvent?, Never>?
+    private var waiter: CheckedContinuation<PagedTerminalRelayItem?, Never>?
     private var capacityWaiter: CheckedContinuation<Void, Never>?
     /// Room for the largest single control frame, so a producer that waits for
     /// capacity before each enqueue cannot overflow (REMOTE-13.27).
@@ -21,7 +23,11 @@ final class RelayedPagedEventBuffer: @unchecked Sendable {
     private var exitStatus: Int32?
 
     func enqueue(_ event: PagedTerminalEvent) -> EnqueueResult {
-        if case .ended(let status) = event {
+        enqueueItem(.event(event))
+    }
+
+    func enqueueItem(_ item: PagedTerminalRelayItem) -> EnqueueResult {
+        if case .event(.ended(let status)) = item {
             finish(exitStatus: status)
             return .accepted
         }
@@ -30,23 +36,23 @@ final class RelayedPagedEventBuffer: @unchecked Sendable {
         if let waiter {
             self.waiter = nil
             lock.unlock()
-            waiter.resume(returning: event)
+            waiter.resume(returning: item)
             return .accepted
         }
-        let bytes = Self.payloadBytes(event)
+        let bytes = Self.payloadBytes(item)
         guard bytes <= Self.byteLimit - bufferedBytes else { lock.unlock(); return .overflow }
-        if case .output(let data) = event,
+        if case .event(.output(let data)) = item,
            let lastBytes = buffered.last.flatMap(Self.outputByteCount),
            lastBytes <= Self.batchByteLimit - data.count {
             // Remove the old event before appending, so its Data can grow
             // without the queue retaining a second copy of every partial batch.
-            if case .output(var batch) = buffered.removeLast() {
+            if case .event(.output(var batch)) = buffered.removeLast() {
                 batch.append(data)
-                buffered.append(.output(batch))
+                buffered.append(.event(.output(batch)))
             }
         } else {
             guard buffered.count < Self.eventLimit else { lock.unlock(); return .overflow }
-            buffered.append(event)
+            buffered.append(item)
         }
         bufferedBytes += bytes
         lock.unlock()
@@ -80,19 +86,33 @@ final class RelayedPagedEventBuffer: @unchecked Sendable {
     }
 
     func next() async -> PagedTerminalEvent? {
+        while let item = await nextItem() {
+            switch item {
+            case .event(let event):
+                return event
+            case .rawBinary(let raw):
+                if let decoded = try? raw.decodeEvent() {
+                    return decoded
+                }
+            }
+        }
+        return nil
+    }
+
+    func nextItem() async -> PagedTerminalRelayItem? {
         await withCheckedContinuation { continuation in
             lock.lock()
             if !buffered.isEmpty {
-                let event = buffered.removeFirst()
-                bufferedBytes -= Self.payloadBytes(event)
+                let item = buffered.removeFirst()
+                bufferedBytes -= Self.payloadBytes(item)
                 let producer = takeCapacityWaiter()
                 lock.unlock()
                 producer?.resume()
-                continuation.resume(returning: event)
+                continuation.resume(returning: item)
             } else if let status = exitStatus {
                 exitStatus = nil
                 lock.unlock()
-                continuation.resume(returning: .ended(status))
+                continuation.resume(returning: .event(.ended(status)))
             } else if finished {
                 lock.unlock()
                 continuation.resume(returning: nil)
@@ -115,7 +135,7 @@ final class RelayedPagedEventBuffer: @unchecked Sendable {
         let producer = takeCapacityWaiter()
         lock.unlock()
         producer?.resume()
-        waiter?.resume(returning: exitStatus.map(PagedTerminalEvent.ended))
+        waiter?.resume(returning: exitStatus.map { .event(.ended($0)) })
     }
 
     func cancel() {
@@ -132,17 +152,22 @@ final class RelayedPagedEventBuffer: @unchecked Sendable {
         waiter?.resume(returning: nil)
     }
 
-    private static func outputByteCount(_ event: PagedTerminalEvent) -> Int? {
-        if case .output(let data) = event { return data.count }
+    private static func outputByteCount(_ item: PagedTerminalRelayItem) -> Int? {
+        if case .event(.output(let data)) = item { return data.count }
         return nil
     }
 
-    private static func payloadBytes(_ event: PagedTerminalEvent) -> Int {
-        switch event {
-        case .output(let bytes): return bytes.count
-        case .checkpoint(let checkpoint): return checkpoint.ready.count
-        case .page(let page): return page.data.count
-        case .grid, .unavailable, .ended: return 0
+    private static func payloadBytes(_ item: PagedTerminalRelayItem) -> Int {
+        switch item {
+        case .event(let event):
+            switch event {
+            case .output(let bytes): return bytes.count
+            case .checkpoint(let checkpoint): return checkpoint.ready.count
+            case .page(let page): return page.data.count
+            case .grid, .unavailable, .ended: return 0
+            }
+        case .rawBinary(let raw):
+            return raw.wire.count
         }
     }
 }

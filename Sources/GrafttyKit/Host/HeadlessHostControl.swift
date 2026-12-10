@@ -177,7 +177,11 @@ public extension HeadlessHostRuntime {
                 guard let repo = state.repos.first(where: { $0.path == repositoryID }),
                       let icon = currentProjectIcon(for: repo), icon.revision == revision else { return .icon(nil) }
                 return .icon(icon.data)
-            case .worktreeIcon(let worktreeID, let revision):
+            case .worktreeIcon(let worktreeID, let revision, let preferSVG):
+                if preferSVG == true,
+                   let drawing = WorktreeDrawingRenderer.svgResponse(for: state.repos, worktreeID: worktreeID, revision: revision) {
+                    return .worktreeDrawing(svg: drawing.svg, hue: drawing.hue)
+                }
                 #if canImport(AppKit)
                 return .icon(WorktreeDrawingRenderer.iconResponse(for: state.repos, worktreeID: worktreeID, revision: revision))
                 #elseif os(Linux)
@@ -185,6 +189,18 @@ public extension HeadlessHostRuntime {
                 #else
                 return .icon(nil)
                 #endif
+            case .worktreeDetail(let worktreeID, let knownRevision):
+                guard let (repoIndex, worktreeIndex) = state.indices(forWorktreePath: worktreeID) else {
+                    return .error(code: "not-found", message: "unknown worktree", forceAllowed: false, shortStatus: nil)
+                }
+                let repo = state.repos[repoIndex]
+                let entry = repo.worktrees[worktreeIndex]
+                let row = WorktreePanes(entry: entry, repo: repo, inputs: WorktreeRowInputs(
+                    origin: nil,
+                    projectID: repo.path,
+                    displayName: entry.branch
+                ))
+                return .worktreeDetail(row.worktreeDetailResult(knownRevision: knownRevision))
             default: return .error(code: "unsupported", message: "operation is unavailable on this host", forceAllowed: false, shortStatus: nil)
             }
             return .ok

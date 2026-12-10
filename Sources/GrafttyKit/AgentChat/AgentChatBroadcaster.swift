@@ -8,18 +8,24 @@ struct AgentChatBroadcaster {
     /// The most rows a viewer receives when it attaches. Older rows stay in
     /// the agent's terminal scrollback.
     static let snapshotItemLimit = 400
+    /// Bounded update ring buffer used to replay missed updates when a viewer
+    /// reopens Chat with `sinceSequence` + `binding`.
+    static let historyRingLimit = 512
 
     private struct Subscriber {
         let continuation: AsyncStream<AgentChatUpdate>.Continuation
         let features: AgentChatFeatures
     }
 
+    let sessionToken: String
     private var transcript: AgentChatTranscript
+    private var history: [AgentChatUpdate] = []
     private var subscribers: [UUID: Subscriber] = [:]
     private var submissions: [String: AgentChatSubmissionResult] = [:]
 
-    init(binding: AgentChatBinding) {
-        transcript = AgentChatTranscript(snapshot: AgentChatSnapshot(binding: binding))
+    init(binding: AgentChatBinding, sessionToken: String = UUID().uuidString) {
+        self.sessionToken = sessionToken
+        transcript = AgentChatTranscript(snapshot: AgentChatSnapshot(binding: binding, sessionToken: sessionToken))
     }
 
     var snapshot: AgentChatSnapshot { transcript.snapshot }
@@ -30,6 +36,10 @@ struct AgentChatBroadcaster {
     mutating func emit(_ event: AgentChatEvent) {
         let update = AgentChatUpdate(sequence: transcript.snapshot.sequence + 1, event: event)
         transcript.apply(update)
+        history.append(update)
+        if history.count > Self.historyRingLimit {
+            history.removeFirst(history.count - Self.historyRingLimit)
+        }
         for subscriber in subscribers.values where Self.delivers(event, to: subscriber.features) {
             subscriber.continuation.yield(update)
         }
@@ -42,6 +52,54 @@ struct AgentChatBroadcaster {
         features: AgentChatFeatures,
         onTermination: (@Sendable (UUID) -> Void)? = nil
     ) -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>) {
+        let stream = makeSubscriberStream(features: features, onTermination: onTermination)
+        var snapshot = transcript.snapshot
+        snapshot.sessionToken = sessionToken
+        if snapshot.items.count > Self.snapshotItemLimit {
+            snapshot.items.removeFirst(snapshot.items.count - Self.snapshotItemLimit)
+        }
+        if !features.contains(.terminalDraft) { snapshot.terminalDraft = nil }
+        return (snapshot, stream)
+    }
+
+    /// Resumes from `resume` by replaying only missed updates from the bounded
+    /// ring buffer when the binding, session token, and sequence window match;
+    /// otherwise falls back to a full snapshot.
+    mutating func subscribe(
+        features: AgentChatFeatures,
+        resume: AgentChatResumeCursor?,
+        onTermination: (@Sendable (UUID) -> Void)? = nil
+    ) -> AgentChatFeed {
+        if let resume,
+           resume.binding == transcript.snapshot.binding,
+           resume.sessionToken == sessionToken,
+           resume.sinceSequence >= 0,
+           resume.sinceSequence <= transcript.snapshot.sequence {
+            let currentSequence = transcript.snapshot.sequence
+            let canReplay: Bool
+            if resume.sinceSequence == currentSequence {
+                canReplay = true
+            } else if let oldest = history.first?.sequence, oldest <= resume.sinceSequence + 1 {
+                canReplay = true
+            } else {
+                canReplay = false
+            }
+            if canReplay {
+                let stream = makeSubscriberStream(features: features, onTermination: onTermination)
+                let missed = history.filter {
+                    $0.sequence > resume.sinceSequence && Self.delivers($0.event, to: features)
+                }
+                return .resumed(transcript.snapshot.binding, sequence: currentSequence, missed, stream, sessionToken: sessionToken)
+            }
+        }
+        let (snapshot, stream) = subscribe(features: features, onTermination: onTermination)
+        return .attached(snapshot, stream)
+    }
+
+    private mutating func makeSubscriberStream(
+        features: AgentChatFeatures,
+        onTermination: (@Sendable (UUID) -> Void)?
+    ) -> AsyncStream<AgentChatUpdate> {
         let id = UUID()
         let (stream, continuation) = AsyncStream<AgentChatUpdate>.makeStream()
         if isEnded {
@@ -53,12 +111,7 @@ struct AgentChatBroadcaster {
                 continuation.onTermination = { _ in onTermination(id) }
             }
         }
-        var snapshot = transcript.snapshot
-        if snapshot.items.count > Self.snapshotItemLimit {
-            snapshot.items.removeFirst(snapshot.items.count - Self.snapshotItemLimit)
-        }
-        if !features.contains(.terminalDraft) { snapshot.terminalDraft = nil }
-        return (snapshot, stream)
+        return stream
     }
 
     mutating func removeSubscriber(_ id: UUID) {

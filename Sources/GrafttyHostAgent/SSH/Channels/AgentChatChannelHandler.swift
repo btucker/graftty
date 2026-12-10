@@ -36,18 +36,32 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
         }
         let channel = context.channel
         switch message {
-        case .open(let worktreePath, let agentID, let names):
+        case .open(let worktreePath, let agentID, let names, let sinceSequence, let binding, let sessionToken):
             // One channel serves one tab for its whole life.
             guard !opened else { context.close(promise: nil); return }
             opened = true
+            let resumeCursor: AgentChatResumeCursor? = if let sinceSequence, let binding {
+                AgentChatResumeCursor(binding: binding, sinceSequence: sinceSequence, sessionToken: sessionToken)
+            } else {
+                nil
+            }
             run(on: channel) { [self, opener, deviceID] in
                 let connection = await opener(deviceID, worktreePath, agentID, AgentChatFeatures(names: names))
-                switch await connection.open() {
+                switch await connection.openResuming(resumeCursor) {
                 case .unavailable(let reason):
                     await send(.unavailable(reason: reason), on: channel)
                 case .attached(let snapshot, let updates):
                     await adopt(connection, on: channel)
                     guard await send(.snapshot(snapshot), on: channel) else { return }
+                    for await update in updates {
+                        guard !Task.isCancelled, await send(.update(update), on: channel) else { return }
+                    }
+                case .resumed(let resumedBinding, let resumedSequence, let missed, let updates, let token):
+                    await adopt(connection, on: channel)
+                    guard await send(
+                        .resumed(binding: resumedBinding, sequence: resumedSequence, updates: missed, sessionToken: token),
+                        on: channel
+                    ) else { return }
                     for await update in updates {
                         guard !Task.isCancelled, await send(.update(update), on: channel) else { return }
                     }

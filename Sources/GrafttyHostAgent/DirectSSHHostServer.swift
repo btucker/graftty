@@ -46,6 +46,7 @@ public actor DirectSSHHostServer {
         panesStateSubscribe: @escaping PanesStateChannelHandler.Subscribe,
         panesStateV2Subscribe: PanesStateChannelHandler.Subscribe? = nil,
         panesStateV2CompressedSubscribe: PanesStateChannelHandler.Subscribe? = nil,
+        panesStateV3Subscribe: PanesStateChannelHandler.V3Subscribe? = nil,
         paneControlMutator: @escaping PaneControlChannelHandler.Mutator,
         worktreeManagementMutator: WorktreeManagementChannelHandler.Mutator? = nil,
         projectSetupMutator: ProjectSetupMutator? = nil,
@@ -53,6 +54,7 @@ public actor DirectSSHHostServer {
         authenticatedSkillMutator: AuthenticatedSkillMutator? = nil,
         chromeTabMutator: ChromeTabChannelHandler.Mutator? = nil,
         chromeTabOnDisconnect: @escaping ChromeTabChannelHandler.OnDisconnect = { _ in },
+        chromeTabRegisterFrameSink: ChromeTabChannelHandler.RegisterFrameSink? = nil,
         agentChatOpener: AgentChatChannelHandler.Opener? = nil,
         displayOwnershipStore: SessionDisplayOwnershipStore,
         sshConnectionRegistry: SSHConnectionRegistry = SSHConnectionRegistry()
@@ -66,12 +68,14 @@ public actor DirectSSHHostServer {
             panesStateSubscribe: panesStateSubscribe,
             panesStateV2Subscribe: panesStateV2Subscribe ?? panesStateSubscribe,
             panesStateV2CompressedSubscribe: panesStateV2CompressedSubscribe ?? panesStateV2Subscribe ?? panesStateSubscribe,
+            panesStateV3Subscribe: panesStateV3Subscribe,
             paneControlMutator: paneControlMutator,
             worktreeManagementMutator: worktreeManagementMutator ?? { _ in
                 .error(code: "unavailable", message: "worktree management is unavailable", forceAllowed: false, shortStatus: nil)
             },
             projectSetupMutator: projectSetupMutator, authenticatedPlacementMutator: authenticatedPlacementMutator, authenticatedSkillMutator: authenticatedSkillMutator,
             chromeTabMutator: chromeTabMutator, chromeTabOnDisconnect: chromeTabOnDisconnect,
+            chromeTabRegisterFrameSink: chromeTabRegisterFrameSink,
             agentChatOpener: agentChatOpener,
             ownershipStore: displayOwnershipStore,
             ownershipBroadcaster: DisplayOwnershipBroadcaster(store: displayOwnershipStore),

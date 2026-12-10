@@ -38,6 +38,7 @@ public actor DirectSSHHostConnection {
     private var handlerBox: DirectSSHHandlerBox?
     private var onStateChange: (@Sendable (State) -> Void)?
     /// Cached per-connection protocol capability probes so fallback never pays extra RTTs twice.
+    private var supportsTerminalPagedV3: Bool?
     private var supportsTerminalPagedV2: Bool?
     private var supportsWorktreeManagementV2: Bool?
     /// Persistent worktree-management channel reused across RPCs (avoids 3 RTTs/call).
@@ -178,6 +179,26 @@ public actor DirectSSHHostConnection {
             subsystemName: subsystem, compressed: originAware && compressed,
             requestReply: requestReply, onSnapshot: onSnapshot, onClosed: onClosed, onSidebarSnapshot: onSidebarSnapshot)
     }
+
+    public func makePanesStateV3Client(
+        options: PanesStateV3Options = .init(),
+        onSnapshot: @escaping @Sendable ([WorktreePanes]) async -> Void,
+        onClosed: @escaping @Sendable (String) async -> Void,
+        onSidebarSnapshot: @escaping @Sendable (SidebarSnapshot?) async -> Void = { _ in }
+    ) throws -> PanesStateChannelClient {
+        let (channel, handler) = try connectedTransport()
+        return PanesStateChannelClient(
+            parentChannel: channel,
+            parentHandler: handler.handler,
+            subsystemName: SSHChannelTypeNames.panesStateV3,
+            compressed: true,
+            v3Options: options,
+            requestReply: true,
+            onSnapshot: onSnapshot,
+            onClosed: onClosed,
+            onSidebarSnapshot: onSidebarSnapshot
+        )
+    }
     public func makeAgentChatClient() throws -> AgentChatChannelClient {
         let (channel, handler) = try connectedTransport()
         return AgentChatChannelClient(parentChannel: channel, parentHandler: handler.handler)
@@ -238,7 +259,7 @@ public actor DirectSSHHostConnection {
         switch request {
         case .listRepositories, .hostPresentation, .wakeOnLAN, .tailcatEndpoint,
              .agentCompletions, .worktreeAgentCompletions, .listRemoteMacConnections,
-             .projectIcon, .worktreeIcon, .terminalText:
+             .projectIcon, .worktreeIcon, .worktreeDetail, .terminalText:
             return true
         case .openResource(_, let resource):
             switch resource {
@@ -399,14 +420,58 @@ public actor DirectSSHHostConnection {
             preferredV2Subsystem: SSHChannelTypeNames.teamV2,
             handler: handler, onClose: onClose)
     }
-    public func openTerminalSession(sessionName: String, preferPaged: Bool = false, initialGrid: DisplayGrid? = nil) async throws -> TerminalSessionClient {
+    public func openTerminalSession(
+        sessionName: String,
+        preferPaged: Bool = false,
+        initialGrid: DisplayGrid? = nil,
+        hello: TerminalAttachHello? = nil,
+        visibility: TerminalVisibility? = nil,
+        resume: TerminalResumeCursor? = nil,
+        passThroughBinaryPaging: Bool = false
+    ) async throws -> TerminalSessionClient {
         let (channel, handler) = try connectedTransport()
         if preferPaged {
+            if supportsTerminalPagedV3 != false {
+                let pagedV3 = TerminalSessionClient(
+                    parentChannel: channel,
+                    parentHandler: handler.handler,
+                    sessionName: sessionName,
+                    passThroughBinaryPaging: passThroughBinaryPaging
+                )
+                do {
+                    try await pagedV3.connect(
+                        paged: true,
+                        compressedOutput: true,
+                        singleRTT: true,
+                        initialGrid: initialGrid,
+                        hello: hello,
+                        visibility: visibility,
+                        resume: resume
+                    )
+                    supportsTerminalPagedV3 = true
+                    supportsTerminalPagedV2 = true
+                    return pagedV3
+                } catch TerminalSessionClient.ClientError.pagingUnsupported {
+                    pagedV3.close()
+                    supportsTerminalPagedV3 = false
+                } catch {
+                    pagedV3.close()
+                    throw error
+                }
+            }
             if supportsTerminalPagedV2 != false {
-                let pagedV2 = TerminalSessionClient(parentChannel: channel, parentHandler: handler.handler, sessionName: sessionName)
+                let pagedV2 = TerminalSessionClient(
+                    parentChannel: channel,
+                    parentHandler: handler.handler,
+                    sessionName: sessionName,
+                    passThroughBinaryPaging: passThroughBinaryPaging
+                )
                 do {
                     try await pagedV2.connect(paged: true, compressedOutput: true, initialGrid: initialGrid)
                     supportsTerminalPagedV2 = true
+                    if let visibility, visibility != .visible {
+                        await pagedV2.sendVisibility(visibility)
+                    }
                     return pagedV2
                 } catch TerminalSessionClient.ClientError.pagingUnsupported {
                     pagedV2.close()
@@ -416,13 +481,30 @@ public actor DirectSSHHostConnection {
                     throw error
                 }
             }
-            let paged = TerminalSessionClient(parentChannel: channel, parentHandler: handler.handler, sessionName: sessionName)
-            do { try await paged.connect(paged: true, compressedOutput: false, initialGrid: initialGrid); return paged }
+            let paged = TerminalSessionClient(
+                parentChannel: channel,
+                parentHandler: handler.handler,
+                sessionName: sessionName,
+                passThroughBinaryPaging: passThroughBinaryPaging
+            )
+            do {
+                try await paged.connect(paged: true, compressedOutput: false, initialGrid: initialGrid)
+                if let visibility, visibility != .visible {
+                    await paged.sendVisibility(visibility)
+                }
+                return paged
+            }
             catch TerminalSessionClient.ClientError.pagingUnsupported { paged.close() }
             catch { paged.close(); throw error }
         }
         let client = TerminalSessionClient(parentChannel: channel, parentHandler: handler.handler, sessionName: sessionName)
-        do { try await client.connect(initialGrid: initialGrid); return client }
+        do {
+            try await client.connect(initialGrid: initialGrid)
+            if let visibility, visibility != .visible {
+                await client.sendVisibility(visibility)
+            }
+            return client
+        }
         catch { client.close(); throw error }
     }
 

@@ -208,7 +208,9 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
     case setProjectRank(repositoryID: String, rank: String, changedAt: Double)
     case projectIcon(repositoryID: String, revision: String)
     /// A linked worktree's rendered drawing, answered only for the current revision.
-    case worktreeIcon(worktreeID: String, revision: String)
+    /// When `preferSVG == true`, compatible hosts return compact SVG + hue so
+    /// clients render locally; older hosts ignore `preferSVG` and return PNG.
+    case worktreeIcon(worktreeID: String, revision: String, preferSVG: Bool? = nil)
     case acknowledgeOccurrence(worktreeID: String, paneID: String?, occurrence: SidebarAttentionOccurrence)
     /// Types `AttentionExplainPrompt` into the pane of an agent that stopped with a question.
     case explainRequest(worktreeID: String, paneID: String)
@@ -217,13 +219,16 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
     case answerRequest(worktreeID: String, paneID: String, occurrence: SidebarAttentionOccurrence, text: String)
     /// Read the current rendered terminal and recent history without attaching or resizing it.
     case terminalText(worktreeID: String, paneID: String, lines: Int)
+    /// Fetch cold worktree detail (history, brief checkpoints, full agent
+    /// milestones/results/launchSource, creation output) on demand for `panes-state-v3`.
+    case worktreeDetail(worktreeID: String, knownRevision: String? = nil)
 }
 
 extension WorktreeManagementRequest: Codable {
     private enum CodingKeys: String, CodingKey {
         case projectSetup, setupProject, openResource, placement, agentSkills, agentID, action, conversation, provider, operationID, launchDefaultAgent, agent
         case type, repositoryID, worktreeID, worktreeName, branchName, name, address,
-             existingSource, force, paneID, deviceID, fingerprint, id, relativeTo, after, revision, occurrence, mode, rank, changedAt, text, lines
+             existingSource, force, paneID, deviceID, fingerprint, id, relativeTo, after, revision, knownRevision, occurrence, mode, rank, changedAt, text, lines, preferSVG
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -234,6 +239,10 @@ extension WorktreeManagementRequest: Codable {
             try c.encode(worktreeID, forKey: .worktreeID)
             try c.encode(paneID, forKey: .paneID)
             try c.encode(lines, forKey: .lines)
+        case let .worktreeDetail(worktreeID, knownRevision):
+            try c.encode("worktree_detail", forKey: .type)
+            try c.encode(worktreeID, forKey: .worktreeID)
+            try c.encodeIfPresent(knownRevision, forKey: .knownRevision)
         case let .addAgent(worktreeID, provider, operationID):
             try c.encode("add_agent", forKey: .type)
             try c.encode(worktreeID, forKey: .worktreeID)
@@ -294,10 +303,11 @@ extension WorktreeManagementRequest: Codable {
             try c.encode("project_icon", forKey: .type)
             try c.encode(repositoryID, forKey: .repositoryID)
             try c.encode(revision, forKey: .revision)
-        case let .worktreeIcon(worktreeID, revision):
+        case let .worktreeIcon(worktreeID, revision, preferSVG):
             try c.encode("worktree_icon", forKey: .type)
             try c.encode(worktreeID, forKey: .worktreeID)
             try c.encode(revision, forKey: .revision)
+            try c.encodeIfPresent(preferSVG, forKey: .preferSVG)
         case let .explainRequest(worktreeID, paneID):
             try c.encode("explain_request", forKey: .type)
             try c.encode(worktreeID, forKey: .worktreeID)
@@ -402,7 +412,11 @@ extension WorktreeManagementRequest: Codable {
         case "set_project_rank":
             self = .setProjectRank(repositoryID: try c.decode(String.self, forKey: .repositoryID), rank: try c.decode(String.self, forKey: .rank), changedAt: try c.decode(Double.self, forKey: .changedAt))
         case "worktree_icon":
-            self = .worktreeIcon(worktreeID: try c.decode(String.self, forKey: .worktreeID), revision: try c.decode(String.self, forKey: .revision))
+            self = .worktreeIcon(
+                worktreeID: try c.decode(String.self, forKey: .worktreeID),
+                revision: try c.decode(String.self, forKey: .revision),
+                preferSVG: try c.decodeIfPresent(Bool.self, forKey: .preferSVG)
+            )
         case "project_icon":
             self = .projectIcon(repositoryID: try c.decode(String.self, forKey: .repositoryID), revision: try c.decode(String.self, forKey: .revision))
         case "acknowledge_occurrence":
@@ -414,6 +428,9 @@ extension WorktreeManagementRequest: Codable {
             self = .terminalText(worktreeID: try c.decode(String.self, forKey: .worktreeID),
                                  paneID: try c.decode(String.self, forKey: .paneID),
                                  lines: try c.decode(Int.self, forKey: .lines))
+        case "worktree_detail":
+            self = .worktreeDetail(worktreeID: try c.decode(String.self, forKey: .worktreeID),
+                                   knownRevision: try c.decodeIfPresent(String.self, forKey: .knownRevision))
         case "answer_request":
             self = .answerRequest(worktreeID: try c.decode(String.self, forKey: .worktreeID),
                                   paneID: try c.decode(String.self, forKey: .paneID),
@@ -503,6 +520,10 @@ public enum WorktreeManagementResponse: Sendable, Equatable {
     case created(worktreeID: String, paneID: String)
     case deleted(dismissed: Bool)
     case icon(Data?)
+    case worktreeDetail(WorktreeDetailResult)
+    /// Compact validated SVG + hue drawing returned when the client passed
+    /// `preferSVG: true` on `.worktreeIcon`.
+    case worktreeDrawing(svg: String, hue: Double)
     case ok
     case error(code: String, message: String, forceAllowed: Bool, shortStatus: String?)
 }
@@ -513,7 +534,7 @@ extension WorktreeManagementResponse: Codable {
         case openResource, placement, agentSkills, agentID, action, conversation
         case type, endpoint, wakeOnLAN, presentation, repositories, remoteMacConnections,
              worktreeID, paneID, dismissed, code, message, forceAllowed,
-             shortStatus, imageData, text
+             shortStatus, imageData, text, detailResult, svg, hue
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -565,6 +586,13 @@ extension WorktreeManagementResponse: Codable {
         case .icon(let data):
             try c.encode("icon", forKey: .type)
             try c.encodeIfPresent(data, forKey: .imageData)
+        case .worktreeDetail(let result):
+            try c.encode("worktree_detail", forKey: .type)
+            try c.encode(result, forKey: .detailResult)
+        case let .worktreeDrawing(svg, hue):
+            try c.encode("worktree_drawing", forKey: .type)
+            try c.encode(svg, forKey: .svg)
+            try c.encode(hue, forKey: .hue)
         case .ok:
             try c.encode("ok", forKey: .type)
         case let .error(code, message, forceAllowed, shortStatus):
@@ -622,6 +650,13 @@ extension WorktreeManagementResponse: Codable {
             )
         case "icon":
             self = .icon(try c.decodeIfPresent(Data.self, forKey: .imageData))
+        case "worktree_detail":
+            self = .worktreeDetail(try c.decode(WorktreeDetailResult.self, forKey: .detailResult))
+        case "worktree_drawing":
+            self = .worktreeDrawing(
+                svg: try c.decode(String.self, forKey: .svg),
+                hue: try c.decode(Double.self, forKey: .hue)
+            )
         case "ok":
             self = .ok
         case "error":

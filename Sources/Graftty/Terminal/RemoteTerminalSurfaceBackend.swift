@@ -170,7 +170,7 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             lock.unlock()
             throw Error.closed
         }
-        if client.supportsWebControlTextFrames {
+        if client.supportsWebControlTextFrames && !client.didBundleHello {
             enqueueOutboundLocked { [displayClientID] client in
                 await client.sendHello(
                     clientID: displayClientID,
@@ -408,7 +408,7 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
                     await handleTextFrame(text)
                 case .binary:
                     break
-                case .paged:
+                case .paged, .rawPaged:
                     throw PagedTerminalEnvelope.Error.invalid
                 }
             } catch {
@@ -432,7 +432,7 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             self.updatePagedPresentation(synchronizeOwner: grid == nil)
         }
         let renderer = pagedRendererFactory(native, prepare)
-        let attachment = MacPagedAttachment(renderer: renderer, historyLoading: .onDemand, sourceGrid: { [weak self] grid in
+        let attachment = MacPagedAttachment(renderer: renderer, historyLoading: .onDemand, maxInFlightPages: client.supportsPipelinedPaging ? 2 : 1, sourceGrid: { [weak self] grid in
             guard let self else { return }
             self.lock.withLock { self.lastPagedGrid = grid }
         }, finishGrid: { prepare(nil) }) { [client] request in
@@ -455,6 +455,8 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
                     } else { handleTextFrame(text) }
                 case .paged(let event):
                     try await attachment.handle(event)
+                case .rawPaged(let raw):
+                    try await attachment.handle(try raw.decodeEvent())
                 }
             }
         } catch {
@@ -781,6 +783,17 @@ extension RemoteTerminalSurfaceBackend: SurfaceHandleZmxBackend {
 
     var followerDisplayGrid: DisplayGrid? {
         lock.withLock { isOwnerLocked ? nil : lastPagedGrid ?? ownershipSnapshot?.grid }
+    }
+
+    func setRendererVisible(_ visible: Bool) {
+        guard client.supportsWebControlTextFrames else { return }
+        let mode: TerminalVisibility = visible ? .visible : .hidden
+        lock.withLock {
+            guard lifecycle == .running else { return }
+            enqueueOutboundLocked { client in
+                await client.sendVisibility(mode)
+            }
+        }
     }
 
     func markLayoutSettled() {

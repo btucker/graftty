@@ -9,12 +9,20 @@ protocol AgentChatBackend: Actor {
     /// provider cannot be reached, so the viewer falls back to Terminal.
     func start() async throws
     func subscribe(features: AgentChatFeatures) -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>)
+    func subscribe(features: AgentChatFeatures, resume: AgentChatResumeCursor?) -> AgentChatFeed
     /// Starts one turn for the submission, however often it is retried.
     func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult
     /// Answers a request that is still pending. False for one already settled.
     func answer(requestID: String, decision: AgentChatDecision) async -> Bool
     /// Ends the session for every viewer before it returns.
     func stop(reason: String) async
+}
+
+extension AgentChatBackend {
+    func subscribe(features: AgentChatFeatures, resume: AgentChatResumeCursor?) -> AgentChatFeed {
+        let (snapshot, updates) = subscribe(features: features)
+        return .attached(snapshot, updates)
+    }
 }
 
 enum AgentChatBackendReason {

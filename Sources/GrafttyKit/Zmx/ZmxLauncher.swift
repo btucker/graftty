@@ -289,31 +289,52 @@ public final class ZmxLauncher: Sendable {
         try await ZmxRunner.offload { try self.querySessionNames() }
     }
 
-    /// Live shell PIDs from `zmx list`. Current daemons expose the shell
-    /// PID here rather than writing a shell-spawn record to their logs.
-    public func listSessionShellPIDs() throws -> [String: Int32] {
-        guard isAvailable else { return [:] }
+    public struct SessionInventory: Sendable, Equatable {
+        public let sessions: Set<String>
+        public let pids: [String: Int32]
+        public init(sessions: Set<String>, pids: [String: Int32]) {
+            self.sessions = sessions
+            self.pids = pids
+        }
+    }
+
+    /// Live session names and shell PIDs from a single `zmx list` call.
+    public func listSessionInventory() throws -> SessionInventory {
+        guard isAvailable else { return SessionInventory(sessions: [], pids: [:]) }
         let output = try ZmxRunner.run(
             executable: executable,
             args: ["list"],
             env: subprocessEnv(from: ProcessInfo.processInfo.environment),
             timeout: 2.0
         )
-        return parseSessionShellPIDs(output)
+        return parseSessionInventory(output)
+    }
+
+    /// Live shell PIDs from `zmx list`. Current daemons expose the shell
+    /// PID here rather than writing a shell-spawn record to their logs.
+    public func listSessionShellPIDs() throws -> [String: Int32] {
+        try listSessionInventory().pids
+    }
+
+    func parseSessionInventory(_ output: String) -> SessionInventory {
+        var sessions: Set<String> = []
+        var pids: [String: Int32] = [:]
+        for line in output.split(separator: Character("\n")) {
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            guard let nameField = fields.first(where: { $0.hasPrefix("name=") }) else { continue }
+            let name = String(nameField.dropFirst(5))
+            guard !name.isEmpty else { continue }
+            sessions.insert(name)
+            if let pidField = fields.first(where: { $0.hasPrefix("pid=") }),
+               let pid = Int32(pidField.dropFirst(4)), pid > 0 {
+                pids[name] = pid
+            }
+        }
+        return SessionInventory(sessions: sessions, pids: pids)
     }
 
     func parseSessionShellPIDs(_ output: String) -> [String: Int32] {
-        var result: [String: Int32] = [:]
-        for line in output.split(separator: Character("\n")) {
-            let fields = line.split(whereSeparator: \.isWhitespace)
-            guard let nameField = fields.first(where: { $0.hasPrefix("name=") }),
-                  let pidField = fields.first(where: { $0.hasPrefix("pid=") }),
-                  let pid = Int32(pidField.dropFirst(4)), pid > 0 else { continue }
-            let name = String(nameField.dropFirst(5))
-            guard !name.isEmpty else { continue }
-            result[name] = pid
-        }
-        return result
+        parseSessionInventory(output).pids
     }
 
     /// Whether the zmx daemon for the given session name is *known to be

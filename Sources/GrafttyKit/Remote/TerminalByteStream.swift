@@ -57,6 +57,30 @@ public protocol PagedTerminalStream: TerminalIO {
     func requestCheckpoint() async throws
 }
 
+/// An item delivered by a zero-copy relaying paged stream: either a normal
+/// `PagedTerminalEvent` or a pre-encoded `PagedTerminalBinary.RawFrame` whose
+/// compressed payload can be forwarded directly without inflate/re-deflate.
+public enum PagedTerminalRelayItem: Sendable {
+    case event(PagedTerminalEvent)
+    case rawBinary(PagedTerminalBinary.RawFrame)
+}
+
+/// Optional capability on a `PagedTerminalStream` (implemented by Mac relays)
+/// that yields pre-encoded binary paging frames without decoding or copying
+/// compressed snapshot/page payloads.
+public protocol PagedTerminalRawForwardingStream: PagedTerminalStream {
+    var relayItems: AsyncStream<PagedTerminalRelayItem> { get }
+}
+
+/// Optional capability on a `TerminalIO` stream (implemented by Mac relays)
+/// to forward downstream visibility/pause/resume control upstream so hidden
+/// or previewed relayed panes pause upstream bandwidth too.
+public protocol TerminalStreamControlForwarding: AnyObject, Sendable {
+    func forwardVisibility(_ visibility: TerminalVisibility) async
+    func forwardPause() async
+    func forwardResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async
+}
+
 public typealias PagedTerminalStreamFactory = @Sendable (String, DisplayGrid?) async throws -> any PagedTerminalStream
 
 /// Factory the channel handler uses to obtain a stream for a given

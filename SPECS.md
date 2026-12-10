@@ -972,7 +972,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-12.59** When a Mac paged surface retires after native grid completion but before its renderer resumes, the application shall reject pending presentation callbacks.
 
-**TERM-12.60** When a remote viewer scrolls toward unloaded history, the application shall request one page at a time and continue only while the viewport needs history, without initial prefetch or recurring polling.
+**TERM-12.60** When a remote viewer scrolls toward unloaded history, the application shall pipeline a bounded window of at least two history pages in flight and continue only while the viewport needs history, without initial prefetch or recurring polling.
 
 **TERM-12.61** When peers negotiate binary terminal paging, the application shall carry checkpoint and history bytes without base64 expansion while preserving their identities, limits, and complete payloads.
 
@@ -1015,6 +1015,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TERM-12.81** When a remote Mac becomes the display owner of a paged terminal whose source grid differs from the viewport, the application shall send the viewport size after installing the initial checkpoint, even if the ownership snapshot matches the viewport.
 
 **TERM-12.82** When peers negotiate binary-v2 terminal paging, PagedTerminalBinary shall compress checkpoint and page payloads, decode both v1 and v2 frames losslessly, and reject decompressed payloads exceeding paging limits.
+
+**TERM-12.83** When a terminal client reports `visibility(.hidden)`, the host shall pause live PTY output streaming and replay only missed bytes on returning to `visible`; when `visibility(.preview)` is active, the host shall suppress raw live PTY streaming and throttle updates to compact viewport checkpoints.
+
+**TERM-12.84** When a client pipelines two or more history page requests in flight on a paged terminal channel, `TerminalSessionHandler` shall forward them in strict FIFO order without dropping concurrent requests and deliver each page back to the client.
 
 ### TERM-13.x — Native Windows terminal backend
 
@@ -1614,7 +1618,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **KEY-2.2** When libghostty requests a clipboard read (e.g., from `Cmd+V` or the context menu Paste), the application shall read from `NSPasteboard.general` and return the text via `ghostty_surface_complete_clipboard_request`.
 
-**KEY-2.3** Selection clipboard requests (X11-style primary selection) shall route to the same general pasteboard, as macOS does not provide a distinct selection clipboard.
+**KEY-2.3** When libghostty requests a selection clipboard write or read (GHOSTTY_CLIPBOARD_SELECTION), the application shall not route it to NSPasteboard.general, so Ghostty's default macOS primary copy-on-select cannot overwrite the user's system clipboard.
 
 **KEY-2.4** OSC 52 read-confirmation prompts shall be declined by default for security; terminal programs requesting OSC 52 reads shall fail silently rather than succeeding without user consent.
 
@@ -1804,7 +1808,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIVERGE-2.3** The application shall not perform any network operations to resolve the default branch name.
 
-**DIVERGE-2.4** The application shall cache the resolved default branch name per repository for the duration of the session.
+**DIVERGE-2.4** The application shall cache each repository's resolved origin default branch result (including a confirmed absence) for the duration of the session, invalidate that cache when origin configuration or default-branch refs change, and treat transient Git errors as retryable rather than caching absence.
 
 ### DIVERGE-3.x — Computation
 
@@ -1849,6 +1853,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **DIVERGE-4.13** When polling linked worktrees together, the application shall share shallow state and upstream tips across the batch and read each worktree’s HEAD and dirty state in one status command.
 
 **DIVERGE-4.14** When a fetch or an origin-ref notification schedules a repository's worktrees together, the application shall submit their refreshes to the shared process limiter with at most four workers.
+
+**DIVERGE-4.15** When an origin-ref notification arrives after a completed repository fetch without any subsequent on-disk origin-ref change, the application shall reuse the fetch's refresh instead of starting a duplicate stats pass; if origin refs change after the fetch (including while Git is running), the application shall preserve the trailing refresh.
 
 ## TECH — Technology Constraints
 
@@ -2774,6 +2780,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.77** When ProjectIconCache or WorktreeDrawingCache has a disk cache directory, decoded icons and drawings shall persist across cold starts by SHA-256 revision and avoid redundant remote fetches.
 
+**IOS-4.78** When fetching a remote worktree drawing with `preferSVG: true`, the application shall accept a compact SVG + hue payload, validate the SVG and its content-addressed revision, render the white-outlined PNG locally on Mac and iOS, persist colon-delimited revisions in `DiskRevisionCache`, and reject tampered or invalid SVGs so callers fall back to host-rendered PNGs.
+
 ### IOS-5.x — Multi-pane layout
 
 **IOS-5.4** When multiple panes exist, only one pane shall be focused at a time. The keyboard accessory bar and hardware keyboard routing shall deliver input only to the focused pane.
@@ -2917,6 +2925,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-7.9** While mobile remains in the foreground, switching compact pane views shall retain up to four recently visited pane connections and their existing leadership, reusing connections on return and releasing the least recently visited connection when the limit is exceeded.
 
 **IOS-7.10** If a mobile checkpoint restore or source-grid update exceeds its deadline, then the application shall retain its latest checkpoint diagnostic, replace its native terminal session before reconnecting, rebind retained surfaces to the replacement, and ignore callbacks from the failed session.
+
+**IOS-7.11** When a retained pane is detached into the background cache or retained offscreen in a workspace, the mobile application shall report `hidden` visibility so live PTY streaming pauses; when attached on screen it shall report `visible`; and multi-pane preview tiles shall report `preview` while active and `hidden` when suspended.
+
+**IOS-7.12** While a paged mobile terminal's parser backlog gate holds live binary output, the application shall continue dispatching history page and control frames from the receive loop without waiting for the parser backlog to clear.
 
 ### IOS-8.x — Non-goals (recorded for future specs)
 
@@ -4712,6 +4724,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-27.5** When a worktree moves, the application shall inventory each current and retained conversation independently, including unsupported providers.
 
+**REMOTE-27.6** When a conversation backup or live migration requests an append-only suffix transfer with `fromOffset` and `prefixSHA256`, the host shall transfer only the trailing bytes after `fromOffset` whenever the prefix SHA-256 and `NativeConversationStore.suffix(after:in:)` match, and shall transparently fall back to a full offset-0 transfer for older peers or non-matching prefixes.
+
 ### REMOTE-28.x — Remote development skills
 
 **REMOTE-28.1** When an agent uses the project-setup skill, the skill shall guide creation or repair of version-controlled Dev Container configuration, verification of project commands, and documentation of resource and authentication prerequisites without embedding credentials.
@@ -5146,6 +5160,32 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-36.8** When peers negotiate terminal-paged-v2, live terminal output shall stream through persistent deflate compression and checkpoints and pages shall transfer in binary-v2 compressed form.
 
+**REMOTE-36.9** When a client reconnects to a host over Tailcat within the warm peer grace window, the application shall reuse the shared persistent TailcatPeer without cold-booting a new peer, close only individual TCP streams on disconnect, self-heal on stale dial failure, and evict peers on explicit invalidation or idle expiry.
+
+**REMOTE-36.10** When opening a paged terminal session against a Phase 4 host, the client shall negotiate `terminal-paged-v3@graftty.dev` with a single-RTT `TerminalAttachRequest` carrying session, viewport, credit window, paging encoding, visibility, optional resume cursor, and bundled ownership `.hello`, while falling back transparently to `terminal-paged-v2` / `v1` on older hosts.
+
+**REMOTE-36.11** When a client sends `pause` and later sends `resume(incarnation, mutationEpoch, lastSeq)` either on the same channel or across a brief reconnect via `TerminalAttachRequest`, the host shall replay only the missed PTY bytes when `(incarnation, mutationEpoch)` matches within the delta buffer without re-sending a full checkpoint.
+
+**REMOTE-36.12** Before feeding `WireDeflateStream`, the terminal host shall coalesce small outbound PTY writes over a 12–16 ms window and flush immediately upon synchronized-output ESU (`\x1b[?2026l`), reaching 32 KiB, or hitting an ordering barrier, reducing packet count by at least 5x during high-frequency spinner bursts.
+
+**REMOTE-36.13** When a Mac relay forwards compressed `PagedTerminalBinary` checkpoints and pages between peers sharing the same binary paging version, `RelayedPagedTerminalStream` and `TerminalSessionHandler` shall forward the opaque compressed wire bytes without inflating or re-encoding the payload.
+
+### REMOTE-37.x
+
+**REMOTE-37.1** When panes-state-v3 projects a worktree for the wire, it shall omit cold detail fields and strip host-internal historyReceipts, consumedLaunchInputIDs, and launchExpectations from both hot frames and on-demand WorktreeDetail payloads, while applying the fetched detail shall restore full context and timeline state.
+
+**REMOTE-37.2** When panes-state-v3 diffs and applies snapshots, single-worktree updates, additions, removals, reorders, and unchanged resumes shall converge identically while mismatched base revisions are rejected and v3 wire envelopes round-trip cleanly.
+
+**REMOTE-37.3** When a panes-state-v3 client advertises directly-connected directDeviceIDs, RemoteRelayExclusion shall omit relayed worktrees and projects owned by those devices while preserving local relayDepth-zero rows and non-direct relayed origins.
+
+**REMOTE-37.4** When a worktree detail or context view displays a hot panes-state-v3 row, WorktreeDetailCache shall fetch cold detail on demand by detailRevision, skip redundant RPCs when the revision is already cached, retain prior detail while a newer revision loads, and hydrate the row without regressions.
+
+**REMOTE-37.5** While a headless runner serves panes-state-v3 viewers, HeadlessPanesStateFeed shall emit hot-projected snapshots, single-worktree delta frames on localized changes, 0-worktree deltas on matching revision resume, and resyncRequired followed by a full snapshot on unknown revisions.
+
+**REMOTE-37.6** When updated peers connect over SSH, panes-state-v3 shall negotiate with automatic fallback to panes-state-v2z, stream single-worktree deltas, resume unchanged reconnects from HostSnapshotCache with zero worktree bytes, resync on unknown revisions, serve on-demand WorktreeDetail RPCs, and exclude directly-connected peer origins from relayed feeds.
+
+**REMOTE-37.7** When RemoteWorktreeRelayRouter promotes snapshots with excludingDeviceIDs and updateRoutes disabled, it shall omit excluded remote Macs without clobbering existing alias routes, and MultiHostFeedState shall report live directly-connected device IDs.
+
 ## CHROME — Dedicated Chrome tabs
 
 ### CHROME-1.x — Host profiles and ownership
@@ -5265,6 +5305,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CHROME-3.8** When a Chrome response contains a selected-tab URL bounded to 8192 bytes, 31 other URLs bounded to 2048 bytes, and a maximum-size JPEG, the application shall encode JSON-escaped metadata within the one-megabyte response limit.
 
 **CHROME-3.9** When Chrome frames cross chrome-tabs-v2, binary encoding shall transmit raw JPEG bytes without base64 expansion, decodeAuto shall accept both binary and legacy JSON responses, and frame polls with matching lastSequence shall preserve frameUnchanged compatibility.
+
+**CHROME-3.10** When a client opens `chrome-tabs-v3@graftty.dev`, the host shall push binary JPEG frames (`\x89GCF`) immediately upon CDP `screencastFrame` arrival with latest-frame-wins backpressure, while older clients and hosts continue to interoperate via `chrome-tabs-v2` / `v1` polling.
 
 ### CHROME-4.x
 
@@ -6184,7 +6226,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.240** While an Antigravity response streams monotonically growing text, AntigravityChatSession shall emit incremental textDelta updates rather than resending the full accumulated item on every chunk.
 
-**AGENT-6.241** When Graftty discovers or refreshes Codex plugin state from config.toml, the application shall parse enabled and disabled plugin switches consistently across macOS and Linux for quoted tables, dotted keys, comments, multiline strings, and LF or CRLF line endings while leaving config.toml untouched.
+**AGENT-6.241** When a viewer reopens AgentChat with `sinceSequence` and `binding` matching an active host session whose update ring buffer still covers `sinceSequence`, the host shall reply with only missed updates rather than re-sending the full snapshot, and shall fall back to a full snapshot when the binding differs, the sequence was evicted, or the peer is older.
+
+**AGENT-6.242** When Graftty discovers or refreshes Codex plugin state from config.toml, the application shall parse enabled and disabled plugin switches consistently across macOS and Linux for quoted tables, dotted keys, comments, multiline strings, and LF or CRLF line endings while leaving config.toml untouched.
 
 ## CLI — CLI
 

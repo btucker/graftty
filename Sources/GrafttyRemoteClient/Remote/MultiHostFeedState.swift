@@ -45,6 +45,13 @@ public struct MultiHostFeedState: Sendable, Equatable {
 
     public var hostIDs: [UUID] { order }
 
+    /// Device IDs of hosts currently connected directly and live. Used by
+    /// `panes-state-v3` clients to advertise `directDeviceIDs` so intermediary
+    /// relays exclude duplicate relayed copies of these origins.
+    public var liveDirectDeviceIDs: Set<RemoteDeviceID> {
+        Set(records.values.compactMap { $0.isLive ? $0.info.deviceID : nil })
+    }
+
     public mutating func setHosts(_ hosts: [HostInfo]) {
         let previous = records
         order = hosts.map(\.id)

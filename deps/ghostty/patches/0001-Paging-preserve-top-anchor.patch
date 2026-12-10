@@ -5,10 +5,10 @@ Subject: Paging: preserve top anchor
 
 
 diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
-index af50372dbbb49970bcd1d5f76527c2ec849c08f1..f0b00ccf23fd95031beb40c960db350221497c93 100644
+index 122a3e6dc4772fa946a1176792551bbd954cb641..ee56075ccba5e8392a2d8f0be5ebfe8f50830273 100644
 --- a/src/terminal/PageList.zig
 +++ b/src/terminal/PageList.zig
-@@ -5018,6 +5018,14 @@ pub const PageAllocation = struct {
+@@ -5240,6 +5240,14 @@ pub const PageAllocation = struct {
          // No fallible work remains. Publish the page and update every cached
          // quantity affected by inserting rows above the existing first page.
          errdefer comptime unreachable;
@@ -23,7 +23,7 @@ index af50372dbbb49970bcd1d5f76527c2ec849c08f1..f0b00ccf23fd95031beb40c960db3502
          destination.pages.prepend(node);
          destination.page_size = page_size;
          destination.total_rows = total_rows;
-@@ -8523,9 +8531,9 @@ test "PageList PageAllocation compresses prepended pages unless visible" {
+@@ -8772,9 +8780,9 @@ test "PageList PageAllocation compresses prepended pages unless visible" {
          // the new page.
          .{ .viewport = .pin, .compressed = true },
  
@@ -36,7 +36,7 @@ index af50372dbbb49970bcd1d5f76527c2ec849c08f1..f0b00ccf23fd95031beb40c960db3502
      };
  
      for (cases) |case| {
-@@ -8571,6 +8579,33 @@ test "PageList PageAllocation compresses prepended pages unless visible" {
+@@ -8820,6 +8828,33 @@ test "PageList PageAllocation compresses prepended pages unless visible" {
      }
  }
  

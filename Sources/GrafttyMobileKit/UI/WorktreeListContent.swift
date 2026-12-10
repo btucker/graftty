@@ -501,8 +501,11 @@ public struct WorktreeListContent: View {
         Self.loadDrawings(rows.filter { feed.state.hostID(for: $0).map(feed.state.isLive) == true },
                           into: worktreeDrawingCache) { worktree, revision in
             guard let host = feed.host(for: worktree) else { return nil }
-            return await Self.fetchIcon(.worktreeIcon(worktreeID: worktree.path, revision: revision),
-                                        using: feed.provider(for: host, wake: .never))
+            return await Self.fetchWorktreeDrawing(
+                worktreeID: worktree.path,
+                revision: revision,
+                using: feed.provider(for: host, wake: .never)
+            )
         }
     }
 
