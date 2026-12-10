@@ -81,13 +81,46 @@ public final class RemoteBranchStore {
     @ObservationIgnored public var onChange: (@MainActor (_ repoPath: String, _ old: Set<String>, _ new: Set<String>) -> Void)?
     /// Receives each applied ref transition once, whichever scan observed it first.
     @ObservationIgnored public var onSnapshotChange: (@MainActor (String, RemoteBranchSnapshot?, RemoteBranchSnapshot) -> Void)?
+    struct ScannedSnapshot: Sendable {
+        let scanID: UInt64
+        let snapshot: RemoteBranchSnapshot
+        let startedAt: ContinuousClock.Instant
+    }
+
     @ObservationIgnored private let list: ListFunction
+    @ObservationIgnored private let usesDefaultList: Bool
+    @ObservationIgnored private let monotonicNow: @Sendable () -> ContinuousClock.Instant
     /// Per-repo scan slots, abandonment, and the polling cursor.
     @ObservationIgnored private let scheduler: RepoPollScheduler
+    /// Latest completed scan per repo with its start instant (captured right
+    /// before Git starts reading refs) for safe cross-store ref reuse.
+    @ObservationIgnored private var scannedByRepo: [String: ScannedSnapshot] = [:]
+    private struct ActiveListTask {
+        let id: UUID
+        let startedAt: ContinuousClock.Instant
+        let deadline: ContinuousClock.Instant
+        let task: Task<RemoteBranchSnapshot, Error>
+    }
+
+    @ObservationIgnored private var nextScanID: UInt64 = 0
+    /// In-flight `for-each-ref` tasks that have ALREADY acquired a permit and
+    /// are actively running Git. Sharing only permit-holding tasks lets
+    /// `RemoteBranchStore` and `WorktreeStatsStore` coalesce concurrent scans
+    /// without any permit-pool deadlock.
+    @ObservationIgnored private var activeListTasks: [String: ActiveListTask] = [:]
+    /// Monotonic per-repo generation bumped on `clear(repoPath:)` so a shared
+    /// scan started before teardown cannot repopulate a cleared repository.
+    @ObservationIgnored private var nextClearGeneration = 0
+    @ObservationIgnored private var clearGenerationByRepo: [String: Int] = [:]
+    /// Request metadata for queued/live refreshes so a concurrent shared ref
+    /// scan that already satisfied a refresh request avoids a duplicate `git`.
+    @ObservationIgnored private var refreshRequests: [String: [Int: (requestedAt: ContinuousClock.Instant, priorScanID: UInt64?)]] = [:]
     /// Repos with one trailing scan queued behind a live one, and the
     /// completions waiting on that trailing scan.
     @ObservationIgnored private var pendingRerun: Set<String> = []
     @ObservationIgnored private var pendingCompletions: [String: [@MainActor () -> Void]] = [:]
+    @ObservationIgnored private var pendingRequestedAt: [String: ContinuousClock.Instant] = [:]
+    @ObservationIgnored private var pendingPriorScanID: [String: UInt64?] = [:]
     /// Completions keyed by the generation of the scan they wait on.
     @ObservationIgnored private var completions: [String: [Int: [@MainActor () -> Void]]] = [:]
     @ObservationIgnored private var ticker: PollingTickerLike?
@@ -102,11 +135,14 @@ public final class RemoteBranchStore {
     }
 
     public init(
-        list: @escaping ListFunction = RemoteBranchStore.defaultList,
+        list: ListFunction? = nil,
         backgroundProcessLimiter: BackgroundProcessLimiter = BackgroundProcessLimiter(capacity: 4),
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) {
-        self.list = list
+        self.list = list ?? RemoteBranchStore.defaultList
+        self.usesDefaultList = (list == nil)
+        self.monotonicNow = monotonicNow
         self.scheduler = RepoPollScheduler(limiter: backgroundProcessLimiter, now: now)
         scheduler.bind(owner: self)
     }
@@ -137,10 +173,150 @@ public final class RemoteBranchStore {
     }
 
     public func clear(repoPath: String) {
+        nextClearGeneration += 1
+        clearGenerationByRepo.removeValue(forKey: repoPath)
+        scannedByRepo.removeValue(forKey: repoPath)
+        activeListTasks.removeValue(forKey: repoPath)
+        refreshRequests.removeValue(forKey: repoPath)
+        pendingRequestedAt.removeValue(forKey: repoPath)
+        pendingPriorScanID.removeValue(forKey: repoPath)
         branchesByRepo.removeValue(forKey: repoPath)
         pendingRerun.remove(repoPath)
         pendingCompletions.removeValue(forKey: repoPath)
         scheduler.invalidate(repoPath)
+    }
+
+    func currentClearGeneration(forRepo repoPath: String) -> Int {
+        if let existing = clearGenerationByRepo[repoPath] {
+            return existing
+        }
+        nextClearGeneration += 1
+        clearGenerationByRepo[repoPath] = nextClearGeneration
+        return nextClearGeneration
+    }
+
+    func isClearGenerationCurrent(_ generation: Int, forRepo repoPath: String) -> Bool {
+        clearGenerationByRepo[repoPath] == generation
+    }
+
+    /// Returns a completed snapshot only when it began at or after
+    /// `minStartedAt`, is younger than `maxAge`, and no trailing rerun is
+    /// queued behind a newer ref change.
+    func freshSnapshot(
+        forRepo repoPath: String,
+        minStartedAt: ContinuousClock.Instant?,
+        maxAge: Duration
+    ) -> RemoteBranchSnapshot? {
+        guard let scanned = scannedByRepo[repoPath], !pendingRerun.contains(repoPath) else {
+            return nil
+        }
+        if let minStartedAt, scanned.startedAt < minStartedAt {
+            return nil
+        }
+        guard scanned.startedAt.duration(to: monotonicNow()) < maxAge else {
+            return nil
+        }
+        return scanned.snapshot
+    }
+
+    /// Runs the store's ref-listing command directly under the caller's own
+    /// permit and deadline, avoiding permit-pool deadlocks when sharing a scan
+    /// with `WorktreeStatsStore`.
+    func makeSharedListFunction(executor: CLIExecutor?, timeout: Duration) -> ListFunction {
+        if let executor {
+            return Self.makeDefaultList(executor: executor, timeout: timeout)
+        }
+        if usesDefaultList {
+            return Self.makeDefaultList(timeout: timeout)
+        }
+        return list
+    }
+
+    /// Runs or joins an already permit-holding `for-each-ref` scan for
+    /// `repoPath` when that active scan started at or after `minStartedAt` and
+    /// is guaranteed to finish within the caller's `timeout` budget.
+    ///
+    /// If a joined scan had a shorter deadline than the caller and times out
+    /// while the caller still has remaining budget, falls through to run a
+    /// fresh scan with the caller's remaining budget so a tight caller cannot
+    /// starve a full-budget refresh.
+    func executeCoalescedList(
+        repoPath: String,
+        minStartedAt: ContinuousClock.Instant?,
+        executor: CLIExecutor?,
+        timeout: Duration
+    ) async throws -> (snapshot: RemoteBranchSnapshot, startedAt: ContinuousClock.Instant) {
+        let now = monotonicNow()
+        let callerDeadline = now.advanced(by: timeout)
+        // Allow up to 1s (capped at 25% of tight test timeouts) of deadline
+        // skew so two concurrent 20s callers started milliseconds apart still
+        // coalesce onto one `for-each-ref` without violating tight deadlines.
+        let slack = min(timeout / 4, .seconds(1))
+        if let active = activeListTasks[repoPath],
+           active.deadline <= callerDeadline.advanced(by: slack),
+           minStartedAt.map({ active.startedAt >= $0 }) ?? true {
+            do {
+                let snapshot = try await active.task.value
+                return (snapshot, active.startedAt)
+            } catch let err as CLIError where isTimeout(err) && active.deadline < callerDeadline {
+                let remaining = monotonicNow().duration(to: callerDeadline)
+                guard remaining > .zero else { throw err }
+                // Fall through and run with the caller's remaining budget.
+            }
+        }
+        let freshStart = monotonicNow()
+        let remainingTimeout = freshStart.duration(to: callerDeadline)
+        guard remainingTimeout > .zero else {
+            let parts = timeout.components
+            let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+            throw CLIError.timedOut(command: "git", seconds: seconds)
+        }
+        let id = UUID()
+        let listFn = makeSharedListFunction(executor: executor, timeout: remainingTimeout)
+        let task = Task<RemoteBranchSnapshot, Error> {
+            try await listFn(repoPath)
+        }
+        activeListTasks[repoPath] = ActiveListTask(
+            id: id,
+            startedAt: freshStart,
+            deadline: callerDeadline,
+            task: task
+        )
+        defer {
+            if activeListTasks[repoPath]?.id == id {
+                activeListTasks.removeValue(forKey: repoPath)
+            }
+        }
+        let snapshot = try await task.value
+        return (snapshot, freshStart)
+    }
+
+    private func isTimeout(_ error: CLIError) -> Bool {
+        if case .timedOut = error { return true }
+        return false
+    }
+
+    /// Publishes a ref snapshot scanned by a cooperating store (e.g.
+    /// `GitStatsRefBatch`) if the repository was not cleared since
+    /// `expectedClearGeneration` and the scan is at least as fresh as any
+    /// stored scan.
+    func recordScannedSnapshot(
+        _ snapshot: RemoteBranchSnapshot,
+        startedAt: ContinuousClock.Instant,
+        expectedClearGeneration: Int,
+        for repoPath: String
+    ) {
+        guard clearGenerationByRepo[repoPath] == expectedClearGeneration else { return }
+        if let existing = scannedByRepo[repoPath], startedAt < existing.startedAt {
+            return
+        }
+        nextScanID += 1
+        scannedByRepo[repoPath] = ScannedSnapshot(
+            scanID: nextScanID,
+            snapshot: snapshot,
+            startedAt: startedAt
+        )
+        recordSnapshot(snapshot, for: repoPath)
     }
 
     func isInFlightForTesting(_ repoPath: String) -> Bool {
@@ -182,13 +358,28 @@ public final class RemoteBranchStore {
         }
     }
 
-    public func refresh(repoPath: String, completion: (@MainActor () -> Void)? = nil) {
+    public func refresh(
+        repoPath: String,
+        minStartedAt: ContinuousClock.Instant? = nil,
+        completion: (@MainActor () -> Void)? = nil
+    ) {
+        if let minStartedAt,
+           let existing = scannedByRepo[repoPath],
+           !pendingRerun.contains(repoPath),
+           existing.startedAt >= minStartedAt {
+            completion?()
+            return
+        }
+        let requestedAt = minStartedAt ?? monotonicNow()
         if scheduler.isLive(repoPath) {
             // Coalesce into one trailing scan so a ref change observed
             // during the live scan is not missed. A scan past the
             // abandonment threshold no longer coalesces: the code below
             // supersedes it and starts the queued rerun now (GIT-2.12).
-            pendingRerun.insert(repoPath)
+            if pendingRerun.insert(repoPath).inserted {
+                pendingPriorScanID[repoPath] = scannedByRepo[repoPath]?.scanID
+            }
+            pendingRequestedAt[repoPath] = pendingRequestedAt[repoPath].map { max($0, requestedAt) } ?? requestedAt
             if let completion {
                 pendingCompletions[repoPath, default: []].append(completion)
             }
@@ -199,37 +390,68 @@ public final class RemoteBranchStore {
         // will be discarded, so its waiters join the fresh scan instead of
         // running on that discarded result (or never, if it stays hung).
         var callbacks: [@MainActor () -> Void] = []
-        if scheduler.isInFlight(repoPath),
-           let abandoned = completions.removeValue(forKey: repoPath) {
-            callbacks = abandoned.sorted { $0.key < $1.key }.flatMap(\.value)
+        if scheduler.isInFlight(repoPath) {
+            refreshRequests.removeValue(forKey: repoPath)
+            if let abandoned = completions.removeValue(forKey: repoPath) {
+                callbacks = abandoned.sorted { $0.key < $1.key }.flatMap(\.value)
+            }
         }
         pendingRerun.remove(repoPath)
+        let effectiveRequestedAt = pendingRequestedAt.removeValue(forKey: repoPath).map { max($0, requestedAt) } ?? requestedAt
+        let priorScanID = pendingPriorScanID.removeValue(forKey: repoPath) ?? scannedByRepo[repoPath]?.scanID
         callbacks += pendingCompletions.removeValue(forKey: repoPath) ?? []
         if let completion {
             callbacks.append(completion)
         }
-        beginRefresh(repoPath: repoPath, callbacks: callbacks)
+        beginRefresh(repoPath: repoPath, callbacks: callbacks, requestedAt: effectiveRequestedAt, priorScanID: priorScanID)
     }
 
     private func beginRefresh(
         repoPath: String,
-        callbacks: [@MainActor () -> Void]
+        callbacks: [@MainActor () -> Void],
+        requestedAt: ContinuousClock.Instant,
+        priorScanID: UInt64?
     ) {
         let refreshGeneration = scheduler.claim(repoPath)
+        let clearGeneration = currentClearGeneration(forRepo: repoPath)
+        refreshRequests[repoPath, default: [:]][refreshGeneration] = (requestedAt: requestedAt, priorScanID: priorScanID)
         if !callbacks.isEmpty {
             completions[repoPath, default: [:]][refreshGeneration] = callbacks
         }
-        let list = self.list
         let scheduler = self.scheduler
         dispatchWork { [weak self] in
             do {
-                let snapshot = try await scheduler.run(repoPath, generation: refreshGeneration) {
-                    try await list(repoPath)
+                let result = try await scheduler.run(repoPath, generation: refreshGeneration) { [weak self] () async throws -> (snapshot: RemoteBranchSnapshot, startedAt: ContinuousClock.Instant)? in
+                    guard let self else { return nil }
+                    let requestCheck: (satisfied: Bool, minStart: ContinuousClock.Instant?) = await MainActor.run {
+                        let request = self.refreshRequests[repoPath]?[refreshGeneration]
+                        let satisfied: Bool
+                        if self.scheduler.isCurrent(repoPath, generation: refreshGeneration),
+                           !self.pendingRerun.contains(repoPath),
+                           let request,
+                           let existing = self.scannedByRepo[repoPath],
+                           existing.scanID != request.priorScanID,
+                           existing.startedAt >= request.requestedAt {
+                            satisfied = true
+                        } else {
+                            satisfied = false
+                        }
+                        return (satisfied, request?.requestedAt)
+                    }
+                    if requestCheck.satisfied { return nil }
+                    return try await self.executeCoalescedList(
+                        repoPath: repoPath,
+                        minStartedAt: requestCheck.minStart,
+                        executor: nil,
+                        timeout: Self.scanTimeout()
+                    )
                 }
-                if let snapshot {
+                if let scanned = result, let scanned {
                     self?.apply(
                         repoPath: repoPath,
-                        snapshot: snapshot,
+                        snapshot: scanned.snapshot,
+                        startedAt: scanned.startedAt,
+                        clearGeneration: clearGeneration,
                         refreshGeneration: refreshGeneration
                     )
                 } else {
@@ -245,12 +467,23 @@ public final class RemoteBranchStore {
         }
     }
 
-    private func apply(repoPath: String, snapshot: RemoteBranchSnapshot, refreshGeneration: Int) {
+    private func apply(
+        repoPath: String,
+        snapshot: RemoteBranchSnapshot,
+        startedAt: ContinuousClock.Instant,
+        clearGeneration: Int,
+        refreshGeneration: Int
+    ) {
         defer {
             finish(repoPath: repoPath, refreshGeneration: refreshGeneration)
         }
         guard scheduler.isCurrent(repoPath, generation: refreshGeneration) else { return }
-        recordSnapshot(snapshot, for: repoPath)
+        recordScannedSnapshot(
+            snapshot,
+            startedAt: startedAt,
+            expectedClearGeneration: clearGeneration,
+            for: repoPath
+        )
     }
 
     /// A host that already scanned its refs can publish the same snapshot
@@ -269,20 +502,37 @@ public final class RemoteBranchStore {
     private func finish(repoPath: String, refreshGeneration: Int) {
         let ownedSlot = scheduler.release(repoPath, generation: refreshGeneration)
 
+        refreshRequests[repoPath]?[refreshGeneration] = nil
+        if refreshRequests[repoPath]?.isEmpty == true {
+            refreshRequests.removeValue(forKey: repoPath)
+        }
+
         let callbacks = completions[repoPath]?[refreshGeneration] ?? []
         completions[repoPath]?[refreshGeneration] = nil
         if completions[repoPath]?.isEmpty == true {
             completions.removeValue(forKey: repoPath)
         }
 
+        var extraCallbacks: [@MainActor () -> Void] = []
         if ownedSlot, pendingRerun.remove(repoPath) != nil {
-            beginRefresh(
-                repoPath: repoPath,
-                callbacks: pendingCompletions.removeValue(forKey: repoPath) ?? []
-            )
+            let nextRequestedAt = pendingRequestedAt.removeValue(forKey: repoPath) ?? monotonicNow()
+            let nextPriorScanID = pendingPriorScanID.removeValue(forKey: repoPath) ?? scannedByRepo[repoPath]?.scanID
+            let nextCallbacks = pendingCompletions.removeValue(forKey: repoPath) ?? []
+            if let existing = scannedByRepo[repoPath],
+               existing.scanID != nextPriorScanID,
+               existing.startedAt >= nextRequestedAt {
+                extraCallbacks = nextCallbacks
+            } else {
+                beginRefresh(
+                    repoPath: repoPath,
+                    callbacks: nextCallbacks,
+                    requestedAt: nextRequestedAt,
+                    priorScanID: nextPriorScanID
+                )
+            }
         }
 
-        for callback in callbacks {
+        for callback in callbacks + extraCallbacks {
             callback()
         }
         onScanFinishedForTesting?()

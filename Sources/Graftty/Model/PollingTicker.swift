@@ -11,11 +11,13 @@ final class PollingTicker: PollingTickerLike {
     enum CriticalBehavior { case pause, reconcile }
 
     private let interval: Duration
+    private let inactiveInterval: Duration?
     private let pressure: MacMemoryPressure
     private let criticalBehavior: CriticalBehavior
     private let notificationCenter: NotificationCenter
     private let initialIsActiveProvider: @MainActor () -> Bool
     private let pauseWhenInactive: @MainActor () -> Bool
+    private let keepActiveCadence: @MainActor () -> Bool
     private var timer: DispatchSourceTimer?
     private var tickTask: Task<Void, Never>?
     private var observers = Set<AnyCancellable>()
@@ -26,19 +28,23 @@ final class PollingTicker: PollingTickerLike {
 
     init(
         interval: Duration,
+        inactiveInterval: Duration? = nil,
         pressure: MacMemoryPressure? = nil,
         criticalBehavior: CriticalBehavior = .pause,
         notificationCenter: NotificationCenter = .default,
         initialIsActive: @MainActor @escaping () -> Bool = { true },
-        pauseWhenInactive: @MainActor @escaping () -> Bool = { true }
+        pauseWhenInactive: @MainActor @escaping () -> Bool = { true },
+        keepActiveCadence: @MainActor @escaping () -> Bool = { false }
     ) {
         self.interval = interval
+        self.inactiveInterval = inactiveInterval
         self.pressure = pressure ?? .shared
         self.criticalBehavior = criticalBehavior
         self.notificationCenter = notificationCenter
         self.initialIsActiveProvider = initialIsActive
         self.isAppActive = initialIsActive()
         self.pauseWhenInactive = pauseWhenInactive
+        self.keepActiveCadence = keepActiveCadence
     }
 
     /// Agent activity also supplies Mobile snapshots while the Mac is inactive.
@@ -90,26 +96,30 @@ final class PollingTicker: PollingTickerLike {
         scheduleNextTick()
     }
 
-    /// Re-evaluates `pauseWhenInactive()` against the current app activation
-    /// state so external observer transitions (such as a paired client
-    /// connecting or disconnecting while the Mac app is inactive) can wake or
-    /// pause the ticker immediately.
+    /// Re-evaluates `pauseWhenInactive()` and `keepActiveCadence()` against the
+    /// current app activation state so external observer transitions (such as a
+    /// paired client connecting or disconnecting while the Mac app is inactive)
+    /// can wake, pause, or adjust cadence immediately.
     func reevaluatePauseState() {
-        let shouldPause = !isAppActive && pauseWhenInactive()
-        guard shouldPause != paused else { return }
-        paused = shouldPause
+        paused = !isAppActive && pauseWhenInactive()
         scheduleNextTick()
     }
 
     func delayUntilTick(after lastTick: ContinuousClock.Instant?, now: ContinuousClock.Instant = .now) -> Duration? {
         guard !paused else { return nil }
+        let baseInterval: Duration
+        if !isAppActive, let inactiveInterval, !keepActiveCadence() {
+            baseInterval = inactiveInterval
+        } else {
+            baseInterval = interval
+        }
         let cadence: Duration
         switch pressure.level {
-        case .normal: cadence = interval
-        case .warning: cadence = interval * 4
+        case .normal: cadence = baseInterval
+        case .warning: cadence = baseInterval * 4
         case .critical:
             guard criticalBehavior == .reconcile else { return nil }
-            cadence = interval * 16
+            cadence = baseInterval * 16
         }
         guard let lastTick, !pulseRequested else { return .zero }
         return max(.zero, now.duration(to: lastTick.advanced(by: cadence)))

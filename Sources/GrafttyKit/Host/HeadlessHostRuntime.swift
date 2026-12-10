@@ -22,7 +22,6 @@ public final class HeadlessHostRuntime {
     let portScanner: PortScanner
     let logPIDCache = ZmxPIDLookup.LogPIDCache()
     let historySync = WorktreeHistorySyncCache()
-    let commitStatsCache = GitCommitStatsCache()
     var portScanInFlight = false
     var registeredPortSessions: [PaneSlotID: String] = [:]
     var portBindingSessions: [PaneSlotID: String] = [:]
@@ -51,6 +50,8 @@ public final class HeadlessHostRuntime {
     var maintenance: HostMaintenance?
     let remoteBranchStore = RemoteBranchStore()
     lazy var prStatusStore = PRStatusStore(remoteBranchStore: remoteBranchStore)
+    let commitStatsCache: GitCommitStatsCache
+    let gitExecutor: CLIExecutor?
     var operationGeneration: UInt64 = 0
     var worktreeStats: [String: WorktreeWireStats] = [:]
     public internal(set) var hostResources: HostResourceSnapshot?
@@ -61,7 +62,11 @@ public final class HeadlessHostRuntime {
 
     public init(configuration: HostConfiguration, terminals: (any HostTerminalDriver)? = nil,
                 initialState: AppState? = nil, portScanner: PortScanner? = nil,
-                agentSetup: HostAgentSetup? = nil, devContainers: DevContainerPreparer? = nil) throws {
+                agentSetup: HostAgentSetup? = nil, devContainers: DevContainerPreparer? = nil,
+                gitExecutor: CLIExecutor? = nil,
+                monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) throws {
+        self.gitExecutor = gitExecutor
+        self.commitStatsCache = GitCommitStatsCache(monotonicNow: monotonicNow)
         placements = try HostPlacementLedger(fileURL: configuration.stateDirectory.appendingPathComponent("placements.json"))
         skillTransfers = RemoteSkillTransferReceiver(directory: configuration.stateDirectory.appendingPathComponent("agent-skills"))
         self.devContainers = devContainers ?? DevContainerPreparer(profileDirectory: configuration.stateDirectory.appendingPathComponent("agent-profiles"))
@@ -477,6 +482,7 @@ public final class HeadlessHostRuntime {
         if let placement { await mcpProfiles?.stop(operationID: placement.operationID) }
         for session in worktree.paneSessions.values { try? await terminals.kill(launcher.sessionName(for: session)) }
         worktreeStats[path] = nil
+        commitStatsCache.remove(at: path)
         prStatusStore.clear(worktreePath: path)
         state.removeWorktree(atPath: path)
         if let repo = state.repo(forWorktreePath: repo.path) {

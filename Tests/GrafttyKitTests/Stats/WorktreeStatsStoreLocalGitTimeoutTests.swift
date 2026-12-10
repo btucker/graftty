@@ -6,20 +6,33 @@ import Darwin
 import Glibc
 #endif
 @testable import GrafttyKit
+import GrafttyTestSupport
 
 @Suite("WorktreeStatsStore — bounded local Git polling")
 struct WorktreeStatsStoreLocalGitTimeoutTests {
-    @Test("@spec PERF-1.44: While the HEAD and upstream commit IDs stay fixed, recurring Git polls shall reuse committed counts for up to one minute and still read working-tree status.")
+    @Test("@spec PERF-1.44: While the HEAD and upstream commit IDs stay fixed, recurring Git polls shall reuse committed counts for up to ten minutes and still read working-tree status.")
     func reusesCommittedStatsOnly() async throws {
         let executor = TimeoutRecordingCLIExecutor()
-        let compute = WorktreeStatsStore.makeDefaultCompute(executor: executor, refBatch: GitStatsRefBatch(branches: ["feature"]))
+        let clock = MutableBox(ContinuousClock.now)
+        let cache = GitCommitStatsCache(monotonicNow: { clock.value })
+        let compute = WorktreeStatsStore.makeDefaultCompute(
+            executor: executor,
+            cache: cache,
+            refBatch: GitStatsRefBatch(branches: ["feature"], created: clock.value)
+        )
         let result = await compute("/worktree", "/repo", "feature", "main")
         #expect(result.stats != nil)
         let before = executor.recordedInvocations.count
+        clock.withValue { $0 = $0.advanced(by: .seconds(300)) }
         _ = await compute("/worktree", "/repo", "feature", "main")
         let repeated = executor.recordedInvocations.dropFirst(before)
         #expect(repeated.count == 1 && repeated.first?.args.contains("status") == true)
         #expect(!executor.recordedInvocations.contains { $0.args.first == "for-each-ref" })
+
+        let beforeExpiry = executor.recordedInvocations.count
+        clock.withValue { $0 = $0.advanced(by: .seconds(301)) }
+        _ = await compute("/worktree", "/repo", "feature", "main")
+        #expect(executor.recordedInvocations.dropFirst(beforeExpiry).contains { $0.args.first == "rev-list" })
     }
 
     @Test("@spec DIVERGE-4.13: When polling linked worktrees together, the application shall share shallow state and upstream tips across the batch and read each worktree’s HEAD and dirty state in one status command.")

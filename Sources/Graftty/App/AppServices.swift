@@ -69,8 +69,9 @@ final class AppServices {
     let remoteAttachmentRegistry: RemoteAttachmentRegistry
     /// Tracks active remote/paired observers (SSH feeds, authenticated peers,
     /// attached remote terminals, and Web Access `/worktrees/panes` pollers)
-    /// so Mac port scanning pauses while inactive with no observers and resumes
-    /// immediately when a paired client connects.
+    /// so inactive background pollers (ports and divergence stats) can pause or
+    /// back off with no observers and resume immediately when a paired client
+    /// connects.
     let portScanObservers = PortScanObserverTracker()
     /// Process-wide display ownership state shared by web/iOS bridge
     /// connections and, once wired, native Mac panes.
@@ -163,13 +164,14 @@ final class AppServices {
         // 30 seconds. Share one cap so twelve repositories produce four
         // background process pipelines, not three independent bursts.
         let backgroundProcessLimiter = BackgroundProcessLimiter(capacity: 4)
-        self.statsStore = WorktreeStatsStore(
-            backgroundProcessLimiter: backgroundProcessLimiter
-        )
         let remoteBranchStore = RemoteBranchStore(
             backgroundProcessLimiter: backgroundProcessLimiter
         )
         self.remoteBranchStore = remoteBranchStore
+        self.statsStore = WorktreeStatsStore(
+            backgroundProcessLimiter: backgroundProcessLimiter,
+            remoteBranchStore: remoteBranchStore
+        )
         self.prStatusStore = PRStatusStore(
             remoteBranchStore: remoteBranchStore,
             backgroundProcessLimiter: backgroundProcessLimiter

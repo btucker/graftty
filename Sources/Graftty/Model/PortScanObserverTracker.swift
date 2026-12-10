@@ -25,6 +25,11 @@ final class PortScanObserverTracker {
     private var lastPublishedPresence = false
 
     var onChange: (@MainActor (Bool) -> Void)?
+    private var observers: [@MainActor (Bool) -> Void] = []
+
+    func addObserver(_ observer: @escaping @MainActor (Bool) -> Void) {
+        observers.append(observer)
+    }
 
     init(
         webLeaseDuration: Duration = .seconds(30),
@@ -86,6 +91,9 @@ final class PortScanObserverTracker {
         guard current != lastPublishedPresence else { return }
         lastPublishedPresence = current
         onChange?(current)
+        for observer in observers {
+            observer(current)
+        }
     }
 
     deinit {
