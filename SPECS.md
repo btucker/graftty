@@ -4572,7 +4572,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-23.2** If Linux process metadata is missing or malformed, then the application shall report no process identity.
 
-**REMOTE-23.3** When querying a running host process, the application shall return a stable start identity, its parent PID, and its current working directory.
+**REMOTE-23.3** When querying a running host process, the application shall return a stable start identity, its parent PID, its process name, and its current working directory.
 
 **REMOTE-23.4** When writing host control data, the application shall support both Unix sockets and regular file descriptors.
 
