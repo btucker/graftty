@@ -2,6 +2,7 @@ import Foundation
 import ArgumentParser
 import Testing
 @testable import GrafttyCLI
+import enum GrafttyKit.NotificationMessage
 import class GrafttyKit.SocketServer
 import enum GrafttyKit.SocketIO
 
@@ -29,7 +30,7 @@ struct SocketClientResponseLimitTests {
     }
 
     @Test("""
-    @spec ATTN-3.3: If the control socket remains unresponsive through the application's five-second request-handler deadline, then the CLI shall wait one additional second for response-or-close propagation before printing a six-second timeout error and exiting with code 1.
+    @spec ATTN-3.3: If the host does not respond before the request deadline plus one second, then the CLI shall report the receive timeout duration and exit with code 1.
     """)
     func readDeadlineMapsToTimeout() {
         #expect(
@@ -101,6 +102,15 @@ struct SocketClientResponseLimitTests {
             }
         } catch {
             Issue.record("Expected socketTimeout, got \(error)")
+        }
+
+        let interactive = NotificationMessage.sendPane(path: "/tmp/worktree", index: 1, text: "test", pressEnter: false)
+        #expect(interactive.hostConfirmationTimeoutSeconds == 75)
+        do {
+            _ = try SocketClient.decodeResponse(timedOutRead, receiveTimeoutSeconds: 76)
+            Issue.record("Expected the approval deadline to expire")
+        } catch {
+            #expect(String(describing: error) == "Socket error: Connection timed out after 76 seconds")
         }
 
         var errors: [String] = []
