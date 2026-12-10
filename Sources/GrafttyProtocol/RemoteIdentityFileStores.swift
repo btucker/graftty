@@ -4,7 +4,7 @@ import CryptoKit
 import Crypto
 #endif
 import Foundation
-#if canImport(Security)
+#if os(iOS)
 import Security
 #endif
 #if canImport(Darwin)
@@ -77,7 +77,7 @@ protocol IdentityKeychain: Sendable {
     func remove() throws
 }
 
-#if canImport(Security)
+#if os(iOS)
 private struct AppleIdentityKeychain: IdentityKeychain {
     let account: String
     private var query: [String: Any] {
@@ -127,7 +127,7 @@ private struct AppleIdentityKeychain: IdentityKeychain {
 }
 #endif
 
-/// Uses Keychain for the production Apple identity and private files for other directories.
+/// Uses Keychain for the production iOS identity. The Mac app and CLI share a private file.
 public final class RemoteIdentityKeyStore<Location: RemoteIdentityFileLocation>: @unchecked Sendable {
 
     /// Encodes/decodes the raw private-key bytes to/from JSON, plus a
@@ -145,7 +145,7 @@ public final class RemoteIdentityKeyStore<Location: RemoteIdentityFileLocation>:
     let lock: NSLock
 
     public convenience init(directory: URL) {
-        #if canImport(Security)
+        #if os(iOS)
         if directory.standardizedFileURL.resolvingSymlinksInPath().path
             == Location.defaultDirectory.standardizedFileURL.resolvingSymlinksInPath().path {
             self.init(directory: directory, keychain: AppleIdentityKeychain(account: Location.fileName))
@@ -214,7 +214,7 @@ public final class RemoteIdentityKeyStore<Location: RemoteIdentityFileLocation>:
     private func transaction<T>(_ body: () throws -> T) throws -> T {
         lock.lock()
         defer { lock.unlock() }
-        // Mac CLI and app processes can migrate, rotate or reset the same identity.
+        // Serialize migration with rotation or reset across processes using the same Keychain item.
         guard keychain != nil else { return try body() }
         let directory = file.fileURL.deletingLastPathComponent()
         try PrivateFile.ensureDirectory(at: directory)

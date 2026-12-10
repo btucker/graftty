@@ -250,8 +250,17 @@ package enum PrivateFile {
     }
 
     package static func secureExistingDirectory(at directory: URL, allowMissing: Bool = true) throws {
+        // Traversing a known filename needs search permission, even if directory listing is disabled.
+        var entry = stat()
+        guard lstat(directory.path, &entry) == 0 else {
+            if errno == ENOENT, allowMissing { return }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard entry.st_mode & S_IFMT == S_IFDIR, entry.st_uid == geteuid(),
+              entry.st_mode & 0o7000 == 0 else { throw POSIXError(.EACCES) }
+        if entry.st_mode & 0o077 == 0 { return }
+        // Recheck the opened inode before changing its permissions.
         let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        if fd < 0, errno == ENOENT, allowMissing { return }
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { close(fd) }
         var info = stat()

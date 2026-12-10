@@ -1566,6 +1566,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERSIST-5.23** When migrating a legacy SSH identity to Keychain, the application shall preserve the original key and delete its plaintext file only after reading back the same key.
 
+**PERSIST-5.24** When persisting an SSH identity in the default location, the application shall use the device-only after-first-unlock Keychain on iOS and an owner-only identity file on macOS and Linux.
+
 ## PWD — Manual Pane Routing
 
 ### PWD-1.x — User-Initiated Move

@@ -28,7 +28,8 @@ public final class RemoteMacStore {
                 dates: .iso8601,
                 outputFormatting: [.prettyPrinted, .sortedKeys],
                 ownsDirectory: storeURL.deletingLastPathComponent().standardizedFileURL.path
-                    == Self.defaultStoreURL().deletingLastPathComponent().standardizedFileURL.path
+                    == Self.defaultStoreURL().deletingLastPathComponent().standardizedFileURL.path,
+                readData: { try PrivateFile.read(from: $0) }
             ),
             // Preserve an unreadable file before a later pairing/save creates a
             // fresh one, so the user's prior entries are not destroyed.
