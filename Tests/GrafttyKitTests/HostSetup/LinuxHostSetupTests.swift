@@ -168,6 +168,8 @@ struct LinuxHostSetupTests {
         #expect(throws: LinuxHostSetupError.self) { try LinuxHostSetup.validateOrigin("-origin") }
         #expect(throws: LinuxHostSetupError.self) { try LinuxHostSetup.validateOrigin("ssh://-user@example.com/repo.git") }
         #expect(throws: LinuxHostSetupError.self) { try LinuxHostSetup.validateOrigin("ssh://%2Duser@example.com/repo.git") }
+        #expect(throws: LinuxHostSetupError.self) { try LinuxHostSetup.validateOrigin("git+ssh://-user@example.com/repo.git") }
+        #expect(throws: LinuxHostSetupError.self) { try LinuxHostSetup.validateOrigin("ssh+git://-user@example.com/repo.git") }
         #expect(throws: LinuxHostSetupError.self) { try LinuxHostSetup.validateOrigin("ssh://dev%20user@example.com/repo.git") }
         #expect(throws: LinuxHostSetupError.self) { try PairedProjectSetup.source("ssh://-user@github.com/org/repo.git") }
         try LinuxHostSetup.validateOrigin("ssh://dev_user-1@example.com/repo.git")

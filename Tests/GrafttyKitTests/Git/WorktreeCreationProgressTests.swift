@@ -16,6 +16,7 @@ struct WorktreeCreationProgressTests {
         let git = root.appendingPathComponent("test-git")
         try """
         #!/bin/sh
+        [ "$6" = core.sshCommand=ssh ] || exit 91
         /usr/bin/git "$@" || exit $?
         echo 'fixture stdout: waiting for setup lock'
         echo 'fixture stderr: still running' >&2
@@ -101,7 +102,7 @@ struct WorktreeCreationProgressTests {
         #expect(success.elapsed(at: start.addingTimeInterval(100)) == 20)
     }
 
-    @Test("@spec GIT-5.28: When saved creation progress was pending at host shutdown, the application shall restore it as interrupted, retain its output, and state that Git or hooks may still run without automatic pane launch.")
+    @Test("@spec GIT-5.28: When saved creation progress was pending at host shutdown, the application shall restore it as interrupted, retain its output, and state that Git may still run without automatic pane launch.")
     func restartMarksInterruptedWithoutChangingWireProgress() throws {
         var entry = WorktreeEntry(path: "/repo/feature", branch: "feature", state: .creating)
         entry.creationProgress = WorktreeCreationProgress()
@@ -109,6 +110,7 @@ struct WorktreeCreationProgressTests {
         let restored = try JSONDecoder().decode(WorktreeEntry.self, from: JSONEncoder().encode(entry))
         #expect(restored.state == .closed)
         #expect(restored.creationProgress?.phase == .interrupted)
+        #expect(restored.creationProgress?.error?.contains("Git may still be running") == true)
         #expect(restored.creationProgress?.output == "hook running")
         let wire = WorktreePanes(entry: entry, repo: RepoEntry(path: "/repo", displayName: "repo"),
             inputs: WorktreeRowInputs(origin: nil, projectID: "repo", displayName: "feature"))

@@ -232,7 +232,8 @@ public struct LinuxHostSetup: Sendable {
         if url?.password != nil {
             throw LinuxHostSetupError.invalidPlan("The origin URL contains a password. Remove it before importing.")
         }
-        if origin.lowercased().hasPrefix("ssh://") {
+        let lowercaseOrigin = origin.lowercased()
+        if ["ssh://", "git+ssh://", "ssh+git://"].contains(where: { lowercaseOrigin.hasPrefix($0) }) {
             guard let url, let host = url.host, !host.isEmpty, host.utf8.first != 0x2D,
                   url.user.map({ user in
                       user.utf8.first != 0x2D && user.range(of: #"\A[A-Za-z0-9._-]+\z"#, options: .regularExpression) != nil

@@ -312,10 +312,11 @@ struct GitAutoTrackingTests {
             executor.stub(command: "git", args: args, output: .init(stdout: "", stderr: "", exitCode: 1))
         }
         let stashPush = ["stash", "push", "--include-untracked", "-m", "graftty-auto-track-test"]
-        executor.stub(command: "git", args: stashPush, output: .init(stdout: "No local changes to save\n", stderr: "", exitCode: 0))
+        executor.stub(command: "git", args: GitRunner.arguments(stashPush),
+                      output: .init(stdout: "No local changes to save\n", stderr: "", exitCode: 0))
         executor.stub(command: "git", args: ["stash", "list", "--format=%H %gs"],
                       output: .init(stdout: "", stderr: "", exitCode: 0))
-        executor.stub(command: "git", args: ["pull", "--no-edit", "--no-rebase", "--", "origin", "refs/heads/trunk"],
+        executor.stub(command: "git", args: GitRunner.arguments(["pull", "--no-edit", "--no-rebase", "--", "origin", "refs/heads/trunk"], allowSSH: true),
                       output: .init(stdout: "", stderr: "", exitCode: 0))
         try await GitAutoTracking.perform(.pull(path: "/repo", branch: "trunk"), using: executor, stashTag: "graftty-auto-track-test")
         #expect(executor.invocations.map(\.args) == [["branch", "--show-current"]] + pending + [stashPush, ["stash", "list", "--format=%H %gs"],

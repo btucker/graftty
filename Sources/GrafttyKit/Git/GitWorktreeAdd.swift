@@ -74,7 +74,9 @@ public enum GitWorktreeAdd {
         }
         let result: CLIOutput
         do {
-            result = try await CLIRunner().captureStreaming(command: gitExecutable, args: GitRunner.arguments(args), at: repoPath,
+            // An explicit checkout can fetch missing objects in a partial clone.
+            result = try await CLIRunner().captureStreaming(command: gitExecutable,
+                args: GitRunner.arguments(args, allowSSH: true), at: repoPath,
                 limit: WorktreeCreationProgress.maximumOutputBytes, onOutput: { buffer.append($0) })
             buffer.finish()
             await consumer.value

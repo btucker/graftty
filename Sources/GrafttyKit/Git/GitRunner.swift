@@ -14,7 +14,7 @@ public enum GitRunner {
         [
             "-c", "core.fsmonitor=false",
             "-c", "core.hooksPath=/dev/null",
-            "-c", allowSSH ? "core.sshCommand=/usr/bin/ssh" : "core.sshCommand=/usr/bin/false",
+            "-c", allowSSH ? "core.sshCommand=ssh" : "core.sshCommand=/usr/bin/false",
             "-c", "diff.external=",
             "-c", "protocol.ext.allow=never",
         ] + args

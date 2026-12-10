@@ -12,7 +12,7 @@ struct GitDefaultBranchPullTests {
         let restrictions = ["-c", "diff.external=", "-c", "protocol.ext.allow=never"]
         fake.stub(command: "git", args: options + ["-c", "core.sshCommand=/usr/bin/false"] + restrictions
                   + ["branch", "--show-current"], output: .init(stdout: "main\n", stderr: "", exitCode: 0))
-        fake.stub(command: "git", args: options + ["-c", "core.sshCommand=/usr/bin/ssh"] + restrictions
+        fake.stub(command: "git", args: options + ["-c", "core.sshCommand=ssh"] + restrictions
                   + ["pull", "--ff-only", "--", "origin", "refs/heads/main"], output: .init(stdout: "", stderr: "", exitCode: 0))
         try await GitDefaultBranchPull.pull(repoPath: "/tmp/repo", branchName: "main", using: fake)
     }
