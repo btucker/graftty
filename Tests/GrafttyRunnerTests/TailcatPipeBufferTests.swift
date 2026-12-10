@@ -10,7 +10,7 @@ import Testing
 @Suite("TailcatPipe socketpair buffers")
 struct TailcatPipeBufferTests {
     @Test("""
-    @spec REMOTE-36.15: When TailcatPipe creates its internal AF_UNIX socketpair, the application shall configure SO_SNDBUF and SO_RCVBUF to 262,144 bytes on both ends and use at least a 64 KiB SocketBridge staging buffer.
+    @spec REMOTE-36.20: When TailcatPipe creates its internal AF_UNIX socketpair, the application shall configure SO_SNDBUF and SO_RCVBUF to 262,144 bytes on both ends and use at least a 64 KiB SocketBridge staging buffer.
     """)
     func configuresSocketPairBuffersAndBridgeStaging() throws {
         #expect(TailcatPipe.socketBufferSize == 262_144)

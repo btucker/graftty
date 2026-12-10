@@ -150,7 +150,7 @@ struct TailcatPeerPoolTests {
     }
 
     @Test("""
-    @spec REMOTE-36.16: When a cached warm Tailcat peer stalls on dial, the pool shall time out within the short warm-peer timeout and replace it with a fresh peer; concurrent cold dials for the same address shall deduplicate makePeer; and network path transitions or system wake shall evict cached warm peers without evicting on the initial path snapshot.
+    @spec REMOTE-36.21: When a cached warm Tailcat peer stalls on dial, the pool shall time out within the short warm-peer timeout and replace it with a fresh peer; concurrent cold dials for the same address shall deduplicate makePeer; and network path transitions or system wake shall evict cached warm peers without evicting on the initial path snapshot.
     """)
     func warmTimeoutDedupAndPathWakeInvalidation() async throws {
         let recorder = Recorder()

@@ -8,7 +8,7 @@ import Testing
 @Suite("CompressedFrameCodec")
 struct CompressedFrameCodecTests {
     @Test("""
-    @spec REMOTE-36.18: When CompressedFrameCodec encodes and decodes frames on a channel, it shall reuse per-channel deflate and inflate z_stream instances across frames, operate directly on ByteBuffers, and fast-bypass deflate for payloads starting with pre-compressed binary magic headers.
+    @spec REMOTE-36.23: When CompressedFrameCodec encodes and decodes frames on a channel, it shall reuse per-channel deflate and inflate z_stream instances across frames, operate directly on ByteBuffers, and fast-bypass deflate for payloads starting with pre-compressed binary magic headers.
     """)
     func reusesStreamsOperatesOnByteBuffersAndBypassesPrecompressedMagic() throws {
         let codec = CompressedFrameCodec(maxDecompressedBytes: 256 * 1024, minimumBytesToCompress: 256)

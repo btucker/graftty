@@ -150,7 +150,7 @@ struct TailcatHostDialerTests {
     }
 
     @Test("""
-    @spec REMOTE-36.17: When TailcatHostDialer sends Wake-on-LAN packets before dialing, it shall bypass cached warm peers and apply progressive per-attempt dial timeouts across Wake-on-LAN retries.
+    @spec REMOTE-36.22: When TailcatHostDialer sends Wake-on-LAN packets before dialing, it shall bypass cached warm peers and apply progressive per-attempt dial timeouts across Wake-on-LAN retries.
     """)
     func wakeDialUsesProgressiveTimeoutsAndBypassesWarmPeers() async throws {
         let fixture = try DialerFixture()
