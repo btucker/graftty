@@ -139,15 +139,66 @@ public struct PagedTerminalEnvelope: Codable, Equatable, Sendable {
         self.request = request
     }
 
+    private static let pagingKeyMarker = Data("\"terminalPaging\"".utf8)
+    private static let pagingKeyBytes: [UInt8] = Array("\"terminalPaging\"".utf8)
+
+    /// Cheap byte-level discriminator avoiding full JSON decoding on non-paging
+    /// `.stdErr` control frames (`.ownership`, `.visibility`, `.hello`, `.streamSync`).
+    public static func looksLikePagingFrame(_ payload: Data) -> Bool {
+        payload.range(of: pagingKeyMarker) != nil
+    }
+
+    private static func looksLikePagingFrame(_ utf8: String.UTF8View) -> Bool {
+        let needle = pagingKeyBytes
+        guard utf8.count >= needle.count else { return false }
+        if let found = utf8.withContiguousStorageIfAvailable({ buf -> Bool in
+            guard let base = buf.baseAddress else { return false }
+            let limit = buf.count - needle.count
+            var i = 0
+            while i <= limit {
+                if base[i] == needle[0] {
+                    var matched = true
+                    for j in 1..<needle.count where base[i + j] != needle[j] {
+                        matched = false
+                        break
+                    }
+                    if matched { return true }
+                }
+                i += 1
+            }
+            return false
+        }) {
+            return found
+        }
+        return Data(utf8).range(of: pagingKeyMarker) != nil
+    }
+
     public func encoded() throws -> String {
-        let bytes = try JSONEncoder().encode(self)
-        guard bytes.count <= StdErrControlFraming.maxFrameLength else { throw Error.tooLarge }
+        let bytes = try encodedData()
         return String(decoding: bytes, as: UTF8.self)
     }
 
+    public func encodedData() throws -> Data {
+        let bytes = try JSONEncoder.shared.encode(self)
+        guard bytes.count <= StdErrControlFraming.maxFrameLength else { throw Error.tooLarge }
+        return bytes
+    }
+
     public static func parse(_ text: String) throws -> Self {
-        guard text.utf8.count <= StdErrControlFraming.maxFrameLength else { throw Error.tooLarge }
-        let value = try JSONDecoder().decode(Self.self, from: Data(text.utf8))
+        let utf8 = text.utf8
+        guard utf8.count <= StdErrControlFraming.maxFrameLength else { throw Error.tooLarge }
+        guard looksLikePagingFrame(utf8) else { throw Error.invalid }
+        return try decodeValidated(Data(utf8))
+    }
+
+    public static func parse(_ data: Data) throws -> Self {
+        guard data.count <= StdErrControlFraming.maxFrameLength else { throw Error.tooLarge }
+        guard looksLikePagingFrame(data) else { throw Error.invalid }
+        return try decodeValidated(data)
+    }
+
+    private static func decodeValidated(_ data: Data) throws -> Self {
+        let value = try JSONDecoder.shared.decode(Self.self, from: data)
         try value.validate()
         return value
     }
