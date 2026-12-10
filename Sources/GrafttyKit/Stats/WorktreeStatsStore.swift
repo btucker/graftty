@@ -776,7 +776,8 @@ public final class WorktreeStatsStore {
             // here — releasing the repo's fetch slot via `defer` and
             // feeding the backoff — rather than being silently superseded
             // and leaking the hung subprocess (DIVERGE-4.11).
-            timeout: WorktreeStatsStore.fetchTimeout()
+            timeout: WorktreeStatsStore.fetchTimeout(),
+            allowSSH: true
         )
     }
 

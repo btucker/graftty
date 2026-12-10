@@ -8,6 +8,18 @@ public enum GitRunner {
 
     public typealias Error = CLIError
 
+    // A Dev Container can write the repository's shared Git config. Command
+    // config also applies to Git subprocesses started by these operations.
+    static func arguments(_ args: [String], allowSSH: Bool = false) -> [String] {
+        [
+            "-c", "core.fsmonitor=false",
+            "-c", "core.hooksPath=/dev/null",
+            "-c", allowSSH ? "core.sshCommand=/usr/bin/ssh" : "core.sshCommand=/usr/bin/false",
+            "-c", "diff.external=",
+            "-c", "protocol.ext.allow=never",
+        ] + args
+    }
+
     /// Runs `git <args>` and returns stdout. Throws `CLIError.nonZeroExit`
     /// on non-zero exit. Use when non-zero means "the call failed."
     ///
@@ -15,15 +27,17 @@ public enum GitRunner {
     /// a wedged socket or filesystem read is terminated and surfaced as
     /// `CLIError.timedOut` rather than hanging. `nil` (the default) is
     /// unbounded, preserving interactive call sites.
+    /// Set `allowSSH` for commands that intentionally contact a remote.
     public static func run(
         args: [String],
         at directory: String,
         timeout: Duration? = nil,
+        allowSSH: Bool = false,
         using executor: CLIExecutor? = nil
     ) async throws -> String {
         let out = try await (executor ?? CLIRunner()).run(
             command: "git",
-            args: args,
+            args: arguments(args, allowSSH: allowSSH),
             at: directory,
             timeout: timeout
         )
@@ -40,7 +54,7 @@ public enum GitRunner {
     ) async throws -> (stdout: String, exitCode: Int32) {
         let out = try await (executor ?? CLIRunner()).capture(
             command: "git",
-            args: args,
+            args: arguments(args),
             at: directory,
             timeout: timeout
         )
@@ -53,11 +67,12 @@ public enum GitRunner {
         args: [String],
         at directory: String,
         timeout: Duration? = nil,
+        allowSSH: Bool = false,
         using executor: CLIExecutor? = nil
     ) async throws -> CLIOutput {
         try await (executor ?? CLIRunner()).capture(
             command: "git",
-            args: args,
+            args: arguments(args, allowSSH: allowSSH),
             at: directory,
             timeout: timeout
         )

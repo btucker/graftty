@@ -85,8 +85,8 @@ public enum GitOriginDefaultBranch {
             let trimmed = symbolic.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.hasPrefix("origin/") {
                 let name = String(trimmed.dropFirst("origin/".count))
-                if !name.isEmpty { return .resolved(name) }
-            } else if !trimmed.isEmpty {
+                if !name.isEmpty, name.utf8.first != 0x2D { return .resolved(name) }
+            } else if !trimmed.isEmpty, trimmed.utf8.first != 0x2D {
                 // Defensive: git returned an unexpected shape. Use the raw
                 // value rather than failing outright.
                 return .resolved(trimmed)

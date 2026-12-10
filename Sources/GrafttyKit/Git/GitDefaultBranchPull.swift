@@ -16,7 +16,7 @@ public enum GitDefaultBranchPull {
         branchName: String,
         using executor: CLIExecutor? = nil
     ) async throws {
-        guard !branchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard branchName.utf8.first != 0x2D, !branchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw Error.gitFailed(exitCode: 1, stderr: "default branch is unknown")
         }
         let currentBranch: String
@@ -34,11 +34,12 @@ public enum GitDefaultBranchPull {
                     stderr: "default checkout is no longer on \(branchName)"
                 )
             }
-            commandArgs = ["pull", "--ff-only", "origin", branchName]
+            commandArgs = ["pull", "--ff-only", "--", "origin", "refs/heads/\(branchName)"]
             _ = try await GitRunner.run(
                 args: commandArgs,
                 at: repoPath,
                 timeout: .seconds(20),
+                allowSSH: true,
                 using: executor
             )
         } catch let err as GitDefaultBranchPull.Error {

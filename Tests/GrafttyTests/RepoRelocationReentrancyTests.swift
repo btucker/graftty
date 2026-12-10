@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 import Testing
-import GrafttyKit
+@testable import GrafttyKit
 @testable import Graftty
 
 @MainActor
@@ -493,25 +493,23 @@ struct RepoRelocationCreationExitTests {
     @Test func relocationFailureDuringGitIsRememberedBeforeDiscovery() async throws {
         let fixture = try RelocationFixture(realGit: true)
         defer { fixture.cleanUp() }
-        let hooks = fixture.root.appendingPathComponent("hooks")
-        try FileManager.default.createDirectory(at: hooks, withIntermediateDirectories: true)
-        let releaseHook = fixture.root.appendingPathComponent("release-hook")
-        let hook = hooks.appendingPathComponent("post-checkout")
+        let releaseGit = fixture.root.appendingPathComponent("release-git")
+        let executable = fixture.root.appendingPathComponent("test-git")
         try """
         #!/bin/sh
-        printf '%s\\n' relocation-test-hook
+        /usr/bin/git "$@" || exit $?
+        printf '%s\\n' relocation-test-git
         attempt=0
         while [ "$attempt" -lt 1000 ]; do
-          [ -f \(WorktreeAgentLaunchCommand.shellLiteral(releaseHook.path)) ] && exit 0
+          [ -f \(WorktreeAgentLaunchCommand.shellLiteral(releaseGit.path)) ] && exit 0
           /bin/sleep 0.01
           attempt=$((attempt + 1))
         done
         exit 1
 
-        """.write(to: hook, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hook.path)
-        try fixture.git(["-C", fixture.root.path, "config", "core.hooksPath", hooks.path])
-        defer { try? Data().write(to: releaseHook) }
+        """.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        defer { try? Data().write(to: releaseGit) }
         let main = WorktreeEntry(path: "/old", branch: "main")
         let box = RelocationState([RepoEntry(path: "/old", displayName: "target", worktrees: [main])])
         let gate = RelocationSuspension()
@@ -526,25 +524,27 @@ struct RepoRelocationCreationExitTests {
         let (arrivals, arrival) = AsyncStream<Void>.makeStream()
         box.onWrite = { state in
             if state.worktree(forPath: fixture.root.path + "/.worktrees/created")?
-                .creationProgress?.output.contains("relocation-test-hook") == true {
+                .creationProgress?.output.contains("relocation-test-git") == true {
                 arrival.yield(())
             }
         }
         defer { box.onWrite = nil; arrival.finish() }
         var discoveryCalls = 0
         let creation = Task {
-            await fixture.create(box, expectSuccess: false, discover: { path in
-                discoveryCalls += 1
-                return try await GitWorktreeDiscovery.discover(repoPath: path)
-            })
+            await GitWorktreeAdd.$gitExecutable.withValue(executable.path) {
+                await fixture.create(box, expectSuccess: false, discover: { path in
+                    discoveryCalls += 1
+                    return try await GitWorktreeDiscovery.discover(repoPath: path)
+                })
+            }
             arrival.finish()
         }
         defer { creation.cancel() }
         var events = arrivals.makeAsyncIterator()
-        try #require(await events.next() != nil, "Git must reach its post-checkout hook")
+        try #require(await events.next() != nil, "Git output must arrive before checkout returns")
         gate.open()
         await relocation.value
-        try Data().write(to: releaseHook)
+        try Data().write(to: releaseGit)
         await creation.value
         #expect(discoveryCalls == 0)
         #expect(box.state.repos[0].worktrees.filter { $0.branch == "main" }.map(\.id) == [main.id])

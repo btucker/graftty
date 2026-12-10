@@ -17,7 +17,7 @@ struct GitWorktreeRepairTests {
         fake.stub(
             command: "git",
             args: [
-                "worktree", "repair",
+                "worktree", "repair", "--",
                 "/tmp/repo/.worktrees/a",
                 "/tmp/repo/.worktrees/b",
             ],
@@ -37,7 +37,7 @@ struct GitWorktreeRepairTests {
         #expect(fake.invocations[0].command == "git")
         #expect(fake.invocations[0].directory == "/tmp/repo")
         #expect(fake.invocations[0].args == [
-            "worktree", "repair",
+            "worktree", "repair", "--",
             "/tmp/repo/.worktrees/a",
             "/tmp/repo/.worktrees/b",
         ])

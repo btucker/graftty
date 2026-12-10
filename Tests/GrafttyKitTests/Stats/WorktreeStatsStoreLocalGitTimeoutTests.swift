@@ -50,7 +50,7 @@ struct WorktreeStatsStoreLocalGitTimeoutTests {
         #expect(failed.stats == nil)
         stub(args, "true\n\(base)\n")
         stub(["-c", "core.quotePath=true", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"], "# branch.oid \(head)\n")
-        stub(["diff", "--shortstat", "\(base)...\(head)"], "")
+        stub(["diff", "--shortstat", "--no-ext-diff", "--no-textconv", "\(base)...\(head)", "--"], "")
         let countArgs = ["rev-list", "--left-right", "--count", "\(head)...\(base)"]
         stub(countArgs, "0\t1")
         let first = await compute("/worktree", "/repo", "main", "main")
@@ -256,10 +256,11 @@ private final class TimeoutRecordingCLIExecutor: CLIExecutor, @unchecked Sendabl
     private func record(args: [String], timeout: Duration?) {
         lock.lock()
         defer { lock.unlock() }
-        invocations.append(Invocation(args: args, timeout: timeout))
+        invocations.append(Invocation(args: gitCommandArguments(args), timeout: timeout))
     }
 
-    private func output(for args: [String]) -> CLIOutput {
+    private func output(for arguments: [String]) -> CLIOutput {
+        let args = gitCommandArguments(arguments)
         let stdout: String
         switch args.first {
         case "rev-parse":

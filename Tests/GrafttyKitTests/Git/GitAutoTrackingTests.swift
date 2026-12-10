@@ -148,10 +148,10 @@ struct GitAutoTrackingTests {
                               output: .init(stdout: "1\t1\n", stderr: "", exitCode: 0))
             }
             let diffRef = hasOwnRemote ? pushed : base
-            executor.stub(command: "git", args: ["diff", "--shortstat", "\(diffRef)...\(head)"],
+            executor.stub(command: "git", args: ["diff", "--shortstat", "--no-ext-diff", "--no-textconv", "\(diffRef)...\(head)", "--"],
                           output: .init(stdout: "1 file changed, 7 insertions(+), 3 deletions(-)\n", stderr: "", exitCode: 0))
             if hasOwnRemote {
-                executor.stub(command: "git", args: ["diff", "--shortstat", "\(base)...\(head)"],
+                executor.stub(command: "git", args: ["diff", "--shortstat", "--no-ext-diff", "--no-textconv", "\(base)...\(head)", "--"],
                               output: .init(stdout: "2 files changed, 20 insertions(+), 5 deletions(-)\n", stderr: "", exitCode: 0))
             }
             executor.stub(command: "git", args: ["-c", "core.quotePath=true", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"], output: .init(stdout: "# branch.oid \(head)\n", stderr: "", exitCode: 0))
@@ -163,9 +163,9 @@ struct GitAutoTrackingTests {
             #expect(result.stats?.deletions == 3)
             #expect(result.stats?.upstreamRefs?.branchRef == (hasOwnRemote ? "origin/\(branch)" : nil))
             // A branch with its own upstream is also measured against the default, so pushed work still counts (CONTEXT-102).
-            let branchTotal = hasOwnRemote ? [["diff", "--shortstat", "\(base)...\(head)"]] : []
+            let branchTotal = hasOwnRemote ? [["diff", "--shortstat", "--no-ext-diff", "--no-textconv", "\(base)...\(head)", "--"]] : []
             #expect(result.stats?.branchInsertions == (hasOwnRemote ? 20 : 7))
-            #expect(executor.invocations.filter { $0.args.first == "diff" }.map(\.args) == [["diff", "--shortstat", "\(diffRef)...\(head)"]] + branchTotal)
+            #expect(executor.invocations.filter { $0.args.first == "diff" }.map(\.args) == [["diff", "--shortstat", "--no-ext-diff", "--no-textconv", "\(diffRef)...\(head)", "--"]] + branchTotal)
         }
     }
 
@@ -185,7 +185,7 @@ struct GitAutoTrackingTests {
         }
         executor.stub(command: "git", args: ["rev-list", "--left-right", "--count", "\(head)...\(base)"],
                       output: .init(stdout: "1\t1\n", stderr: "", exitCode: 0))
-        executor.stub(command: "git", args: ["diff", "--shortstat", "\(base)...\(head)"],
+        executor.stub(command: "git", args: ["diff", "--shortstat", "--no-ext-diff", "--no-textconv", "\(base)...\(head)", "--"],
                       output: .init(stdout: "", stderr: "", exitCode: 0))
         executor.stub(command: "git", args: ["-c", "core.quotePath=true", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"], output: .init(stdout: "# branch.oid \(head)\n", stderr: "", exitCode: 0))
         let compute = WorktreeStatsStore.makeDefaultCompute(executor: executor, useLocalDefault: true,
@@ -315,11 +315,11 @@ struct GitAutoTrackingTests {
         executor.stub(command: "git", args: stashPush, output: .init(stdout: "No local changes to save\n", stderr: "", exitCode: 0))
         executor.stub(command: "git", args: ["stash", "list", "--format=%H %gs"],
                       output: .init(stdout: "", stderr: "", exitCode: 0))
-        executor.stub(command: "git", args: ["pull", "--no-edit", "--no-rebase", "origin", "trunk"],
+        executor.stub(command: "git", args: ["pull", "--no-edit", "--no-rebase", "--", "origin", "refs/heads/trunk"],
                       output: .init(stdout: "", stderr: "", exitCode: 0))
         try await GitAutoTracking.perform(.pull(path: "/repo", branch: "trunk"), using: executor, stashTag: "graftty-auto-track-test")
         #expect(executor.invocations.map(\.args) == [["branch", "--show-current"]] + pending + [stashPush, ["stash", "list", "--format=%H %gs"],
-                                                     ["pull", "--no-edit", "--no-rebase", "origin", "trunk"]])
+                                                     ["pull", "--no-edit", "--no-rebase", "--", "origin", "refs/heads/trunk"]])
 
         let switched = FakeCLIExecutor()
         switched.stub(command: "git", args: ["branch", "--show-current"],
@@ -481,12 +481,12 @@ struct GitAutoTrackingTests {
         fake.stub(command: "git", args: ["branch", "--show-current"], output: .init(stdout: "main\n", stderr: "", exitCode: 0))
         fake.stub(command: "git", args: ["stash", "push", "--include-untracked", "-m", tag], output: .init(stdout: "Saved\n", stderr: "", exitCode: 0))
         fake.stub(command: "git", args: ["stash", "list", "--format=%H %gs"], output: .init(stdout: "", stderr: "fatal: broken", exitCode: 128))
-        fake.stub(command: "git", args: ["pull", "--no-edit", "--no-rebase", "origin", "main"], output: .init(stdout: "", stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: ["pull", "--no-edit", "--no-rebase", "--", "origin", "refs/heads/main"], output: .init(stdout: "", stderr: "", exitCode: 0))
         let error = await #expect(throws: GitAutoTracking.PullHandoffError.self) {
             try await GitAutoTracking.perform(.pull(path: "/repo", branch: "main"), using: fake, stashTag: tag)
         }
         #expect(error?.detail.contains(tag) == true)
-        #expect(!fake.invocations.map(\.args).contains(["pull", "--no-edit", "--no-rebase", "origin", "main"]))
+        #expect(!fake.invocations.map(\.args).contains(["pull", "--no-edit", "--no-rebase", "--", "origin", "refs/heads/main"]))
     }
 
     @Test func dropRestoresAnotherSessionsEntry() async throws {
@@ -497,7 +497,7 @@ struct GitAutoTrackingTests {
         fake.stub(command: "git", args: ["branch", "--show-current"], output: .init(stdout: "main\n", stderr: "", exitCode: 0))
         fake.stub(command: "git", args: ["stash", "push", "--include-untracked", "-m", tag], output: .init(stdout: "Saved\n", stderr: "", exitCode: 0))
         fake.stub(command: "git", args: ["stash", "list", "--format=%H %gs"], output: .init(stdout: "\(ours) On main: \(tag)\n", stderr: "", exitCode: 0))
-        fake.stub(command: "git", args: ["pull", "--no-edit", "--no-rebase", "origin", "main"], output: .init(stdout: "", stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: ["pull", "--no-edit", "--no-rebase", "--", "origin", "refs/heads/main"], output: .init(stdout: "", stderr: "", exitCode: 0))
         fake.stub(command: "git", args: ["stash", "apply", "--index", ours], output: .init(stdout: "", stderr: "", exitCode: 0))
         fake.stub(command: "git", args: ["stash", "apply", ours], output: .init(stdout: "", stderr: "", exitCode: 0))
         // Another session pushed an entry between the list and the drop.
@@ -659,7 +659,7 @@ private struct SlowPullExecutor: CLIExecutor {
     }
 
     private func stallPull(_ args: [String]) async throws {
-        guard args.first == "pull" else { return }
+        guard gitCommandArguments(args).first == "pull" else { return }
         try await Task.sleep(for: delay)
         throw CLIError.timedOut(command: "git", seconds: 2)
     }

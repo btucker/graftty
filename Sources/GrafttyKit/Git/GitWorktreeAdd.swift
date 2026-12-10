@@ -7,10 +7,12 @@ import GrafttyProtocol
 /// - `.createNew` → `git worktree add -b <branch> <path> [<start>]`.
 /// - `.useExisting(.local)` → `git worktree add <path> <branch>` —
 ///   git checks out the existing local branch (not detached).
-/// - `.useExisting(.remoteOnly)` → `git worktree add --track -b <branch> <path> origin/<branch>` —
+/// - `.useExisting(.remoteOnly)` → `git worktree add --track -b <branch> -- <path> origin/<branch>` —
 ///   `--track -b` is required: bare `git worktree add <path> origin/<branch>` treats the
 ///   remote-tracking ref as a commit-ish and produces a detached HEAD.
 public enum GitWorktreeAdd {
+    // Tests supply an isolated subprocess to exercise streaming and failure.
+    @TaskLocal static var gitExecutable = "git"
 
     public enum Error: Swift.Error, Equatable {
         /// Non-zero exit from git, with stderr included for display.
@@ -72,7 +74,7 @@ public enum GitWorktreeAdd {
         }
         let result: CLIOutput
         do {
-            result = try await CLIRunner().captureStreaming(command: "git", args: args, at: repoPath,
+            result = try await CLIRunner().captureStreaming(command: gitExecutable, args: GitRunner.arguments(args), at: repoPath,
                 limit: WorktreeCreationProgress.maximumOutputBytes, onOutput: { buffer.append($0) })
             buffer.finish()
             await consumer.value
@@ -155,7 +157,7 @@ public enum GitWorktreeAdd {
                 // otherwise accepts an option-shaped branch after <path>.
                 return ["worktree", "add", "--", worktreePath, name]
             case .remoteOnly:
-                return ["worktree", "add", "--track", "-b", name, worktreePath, "origin/" + name]
+                return ["worktree", "add", "--track", "-b", name, "--", worktreePath, "origin/" + name]
             }
         }
     }

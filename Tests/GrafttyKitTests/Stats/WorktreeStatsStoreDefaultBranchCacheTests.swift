@@ -376,7 +376,7 @@ struct WorktreeStatsStoreDefaultBranchCacheTests {
         )
         executor.stub(
             command: "git",
-            args: ["diff", "--shortstat", "\(base)...\(head)"],
+            args: ["diff", "--shortstat", "--no-ext-diff", "--no-textconv", "\(base)...\(head)", "--"],
             output: CLIOutput(stdout: "", stderr: "", exitCode: 0)
         )
 
@@ -430,7 +430,7 @@ struct WorktreeStatsStoreDefaultBranchCacheTests {
         )
         executor.stub(
             command: "git",
-            args: ["diff", "--shortstat", "\(trunkBase)...\(head)"],
+            args: ["diff", "--shortstat", "--no-ext-diff", "--no-textconv", "\(trunkBase)...\(head)", "--"],
             output: CLIOutput(stdout: "", stderr: "", exitCode: 0)
         )
 
@@ -1048,7 +1048,7 @@ private final class BlockingProbeCLIExecutor: CLIExecutor, @unchecked Sendable {
     }
 
     func capture(command: String, args: [String], at directory: String, timeout: Duration?) async throws -> CLIOutput {
-        if args.first == "symbolic-ref" {
+        if gitCommandArguments(args).first == "symbolic-ref" {
             let shouldBlock: Bool = lock.withLock {
                 _symbolicRefCallCount += 1
                 if released { return false }

@@ -1082,6 +1082,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-2.13** While the monitor's owner has not opted in to content-change events, the application shall not arm the working-tree content watcher from `GIT-2.6`, because only the headless host's maintenance loop consumes those events and an unconsumed recursive stream still runs its path filter on every build-output write.
 
+**GIT-2.14** When GitRunner launches a host Git command, the application shall override repository hooks, filesystem monitor, external diff, and SSH command configuration and enable system SSH only for an explicit transport operation.
+
 ### GIT-3.x — Change Handling
 
 **GIT-3.1** When a new worktree is detected, the application shall add a new entry in the closed state and briefly flash its background highlight.
@@ -1194,7 +1196,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.11** When BranchSelection.useExisting is submitted and the same repo already has the branch mounted in another worktree, the application shall reject the create with branchAlreadyMounted(at:) before invoking git.
 
-**GIT-5.12** When BranchSelection.useExisting is submitted with a remoteOnly source, the application shall invoke `git worktree add --track -b <name> <path> origin/<name>` so a local branch is created and checked out (not detached HEAD).
+**GIT-5.12** When BranchSelection.useExisting is submitted with a remoteOnly source, the application shall invoke `git worktree add --track -b <name> -- <path> origin/<name>` so a local branch is created and checked out and Git treats the path as an operand.
 
 **GIT-5.13** While the user is in existing-branch mode, the application shall display branches sorted by last-commit date descending in an always-visible list, with branches mounted in another worktree dimmed and unselectable.
 
@@ -1214,17 +1216,17 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.21** When worktree creation launches an agent or originates from the CLI, the application shall start the first terminal backend before reporting success. When native sidebar or web creation explicitly requests only a shell, the application shall defer the first Mac attach until the terminal view has a nonzero layout or the web client attaches.
 
-**GIT-5.22** Worktrees created through GitWorktreeAdd shall allow Git's installed post-checkout hook to complete before the creation call returns, matching a direct `git worktree add`.
+**GIT-5.22** When Graftty creates a worktree, the application shall disable Git hooks, including post-checkout hooks in the shared Git directory.
 
 **GIT-5.23** When a paired client creates a worktree, the application shall register its first pane for terminal attachment and listening-port discovery without requiring a Mac terminal renderer or changing the Mac's selected worktree.
 
 **GIT-5.24** When a local or paired client opens an ordinary terminal, the application shall start a shell without executing a legacy default command or launching the default agent.
 
-**GIT-5.25** While Git and its worktree hooks are running, the application shall publish bounded stdout and stderr before Git exits, without waiting for a CLI connection.
+**GIT-5.25** While Git is creating a worktree, the application shall publish bounded stdout and stderr before Git exits, without waiting for a CLI connection.
 
 **GIT-5.26** While creation is pending, discovery shall preserve the creating row and its progress whether Git has registered the worktree yet or not.
 
-**GIT-5.27** When creation moves from Git and hooks to pane startup and then finishes or fails, the application shall retain the bounded output with a fixed completion time and the terminal outcome.
+**GIT-5.27** When creation moves from Git to pane startup and then finishes or fails, the application shall retain the bounded output with a fixed completion time and the terminal outcome.
 
 **GIT-5.28** When saved creation progress was pending at host shutdown, the application shall restore it as interrupted, retain its output, and state that Git or hooks may still run without automatic pane launch.
 
@@ -2112,6 +2114,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIST-4.23** If the runner does not come online before the invite timeout, then the runner bootstrap script shall stop within that timeout even when an invite request never returns, and print the last runner error with the command that issues an invite later.
 
+**DIST-4.24** When a Linux installer unpacks a release, it shall reject absolute or parent paths, hardlinks, special files, setuid and setgid modes, and symlinks that resolve outside the unpack directory before running archive code.
+
 ## WEB — Web Access
 
 ### WEB-1.x — Binding
@@ -2507,6 +2511,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PR-4.4** `GitOriginHost.detect` shall treat a `git remote get-url origin` nonZeroExit as a legitimate "no origin remote" answer (returning nil, cacheable per `PR-7.11`) only when stderr contains "no such remote" (case-insensitive). Every other nonZeroExit shall rethrow so the store's caller-side don't-cache-on-throw safeguard prevents a transient failure — e.g. `.git/config` being rewritten during a concurrent `git worktree add`, brief lock contention under load, an FSEvents-driven re-read mid-pack-operation — from poisoning `hostByRepo` with nil for the remainder of the session. Without this discrimination, a single transient git error at first-poll turns a repo's PR status off until Espalier is relaunched; the symptom is silent (no logs, no badge) because `tick()` skips cached-nil repos and `performFetch` treats the cache as authoritative. `LC_ALL=C` (`TECH-5`) keeps the stderr match locale-stable.
 
 **PR-4.5** When the user adds a repository whose origin's host CLI (`gh` for github, `glab` for gitlab) is not available on the application's PATH, the application shall present an informational nudge with installation guidance. The nudge shall fire at most once per provider per process and shall be permanently suppressible per provider via a "Don't show again" affordance persisted in UserDefaults.
+
+**PR-4.6** When detecting hosting from an SCP-style Git origin, the application shall accept only RFC 1123 hostname labels.
 
 ### PR-5.x — PR Fetching
 
@@ -4354,7 +4360,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-21.5** If OpenSSH rejects the host key or authentication, then the application shall explain how to resolve it with system SSH without disabling host-key verification.
 
-**REMOTE-21.6** When Linux setup validates a plan, the application shall reject overlapping destination names, relative destination roots, and origins containing private URL credentials.
+**REMOTE-21.6** When Linux setup validates a plan, the application shall reject overlapping destination names, relative destination roots, origins containing private URL credentials, origins starting with a hyphen, and invalid SSH URL usernames.
 
 **REMOTE-21.7** While Linux host setup is running, the application shall display its current step, prevent duplicate starts, and offer cancellation; after failure it shall retain the plan for retry.
 
@@ -4785,6 +4791,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-28.28** When a user selects a provider for remote plugin setup, the application shall install its user plugins with their source enabled or disabled state, preserve unrelated installations, and report plugins it cannot reproduce.
 
 **REMOTE-28.29** When preparing a remote provider configuration, the application shall install the source's compatible user-level skills in the provider's native discovery locations before launch and report skills it cannot copy.
+
+**REMOTE-28.30** When applying Git author configuration to a remote checkout, the application shall reject author names and email addresses that begin with a hyphen.
 
 ### REMOTE-29.x — AWS Spot evacuation
 

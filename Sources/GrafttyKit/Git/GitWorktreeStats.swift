@@ -344,6 +344,10 @@ public enum GitWorktreeStats {
             }
         }
 
+        func shortStat(_ revision: String) async throws -> String {
+            try await git(["diff", "--shortstat", "--no-ext-diff", "--no-textconv", revision, "--"])
+        }
+
         func committed(head: String, refs: UpstreamRefs) async throws -> GitCommitStatsCache.Counts {
             let ahead: Int
             let behind: Int
@@ -374,10 +378,10 @@ public enum GitWorktreeStats {
             // else the default. `branch...HEAD` (three-dot) counts work from
             // the merge-base forward — i.e. "your commits on this branch".
             let diffBase = refs.branchRef ?? refs.defaultRef
-            let diff = parseShortStat(try await git(["diff", "--shortstat", "\(diffBase)...\(head)"]))
+            let diff = parseShortStat(try await shortStat("\(diffBase)...\(head)"))
             let branchDiff: (insertions: Int, deletions: Int)?
             if refs.branchRef != nil {
-                branchDiff = try? parseShortStat(await git(["diff", "--shortstat", "\(refs.defaultRef)...\(head)"]))
+                branchDiff = try? parseShortStat(await shortStat("\(refs.defaultRef)...\(head)"))
             } else {
                 branchDiff = diff
             }
@@ -410,7 +414,7 @@ public enum GitWorktreeStats {
 
         let uncommitted: (insertions: Int, deletions: Int)
         if dirty {
-            uncommitted = (try? parseShortStat(await git(["diff", "--shortstat", "HEAD"]))) ?? (0, 0)
+            uncommitted = (try? parseShortStat(await shortStat("HEAD"))) ?? (0, 0)
         } else {
             uncommitted = (0, 0)
         }

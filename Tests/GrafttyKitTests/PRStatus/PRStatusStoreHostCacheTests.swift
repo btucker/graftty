@@ -31,7 +31,7 @@ struct PRStatusStoreHostCacheTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(executor.recordedTimeout == .seconds(20))
-        #expect(executor.recordedArgs == ["remote", "get-url", "origin"])
+        #expect(executor.recordedArgs == GitRunner.arguments(["remote", "get-url", "origin"]))
     }
 
     @MainActor

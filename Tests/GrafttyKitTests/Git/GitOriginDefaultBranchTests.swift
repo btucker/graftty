@@ -6,6 +6,16 @@ import GrafttyTestSupport
 @Suite("GitOriginDefaultBranch", .serialized)
 struct GitOriginDefaultBranchTests {
 
+    @Test(arguments: ["origin/-topic\n", "-topic\n"])
+    func rejectsLeadingDashInDefaultBranch(symbolicRef: String) async {
+        let fake = FakeCLIExecutor()
+        fake.stub(command: "git", args: ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+                  output: .init(stdout: symbolicRef, stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: ["show-ref", "--verify", "--quiet", "refs/remotes/origin/main"],
+                  output: .init(stdout: "", stderr: "", exitCode: 0))
+        #expect(await GitOriginDefaultBranch.resolve(repoPath: "/repo", deadline: nil, using: fake) == "main")
+    }
+
     @Test func returnsNilWhenNoRemote() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
