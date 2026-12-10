@@ -10,10 +10,7 @@ import NIOSSL
 import NIOWebSocket
 import GrafttyProtocol
 
-/// HTTP + WebSocket server for Phase 2 web access. Binds to each
-/// Tailscale IP (plus 127.0.0.1), serves static assets at `/`,
-/// upgrades `/ws?session=<name>` to WebSocket, and gates both
-/// paths via `AuthPolicy.isAllowed(peerIP:)`.
+/// HTTPS and terminal WebSocket server for the configured Tailscale host.
 public final class WebServer {
 
     public enum Status: Equatable {
@@ -164,17 +161,23 @@ public final class WebServer {
         case internalFailure(String)               // 500
     }
 
+    public struct RegisteredSession: Sendable {
+        /// Stale worktrees can still have live panes with no working directory.
+        public let worktreePath: String?
+
+        public init(worktreePath: String?) { self.worktreePath = worktreePath }
+    }
+
     public struct Config {
         public let port: Int
+        public let expectedHost: String
         public let zmxExecutable: URL
         public let zmxDir: URL
         /// Source for `GET /sessions`. Called on each request; runs fast
         /// because the list is read from in-memory AppState (no git work).
         public let sessionsProvider: @Sendable () async -> [SessionInfo]
-        /// Resolves a WebSocket session name to the worktree directory the
-        /// attach process should start in. Nil preserves the previous
-        /// process-cwd behavior for unknown or legacy sessions.
-        public let sessionWorktreeProvider: @Sendable (String) async -> String?
+        /// Resolves a currently registered pane to its terminal attachment context.
+        public let registeredSessionProvider: @Sendable (String) async -> RegisteredSession?
         public let sessionSpawnProvider: @Sendable (String) async throws -> ZmxSpawnConfiguration?
         /// Source for `GET /repos`. Same fast-snapshot contract as
         /// `sessionsProvider`: read from in-memory AppState, no git.
@@ -232,10 +235,11 @@ public final class WebServer {
 
         public init(
             port: Int,
+            expectedHost: String = "localhost",
             zmxExecutable: URL,
             zmxDir: URL,
             sessionsProvider: @escaping @Sendable () async -> [SessionInfo] = { [] },
-            sessionWorktreeProvider: @escaping @Sendable (String) async -> String? = { _ in nil },
+            registeredSessionProvider: @escaping @Sendable (String) async -> RegisteredSession? = { _ in nil },
             sessionSpawnProvider: @escaping @Sendable (String) async throws -> ZmxSpawnConfiguration? = { _ in nil },
             reposProvider: @escaping @Sendable () async -> [RepoInfo] = { [] },
             agentCompletionsProvider: @escaping @Sendable (String?) async -> [AgentCompletionCandidate] = { _ in [] },
@@ -254,10 +258,11 @@ public final class WebServer {
             displayOwnershipStore: SessionDisplayOwnershipStore = SessionDisplayOwnershipStore()
         ) {
             self.port = port
+            self.expectedHost = expectedHost
             self.zmxExecutable = zmxExecutable
             self.zmxDir = zmxDir
             self.sessionsProvider = sessionsProvider
-            self.sessionWorktreeProvider = sessionWorktreeProvider
+            self.registeredSessionProvider = registeredSessionProvider
             self.sessionSpawnProvider = sessionSpawnProvider
             self.reposProvider = reposProvider
             self.agentCompletionsProvider = agentCompletionsProvider
@@ -310,6 +315,8 @@ public final class WebServer {
     /// socket buffer. Unused in production.
     internal static var testingChildSndBuf: Int?
 
+    var connectionLimitForTests: ConnectionLimit?
+    var preAuthDeadlineForTests: TimeAmount?
     var beforeBindForTests: (() -> EventLoopFuture<Void>)?
     var shutdownForTests: ((EventLoopGroup, @escaping @Sendable (Error?) -> Void) -> Void)?
     private var shutdownFuture: EventLoopFuture<Void>?
@@ -354,6 +361,11 @@ public final class WebServer {
             status = .tailscaleUnavailable
             throw Status.tailscaleUnavailable.asError
         }
+        let expectedHost = config.expectedHost.lowercased()
+        guard !expectedHost.isEmpty, expectedHost.utf8.allSatisfy(Self.isDNSCharacter) else {
+            status = .magicDNSDisabled
+            throw Status.magicDNSDisabled.asError
+        }
 
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 2)
         self.group = group
@@ -361,6 +373,9 @@ public final class WebServer {
         let capturedConfig = config
         let capturedAuth = auth
         let capturedTLS = tlsProvider
+        let credential = WebSocketCredential()
+        let connections = connectionLimitForTests ?? ConnectionLimit(maximum: 128, pendingPerPeer: 16)
+        let preAuthDeadline = preAuthDeadlineForTests ?? .seconds(20)
 
         var bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.backlog, value: 16)
@@ -372,8 +387,19 @@ public final class WebServer {
         }
         bootstrap = bootstrap
             .childChannelInitializer { channel in
-                let handler = HTTPHandler(config: capturedConfig, auth: capturedAuth)
-                let upgrader = Self.makeWSUpgrader(config: capturedConfig, auth: capturedAuth)
+                let id = ObjectIdentifier(channel)
+                let peer = channel.remoteAddress?.ipAddress ?? "unknown"
+                guard connections.acquire(id, peer: peer) else {
+                    return channel.eventLoop.makeFailedFuture(ConnectionLimitReached())
+                }
+                channel.closeFuture.whenComplete { _ in connections.release(id) }
+                let handler = HTTPHandler(
+                    config: capturedConfig, auth: capturedAuth, expectedHost: expectedHost, credential: credential
+                )
+                let upgrader = Self.makeWSUpgrader(
+                    config: capturedConfig, auth: capturedAuth, expectedHost: expectedHost,
+                    credential: credential, eventLoop: channel.eventLoop
+                )
                 // After a successful WebSocket upgrade, the HTTP encoder/decoder
                 // are removed by NIO, but our `HTTPHandler` (added below) stays
                 // in the pipeline and would receive raw WebSocketFrames — which
@@ -400,6 +426,11 @@ public final class WebServer {
                 // event loop (see `ServerBootstrap.AcceptHandler.channelRead`
                 // in NIOPosix), so `syncOperations` is safe here.
                 do {
+                    try channel.pipeline.syncOperations.addHandler(
+                        IdleStateHandler(readTimeout: .seconds(10)), name: PreAuthTimeout.idleHandlerName
+                    )
+                    let deadline = PreAuthTimeout(deadline: preAuthDeadline) { connections.finishPending(id) }
+                    try channel.pipeline.syncOperations.addHandler(deadline, name: PreAuthTimeout.handlerName)
                     let sslHandler = NIOSSLServerHandler(context: capturedTLS.current())
                     try channel.pipeline.syncOperations.addHandler(sslHandler)
                 } catch {
@@ -489,83 +520,268 @@ public final class WebServer {
 
     // MARK: - WS upgrader factory
 
-    private static func makeWSUpgrader(config: Config, auth: AuthPolicy) -> NIOWebSocketServerUpgrader {
+    private struct AuthorizedAttachment: Sendable {
+        let session: String
+        let spawn: ZmxSpawnConfiguration?
+    }
+
+    private static func makeWSUpgrader(
+        config: Config, auth: AuthPolicy, expectedHost: String, credential: WebSocketCredential,
+        eventLoop: EventLoop
+    ) -> NIOWebSocketServerUpgrader {
+        let attachment = NIOLoopBoundBox<AuthorizedAttachment?>(nil, eventLoop: eventLoop)
         return NIOWebSocketServerUpgrader(
             shouldUpgrade: { channel, head in
-                guard head.uri.hasPrefix("/ws") else {
+                guard head.method == .GET,
+                      let session = webSocketSession(in: head.uri),
+                      let origin = requestOrigin(host: expectedHost, channel: channel),
+                      origin.matchesHost(in: head.headers), origin.matchesOrigin(in: head.headers),
+                      credential.matchesProtocol(in: head.headers) else {
                     return channel.eventLoop.makeSucceededFuture(nil)
                 }
+
+                // The client waits silently for 101 while the server prepares the pane.
+                PreAuthTimeout.removeReadIdle(from: channel)
+
                 let peer = channel.remoteAddress?.ipAddress ?? "unknown"
-                let promise = channel.eventLoop.makePromise(of: HTTPHeaders?.self)
-                channel.eventLoop.execute {
-                    Task {
-                        let allowed = await auth.isAllowed(peer)
-                        promise.succeed(allowed ? HTTPHeaders() : nil)
+                let promise = channel.eventLoop.makePromise(of: AuthorizedAttachment?.self)
+                let authTask = Task {
+                    guard await auth.isAllowed(peer),
+                          !Task.isCancelled,
+                          await config.registeredSessionProvider(session) != nil,
+                          !Task.isCancelled else {
+                        promise.succeed(nil)
+                        return
                     }
-                }
-                return promise.futureResult
-            },
-            upgradePipelineHandler: { channel, head in
-                let session = Self.parseSession(from: head.uri)
-                let promise = channel.eventLoop.makePromise(of: (String?, ZmxSpawnConfiguration?).self)
-                channel.eventLoop.execute {
-                    Task {
-                        do {
-                            let spawn = try await config.sessionSpawnProvider(session)
-                            let worktreePath = await config.sessionWorktreeProvider(session)
-                            promise.succeed((worktreePath, spawn))
-                        } catch {
-                            promise.fail(error)
+                    do {
+                        let spawn = try await config.sessionSpawnProvider(session)
+                        // Spawn preparation can suspend while a pane is being restored.
+                        guard !Task.isCancelled,
+                              await config.registeredSessionProvider(session) != nil else {
+                            promise.succeed(nil)
+                            return
                         }
+                        promise.succeed(.init(session: session, spawn: spawn))
+                    } catch {
+                        promise.succeed(nil)
                     }
                 }
-                return promise.futureResult.flatMap { worktreePath, spawn in
+                channel.closeFuture.whenComplete { _ in authTask.cancel() }
+                return promise.futureResult.map { authorized in
+                    guard channel.isActive, let authorized else { return nil }
+                    attachment.value = authorized
+                    return HTTPHeaders([("Sec-WebSocket-Protocol", WebSocketCredential.protocolName)])
+                }
+            },
+            upgradePipelineHandler: { channel, _ in
+                guard channel.isActive, let authorized = attachment.value else { return channel.close() }
+                attachment.value = nil
+                // NIO flushes the upgrade response before invoking this callback.
+                // Check pane registration again before starting the attach child.
+                let promise = channel.eventLoop.makePromise(of: RegisteredSession?.self)
+                let registrationTask = Task {
+                    promise.succeed(await config.registeredSessionProvider(authorized.session))
+                }
+                channel.closeFuture.whenComplete { _ in registrationTask.cancel() }
+                return promise.futureResult.flatMap { registration in
+                    guard channel.isActive, let registration else { return channel.close() }
+                    let workingDirectory = registration.worktreePath.map { URL(fileURLWithPath: $0, isDirectory: true) }
                     let wsHandler = WebSocketBridgeHandler(
-                        sessionName: session,
+                        sessionName: authorized.session,
                         zmxExecutable: config.zmxExecutable,
                         zmxDir: config.zmxDir,
-                        workingDirectory: worktreePath.map { URL(fileURLWithPath: $0, isDirectory: true) },
-                        spawnConfiguration: spawn,
+                        workingDirectory: workingDirectory,
+                        spawnConfiguration: authorized.spawn,
                         remoteAttachmentRegistry: config.remoteAttachmentRegistry,
                         ownershipStore: config.displayOwnershipStore,
-                        ownershipBroadcaster: config.ownershipBroadcaster,
-                        defaultKind: Self.declaredDisplayClientKind(from: head)
+                        ownershipBroadcaster: config.ownershipBroadcaster
                     )
+                    PreAuthTimeout.remove(from: channel)
                     return channel.pipeline.addHandler(wsHandler)
                 }
             }
         )
     }
 
-    private static func parseSession(from uri: String) -> String {
-        guard let q = uri.split(separator: "?").dropFirst().first else { return "" }
-        for pair in q.split(separator: "&") {
-            let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            if kv.count == 2, kv[0] == "session" {
-                return String(kv[1]).removingPercentEncoding ?? String(kv[1])
-            }
+    static func webSocketSession(in uri: String) -> String? {
+        let target = uri.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        guard target.count == 2, target[0] == "/ws", !target[1].contains("#") else { return nil }
+        let sessions = target[1].split(separator: "&").compactMap { pair -> Substring? in
+            let fields = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard fields[0].removingPercentEncoding == "session" else { return nil }
+            return fields.count == 2 ? fields[1] : ""
         }
-        return ""
+        guard sessions.count == 1, let session = sessions[0].removingPercentEncoding,
+              !session.isEmpty else { return nil }
+        return session
     }
 
-    private static func declaredDisplayClientKind(from head: HTTPRequestHead) -> DisplayClientKind {
-        if head.headers.first(name: "X-Graftty-Client-Kind")?.lowercased() == "ios" {
-            return .ios
+    private static func isDNSCharacter(_ byte: UInt8) -> Bool {
+        (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 46
+    }
+
+    private static func requestOrigin(host: String, channel: Channel) -> RequestOrigin? {
+        channel.localAddress?.port.map { RequestOrigin(host: host, port: $0) }
+    }
+
+    struct RequestOrigin {
+        static let requestHeader = "X-Graftty-Request"
+
+        let host: String
+        let port: Int
+        private var authority: String { port == 443 ? host : "\(host):\(port)" }
+        var webSocketSource: String { "wss://\(authority)" }
+
+        func matchesHost(in headers: HTTPHeaders) -> Bool {
+            let hostHeader = Self.asciiLowercasedHeader("Host", in: headers)
+            return hostHeader == authority || (port == 443 && hostHeader == "\(host):443")
         }
-        if head.headers.first(name: "User-Agent")?.localizedCaseInsensitiveContains("GrafttyMobile") == true {
-            return .ios
+
+        func matchesOrigin(in headers: HTTPHeaders) -> Bool {
+            Self.asciiLowercasedHeader("Origin", in: headers) == "https://\(authority)"
         }
-        guard let q = head.uri.split(separator: "?").dropFirst().first else { return .web }
-        for pair in q.split(separator: "&") {
-            let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            guard kv.count == 2 else { continue }
-            let key = String(kv[0]).removingPercentEncoding ?? String(kv[0])
-            let value = (String(kv[1]).removingPercentEncoding ?? String(kv[1])).lowercased()
-            if (key == "client" || key == "kind" || key == "clientKind"), value == "ios" {
-                return .ios
+
+        func permitsMutation(_ headers: HTTPHeaders) -> Bool {
+            matchesHost(in: headers) && matchesOrigin(in: headers)
+                && headers["Sec-Fetch-Site"] == ["same-origin"] && Self.hasRequestHeader(headers)
+        }
+
+        func permitsCredentialRequest(_ headers: HTTPHeaders) -> Bool {
+            matchesHost(in: headers) && Self.hasRequestHeader(headers)
+                && (!headers.contains(name: "Origin") || matchesOrigin(in: headers))
+                && (!headers.contains(name: "Sec-Fetch-Site") || headers["Sec-Fetch-Site"] == ["same-origin"])
+        }
+
+        static func isJSON(_ headers: HTTPHeaders) -> Bool {
+            asciiLowercasedHeader("Content-Type", in: headers) == "application/json"
+        }
+
+        private static func hasRequestHeader(_ headers: HTTPHeaders) -> Bool {
+            headers[requestHeader] == ["1"]
+        }
+
+        private static func asciiLowercasedHeader(_ name: String, in headers: HTTPHeaders) -> String? {
+            let values = headers[name]
+            guard values.count == 1, values[0].utf8.allSatisfy({ $0 < 128 }) else { return nil }
+            return values[0].lowercased()
+        }
+    }
+
+    struct WebSocketCredential: Sendable {
+        static let protocolName = "graftty"
+        static let credentialPrefix = "graftty-auth."
+        private static let purpose = Data("Graftty WebSocket credential".utf8)
+        private let key = SymmetricKey(size: .bits256)
+
+        var token: String {
+            Data(HMAC<SHA256>.authenticationCode(for: Self.purpose, using: key))
+                .base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+        }
+
+        func matchesProtocol(in headers: HTTPHeaders) -> Bool {
+            let protocols = headers["Sec-WebSocket-Protocol"].flatMap { line in
+                line.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            }
+            let credentials = protocols.filter { $0.hasPrefix(Self.credentialPrefix) }
+            guard protocols.contains(Self.protocolName), credentials.count == 1 else { return false }
+            let candidate = credentials[0].dropFirst(Self.credentialPrefix.count)
+            guard candidate.utf8.count == 43,
+                  let bytes = Data(base64Encoded: candidate
+                    .replacingOccurrences(of: "-", with: "+")
+                    .replacingOccurrences(of: "_", with: "/") + "=") else { return false }
+
+            // HMAC verification compares the fixed-length authentication code in constant time.
+            return HMAC<SHA256>.isValidAuthenticationCode(bytes, authenticating: Self.purpose, using: key)
+        }
+    }
+
+    private struct ConnectionLimitReached: Error {}
+
+    final class ConnectionLimit: @unchecked Sendable {
+        private let lock = NSLock()
+        private let maximum: Int
+        private let pendingPerPeer: Int
+        private var count = 0
+        private var pendingPeers: [ObjectIdentifier: String] = [:]
+        private var pendingCounts: [String: Int] = [:]
+
+        init(maximum: Int, pendingPerPeer: Int) {
+            self.maximum = maximum
+            self.pendingPerPeer = pendingPerPeer
+        }
+
+        func acquire(_ id: ObjectIdentifier, peer: String) -> Bool {
+            lock.withLock {
+                let pending = pendingCounts[peer, default: 0]
+                guard count < maximum, pending < pendingPerPeer else { return false }
+                count += 1
+                pendingPeers[id] = peer
+                pendingCounts[peer] = pending + 1
+                return true
             }
         }
-        return .web
+
+        func finishPending(_ id: ObjectIdentifier) {
+            lock.withLock { removePending(id) }
+        }
+
+        func release(_ id: ObjectIdentifier) {
+            lock.withLock {
+                removePending(id)
+                count -= 1
+            }
+        }
+
+        private func removePending(_ id: ObjectIdentifier) {
+            guard let peer = pendingPeers.removeValue(forKey: id), let pending = pendingCounts[peer] else { return }
+            pendingCounts[peer] = pending == 1 ? nil : pending - 1
+        }
+    }
+
+    final class PreAuthTimeout: ChannelInboundHandler, RemovableChannelHandler {
+        typealias InboundIn = ByteBuffer
+        static let idleHandlerName = "preAuthIdle"
+        static let handlerName = "preAuthDeadline"
+
+        private let deadline: TimeAmount
+        private let onRemove: () -> Void
+        private var task: Scheduled<Void>?
+
+        init(deadline: TimeAmount, onRemove: @escaping () -> Void = {}) {
+            self.deadline = deadline
+            self.onRemove = onRemove
+        }
+
+        func handlerAdded(context: ChannelHandlerContext) {
+            let channel = context.channel
+            // An absolute deadline also bounds requests that keep sending partial headers.
+            task = context.eventLoop.scheduleTask(in: deadline) { channel.close(promise: nil) }
+        }
+
+        func handlerRemoved(context: ChannelHandlerContext) {
+            task?.cancel()
+            onRemove()
+        }
+
+        func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+            if case .read? = event as? IdleStateHandler.IdleStateEvent {
+                context.close(promise: nil)
+            } else {
+                context.fireUserInboundEventTriggered(event)
+            }
+        }
+
+        static func removeReadIdle(from channel: Channel) {
+            channel.pipeline.syncOperations.removeHandler(name: idleHandlerName, promise: nil)
+        }
+
+        static func remove(from channel: Channel) {
+            removeReadIdle(from: channel)
+            channel.pipeline.syncOperations.removeHandler(name: handlerName, promise: nil)
+        }
     }
 
     // MARK: - HTTP handler
@@ -587,6 +803,8 @@ public final class WebServer {
 
         let config: Config
         let auth: AuthPolicy
+        let expectedHost: String
+        let credential: WebSocketCredential
         var currentRequestHead: HTTPRequestHead?
         /// Accumulated request body for the current in-flight request.
         /// Cleared on `.end`. Short-circuited to "body too large" once
@@ -594,9 +812,11 @@ public final class WebServer {
         var currentRequestBody: Data = Data()
         var bodyTooLarge: Bool = false
 
-        init(config: Config, auth: AuthPolicy) {
+        init(config: Config, auth: AuthPolicy, expectedHost: String, credential: WebSocketCredential) {
             self.config = config
             self.auth = auth
+            self.expectedHost = expectedHost
+            self.credential = credential
         }
 
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -637,22 +857,24 @@ public final class WebServer {
                 // wedge on CI (macos-26) when nested bridges ran
                 // back-to-back (auth → endpoint handler → respond).
                 promise.futureResult.whenComplete { [weak self] result in
-                    guard let self else { return }
+                    guard let self, context.channel.isActive else { return }
                     let allowed = (try? result.get()) ?? false
                     if !allowed {
                         Self.respond(context: context, .text("forbidden\n", status: .forbidden))
                         return
                     }
+                    PreAuthTimeout.remove(from: context.channel)
                     if wasTooLarge {
                         Self.respond(context: context, .error(.payloadTooLarge, "request body exceeds \(Self.maxBodyBytes) bytes"))
                         return
                     }
-                    self.serveStatic(context: context, head: head, body: body)
+                    self.serveRequest(context: context, head: head, body: body)
                 }
-                Task {
+                let authTask = Task {
                     let allowed = await auth.isAllowed(peer)
-                    promise.succeed(allowed)
+                    promise.succeed(allowed && !Task.isCancelled)
                 }
+                context.channel.closeFuture.whenComplete { _ in authTask.cancel() }
             }
         }
 
@@ -671,12 +893,35 @@ public final class WebServer {
             "/worktrees/delete": { $0.serveDeleteWorktree },
         ]
 
-        func serveStatic(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
+        private func serveRequest(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
             let path = head.uri.split(separator: "?").first.map(String.init) ?? "/"
+            let origin = WebServer.requestOrigin(host: expectedHost, channel: context.channel)
+            if head.method == .POST {
+                guard origin?.permitsMutation(head.headers) == true else {
+                    Self.respond(context: context, .error(.forbidden, "forbidden"))
+                    return
+                }
+                guard RequestOrigin.isJSON(head.headers) else {
+                    Self.respond(context: context, .error(.unsupportedMediaType, "expected application/json"))
+                    return
+                }
+            }
             // /ws paths are reserved for WebSocket upgrade; never fall through to
             // the SPA index for plain HTTP requests on those paths.
             if path == "/ws" || path.hasPrefix("/ws/") {
-                Self.respond(context: context, .text("not found\n", status: .notFound))
+                if head.headers.contains(name: "Upgrade") {
+                    Self.respond(context: context, .text("forbidden\n", status: .forbidden))
+                } else {
+                    Self.respond(context: context, .text("not found\n", status: .notFound))
+                }
+                return
+            }
+            if path == "/ws-token" {
+                guard head.method == .GET, origin?.permitsCredentialRequest(head.headers) == true else {
+                    Self.respond(context: context, .text("forbidden\n", status: .forbidden))
+                    return
+                }
+                Self.respond(context: context, .text(credential.token))
                 return
             }
             if let route = Self.routes[path] {
@@ -685,14 +930,14 @@ public final class WebServer {
             }
             do {
                 let asset = try WebStaticResources.asset(for: path)
-                Self.respondStatic(context: context, head: head, body: asset.data, contentType: asset.contentType)
+                Self.respondStatic(context: context, head: head, asset: asset, origin: origin)
             } catch WebStaticResources.Error.missingResource {
                 // SPA fallback: any non-asset path returns index.html so
                 // TanStack Router can resolve client-side routes like
                 // /session/<name> when loaded directly by the browser.
                 do {
                     let index = try WebStaticResources.indexHTML()
-                    Self.respondStatic(context: context, head: head, body: index.data, contentType: index.contentType)
+                    Self.respondStatic(context: context, head: head, asset: index, origin: origin)
                 } catch {
                     Self.respond(context: context, .text("not found\n", status: .notFound))
                 }
@@ -871,8 +1116,11 @@ public final class WebServer {
             value.hasPrefix("W/") ? String(value.dropFirst(2)) : value
         }
 
-        private static func respondStatic(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data, contentType: String) {
-            let tag = etag(for: body)
+        private static func respondStatic(
+            context: ChannelHandlerContext, head: HTTPRequestHead, asset: WebStaticResources.Asset, origin: RequestOrigin?
+        ) {
+            let webSocketSource = asset.contentType.hasPrefix("text/html") ? origin?.webSocketSource : nil
+            let tag = etag(for: asset.data)
             let normalizedTag = normalizeWeakETag(tag)
             let ifNoneMatch = head.headers.first(name: "If-None-Match")?
                 .split(separator: ",")
@@ -882,20 +1130,22 @@ public final class WebServer {
                     context: context,
                     status: .notModified,
                     body: Data(),
-                    contentType: contentType,
+                    contentType: asset.contentType,
                     etag: tag,
-                    cacheControl: "no-cache"
+                    cacheControl: "no-cache",
+                    webSocketSource: webSocketSource
                 )
                 return
             }
             writeHTTPResponse(
                 context: context,
                 status: .ok,
-                body: body,
-                contentType: contentType,
+                body: asset.data,
+                contentType: asset.contentType,
                 acceptsGzip: acceptsGzip(head),
                 etag: tag,
-                cacheControl: "no-cache"
+                cacheControl: "no-cache",
+                webSocketSource: webSocketSource
             )
         }
 
@@ -946,7 +1196,6 @@ public final class WebServer {
         let remoteAttachmentRegistry: RemoteAttachmentRegistry?
         let ownershipStore: SessionDisplayOwnershipStore
         let ownershipBroadcaster: DisplayOwnershipBroadcaster
-        let defaultKind: DisplayClientKind
         let clientID: DisplayClientID
         private var session: WebSession?
         private weak var channel: Channel?
@@ -961,8 +1210,7 @@ public final class WebServer {
             spawnConfiguration: ZmxSpawnConfiguration?,
             remoteAttachmentRegistry: RemoteAttachmentRegistry?,
             ownershipStore: SessionDisplayOwnershipStore,
-            ownershipBroadcaster: DisplayOwnershipBroadcaster,
-            defaultKind: DisplayClientKind
+            ownershipBroadcaster: DisplayOwnershipBroadcaster
         ) {
             self.sessionName = sessionName
             self.zmxExecutable = zmxExecutable
@@ -972,7 +1220,6 @@ public final class WebServer {
             self.remoteAttachmentRegistry = remoteAttachmentRegistry
             self.ownershipStore = ownershipStore
             self.ownershipBroadcaster = ownershipBroadcaster
-            self.defaultKind = defaultKind
             self.clientID = DisplayClientID("websocket-\(UUID().uuidString)")
         }
 
@@ -991,7 +1238,7 @@ public final class WebServer {
             let bridge = TerminalAttachCoordinator(
                 sessionName: sessionName,
                 clientID: clientID,
-                defaultKind: defaultKind,
+                defaultKind: .web,
                 ownershipStore: ownershipStore,
                 broadcaster: ownershipBroadcaster,
                 sendText: { payload in
