@@ -176,6 +176,15 @@ struct ProtocolPhase4LoopbackTests {
     @spec REMOTE-36.11: When a client sends `pause` and later sends `resume(incarnation, mutationEpoch, lastSeq)` either on the same channel or across a brief reconnect via `TerminalAttachRequest`, the host shall replay only the missed PTY bytes when `(incarnation, mutationEpoch)` matches within the delta buffer without re-sending a full checkpoint.
     """, .timeLimit(.minutes(1)))
     func pauseResumeInChannelAndAcrossReconnectReplaysOnlyDelta() async throws {
+        try await exerciseWarmResume(targetStillRegistered: true)
+    }
+
+    @Test("@spec REMOTE-36.16: When a peer resumes a parked terminal, the host shall require the pane or outward relay alias to remain registered.", .timeLimit(.minutes(1)))
+    func removedPaneCannotResumeParkedStream() async throws {
+        try await exerciseWarmResume(targetStillRegistered: false)
+    }
+
+    private func exerciseWarmResume(targetStillRegistered: Bool) async throws {
         await TerminalWarmSessionStore.shared.evictAll()
         let fx = try makeFixtureKeys()
 
@@ -186,6 +195,9 @@ struct ProtocolPhase4LoopbackTests {
             trustedPeerStore: fx.store,
             streamFactory: { _, _ in DummyByteStream() },
             pagedFactory: { _, _ in stream },
+            validateWarmTarget: { target in
+                guard targetStillRegistered else { throw HostRuntimeError.notFound(target) }
+            },
             panesStateSubscribe: { _ in .init {} },
             paneControlMutator: { _ in .ok },
             displayOwnershipStore: .init()
@@ -277,6 +289,14 @@ struct ProtocolPhase4LoopbackTests {
             stream.yield(.output(missedWhileBackgrounded))
             try await Task.sleep(for: .milliseconds(40))
 
+            if !targetStillRegistered {
+                await #expect(throws: (any Error).self) {
+                    _ = try await client.openTerminalSession(sessionName: "s-resume", preferPaged: true, hello: hello,
+                        resume: TerminalResumeCursor(incarnation: incarnation, mutationEpoch: mutationEpoch, lastSeq: seqBeforeDisconnect))
+                }
+                await cleanup()
+                return
+            }
             let second = try await client.openTerminalSession(
                 sessionName: "s-resume",
                 preferPaged: true,

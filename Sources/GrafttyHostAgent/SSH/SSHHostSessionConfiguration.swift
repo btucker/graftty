@@ -16,6 +16,7 @@ struct SSHHostSessionConfiguration: Sendable {
     var acceptsParkedSessions = NIOLockedValueBox(true)
     let streamFactory: @Sendable (String, DisplayGrid?) async throws -> TerminalByteStream
     let pagedFactory: PagedTerminalStreamFactory?
+    var validateWarmTarget: WarmSessionTargetValidator? = nil
     let panesStateSubscribe: PanesStateChannelHandler.Subscribe
     let panesStateV2Subscribe: PanesStateChannelHandler.Subscribe
     let panesStateV2CompressedSubscribe: PanesStateChannelHandler.Subscribe
@@ -92,6 +93,7 @@ struct SSHHostSessionConfiguration: Sendable {
                     try child.pipeline.syncOperations.addHandler(SubsystemDispatcher(
                         streamFactory: streamFactory,
                         pagedFactory: pagedFactory,
+                        validateWarmTarget: validateWarmTarget,
                         panesStateSubscribe: panesStateSubscribe,
                         panesStateV2Subscribe: panesStateV2Subscribe,
                         panesStateV2CompressedSubscribe: panesStateV2CompressedSubscribe,

@@ -61,6 +61,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
     public typealias OutboundOut = SSHChannelData
 
     private let streamFactory: @Sendable (String, DisplayGrid?) async throws -> TerminalByteStream
+    private let validateWarmTarget: WarmSessionTargetValidator?
     private let pagedFactory: PagedTerminalStreamFactory?
     /// Nil unless the client negotiated an output window before `shell`.
     private var outputCredit: TerminalOutputCreditGate?
@@ -185,6 +186,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
     public init(
         streamFactory: @escaping @Sendable (String, DisplayGrid?) async throws -> TerminalByteStream,
         pagedFactory: PagedTerminalStreamFactory? = nil,
+        validateWarmTarget: WarmSessionTargetValidator? = nil,
         ownershipStore: SessionDisplayOwnershipStore,
         ownershipBroadcaster: DisplayOwnershipBroadcaster,
         deviceID: RemoteDeviceID,
@@ -198,6 +200,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
     ) {
         self.streamFactory = streamFactory
         self.pagedFactory = pagedFactory
+        self.validateWarmTarget = validateWarmTarget
         self.ownershipStore = ownershipStore
         self.ownershipBroadcaster = ownershipBroadcaster
         self.deviceID = deviceID
@@ -1424,6 +1427,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         let initialGrid = ownership.ownerClientID == nil ? ptyGrid : ownership.grid
         let resumeCursor = pendingResumeCursor
         pendingResumeCursor = nil
+        let validateWarmTarget = self.validateWarmTarget
         let warmStore = warmSessionStore
         let deviceID = self.deviceID
         activeSessionName = sessionName
@@ -1436,6 +1440,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                 let backpressureGate = OutputBackpressureGate()
 
                 if let resumeCursor, let warmStore, pagedFactory != nil {
+                    try await validateWarmTarget?(sessionName)
                     let (streamPipe, cont) = AsyncStream<ForwardCommand>.makeStream()
                     let key = TerminalWarmSessionStore.Key(deviceID: deviceID, sessionName: sessionName)
                     if let claimed = await warmStore.claim(key: key, cursor: resumeCursor, backpressureGate: backpressureGate, handler: { event in
@@ -1471,6 +1476,11 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                     }
                     guard case .attaching = self.attachment else {
                         if let hub { hub.close() } else { Task { await stream.close() } }
+                        return
+                    }
+                    guard self.canPark() else {
+                        if let hub { hub.close() } else { Task { await stream.close() } }
+                        channel.close(promise: nil)
                         return
                     }
                     self.attachment = .attached(stream)

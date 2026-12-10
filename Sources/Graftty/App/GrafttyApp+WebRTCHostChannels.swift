@@ -936,6 +936,14 @@ extension GrafttyApp {
             onEnrolled: { Task { @MainActor in pairingRequests.noteEnrolled() } }
         )
 
+        let validateWarmTarget: WarmSessionTargetValidator = { [terminalManager, remoteMacsModel = services.remoteMacsModel] sessionName in
+            if sessionName.hasPrefix("relay-pane-") {
+                _ = try await remoteMacsModel.pairedRelayTerminalTarget(alias: sessionName)
+            } else {
+                _ = try await terminalManager.remoteSpawnConfiguration(forSessionName: sessionName)
+            }
+        }
+
         let makeStreamServer: @Sendable () async -> DirectSSHHostServer = {
             let server = DirectSSHHostServer(
                 hostKey: hostKey,
@@ -943,6 +951,7 @@ extension GrafttyApp {
                 activeRemotePeers: activeRemotePeers,
                 streamFactory: streamFactory,
                 pagedFactory: pagedFactory,
+                validateWarmTarget: validateWarmTarget,
                 panesStateSubscribe: panesStateSubscribe,
                 panesStateV2Subscribe: panesStateV2Subscribe,
                 panesStateV3Subscribe: panesStateV3Subscribe,

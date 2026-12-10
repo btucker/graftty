@@ -32,6 +32,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
     public typealias OutboundOut = SSHChannelData
 
     private let streamFactory: @Sendable (String, DisplayGrid?) async throws -> TerminalByteStream
+    private let validateWarmTarget: WarmSessionTargetValidator?
     private let pagedFactory: PagedTerminalStreamFactory?
     private let panesStateSubscribe: PanesStateChannelHandler.Subscribe
     private let panesStateV2Subscribe: PanesStateChannelHandler.Subscribe
@@ -77,6 +78,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
     public init(
         streamFactory: @escaping @Sendable (String, DisplayGrid?) async throws -> TerminalByteStream,
         pagedFactory: PagedTerminalStreamFactory? = nil,
+        validateWarmTarget: WarmSessionTargetValidator? = nil,
         panesStateSubscribe: @escaping PanesStateChannelHandler.Subscribe,
         panesStateV2Subscribe: PanesStateChannelHandler.Subscribe? = nil,
         panesStateV2CompressedSubscribe: PanesStateChannelHandler.Subscribe? = nil,
@@ -117,6 +119,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
         self.teamAllowed = teamAllowed
         self.streamFactory = streamFactory
         self.pagedFactory = pagedFactory
+        self.validateWarmTarget = validateWarmTarget
         self.panesStateSubscribe = panesStateSubscribe
         self.panesStateV2Subscribe = panesStateV2Subscribe ?? panesStateSubscribe
         self.panesStateV2CompressedSubscribe = panesStateV2CompressedSubscribe ?? panesStateV2Subscribe ?? panesStateSubscribe
@@ -241,7 +244,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
                 let compressedOutput = request.subsystem != SSHChannelTypeNames.terminalPaged
                 let singleRTTAttach = request.subsystem == SSHChannelTypeNames.terminalPagedV3
                 try context.pipeline.syncOperations.addHandler(TerminalSessionHandler(
-                    streamFactory: streamFactory, pagedFactory: pagedFactory,
+                    streamFactory: streamFactory, pagedFactory: pagedFactory, validateWarmTarget: validateWarmTarget,
                     ownershipStore: ownershipStore, ownershipBroadcaster: ownershipBroadcaster,
                     deviceID: deviceIDProvider() ?? RemoteDeviceID.generate(), defaultKind: displayKindProvider(),
                     compressedOutput: compressedOutput,

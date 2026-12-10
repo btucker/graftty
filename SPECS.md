@@ -5226,6 +5226,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-36.15** When a host revokes a peer, it shall evict warm streams registered while closing that peer's transport.
 
+**REMOTE-36.16** When a peer resumes a parked terminal, the host shall require the pane or outward relay alias to remain registered.
+
 ### REMOTE-37.x
 
 **REMOTE-37.1** When panes-state-v3 projects a worktree for the wire, it shall omit cold detail fields and strip host-internal historyReceipts, consumedLaunchInputIDs, and launchExpectations from both hot frames and on-demand WorktreeDetail payloads, while applying the fetched detail shall restore full context and timeline state.

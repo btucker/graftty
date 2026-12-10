@@ -133,6 +133,8 @@ final class HostService {
                 engine.attachmentRegistry = attachment
                 try await engine.start()
                 return engine
+            }, validateWarmTarget: { target in
+                _ = try await runtime.sessionConfiguration(target)
             }, panesStateSubscribe: subscribeLegacy, panesStateV2Subscribe: subscribeLegacy,
             panesStateV2CompressedSubscribe: subscribeCompressed,
             panesStateV3Subscribe: subscribeV3,

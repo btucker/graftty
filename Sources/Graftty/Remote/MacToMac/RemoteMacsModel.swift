@@ -1675,18 +1675,23 @@ final class RemoteMacsModel: ObservableObject {
         }
     }
 
-    private func relayedTerminalClient(
-        alias: String,
-        preferPaged: Bool,
-        initialGrid: DisplayGrid?,
-        passThroughBinaryPaging: Bool = false
-    ) async throws -> any WebSocketClient & Sendable {
+    func pairedRelayTerminalTarget(alias: String) throws -> (RelayedPaneTarget, RemoteMac) {
         guard let target = pairedClientRouter.resolvePane(alias),
               let remoteMac = savedRemoteMacs.first(where: {
                   RemoteMacIdentity($0) == target.identity
               }) else {
             throw RelayError.unknownPaneAlias(alias)
         }
+        return (target, remoteMac)
+    }
+
+    private func relayedTerminalClient(
+        alias: String,
+        preferPaged: Bool,
+        initialGrid: DisplayGrid?,
+        passThroughBinaryPaging: Bool = false
+    ) async throws -> any WebSocketClient & Sendable {
+        let (target, remoteMac) = try pairedRelayTerminalTarget(alias: alias)
         _ = try await connect(to: remoteMac)
         return try await openTerminalSession(
             identity: target.identity,
