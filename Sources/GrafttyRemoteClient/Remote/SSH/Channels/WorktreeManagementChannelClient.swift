@@ -43,6 +43,7 @@ public final class WorktreeManagementChannelClient: @unchecked Sendable {
             parentChannel: parentChannel,
             parentHandler: parentHandler,
             subsystem: SSHChannelTypeNames.worktreeManagement,
+            maximumBufferSize: WorktreeManagementV2ChannelClient.maximumEnvelopeBytes + 4,
             reply: .acknowledged(timeout: subsystemReplyTimeout),
             policy: .init(
                 deadline: responseDeadline,
@@ -105,12 +106,14 @@ public final class WorktreeManagementChannelClient: @unchecked Sendable {
 /// management RPCs (1 RTT per call instead of 3 RTTs per call).
 public final class WorktreeManagementV2ChannelClient: @unchecked Sendable {
     public typealias ClientError = WorktreeManagementChannelClient.ClientError
-    private static let maximumEnvelopeBytes = 64 * 1024 * 1024
+    fileprivate static let maximumEnvelopeBytes = 8 << 20
 
     private let channel: SubsystemChannel
     private let defaultTimeout: Duration
     private let lock = NIOLock()
     private var session: TeamRPCSession?
+    private let inbound = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(256))
+    private var inboundBytes = 0
     var isClosed: Bool { channel.isClosed }
 
     public init(
@@ -124,6 +127,7 @@ public final class WorktreeManagementV2ChannelClient: @unchecked Sendable {
             parentChannel: parentChannel,
             parentHandler: parentHandler,
             subsystem: SSHChannelTypeNames.worktreeManagementV2,
+            maximumBufferSize: Self.maximumEnvelopeBytes + 16,
             compressed: true,
             maxDecompressedBytes: Self.maximumEnvelopeBytes,
             closeParentOnOpenTimeout: false,
@@ -148,13 +152,20 @@ public final class WorktreeManagementV2ChannelClient: @unchecked Sendable {
             maximumEnvelopeBytes: Self.maximumEnvelopeBytes,
             onClose: { [weak self] in self?.channel.close() }
         )
-        lock.withLock { self.session = session }
+        try lock.withLock {
+            guard self.session == nil, !channel.isClosed else { throw ClientError.channelClosed }
+            self.session = session
+        }
+        Task { [frames = inbound.stream, weak self] in
+            for await frame in frames {
+                guard let self, lock.withLock({ self.session === session }) else { break }
+                await session.receive(frame)
+                lock.withLock { self.inboundBytes -= frame.count }
+            }
+        }
         do {
             try await channel.open(
-                onFrame: { [weak self] bytes in
-                    guard let session = self?.lock.withLock({ self?.session }) else { return }
-                    Task { await session.receive(bytes) }
-                },
+                onFrame: { [weak self] in self?.receive($0) },
                 onError: { [weak self] _ in self?.close() },
                 onClose: { [weak self] in self?.close() }
             )
@@ -182,7 +193,20 @@ public final class WorktreeManagementV2ChannelClient: @unchecked Sendable {
         }
     }
 
+    deinit { inbound.continuation.finish() }
+
+    private func receive(_ frame: Data) {
+        let admitted = lock.withLock {
+            guard session != nil, frame.count <= (32 << 20) - inboundBytes else { return false }
+            guard case .enqueued = inbound.continuation.yield(frame) else { return false }
+            inboundBytes += frame.count
+            return true
+        }
+        if !admitted { close() }
+    }
+
     public func close() {
+        inbound.continuation.finish()
         channel.close()
         let session = lock.withLock { () -> TeamRPCSession? in
             defer { self.session = nil }

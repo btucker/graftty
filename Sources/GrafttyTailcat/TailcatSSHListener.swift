@@ -81,7 +81,14 @@ public struct TailcatSSHListener: Sendable {
             try Task.checkCancellation()
             try store.save(TailcatListenerState(identity: identity, address: address))
             await onReady(TailcatEndpoint(address: address, port: port))
-            while !Task.isCancelled {
+            // accept() constructs a pipe and starts two OS threads. Take a permit
+            // before calling it and return it only after both pumps have joined.
+            let maximumPipes = 32
+            let permits = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(maximumPipes))
+            for _ in 0..<maximumPipes { permits.continuation.yield(()) }
+            defer { permits.continuation.finish() }
+            for await _ in permits.stream {
+                try Task.checkCancellation()
                 let pipe = try await listener.accept()
                 do {
                     let closed = try await accept(pipe.file)
@@ -89,8 +96,12 @@ public struct TailcatSSHListener: Sendable {
                     Task {
                         await closed()
                         await pipe.close()
+                        permits.continuation.yield(())
                     }
-                } catch { await pipe.close() }
+                } catch {
+                    await pipe.close()
+                    permits.continuation.yield(())
+                }
             }
         } catch {
             await peer.close()

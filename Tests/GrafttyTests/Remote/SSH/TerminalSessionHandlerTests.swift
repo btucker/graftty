@@ -20,6 +20,39 @@ import XCTest
 /// lands, and the side-effect assertions poll thread-safe fakes — no busy-poll
 /// of the embedded loop, no race.
 final class TerminalSessionHandlerTests: XCTestCase {
+    /// @spec REMOTE-9.29: When a paged-v3 terminal receives a control frame before its attach request, the host shall close the child channel.
+    func testPagedV3RequiresAttachFirst() async throws {
+        let handler = TerminalSessionHandler(streamFactory: { _, _ in throw FactoryError.notFound },
+            ownershipStore: .init(), ownershipBroadcaster: .init(), deviceID: .init(value: "viewer"),
+            singleRTTAttach: true)
+        let channel = try await Self.channel(handler)
+        try await sendControlEnvelope(channel, .pause)
+        XCTAssertFalse(channel.isActive)
+        _ = try? await channel.finish()
+    }
+
+    /// @spec REMOTE-9.30: While a paged-v3 terminal attach is pending, the host shall accept at most sixteen trailing control frames and one MiB of trailing wire data.
+    func testPagedV3TrailingFrameLimits() async throws {
+        for testBytes in [false, true] {
+            let gate = BlockingSendGate()
+            let handler = TerminalSessionHandler(streamFactory: { _, _ in await gate.wait(); return EchoStream() },
+                ownershipStore: .init(), ownershipBroadcaster: .init(), deviceID: .init(value: "viewer"),
+                singleRTTAttach: true)
+            let channel = try await Self.channel(handler)
+            let attach = try TerminalAttachRequest(sessionName: "test", cols: 80, rows: 24).encoded()
+            var packet = try XCTUnwrap(StdErrControlFraming.encode(attach))
+            let payload = Data(repeating: 0, count: testBytes ? (1 << 20) - 4 : 0)
+            let frame = try XCTUnwrap(StdErrControlFraming.encode(payload))
+            for _ in 0..<(testBytes ? 1 : 16) { packet.append(frame) }
+            try await channel.writeInbound(SSHChannelData(type: .stdErr, data: .byteBuffer(ByteBuffer(bytes: packet))))
+            XCTAssertTrue(channel.isActive)
+            try await sendControlEnvelope(channel, .pause)
+            XCTAssertFalse(channel.isActive)
+            await gate.release()
+            _ = try? await channel.finish()
+        }
+    }
+
     /// @spec TERM-12.62: When an SSH client requests binary-v1 paging before attachment, the host shall encode checkpoints and pages as binary while retaining JSON for clients that omit or request an unsupported encoding.
     func testBinaryPagingNegotiation() async throws {
         for encoding in [nil, "binary-v1", "future-version"] as [String?] {

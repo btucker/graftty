@@ -31,6 +31,7 @@ public final class TypedRequestHandler<Request: Decodable & Sendable, Response: 
     private let mutator: Mutator
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var inactive = false
+    private static var maximumPending: Int { 4 }
 
     public init(mutator: @escaping Mutator) {
         self.mutator = mutator
@@ -38,6 +39,10 @@ public final class TypedRequestHandler<Request: Decodable & Sendable, Response: 
 
     public func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         guard !inactive else { return }
+        guard tasks.count < Self.maximumPending else {
+            close(context)
+            return
+        }
         let bytes = Data(unwrapInboundIn(data).readableBytesView)
         let channel = context.channel
         let loop = context.eventLoop
@@ -49,11 +54,20 @@ public final class TypedRequestHandler<Request: Decodable & Sendable, Response: 
             let body = await Self.respond(to: bytes, using: mutator)
             loop.execute {
                 self?.tasks[id] = nil
-                // A closed channel drops the write, which is correct for
-                // an RPC response nobody is waiting for.
-                if let body { channel.writeAndFlush(channel.allocator.buffer(bytes: body), promise: nil) }
+                if let body, self?.inactive == false {
+                    channel.writeAndFlush(channel.allocator.buffer(bytes: body), promise: nil)
+                }
             }
         }
+    }
+
+    public func errorCaught(context: ChannelHandlerContext, error: any Error) {
+        close(context)
+    }
+
+    private func close(_ context: ChannelHandlerContext) {
+        inactive = true
+        context.close(promise: nil)
     }
 
     public func channelInactive(context: ChannelHandlerContext) {
@@ -101,20 +115,32 @@ public final class MultiplexedRequestHandler<Request: Decodable & Sendable, Resp
     private let mutator: Mutator
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var inactive = false
+    private var inFlightBytes = 0
+    private let maximumInFlightBytes: Int
     private static var maximumPending: Int { 256 }
 
-    public init(mutator: @escaping Mutator) {
+    public convenience init(mutator: @escaping Mutator) {
+        self.init(maximumInFlightBytes: 32 << 20, mutator: mutator)
+    }
+
+    init(maximumInFlightBytes: Int, mutator: @escaping Mutator) {
+        self.maximumInFlightBytes = maximumInFlightBytes
         self.mutator = mutator
     }
 
     public func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         guard !inactive else { return }
-        let raw = Data(unwrapInboundIn(data).readableBytesView)
+        let buffer = unwrapInboundIn(data)
+        let cost = buffer.readableBytes
+        guard tasks.count < Self.maximumPending, cost <= maximumInFlightBytes - inFlightBytes else {
+            close(context)
+            return
+        }
+        let raw = Data(buffer.readableBytesView)
         guard let envelope = try? TeamRPCEnvelope.decodeAuto(raw),
               envelope.kind == .request,
-              tasks.count < Self.maximumPending,
               tasks[envelope.requestID] == nil else {
-            context.close(promise: nil)
+            close(context)
             return
         }
         let channel = context.channel
@@ -122,6 +148,7 @@ public final class MultiplexedRequestHandler<Request: Decodable & Sendable, Resp
         let mutator = self.mutator
         let requestID = envelope.requestID
         let payload = envelope.payload
+        inFlightBytes += cost
         tasks[requestID] = Task { [weak self] in
             var framedReply: Data?
             do {
@@ -140,6 +167,7 @@ public final class MultiplexedRequestHandler<Request: Decodable & Sendable, Resp
             }
             let reply = framedReply
             loop.execute {
+                self?.inFlightBytes -= cost
                 self?.tasks[requestID] = nil
                 if let reply, self?.inactive == false {
                     channel.writeAndFlush(channel.allocator.buffer(bytes: reply), promise: nil)
@@ -149,6 +177,11 @@ public final class MultiplexedRequestHandler<Request: Decodable & Sendable, Resp
     }
 
     public func errorCaught(context: ChannelHandlerContext, error: any Error) {
+        close(context)
+    }
+
+    private func close(_ context: ChannelHandlerContext) {
+        inactive = true
         context.close(promise: nil)
     }
 

@@ -74,6 +74,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
     private var initialVisibility: TerminalVisibility = .visible
     private var pendingAttachHello: WebControlEnvelope?
     private var pendingResumeCursor: TerminalResumeCursor?
+    private var preAttachWireBytes = 0
     private var pendingPreAttachFrames: [Data] = []
     private var streamHub: TerminalStreamHub?
     private var activeSessionName: String?
@@ -302,7 +303,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
             }
 
         case let shellEvent as SSHChannelRequestEvent.ShellRequest:
-            guard isCollecting else {
+            guard isCollecting, !singleRTTAttach else {
                 // SSH-1.24: a channel attaches once. A second attach would
                 // replace the stream and coordinator without releasing them.
                 if shellEvent.wantReply {
@@ -1364,23 +1365,32 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
     private func ingestStdErr(_ data: Data, channel: Channel) {
         guard !stdErrPoisoned else { return }
         stdErrDecoder.append(data)
-        if singleRTTAttach, isCollecting {
+        if singleRTTAttach, coordinator == nil {
+            preAttachWireBytes += data.count
             let (frames, oversized) = stdErrDecoder.drain()
-            for (index, payload) in frames.enumerated() {
-                if isCollecting, let req = TerminalAttachRequest.decode(payload) {
-                    applyAttachRequest(req, channel: channel)
-                    if index + 1 < frames.count {
-                        pendingPreAttachFrames.append(contentsOf: frames[(index + 1)...])
-                    }
-                    break
-                } else {
-                    pendingPreAttachFrames.append(payload)
-                }
-            }
-            if oversized {
+            guard !oversized else {
                 poisonStdErr(channel: channel)
                 return
             }
+            var trailing = frames[...]
+            var request: TerminalAttachRequest?
+            if isCollecting, let first = trailing.popFirst() {
+                guard let attach = TerminalAttachRequest.decode(first) else {
+                    poisonStdErr(channel: channel)
+                    return
+                }
+                request = attach
+                preAttachWireBytes -= first.count + 4
+            }
+            // A fragmented attach can itself occupy one complete frame. Once
+            // decoded, charge only trailing frames, including partial wire data.
+            let byteLimit = isCollecting && request == nil ? Int(StdErrControlFraming.maxFrameLength) + 4 : 1 << 20
+            guard preAttachWireBytes <= byteLimit, trailing.count <= 16 - pendingPreAttachFrames.count else {
+                poisonStdErr(channel: channel)
+                return
+            }
+            pendingPreAttachFrames.append(contentsOf: trailing)
+            if let request { applyAttachRequest(request, channel: channel) }
         } else if coordinator != nil {
             drainControlFrames(channel: channel)
         }
@@ -1644,7 +1654,9 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
     private func poisonStdErr(channel: Channel) {
         stdErrPoisoned = true
         stdErrDecoder.reset()
-        guard receivedHello || pagedFactory != nil else { return }
+        pendingPreAttachFrames.removeAll()
+        if singleRTTAttach, coordinator == nil { attachment = .closed }
+        guard receivedHello || pagedFactory != nil || singleRTTAttach else { return }
         channel.close(promise: nil)
     }
 
