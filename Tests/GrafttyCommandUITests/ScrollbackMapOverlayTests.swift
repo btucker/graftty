@@ -1499,8 +1499,10 @@ struct ScrollbackMapRebuildTests {
         // 3. Fallback backend (scrollbackState() == nil) still supports incremental appends
         // when firstRowText() and viewportLength remain unchanged.
         terminal.stateProvider = nil
+        terminal.rows.swapAt(45, 46)
         model.terminalHistoryDidChange()
-        await waitUntil { terminal.firstRowReads > 0 }
+        await waitUntil { model.map?.row(for: firstInput.id.uuidString) == 46 }
+        #expect(terminal.firstRowReads > 0)
         let readsBeforeFallbackAppend = terminal.reads
         terminal.rows.append(contentsOf: Array(repeating: "fallback output", count: 30))
         terminal.rows.append("> fourth fallback message")
@@ -1511,7 +1513,7 @@ struct ScrollbackMapRebuildTests {
         await waitUntil { model.map?.row(for: fourthInput.id.uuidString) != nil }
         #expect(terminal.reads == readsBeforeFallbackAppend + 1)
         #expect((terminal.readRanges.last?.lowerBound ?? 0) > 500)
-        #expect(model.map?.row(for: firstInput.id.uuidString) == 45)
+        #expect(model.map?.row(for: firstInput.id.uuidString) == 46)
         #expect(model.map?.row(for: fourthInput.id.uuidString) == terminal.rows.count - 1)
     }
 }
