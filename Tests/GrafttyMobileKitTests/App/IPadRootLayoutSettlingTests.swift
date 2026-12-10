@@ -94,6 +94,174 @@ struct IPadRootLayoutSettlingTests {
         #expect(fixture.state.selectedHostId == fixture.store.hosts.first?.id)
     }
 
+    @Test("@spec IPAD-1.45: When the regular-width mobile split layout mounts cold, the application shall settle its committed split geometry within a bounded layout pass budget without detaching the root controller.", arguments: [true, false], [true, false])
+    func coldRegularMountSettlesWithinPassBudget(sidebarShown: Bool, hasHost: Bool) async throws {
+        let fixture = try SplitLayoutFixture(sidebarShown: sidebarShown, hasHost: hasHost)
+        defer { fixture.cleanUp() }
+        fixture.debounce = ManualSidebarWidthDebounce()
+        await fixture.unlock()
+
+        let host = LayoutPassHost(rootView: fixture.root)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1194, height: 834))
+        window.traitOverrides.horizontalSizeClass = .regular
+        window.traitOverrides.verticalSizeClass = .compact
+        host.limit = 24
+        host.layoutDeadline = .now + .seconds(layoutObservationTimeout)
+        host.onLimit = { [weak window] in window?.isHidden = true; window?.rootViewController = nil }
+        defer { window.isHidden = true; window.rootViewController = nil }
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+
+        let mode: UISplitViewController.DisplayMode = sidebarShown ? .oneBesideSecondary : .secondaryOnly
+        let visibility: NavigationSplitViewVisibility = sidebarShown ? .all : .detailOnly
+        let state = fixture.state
+        try await awaitCommittedLayout("The cold regular-width split layout settled") {
+            guard window.rootViewController != nil else { return true }
+            guard host.passes > 0,
+                  let split = firstSplitView(in: host),
+                  split.viewIfLoaded?.window === window,
+                  split.viewController(for: .secondary)?.viewIfLoaded?.window === window else { return false }
+            return host.traitCollection.horizontalSizeClass == .regular
+                && host.traitCollection.verticalSizeClass == .compact
+                && host.view.bounds.size == window.bounds.size
+                && split.displayMode == mode
+                && state.columnVisibility == visibility
+                && abs(state.navigationWindowWidth - host.view.safeAreaLayoutGuide.layoutFrame.width) < 1
+        }
+        try #require(window.rootViewController === host, "Cold regular-width mount exceeded the \(host.limit)-pass layout budget (passes=\(host.passes))")
+        #expect(host.passes <= host.limit)
+    }
+
+    @Test("Regular-width split layout syncs column visibility and theme interface style")
+    func columnVisibilityAndThemeStyleSyncWithSplitController() async throws {
+        let fixture = try SplitLayoutFixture(sidebarShown: true, hasHost: true)
+        defer { fixture.cleanUp() }
+        fixture.debounce = ManualSidebarWidthDebounce()
+        await fixture.unlock()
+
+        let host = LayoutPassHost(rootView: fixture.root)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1194, height: 834))
+        window.traitOverrides.horizontalSizeClass = .regular
+        window.traitOverrides.verticalSizeClass = .compact
+        host.limit = 48
+        host.onLimit = { [weak window] in window?.isHidden = true; window?.rootViewController = nil }
+        defer { window.isHidden = true; window.rootViewController = nil }
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+
+        try await awaitCommittedLayout("Initial split mounted with sidebar shown") {
+            if window.rootViewController == nil { return true }
+            guard let split = firstSplitView(in: host) else { return false }
+            return split.displayMode == .oneBesideSecondary
+                && split.overrideUserInterfaceStyle == .dark
+                && split.showsSecondaryOnlyButton
+                && split.preferredSplitBehavior == .tile
+        }
+        try #require(window.rootViewController === host)
+        let split = try #require(firstSplitView(in: host))
+
+        let primaryNav = try #require(split.viewController(for: .primary) as? UINavigationController)
+        let secondaryNav = try #require(split.viewController(for: .secondary) as? UINavigationController)
+        #expect(primaryNav.topViewController?.navigationItem.leftItemsSupplementBackButton == true)
+        #expect(secondaryNav.topViewController?.navigationItem.leftItemsSupplementBackButton == true)
+
+        fixture.state.columnVisibility = .detailOnly
+        try await awaitCommittedLayout("Programmatic collapse hides sidebar") {
+            window.rootViewController == nil || split.displayMode == .secondaryOnly
+        }
+        try #require(window.rootViewController === host)
+
+        fixture.state.columnVisibility = .all
+        try await awaitCommittedLayout("Programmatic expand restores sidebar") {
+            window.rootViewController == nil || split.displayMode == .oneBesideSecondary
+        }
+        try #require(window.rootViewController === host)
+
+        // UIKit-initiated hide/show syncs back to appState.columnVisibility.
+        split.hide(.primary)
+        try await awaitCommittedLayout("UIKit hide syncs detailOnly to appState") {
+            window.rootViewController == nil || (split.displayMode == .secondaryOnly && fixture.state.columnVisibility == .detailOnly)
+        }
+        try #require(window.rootViewController === host)
+
+        split.show(.primary)
+        try await awaitCommittedLayout("UIKit show syncs all to appState") {
+            window.rootViewController == nil || (split.displayMode == .oneBesideSecondary && fixture.state.columnVisibility == .all)
+        }
+        try #require(window.rootViewController === host)
+
+        fixture.state.theme = GhosttyThemeColors(parsingConfigText: "background = #ffffff\nforeground = #111111\n")
+        try await awaitCommittedLayout("Light theme updates split overrideUserInterfaceStyle") {
+            window.rootViewController == nil || split.overrideUserInterfaceStyle == .light
+        }
+        #expect(window.rootViewController === host)
+    }
+
+    @Test("RegularSplitView forwards defaultAppStorage, applies theme colorScheme, and keeps UIKit per-column horizontalSizeClass")
+    func splitColumnsForwardStorageAndPreserveColumnSizeClass() async throws {
+        let suite = "split-env-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("isolated-value", forKey: "regularSplitEnvProbe")
+
+        @MainActor
+        final class ProbeBox {
+            var storageValue: String?
+            var sidebarHorizontalClass: UserInterfaceSizeClass?
+            var sidebarColorScheme: ColorScheme?
+        }
+        let box = ProbeBox()
+
+        struct SidebarEnvProbe: View {
+            @AppStorage("regularSplitEnvProbe") private var value = "missing"
+            @Environment(\.horizontalSizeClass) private var sizeClass
+            @Environment(\.colorScheme) private var colorScheme
+            let box: ProbeBox
+            var body: some View {
+                Color.clear
+                    .onAppear {
+                        box.storageValue = value
+                        box.sidebarHorizontalClass = sizeClass
+                        box.sidebarColorScheme = colorScheme
+                    }
+                    .onChange(of: sizeClass) { _, next in box.sidebarHorizontalClass = next }
+                    .onChange(of: colorScheme) { _, next in box.sidebarColorScheme = next }
+            }
+        }
+
+        let root = RegularSplitView(
+            columnVisibility: .constant(.all),
+            minSidebarWidth: 220,
+            idealSidebarWidth: 320,
+            maxSidebarWidth: 676,
+            isDarkTheme: true
+        ) {
+            SidebarEnvProbe(box: box)
+        } detail: {
+            Color.clear
+        }
+        .defaultAppStorage(defaults)
+
+        let host = LayoutPassHost(rootView: root)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1194, height: 834))
+        // Force opposite OS appearance on the host window to confirm columns still receive isDarkTheme.
+        window.overrideUserInterfaceStyle = .light
+        window.traitOverrides.horizontalSizeClass = .regular
+        window.traitOverrides.verticalSizeClass = .regular
+        defer { window.isHidden = true; window.rootViewController = nil }
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+
+        try await awaitCommittedLayout("Sidebar probe received storage, dark colorScheme, and compact column trait") {
+            box.storageValue == "isolated-value"
+                && box.sidebarHorizontalClass == .compact
+                && box.sidebarColorScheme == .dark
+        }
+        #expect(box.storageValue == "isolated-value")
+        #expect(box.sidebarHorizontalClass == .compact)
+        #expect(box.sidebarColorScheme == .dark)
+    }
+
     private func firstSplitView(in controller: UIViewController) -> UISplitViewController? {
         (controller as? UISplitViewController) ?? controller.children.lazy.compactMap { firstSplitView(in: $0) }.first
     }

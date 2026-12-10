@@ -28,15 +28,28 @@ enum AntigravityRPCError: Error, Equatable {
 
 #if os(macOS)
 /// Reaches the Connect-RPC server an `agy` process runs on a loopback port.
-struct AntigravityHTTPRPC: AntigravityRPC {
+final class AntigravityHTTPRPC: AntigravityRPC {
     let port: Int
     let token: String
+    let pid: Int32
+    let processStart: Int64
+    private let session = AntigravityAgentClient.loopbackSession(resourceTimeout: 24 * 60 * 60)
+
+    init(port: Int, token: String, pid: Int32, processStart: Int64) {
+        self.port = port
+        self.token = token
+        self.pid = pid
+        self.processStart = processStart
+    }
+
+    deinit { session.invalidateAndCancel() }
 
     func call(_ method: String, _ body: Data) async throws -> Data {
         var request = try request(method, contentType: "application/json")
         request.timeoutInterval = 15
         request.httpBody = body
-        let (data, response) = try await Self.session.data(for: request)
+        try verifyServer()
+        let (data, response) = try await session.data(for: request)
         try Self.validate(response, body: data)
         return data
     }
@@ -56,7 +69,8 @@ struct AntigravityHTTPRPC: AntigravityRPC {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let (bytes, response) = try await Self.session.bytes(for: request)
+                    try verifyServer()
+                    let (bytes, response) = try await session.bytes(for: request)
                     if let http = response as? HTTPURLResponse, http.statusCode != 200 {
                         throw AntigravityAgentClientError.http(status: http.statusCode, body: "")
                     }
@@ -102,12 +116,11 @@ struct AntigravityHTTPRPC: AntigravityRPC {
         }
     }
 
-    /// No cache, cookies, or proxy: the only peer is a loopback server.
-    private static let session: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.connectionProxyDictionary = [:]
-        configuration.timeoutIntervalForResource = 24 * 60 * 60
-        return URLSession(configuration: configuration)
-    }()
+    private func verifyServer() throws {
+        guard AntigravityServerBinder.ownsLoopbackPort(port, pid: pid, start: processStart) else {
+            throw AgentChatHostError.missingCredential
+        }
+    }
+
 }
 #endif

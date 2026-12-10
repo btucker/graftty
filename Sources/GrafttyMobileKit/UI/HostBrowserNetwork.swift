@@ -50,7 +50,7 @@ final class HostBrowserNetwork {
         _ = try await startForwarders(url: url, hostID: hostID, callbackHost: callbackHost, connect: connect)
     }
 
-    func start(url: URL, dataStoreIdentifier: UUID, callbackHost: String? = nil,
+    func start(url: URL, dataStoreIdentifier: UUID, callbackHost: String? = nil, proxyHost: String? = nil,
                connect: @escaping Connector) async throws -> WKWebViewConfiguration {
         let operation = try await startForwarders(url: url, hostID: dataStoreIdentifier, callbackHost: callbackHost, connect: connect)
         if callbackHost != nil {
@@ -64,7 +64,8 @@ final class HostBrowserNetwork {
             ownedProxyLease = lease
             try checkCurrent(operation)
             proxyLease = lease
-            return HostBrowserProxyConfiguration.make(proxy: lease.proxy, port: lease.port, dataStoreIdentifier: dataStoreIdentifier)
+            return HostBrowserProxyConfiguration.make(proxy: lease.proxy, port: lease.port,
+                dataStoreIdentifier: dataStoreIdentifier, proxyHost: proxyHost)
         } catch {
             ownedProxyLease?.release()
             if self.operation == operation { stop() }

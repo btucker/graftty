@@ -216,6 +216,7 @@ final class WorktreeMonitorBridge: WorktreeMonitorDelegate {
         let store = statsStore
         let remoteBranchStore = remoteBranchStore
         Task { @MainActor [self] in
+            let observedAt = ContinuousClock.now
             guard let repo = binding.wrappedValue.repos.first(where: {
                 $0.path == repoPath && $0.isGitTracked
             }) else { return }
@@ -227,16 +228,26 @@ final class WorktreeMonitorBridge: WorktreeMonitorDelegate {
             let running = repo.worktrees
                 .filter { $0.state == .running }
                 .map { (path: $0.path, branch: $0.branch) }
-            await store.handleOriginRefChange(repoPath: repoPath, worktrees: running)
+            let disposition = await store.handleOriginRefChange(repoPath: repoPath, worktrees: running)
             // Re-check repository presence after the off-main fingerprint
             // suspension so teardown cannot be resurrected by a late refresh.
             guard binding.wrappedValue.repos.contains(where: {
                 $0.path == repoPath && $0.isGitTracked
             }) else { return }
+            // When `performRepoFetch` already captured this exact on-disk
+            // origin-ref state, accept any shared `RemoteBranchStore` scan
+            // started at or after `completedAt` (already stored or in flight)
+            // instead of forcing a duplicate `for-each-ref` scan.
+            let branchMinStart: ContinuousClock.Instant
+            if case .reusedFetch(let completedAt) = disposition {
+                branchMinStart = completedAt
+            } else {
+                branchMinStart = observedAt
+            }
             // The ref store delivers the transition even when its polling scan
             // observes the push just before this FSEvent arrives.
             if remoteBranchStore.branchesByRepo[repoPath] == nil { initialOriginEvents.insert(repoPath) }
-            remoteBranchStore.refresh(repoPath: repoPath)
+            remoteBranchStore.refresh(repoPath: repoPath, minStartedAt: branchMinStart)
         }
     }
 
@@ -322,12 +333,13 @@ final class WorktreeMonitorBridge: WorktreeMonitorDelegate {
                     binding.wrappedValue.repos[repoIdx].worktrees[wtIdx].branch = match.branch
                 }
             }
+            let observedAt = ContinuousClock.now
             store.refreshAutoTracking(repoPath: repoPath)
             if binding.wrappedValue.repos[repoIdx].worktrees[wtIdx].state.hasOnDiskWorktree {
                 store.refresh(worktreePath: worktreePath, repoPath: repoPath, branch: match.branch)
             }
             prStore.clear(worktreePath: worktreePath)
-            remoteBranchStore.refresh(repoPath: repoPath) {
+            remoteBranchStore.refresh(repoPath: repoPath, minStartedAt: observedAt) {
                 guard let repo = binding.wrappedValue.repos.first(where: { $0.path == repoPath }),
                       let wt = repo.worktrees.first(where: {
                           $0.path == worktreePath && $0.state.hasOnDiskWorktree

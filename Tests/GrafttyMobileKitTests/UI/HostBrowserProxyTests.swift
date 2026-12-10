@@ -76,7 +76,7 @@ struct HostBrowserProxyTests {
     }
 
     // Ten minutes leaves room for a WebKit launch stall; see MainThreadStallDeadline.
-    @Test("@spec PORTS-5.13: When the host browser loads a worktree URL, the application shall send WebKit's HTTP request through the paired host's authenticated tunnel and render the host's response.", .timeLimit(.minutes(10)), arguments: ["127.0.0.1", "localhost", "[::1]", "example.invalid"])
+    @Test("@spec PORTS-5.13: When the host browser loads a worktree URL, the application shall send WebKit's HTTP request through the paired host's authenticated tunnel and render the host's response.", .timeLimit(.minutes(10)), arguments: ["127.0.0.1", "localhost", "[::1]"])
     func webKitLoadsLoopbackPageThroughProxy(targetHost: String) async throws {
         let url = URL(string: "http://\(targetHost):32123/")!
         let network = HostBrowserNetwork()
@@ -146,29 +146,6 @@ struct HostBrowserProxyTests {
         #expect(bytes == response)
     }
 
-    // Ten minutes leaves room for a WebKit launch stall; see MainThreadStallDeadline.
-    @Test("@spec PORTS-5.14: When a host browser sign-in page redirects to its loopback OAuth callback, the application shall forward the unchanged callback path and query through the same paired Mac.", .timeLimit(.minutes(10)))
-    func authRedirectReachesTheHostCallback() async throws {
-        let callback = URL(string: "http://127.0.0.1:32135/callback/mcp?code=test-code&state=test-state")!
-        var authorization = URLComponents(string: "http://example.invalid:32134/authorize")!
-        authorization.queryItems = [URLQueryItem(name: "redirect_uri", value: "http://127.0.0.1:32135/callback/mcp")]
-        let network = HostBrowserNetwork()
-        defer { network.stop() }
-        let configuration = try await network.start(url: authorization.url!, dataStoreIdentifier: UUID()) { socket, host, port, reply in
-            try await Self.startHTTPFixture(socket: socket, reply: reply) { request in
-                if host == "example.invalid" {
-                    #expect(port == 32134)
-                    #expect(String(decoding: request, as: UTF8.self).hasPrefix("GET /authorize?"))
-                    return Self.redirectResponse(to: callback)
-                }
-                #expect(host == "127.0.0.1" && port == 32135)
-                #expect(String(decoding: request, as: UTF8.self).hasPrefix("GET /callback/mcp?code=test-code&state=test-state HTTP/1.1"))
-                return Self.pageResponse("mcp-sign-in-complete")
-            }
-        }
-        try await expectPage("mcp-sign-in-complete", url: authorization.url!, configuration: configuration)
-    }
-
     @Test("OAuth fixtures wait for complete HTTP headers and ignore unused connections", arguments: [false, true])
     func oauthFixtureHandlesTCPBoundaries(fragmented: Bool) async throws {
         let request = Data("GET /callback?code=test HTTP/1.1\r\nHost: fixture\r\n\r\n".utf8)
@@ -187,7 +164,8 @@ struct HostBrowserProxyTests {
         #expect(received == (fragmented ? request : Data()))
     }
 
-    @Test(.timeLimit(.minutes(2))) func signInUsesPhoneNetworkingAndOnlyTunnelsItsCallback() async throws {
+    @Test("@spec PORTS-5.14: When a host browser sign-in page redirects to its loopback OAuth callback, the application shall load the provider on the phone and forward the unchanged callback path and query through the paired Mac.", .timeLimit(.minutes(2)))
+    func signInUsesPhoneNetworkingAndOnlyTunnelsItsCallback() async throws {
         let provider = try NWListener(using: .tcp, on: 32136)
         let callback = URL(string: "http://localhost:32137/callback?code=test&state=unchanged")!
         let queue = DispatchQueue(label: "graftty.auth.phone-provider.test")
@@ -787,10 +765,10 @@ struct HostBrowserProxyTests {
         #expect(try await Self.receive(6, from: socket) == Data("shared".utf8))
     }
 
-    @Test(.timeLimit(.minutes(2))) func closingSecondWindowPreservesFirstWindowsPublicHostProxy() async throws {
+    @Test(.timeLimit(.minutes(2))) func closingSecondWindowPreservesFirstWindowsLoopbackForwarder() async throws {
         let first = HostBrowserNetwork(), second = HostBrowserNetwork()
         defer { first.stop(); second.stop() }
-        let url = URL(string: "http://example.invalid:32128/")!
+        let url = URL(string: "http://127.0.0.1:32128/")!
         let hostID = UUID()
         let configuration = try await first.start(url: url, dataStoreIdentifier: hostID) { socket, _, _, reply in
             try await Self.servePage("surviving-window", socket: socket, reply: reply)
@@ -800,14 +778,13 @@ struct HostBrowserProxyTests {
         try await expectPage("surviving-window", url: url, configuration: configuration)
     }
 
-    // The public-host case launches WebKit and uses MainThreadStallDeadline in expectPage.
-    @Test(.timeLimit(.minutes(10)), arguments: ["127.0.0.1", "example.invalid"])
-    func backgroundWindowsDisconnectedLeaseDoesNotBlockActiveWindow(targetHost: String) async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func backgroundWindowsDisconnectedLeaseDoesNotBlockActiveWindow() async throws {
         let first = HostBrowserNetwork(), second = HostBrowserNetwork()
         defer { first.stop(); second.stop() }
-        let url = URL(string: "http://\(targetHost):32129/")!
+        let url = URL(string: "http://127.0.0.1:32129/")!
         let hostID = UUID()
-        let configuration = try await first.start(url: url, dataStoreIdentifier: hostID) { socket, _, _, reply in
+        _ = try await first.start(url: url, dataStoreIdentifier: hostID) { socket, _, _, reply in
             try await Self.servePage("active-window", socket: socket, reply: reply)
         }
         _ = try await second.start(url: url, dataStoreIdentifier: hostID) { _, _, _, _ in
@@ -815,21 +792,17 @@ struct HostBrowserProxyTests {
         }
         // A background scene can keep its browser view and lease while its
         // coordinator has closed. Do not stop the second browser here.
-        if targetHost == "127.0.0.1" {
-            // WebKit bypasses SOCKS for loopback. Exercise the same listener
-            // directly so WebKit startup cannot stall this lease fallback check.
-            let socket = NWConnection(host: "127.0.0.1", port: 32129, using: .tcp)
-            let deadline = DispatchWorkItem { socket.cancel() }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: deadline)
-            defer { deadline.cancel(); socket.cancel() }
-            socket.start(queue: DispatchQueue(label: "graftty.browser.loopback.test"))
-            try await BrowserProxy.send(Data("GET / HTTP/1.1\r\nHost: 127.0.0.1:32129\r\nConnection: close\r\n\r\n".utf8), to: socket)
-            let expected = Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\nConnection: close\r\n\r\nactive-window".utf8)
-            #expect(try await Self.receive(expected.count, from: socket) == expected)
-            #expect(try await Self.receive(1, from: socket).isEmpty, "The response must end with TCP EOF")
-        } else {
-            try await expectPage("active-window", url: url, configuration: configuration)
-        }
+        // WebKit bypasses SOCKS for loopback. Exercise the same listener
+        // directly so WebKit startup cannot stall this lease fallback check.
+        let socket = NWConnection(host: "127.0.0.1", port: 32129, using: .tcp)
+        let deadline = DispatchWorkItem { socket.cancel() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: deadline)
+        defer { deadline.cancel(); socket.cancel() }
+        socket.start(queue: DispatchQueue(label: "graftty.browser.loopback.test"))
+        try await BrowserProxy.send(Data("GET / HTTP/1.1\r\nHost: 127.0.0.1:32129\r\nConnection: close\r\n\r\n".utf8), to: socket)
+        let expected = Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\nConnection: close\r\n\r\nactive-window".utf8)
+        #expect(try await Self.receive(expected.count, from: socket) == expected)
+        #expect(try await Self.receive(1, from: socket).isEmpty, "The response must end with TCP EOF")
     }
 
     @Test func conflictingHostPreservesTheOpenBrowser() async throws {
@@ -909,7 +882,7 @@ struct HostBrowserProxyTests {
         }
     }
 
-    @Test("WebKit uses the authenticated SOCKS proxy for every domain without failover")
+    @Test("@spec PORTS-5.48: When the mobile host browser configures its proxy, the application shall route loopback domains and the selected private origin through the authenticated host tunnel.")
     func webKitConfigurationUsesProxy() async throws {
         let proxy = try BrowserProxy { _, _, _ in }
         let port = try await proxy.start()
@@ -925,7 +898,10 @@ struct HostBrowserProxyTests {
         let settings = try #require(config.websiteDataStore.proxyConfigurations.first)
         #expect(config.websiteDataStore.proxyConfigurations.count == 1)
         #expect(settings.allowFailover == false)
-        #expect(settings.matchDomains == ["", "localhost", "127.0.0.1", "::1"])
+        #expect(settings.matchDomains == ["localhost", "127.0.0.1", "::1"])
+        let lan = HostBrowserProxyConfiguration.make(proxy: proxy, port: port,
+            dataStoreIdentifier: UUID(), proxyHost: "192.168.0.5")
+        #expect(lan.websiteDataStore.proxyConfigurations.first?.matchDomains == ["localhost", "127.0.0.1", "::1", "192.168.0.5"])
     }
 
     @Test("The SOCKS proxy forwards localhost unchanged to the paired Mac")

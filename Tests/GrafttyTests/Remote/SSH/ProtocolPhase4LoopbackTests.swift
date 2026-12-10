@@ -296,6 +296,129 @@ struct ProtocolPhase4LoopbackTests {
     }
 
     @Test("""
+    @spec REMOTE-36.14: When `TerminalSessionClient.closeAfterPause(flushTimeout:)` runs immediately before the parent SSH connection closes, the client shall flush `.pause` ahead of channel close within the bounded timeout so the host parks the warm stream in `TerminalWarmSessionStore` and replays only missed delta bytes on reconnect.
+    """, .timeLimit(.minutes(1)))
+    func closeAfterPauseFlushBeforeImmediateParentCloseParksWarmStream() async throws {
+        await TerminalWarmSessionStore.shared.evictAll()
+        let fx = try makeFixtureKeys()
+        let stream = ScriptablePagedStream()
+        let server = DirectSSHHostServer(
+            hostKey: fx.hostKey,
+            trustedPeerStore: fx.store,
+            streamFactory: { _, _ in DummyByteStream() },
+            pagedFactory: { _, _ in stream },
+            panesStateSubscribe: { _ in .init {} },
+            paneControlMutator: { _ in .ok },
+            displayOwnershipStore: .init()
+        )
+        let firstConn = DirectSSHHostConnection(clientKey: fx.clientKey, expectedHostFingerprint: fx.hostFP)
+        let secondConn = DirectSSHHostConnection(clientKey: fx.clientKey, expectedHostFingerprint: fx.hostFP)
+        let cleanup = {
+            await firstConn.close()
+            await secondConn.close()
+            await server.close()
+            await TerminalWarmSessionStore.shared.evictAll()
+            try? FileManager.default.removeItem(at: fx.tempDir)
+        }
+        do {
+            let port = try await server.start(host: "127.0.0.1", port: 0)
+            try await firstConn.connect(host: "127.0.0.1", port: port)
+
+            let hello = TerminalAttachHello(
+                clientID: DisplayClientID("ios-bg-race"),
+                kind: .ios,
+                role: .interactive,
+                visible: true,
+                cols: 80,
+                rows: 24
+            )
+            let terminal = try await firstConn.openTerminalSession(
+                sessionName: "s-bg-race",
+                preferPaged: true,
+                hello: hello
+            )
+            stream.yield(.checkpoint(.init(
+                incarnation: 88, id: 1, cols: 80, rows: 24,
+                ready: Data("READY".utf8),
+                hasPrimaryHistory: false, hasAlternateHistory: false
+            )))
+            stream.yield(.output(Data("PRE-BG\u{1b}[?2026l".utf8)))
+
+            var incarnation: UInt64 = 0
+            var mutationEpoch: UInt64 = 0
+            var received = Data()
+            while received.count < "PRE-BG\u{1b}[?2026l".utf8.count || incarnation == 0 {
+                let frame = try await terminal.receive()
+                switch frame {
+                case .text(let text):
+                    if case .streamSync(let inc, let epoch, _) = try? WebControlEnvelope.parse(Data(text.utf8)) {
+                        incarnation = inc
+                        mutationEpoch = epoch
+                    }
+                case .binary(let data):
+                    received.append(data)
+                default:
+                    break
+                }
+            }
+            let seqBeforeBackground = UInt64(received.count)
+
+            // Simulate iOS .background: await bounded pause flush, then IMMEDIATELY
+            // tear down the parent SSH transport with zero sleep in between.
+            await terminal.closeAfterPause(flushTimeout: .milliseconds(250))
+            await firstConn.close()
+
+            for _ in 0..<100 {
+                if await TerminalWarmSessionStore.shared.parkedCount > 0 { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(await TerminalWarmSessionStore.shared.parkedCount == 1)
+
+            let missed = Data("MISSED-IN-BG".utf8)
+            stream.yield(.output(missed))
+            try await Task.sleep(for: .milliseconds(40))
+
+            // Foreground on a brand new SSH connection and reclaim with delta only.
+            try await secondConn.connect(host: "127.0.0.1", port: port)
+            let resumed = try await secondConn.openTerminalSession(
+                sessionName: "s-bg-race",
+                preferPaged: true,
+                hello: hello,
+                resume: TerminalResumeCursor(
+                    incarnation: incarnation,
+                    mutationEpoch: mutationEpoch,
+                    lastSeq: seqBeforeBackground
+                )
+            )
+            var sawAck = false
+            var delta = Data()
+            while !sawAck || delta.count < missed.count {
+                let frame = try await resumed.receive()
+                switch frame {
+                case .text(let text):
+                    if case .resumeAck(let inc, let epoch, let fromSeq, let currentSeq) = try? WebControlEnvelope.parse(Data(text.utf8)) {
+                        #expect(inc == incarnation && epoch == mutationEpoch)
+                        #expect(fromSeq == seqBeforeBackground && currentSeq == seqBeforeBackground + UInt64(missed.count))
+                        sawAck = true
+                    }
+                case .binary(let data):
+                    delta.append(data)
+                case .paged(.checkpoint):
+                    Issue.record("reclaimed warm session must not resend full checkpoint")
+                default:
+                    break
+                }
+            }
+            #expect(delta == missed)
+            resumed.close()
+        } catch {
+            await cleanup()
+            throw error
+        }
+        await cleanup()
+    }
+
+    @Test("""
     @spec TERM-12.83: When a terminal client reports `visibility(.hidden)`, the host shall pause live PTY output streaming and replay only missed bytes on returning to `visible`; when `visibility(.preview)` is active, the host shall suppress raw live PTY streaming, throttle updates to delta bytes when missed output is small and fall back to compact viewport checkpoints on overflow or above threshold, and replay missed delta bytes on returning to `visible` before forcing a full checkpoint.
     """, .timeLimit(.minutes(1)))
     func visibilityHiddenPausesAndPreviewThrottlesToCheckpoints() async throws {

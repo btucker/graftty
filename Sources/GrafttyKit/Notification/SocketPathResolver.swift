@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 
 /// Single source of truth for how Graftty components resolve the
 /// control-socket path. Both the CLI (for sending messages) and the
@@ -29,4 +32,29 @@ public enum SocketPathResolver {
         #endif
         return defaultDirectory.appendingPathComponent("graftty.sock").path
     }
+    #if canImport(Darwin)
+    /// Existing Mac installations used the app state directory for the socket
+    /// without giving the directory a private mode.
+    public static func prepareMacDefaultDirectory() throws {
+        let directory = AppState.defaultDirectory
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                   attributes: [.posixPermissions: 0o700])
+            let fd = try LocalIPC.openOwnedDirectory(directory.path, disallowedMode: 0o022)
+            defer { close(fd) }
+            guard fchmod(fd, 0o700) == 0 else { throw LocalIPC.posixError() }
+        } catch let error as POSIXError {
+            throw SocketServerError.socketSetupFailed(errno: error.code.rawValue)
+        } catch {
+            let underlying = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError
+            let code: Int32
+            if let underlying, underlying.domain == NSPOSIXErrorDomain, let value = Int32(exactly: underlying.code) {
+                code = value
+            } else {
+                code = EIO
+            }
+            throw SocketServerError.socketSetupFailed(errno: code)
+        }
+    }
+    #endif
 }

@@ -46,10 +46,10 @@ struct WorktreeAdd: ParsableCommand {
 
         By default, the command returns once the app accepts creation and
         prints the pending operation ID and stable message address. The app
-        waits for Git and its hooks to finish, then launches the agent even
+        waits for Git to finish, then launches the agent even
         after this CLI exits. Use --wait to block until launch is accepted.
-        Inspect progress and recent Git/hook output with `graftty worktree status <operation-id>`.
-        Creation does not resume after a host restart; Git/hooks may still run.
+        Inspect progress and recent Git output with `graftty worktree status <operation-id>`.
+        After a host restart, Git may still be running. Pane launch stays interrupted.
         Initial agent prompts are also saved in the worktree's durable inbox
         so an agent launched later can recover the task.
         Send guidance with `graftty team send --stdin <address>`; messages
@@ -88,7 +88,7 @@ struct WorktreeAdd: ParsableCommand {
     @Option(name: .long, help: "Exact shell command to launch instead of --agent")
     var command: String?
 
-    @Flag(name: .long, help: "Wait until Git hooks finish and the pane accepts the launch command")
+    @Flag(name: .long, help: "Wait until Git finishes and the pane accepts the launch command")
     var wait: Bool = false
 
     @Flag(name: .long, help: "Return once creation is accepted, then create and launch in the app (default)")
@@ -432,7 +432,7 @@ struct WorktreeAdd: ParsableCommand {
 
 struct WorktreeStatus: ParsableCommand {
     static let configuration = CommandConfiguration(commandName: "status",
-        abstract: "Inspect worktree creation progress and recent Git/hook output")
+        abstract: "Inspect worktree creation progress and recent Git output")
 
     @Argument(help: "Operation ID printed by worktree add")
     var operationID: String

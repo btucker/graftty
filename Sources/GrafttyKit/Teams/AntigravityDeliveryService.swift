@@ -9,6 +9,9 @@ public final class AntigravityDeliveryService: Sendable {
         agentReachability: @escaping @Sendable (TeamPresenceRecord) -> Bool,
         client: AntigravityAgentClienting = AntigravityAgentClient(),
         readToken: @escaping @Sendable (String) -> String? = { AntigravityServerBinder.readToken(atPath: $0) },
+        ownsLoopbackPort: @escaping @Sendable (Int, Int32, Int64?) -> Bool = {
+            AntigravityServerBinder.ownsLoopbackPort($0, pid: $1, start: $2)
+        },
         eventLog: TeamEventLog? = TeamEventLog.defaultLog(),
         wakeBeforeDelivery: @escaping @Sendable (String) -> Bool = { _ in true }
     ) {
@@ -22,7 +25,7 @@ public final class AntigravityDeliveryService: Sendable {
                 kind: .nativePeerDeliveryAttempt,
                 runtime: .antigravity
             ),
-            transport: AntigravityTransport(client: client, readToken: readToken)
+            transport: AntigravityTransport(client: client, readToken: readToken, ownsLoopbackPort: ownsLoopbackPort)
         )
     }
 
@@ -40,6 +43,7 @@ struct AntigravityTransport: TeamDeliveryTransport {
     let runtime = TeamHookRuntime.antigravity
     let client: any AntigravityAgentClienting
     let readToken: @Sendable (String) -> String?
+    let ownsLoopbackPort: @Sendable (Int, Int32, Int64?) -> Bool
 
     /// Every arrival is fanned at this transport; skip the wake and
     /// directory build when no bound Antigravity server can exist.
@@ -63,8 +67,12 @@ struct AntigravityTransport: TeamDeliveryTransport {
         }
         guard !pending.isEmpty else { return .pending(nil) }
         let detail = ["agentID": agent.id.rawValue]
-        guard let token = readToken(tokenPath) else {
+        guard (tokenPath as NSString).lastPathComponent == "\(agent.pid).token",
+              let token = readToken(tokenPath) else {
             return .pending(.init(outcome: "skipped_missing_credential", detail: detail))
+        }
+        guard ownsLoopbackPort(port, agent.pid, agent.processStartTimeMicroseconds) else {
+            return .pending(.init(outcome: "skipped_unverified_server", detail: detail))
         }
         do {
             try await client.send(

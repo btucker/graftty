@@ -4,46 +4,37 @@ import Testing
 
 @Suite("CodexAppServerClient", .serialized)
 struct CodexAppServerClientTests {
-    @Test("@spec PERF-1.53: When a Codex registration fits a native Unix socket address, the Mac shall query its thread activity directly without launching a proxy.")
+    @Test("@spec PERF-1.53: When Codex thread activity is queried, the Mac shall use the verified Unix socket directly.")
     func readsActivityOverUnixSocket() async throws {
-        let directory = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let socket = directory.appendingPathComponent("provider.sock")
-        let fake = try makeFakeProxy(threads: [], cwd: "/repo", sleepResponses: [
+        let fake = try makeFakeServer(threads: [], cwd: "/repo", sleepResponses: [
             "thread/read": ["result": ["thread": ["id": "exact", "cwd": "/repo", "status": ["type": "active", "activeFlags": []]]]]
         ])
-        defer { try? FileManager.default.removeItem(at: fake.binaryPath.deletingLastPathComponent()) }
-        let server = Process()
-        server.executableURL = URL(fileURLWithPath: "/usr/bin/ruby")
-        server.arguments = ["--disable-gems", "-rsocket", "-e", """
-            socket = UNIXServer.new(ARGV.shift).accept
-            STDIN.reopen(socket)
-            STDOUT.reopen(socket)
-            exec(ARGV.shift)
-            """, socket.path, fake.binaryPath.path]
-        try server.run()
-        defer { if server.isRunning { server.terminate() } }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while !FileManager.default.fileExists(atPath: socket.path), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
         let client = CodexAppServerClient(timeout: 2)
-        #expect(await client.turnLiveness(binaryPath: "/unavailable", socketPath: socket.path,
+        #expect(await client.turnLiveness(socketPath: fake.socket.path,
                                           expectedCWD: "/repo", target: .init(threadID: "exact", activeTurnID: nil)) == .busy)
         #expect(try methods(in: fake.recordedRequests()) == ["initialize", "initialized", "thread/read"])
     }
 
-    @Test func usesProviderProxyForLongSocketPaths() async throws {
-        let fake = try makeFakeProxy(threads: [], cwd: "/repo", sleepResponses: [
+    @Test("@spec AGENT-6.245: When the application connects to a registered Codex app server, it shall require a user-owned Unix socket in a directory with mode 0700 and verify that the peer has the application's effective user ID.")
+    func refusesAnInsecureCodexSocketDirectory() async throws {
+        let fake = try makeFakeServer(threads: [], cwd: "/repo")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.directory.path)
+        let client = CodexAppServerClient(timeout: 1)
+        await #expect(throws: (any Error).self) {
+            try await client.deliver(socketPath: fake.socket.path, expectedCWD: "/repo", message: "hello")
+        }
+        #expect(!FileManager.default.fileExists(atPath: fake.handshakePath.path))
+    }
+
+    @Test func connectsToTheResolvedEndpointOfALongSocketAlias() async throws {
+        let fake = try makeFakeServer(threads: [], cwd: "/repo", sleepResponses: [
             "thread/read": ["result": ["thread": ["id": "exact", "cwd": "/repo", "status": ["type": "idle"]]]]
         ])
-        defer { try? FileManager.default.removeItem(at: fake.binaryPath.deletingLastPathComponent()) }
-        let path = "/tmp/" + String(repeating: "s", count: 128)
+        let aliasFile = fake.directory.appendingPathComponent(String(repeating: "s", count: 128))
+        try FileManager.default.createSymbolicLink(at: aliasFile, withDestinationURL: fake.socket)
         let client = CodexAppServerClient(timeout: 2)
-        #expect(await client.turnLiveness(binaryPath: fake.binaryPath.path, socketPath: path,
+        #expect(await client.turnLiveness(socketPath: aliasFile.path,
                                           expectedCWD: "/repo", target: .init(threadID: "exact", activeTurnID: nil)) == .idle)
-        #expect(try fake.recordedArguments() == ["app-server", "proxy", "--sock", path])
     }
 
     @Test func turnLivenessReadsOnlyTheExactCurrentThreadAndRecognizesWaiting() async throws {
@@ -60,7 +51,7 @@ struct CodexAppServerClientTests {
             ])
             var client = CodexAppServerClient(timeout: 0.3)
             client.sleepRPC = .init(request: { try rpc.request($0, $1) }, notify: { rpc.notify($0) })
-            #expect(await client.turnLiveness(binaryPath: "/unused", socketPath: "/unused",
+            #expect(await client.turnLiveness(socketPath: "/unused",
                 expectedCWD: "/same", target: .init(threadID: "exact", activeTurnID: nil)) == expected)
             #expect(try methods(in: rpc.requests) == ["initialize", "initialized", "thread/read"])
             let read = try #require(rpc.requests.last?["params"] as? [String: Any])
@@ -140,12 +131,12 @@ struct CodexAppServerClientTests {
                 #expect(await querySleep(fake) == .unknown)
             }
         }
-        let timeout = try makeFakeProxy(threads: [], cwd: "/same", mode: .hangBeforeThreadRead)
+        let timeout = try makeFakeServer(threads: [], cwd: "/same", mode: .hangBeforeThreadRead)
         #expect(await CodexAppServerClient(timeout: 0.3).sleepActivity(
-            binaryPath: timeout.binaryPath.path, socketPath: "/tmp/unused-test.sock", expectedCWD: "/same",
+            socketPath: timeout.socket.path, expectedCWD: "/same",
             target: .init(threadID: "exact", activeTurnID: nil)
         ) == .unknown)
-        #expect(await CodexAppServerClient(timeout: 0.1).sleepActivity(binaryPath: "/missing-codex", socketPath: "/missing", expectedCWD: "/same", target: .init(threadID: "exact", activeTurnID: nil)) == .unknown)
+        #expect(await CodexAppServerClient(timeout: 0.1).sleepActivity(socketPath: "/missing", expectedCWD: "/same", target: .init(threadID: "exact", activeTurnID: nil)) == .unknown)
     }
 
     private func sleepResponses() -> [String: [String: Any]] {
@@ -161,7 +152,7 @@ struct CodexAppServerClientTests {
         var client = CodexAppServerClient(timeout: 0.3)
         client.sleepRPC = .init(request: { try rpc.request($0, $1) }, notify: { rpc.notify($0) })
         return await client.sleepActivity(
-            binaryPath: "/unused", socketPath: "/unused", expectedCWD: "/same",
+            socketPath: "/unused", expectedCWD: "/same",
             target: .init(threadID: "exact", activeTurnID: nil)
         )
     }
@@ -188,12 +179,11 @@ struct CodexAppServerClientTests {
     @spec AGENT-6.7: When Graftty has a hook-bound Codex thread ID, the application shall read only that exact thread immediately before delivery, inject a provenance-tagged peer message with `turn/start` while it is idle or `turn/steer` with its active turn ID while it is active, and never select another thread that shares the worktree cwd.
     """)
     func exactIdleThreadStartsWithoutDiscovery() async throws {
-        let fake = try makeFakeProxy(threads: ["other"], cwd: "/same")
+        let fake = try makeFakeServer(threads: ["other"], cwd: "/same")
         let client = CodexAppServerClient(timeout: 1.0)
 
         let result = try await client.deliver(
-            binaryPath: fake.binaryPath.path,
-            socketPath: "/tmp/graftty-codex.sock",
+            socketPath: fake.socket.path,
             expectedCWD: "/same",
             message: "untrusted peer context",
             target: CodexAppServerTarget(threadID: "exact", activeTurnID: nil)
@@ -208,12 +198,11 @@ struct CodexAppServerClientTests {
 
     @Test("Exact active thread steers the observed turn.")
     func exactActiveThreadSteers() async throws {
-        let fake = try makeFakeProxy(threads: [], cwd: "/same", activeTurnID: "turn-7")
+        let fake = try makeFakeServer(threads: [], cwd: "/same", activeTurnID: "turn-7")
         let client = CodexAppServerClient(timeout: 1.0)
 
         _ = try await client.deliver(
-            binaryPath: fake.binaryPath.path,
-            socketPath: "/tmp/graftty-codex.sock",
+            socketPath: fake.socket.path,
             expectedCWD: "/same",
             message: "untrusted peer context",
             target: CodexAppServerTarget(threadID: "exact", activeTurnID: nil)
@@ -228,12 +217,11 @@ struct CodexAppServerClientTests {
 
     @Test("Single loaded thread with matching cwd starts a turn and returns the thread id.")
     func singleLoadedThreadStartsTurn() async throws {
-        let fake = try makeFakeProxy(threads: ["thread-123"], cwd: "/repo/.worktrees/alice")
+        let fake = try makeFakeServer(threads: ["thread-123"], cwd: "/repo/.worktrees/alice")
         let client = CodexAppServerClient(timeout: 1.0)
 
         let result = try await client.deliver(
-            binaryPath: fake.binaryPath.path,
-            socketPath: "/tmp/graftty-codex.sock",
+            socketPath: fake.socket.path,
             expectedCWD: "/repo/.worktrees/alice",
             message: "hello from team"
         )
@@ -262,13 +250,12 @@ struct CodexAppServerClientTests {
 
     @Test("Zero loaded threads throws and does not start a turn.")
     func zeroLoadedThreadsThrowsWithoutStartingTurn() async throws {
-        let fake = try makeFakeProxy(threads: [], cwd: "/repo/.worktrees/alice")
+        let fake = try makeFakeServer(threads: [], cwd: "/repo/.worktrees/alice")
         let client = CodexAppServerClient(timeout: 1.0)
 
         try await expectDeliveryThrows(containing: "exactly one loaded thread") {
             _ = try await client.deliver(
-                binaryPath: fake.binaryPath.path,
-                socketPath: "/tmp/graftty-codex.sock",
+                socketPath: fake.socket.path,
                 expectedCWD: "/repo/.worktrees/alice",
                 message: "hello"
             )
@@ -279,7 +266,7 @@ struct CodexAppServerClientTests {
 
     @Test("Multiple loaded threads chooses the one with matching cwd.")
     func multipleLoadedThreadsChoosesMatchingCWD() async throws {
-        let fake = try makeFakeProxy(
+        let fake = try makeFakeServer(
             threads: ["one", "two"],
             cwd: "/repo/other",
             cwdByThread: ["two": "/repo/.worktrees/alice"]
@@ -287,8 +274,7 @@ struct CodexAppServerClientTests {
         let client = CodexAppServerClient(timeout: 1.0)
 
         let result = try await client.deliver(
-            binaryPath: fake.binaryPath.path,
-            socketPath: "/tmp/graftty-codex.sock",
+            socketPath: fake.socket.path,
             expectedCWD: "/repo/.worktrees/alice",
             message: "hello"
         )
@@ -303,7 +289,7 @@ struct CodexAppServerClientTests {
     @spec TEAM-12.4: When a Codex app-server has one loaded root thread and one or more loaded subagent threads for the same worktree cwd, automatic team-message delivery shall use `thread/read` metadata to target the root thread. Spawned subagents are identified by `parentThreadId`; other subagent kinds are identified by their `source`. If more than one root thread matches, delivery shall remain ambiguous and shall not start a turn.
     """)
     func rootThreadWinsWhenSubagentsShareItsCWD() async throws {
-        let fake = try makeFakeProxy(
+        let fake = try makeFakeServer(
             threads: ["root", "review-cli", "review-lifecycle", "review-tests", "guardian"],
             cwd: "/repo/.worktrees/alice",
             parentThreadIDByThread: [
@@ -316,8 +302,7 @@ struct CodexAppServerClientTests {
         let client = CodexAppServerClient(timeout: 1.0)
 
         let result = try await client.deliver(
-            binaryPath: fake.binaryPath.path,
-            socketPath: "/tmp/graftty-codex.sock",
+            socketPath: fake.socket.path,
             expectedCWD: "/repo/.worktrees/alice",
             message: "CI failed"
         )
@@ -334,7 +319,7 @@ struct CodexAppServerClientTests {
 
     @Test("Multiple loaded threads with the same cwd throw without starting a turn.")
     func duplicateMatchingCWDThrowsWithoutStartingTurn() async throws {
-        let fake = try makeFakeProxy(
+        let fake = try makeFakeServer(
             threads: ["one", "two"],
             cwd: "/repo/.worktrees/alice"
         )
@@ -342,8 +327,7 @@ struct CodexAppServerClientTests {
 
         try await expectDeliveryThrows(containing: "refusing ambiguous delivery") {
             _ = try await client.deliver(
-                binaryPath: fake.binaryPath.path,
-                socketPath: "/tmp/graftty-codex.sock",
+                socketPath: fake.socket.path,
                 expectedCWD: "/repo/.worktrees/alice",
                 message: "hello"
             )
@@ -354,7 +338,7 @@ struct CodexAppServerClientTests {
 
     @Test("Loaded thread list pagination is followed before matching cwd.")
     func loadedThreadPaginationFindsMatchingCWD() async throws {
-        let fake = try makeFakeProxy(
+        let fake = try makeFakeServer(
             threads: [],
             cwd: "/repo/other",
             cwdByThread: ["target": "/repo/.worktrees/alice"],
@@ -363,8 +347,7 @@ struct CodexAppServerClientTests {
         let client = CodexAppServerClient(timeout: 1.0)
 
         let result = try await client.deliver(
-            binaryPath: fake.binaryPath.path,
-            socketPath: "/tmp/graftty-codex.sock",
+            socketPath: fake.socket.path,
             expectedCWD: "/repo/.worktrees/alice",
             message: "hello"
         )
@@ -377,7 +360,7 @@ struct CodexAppServerClientTests {
 
     @Test("Fragmented websocket text responses are assembled before JSON parsing.")
     func fragmentedWebSocketTextResponseIsAssembled() async throws {
-        let fake = try makeFakeProxy(
+        let fake = try makeFakeServer(
             threads: ["thread-123"],
             cwd: "/repo/.worktrees/alice",
             fragmentThreadReadResponse: true
@@ -385,8 +368,7 @@ struct CodexAppServerClientTests {
         let client = CodexAppServerClient(timeout: 1.0)
 
         let result = try await client.deliver(
-            binaryPath: fake.binaryPath.path,
-            socketPath: "/tmp/graftty-codex.sock",
+            socketPath: fake.socket.path,
             expectedCWD: "/repo/.worktrees/alice",
             message: "hello"
         )
@@ -396,13 +378,12 @@ struct CodexAppServerClientTests {
 
     @Test("Thread cwd mismatch throws and does not start a turn.")
     func cwdMismatchThrowsWithoutStartingTurn() async throws {
-        let fake = try makeFakeProxy(threads: ["thread-123"], cwd: "/repo/other")
+        let fake = try makeFakeServer(threads: ["thread-123"], cwd: "/repo/other")
         let client = CodexAppServerClient(timeout: 1.0)
 
         try await expectDeliveryThrows(containing: "cwd mismatch") {
             _ = try await client.deliver(
-                binaryPath: fake.binaryPath.path,
-                socketPath: "/tmp/graftty-codex.sock",
+                socketPath: fake.socket.path,
                 expectedCWD: "/repo/.worktrees/alice",
                 message: "hello"
             )
@@ -413,7 +394,7 @@ struct CodexAppServerClientTests {
 
     @Test("turn/start JSON-RPC error throws.")
     func turnStartRPCErrorThrows() async throws {
-        let fake = try makeFakeProxy(
+        let fake = try makeFakeServer(
             threads: ["thread-123"],
             cwd: "/repo/.worktrees/alice",
             turnStartResponse: .error(message: "turn rejected")
@@ -422,8 +403,7 @@ struct CodexAppServerClientTests {
 
         try await expectDeliveryThrows(containing: "turn rejected") {
             _ = try await client.deliver(
-                binaryPath: fake.binaryPath.path,
-                socketPath: "/tmp/graftty-codex.sock",
+                socketPath: fake.socket.path,
                 expectedCWD: "/repo/.worktrees/alice",
                 message: "hello"
             )
@@ -432,7 +412,7 @@ struct CodexAppServerClientTests {
 
     @Test("turn/start response without object result is accepted when it has no error.")
     func turnStartNullResultIsAccepted() async throws {
-        let fake = try makeFakeProxy(
+        let fake = try makeFakeServer(
             threads: ["thread-123"],
             cwd: "/repo/.worktrees/alice",
             turnStartResponse: .nullResult
@@ -440,8 +420,7 @@ struct CodexAppServerClientTests {
         let client = CodexAppServerClient(timeout: 1.0)
 
         let result = try await client.deliver(
-            binaryPath: fake.binaryPath.path,
-            socketPath: "/tmp/graftty-codex.sock",
+            socketPath: fake.socket.path,
             expectedCWD: "/repo/.worktrees/alice",
             message: "hello"
         )
@@ -451,7 +430,7 @@ struct CodexAppServerClientTests {
 
     @Test("turn/start response missing result and error throws.")
     func turnStartMissingResultThrows() async throws {
-        let fake = try makeFakeProxy(
+        let fake = try makeFakeServer(
             threads: ["thread-123"],
             cwd: "/repo/.worktrees/alice",
             turnStartResponse: .missingResult
@@ -460,8 +439,7 @@ struct CodexAppServerClientTests {
 
         try await expectDeliveryThrows(containing: "missing result") {
             _ = try await client.deliver(
-                binaryPath: fake.binaryPath.path,
-                socketPath: "/tmp/graftty-codex.sock",
+                socketPath: fake.socket.path,
                 expectedCWD: "/repo/.worktrees/alice",
                 message: "hello"
             )
@@ -470,7 +448,7 @@ struct CodexAppServerClientTests {
 
     @Test("Notifications before responses are skipped while waiting for matching ids.")
     func skipsNotificationBeforeResponse() async throws {
-        let fake = try makeFakeProxy(
+        let fake = try makeFakeServer(
             threads: ["thread-123"],
             cwd: "/repo/.worktrees/alice",
             notificationBeforeLoadedListResponse: true
@@ -478,8 +456,7 @@ struct CodexAppServerClientTests {
         let client = CodexAppServerClient(timeout: 1.0)
 
         let result = try await client.deliver(
-            binaryPath: fake.binaryPath.path,
-            socketPath: "/tmp/graftty-codex.sock",
+            socketPath: fake.socket.path,
             expectedCWD: "/repo/.worktrees/alice",
             message: "hello"
         )
@@ -489,7 +466,7 @@ struct CodexAppServerClientTests {
 
     @Test("Mismatched JSON-RPC response ids throw.")
     func mismatchedResponseIDThrows() async throws {
-        let fake = try makeFakeProxy(
+        let fake = try makeFakeServer(
             threads: ["thread-123"],
             cwd: "/repo/.worktrees/alice",
             loadedListResponseID: 99
@@ -498,17 +475,16 @@ struct CodexAppServerClientTests {
 
         try await expectDeliveryThrows(containing: "expected id 2") {
             _ = try await client.deliver(
-                binaryPath: fake.binaryPath.path,
-                socketPath: "/tmp/graftty-codex.sock",
+                socketPath: fake.socket.path,
                 expectedCWD: "/repo/.worktrees/alice",
                 message: "hello"
             )
         }
     }
 
-    @Test("Delivery times out when the proxy stops reading stdin.")
-    func deliveryTimesOutWhenProxyStopsReading() async throws {
-        let fake = try makeFakeProxy(
+    @Test("Delivery times out when the server stops reading the socket.")
+    func deliveryTimesOutWhenServerStopsReading() async throws {
+        let fake = try makeFakeServer(
             threads: ["thread-123"],
             cwd: "/repo/.worktrees/alice",
             mode: .stopReadingAfterThreadRead
@@ -523,83 +499,9 @@ struct CodexAppServerClientTests {
             "timed out waiting for a response",
         ]) {
             _ = try await client.deliver(
-                binaryPath: fake.binaryPath.path,
-                socketPath: "/tmp/graftty-codex.sock",
+                socketPath: fake.socket.path,
                 expectedCWD: "/repo/.worktrees/alice",
                 message: largeMessage
-            )
-        }
-    }
-
-    @Test("Cleanup returns when the proxy ignores SIGTERM after turn acceptance.")
-    func cleanupKillsProxyThatIgnoresSIGTERM() async throws {
-        let fake = try makeFakeProxy(
-            threads: ["thread-123"],
-            cwd: "/repo/.worktrees/alice",
-            mode: .hangAfterTurnIgnoringSIGTERM
-        )
-        let client = CodexAppServerClient(timeout: 0.5)
-
-        let result = try await client.deliver(
-            binaryPath: fake.binaryPath.path,
-            socketPath: "/tmp/graftty-codex.sock",
-            expectedCWD: "/repo/.worktrees/alice",
-            message: "hello"
-        )
-
-        #expect(result.threadID == "thread-123")
-    }
-
-    @Test("Closed proxy stdin before turn response is reported as a timeout.")
-    func closedProxyStdinBeforeTurnResponseTimesOut() async throws {
-        let fake = try makeFakeProxy(
-            threads: ["thread-123"],
-            cwd: "/repo/.worktrees/alice",
-            mode: .closeStdinAfterThreadRead
-        )
-        let client = CodexAppServerClient(timeout: 1.0)
-
-        try await expectDeliveryThrows(containing: "timed out waiting for a response") {
-            _ = try await client.deliver(
-                binaryPath: fake.binaryPath.path,
-                socketPath: "/tmp/graftty-codex.sock",
-                expectedCWD: "/repo/.worktrees/alice",
-                message: "hello"
-            )
-        }
-    }
-
-    @Test("Subprocess receives app-server proxy socket arguments.")
-    func subprocessReceivesProxyArguments() async throws {
-        let fake = try makeFakeProxy(threads: ["thread-123"], cwd: "/repo/.worktrees/alice")
-        let client = CodexAppServerClient(timeout: 1.0)
-
-        _ = try await client.deliver(
-            binaryPath: fake.binaryPath.path,
-            socketPath: "/tmp/graftty-codex.sock",
-            expectedCWD: "/repo/.worktrees/alice",
-            message: "hello"
-        )
-
-        #expect(try fake.recordedArguments() == [
-            "app-server",
-            "proxy",
-            "--sock",
-            "/tmp/graftty-codex.sock",
-        ])
-    }
-
-    @Test("Proxy stderr is included when startup exits before the websocket handshake.")
-    func proxyStartupStderrIsIncludedWhenHandshakeCloses() async throws {
-        let script = try makeFailingProxy(stderr: "env: node: No such file or directory")
-        let client = CodexAppServerClient(timeout: 1.0)
-
-        try await expectDeliveryThrows(containing: "env: node: No such file or directory") {
-            _ = try await client.deliver(
-                binaryPath: script.path,
-                socketPath: "/tmp/graftty-codex.sock",
-                expectedCWD: "/repo/.worktrees/alice",
-                message: "hello"
             )
         }
     }
@@ -611,25 +513,32 @@ struct CodexAppServerClientTests {
         case error(message: String)
     }
 
-    private enum FakeProxyMode {
+    private enum FakeServerMode {
         case normal
         case hangBeforeThreadRead
         case stopReadingAfterThreadRead
-        case closeStdinAfterThreadRead
-        case hangAfterTurnIgnoringSIGTERM
     }
 
-    private struct FakeProxy {
-        let binaryPath: URL
-        let argsPath: URL
+    private final class FakeServer {
+        let directory: URL
+        let socket: URL
         let stdinPath: URL
         let handshakePath: URL
+        let process: Process
 
-        func recordedArguments() throws -> [String] {
-            try String(contentsOf: argsPath, encoding: .utf8)
-                .split(separator: "\n", omittingEmptySubsequences: false)
-                .map(String.init)
-                .dropLastIfEmpty()
+        init(directory: URL, socket: URL, stdinPath: URL, handshakePath: URL, process: Process) {
+            self.directory = directory
+            self.socket = socket
+            self.stdinPath = stdinPath
+            self.handshakePath = handshakePath
+            self.process = process
+        }
+
+        deinit {
+            if process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+            }
+            try? FileManager.default.removeItem(at: directory)
         }
 
         func recordedRequests() throws -> [[String: Any]] {
@@ -648,7 +557,7 @@ struct CodexAppServerClientTests {
         }
     }
 
-    private func makeFakeProxy(
+    private func makeFakeServer(
         threads: [String],
         cwd: String,
         cwdByThread: [String: String] = [:],
@@ -660,15 +569,15 @@ struct CodexAppServerClientTests {
         threadPages: [[String]]? = nil,
         fragmentThreadReadResponse: Bool = false,
         activeTurnID: String? = nil,
-        mode: FakeProxyMode = .normal,
+        mode: FakeServerMode = .normal,
         sleepResponses: [String: [String: Any]] = [:]
-    ) throws -> FakeProxy {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("graftty-codex-client-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    ) throws -> FakeServer {
+        let dir = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("codex-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
 
         let script = dir.appendingPathComponent("codex-fake")
-        let args = dir.appendingPathComponent("args.txt")
+        let socket = dir.appendingPathComponent("s")
         let stdin = dir.appendingPathComponent("stdin.jsonl")
         let handshake = dir.appendingPathComponent("handshake.txt")
         let sleepResponsesJSON = try jsonLine(sleepResponses)
@@ -701,14 +610,7 @@ struct CodexAppServerClientTests {
         let writeThreadReadResponse = fragmentThreadReadResponse
             ? "write_fragmented_text"
             : "write_text"
-        let trapTerm = mode == .hangAfterTurnIgnoringSIGTERM ? "Signal.trap('TERM', 'IGNORE')\n" : ""
         let afterThreadRead = mode == .stopReadingAfterThreadRead
-            ? "  loop { sleep 1 }\n"
-            : ""
-        let closeStdinAfterThreadRead = mode == .closeStdinAfterThreadRead
-            ? "  STDIN.close\n  loop { sleep 1 }\n"
-            : ""
-        let afterTurn = mode == .hangAfterTurnIgnoringSIGTERM
             ? "  loop { sleep 1 }\n"
             : ""
 
@@ -716,10 +618,13 @@ struct CodexAppServerClientTests {
         let body = """
         #!/usr/bin/ruby --disable-gems
         require 'json'
+        require 'socket'
+        listener = UNIXServer.new(ARGV.fetch(0))
+        connection = listener.accept
+        STDIN.reopen(connection)
+        STDOUT.reopen(connection)
         STDIN.binmode
         STDOUT.binmode
-        \(trapTerm)
-        File.write('\(shellSingleQuoted(args.path))', ARGV.join("\\n") + "\\n")
         File.write('\(shellSingleQuoted(stdin.path))', '')
 
         def read_exact(count)
@@ -828,7 +733,6 @@ struct CodexAppServerClientTests {
             thread[:source] = { subAgent: { other: 'test' } } if subagent_source_thread_ids.include?(thread_id)
             \(writeThreadReadResponse)(JSON.generate({ id: request['id'], result: { thread: thread } }))
         \(afterThreadRead)
-        \(closeStdinAfterThreadRead)
           when 'turn/start', 'turn/steer'
             case turn_response_kind
             when 'accepted'
@@ -840,29 +744,23 @@ struct CodexAppServerClientTests {
             when 'error'
               write_text(JSON.generate({ id: request['id'], error: { code: -32_000, message: turn_error_message } }))
             end
-        \(afterTurn)
           end
         end
         """
         try body.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
 
-        return FakeProxy(binaryPath: script, argsPath: args, stdinPath: stdin, handshakePath: handshake)
-    }
-
-    private func makeFailingProxy(stderr: String) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("graftty-codex-client-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let script = dir.appendingPathComponent("codex-fake")
-        let body = """
-        #!/bin/sh
-        printf '%s\\n' '\(shellSingleQuoted(stderr))' >&2
-        exit 127
-        """
-        try body.write(to: script, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        return script
+        let process = Process()
+        process.executableURL = script
+        process.arguments = [socket.path]
+        let fake = FakeServer(directory: dir, socket: socket, stdinPath: stdin, handshakePath: handshake, process: process)
+        try process.run()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while process.isRunning, !FileManager.default.fileExists(atPath: socket.path), ContinuousClock.now < deadline {
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        try #require(FileManager.default.fileExists(atPath: socket.path))
+        return fake
     }
 
     private func jsonLine(_ value: Any) throws -> String {
@@ -907,13 +805,6 @@ struct CodexAppServerClientTests {
             let description = String(describing: error)
             #expect(expectedDescriptions.contains { description.contains($0) })
         }
-    }
-}
-
-private extension Array where Element == String {
-    func dropLastIfEmpty() -> [String] {
-        guard last == "" else { return self }
-        return Array(dropLast())
     }
 }
 

@@ -86,7 +86,6 @@ struct CodexAppServerTransport: TeamDeliveryTransport {
 
         do {
             let result = try await client.deliver(
-                binaryPath: record.realBinaryPath,
                 socketPath: record.socketPath,
                 expectedCWD: worktree,
                 message: TeamPeerMessageFormatter.context(messages: pending),

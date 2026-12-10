@@ -85,17 +85,20 @@ struct PairedDevicesSectionPerformRemoveTests {
         )
     }
 
-    @Test("@spec PORTS-5.33: When the host changes a paired device's port permission, the application shall persist that permission before closing its existing connection, and shall not close a connection after a failed update.")
+    @Test("@spec PORTS-5.33: When the host changes a paired device's port permission, the application shall persist that permission, clear endpoint approvals, and close its existing connection only after a successful update.")
     func updatesPortPermissionBeforeRevocation() async throws {
         let directory = Self.tempDir()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = TrustedPeerStore(directory: directory)
         let peer = Self.makePeer(id: RemoteDeviceID(value: "ports-peer"))
         try store.add(peer)
+        BrowserTunnelApprovalStore.shared.approve(deviceID: peer.id, port: 3000, until: .now.addingTimeInterval(60))
+        defer { BrowserTunnelApprovalStore.shared.revoke(deviceID: peer.id) }
         let error = await PairedDevicesSection.performPortPermissionUpdate(peerID: peer.id,
             permission: .allowedLoopback, store: store) { id in
                 #expect(id == peer.id)
                 #expect((try? store.get(id: id)?.capabilities.portTunnel) == .allowedLoopback)
+                #expect(!BrowserTunnelApprovalStore.shared.isApproved(deviceID: id, host: "localhost", port: 3000))
             }
         #expect(error == nil)
         let missing = await PairedDevicesSection.performPortPermissionUpdate(peerID: .init(value: "missing"),
@@ -108,12 +111,17 @@ struct PairedDevicesSectionPerformRemoveTests {
         let store = TrustedPeerStore(directory: Self.tempDir())
         let peerID = RemoteDeviceID(value: "peer-1")
         try store.add(Self.makePeer(id: peerID))
+        BrowserTunnelApprovalStore.shared.approve(deviceID: peerID, port: 3000, until: .now.addingTimeInterval(60))
+        defer { BrowserTunnelApprovalStore.shared.revoke(deviceID: peerID) }
         let spy = RevokeSpy()
 
         let error = await PairedDevicesSection.performRemove(
             peerID: peerID,
             store: store,
-            revoke: { await spy.revoke($0) }
+            revoke: {
+                #expect(!BrowserTunnelApprovalStore.shared.isApproved(deviceID: $0, host: "localhost", port: 3000))
+                await spy.revoke($0)
+            }
         )
 
         #expect(error == nil)

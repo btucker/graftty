@@ -10,6 +10,7 @@ final class SharedPanesStateFeed {
     private let settle: @Sendable (Duration) async -> Void
     private let ticks: @Sendable () -> AsyncStream<Void>
     private let snapshot: @Sendable @MainActor () async -> PanesStateMessage
+    private let onSubscriberCountChanged: (@MainActor @Sendable (Int) -> Void)?
     private var observer: Task<Void, Never>?
     private var generation = UUID()
     private var latest: PanesStatePublication?
@@ -18,10 +19,12 @@ final class SharedPanesStateFeed {
     init(changes: AppStateChanges,
          settle: @escaping @Sendable (Duration) async -> Void = AppStateChanges.waitToSettle,
          ticks: @escaping @Sendable () -> AsyncStream<Void> = { AppStateChanges.ticks(every: AppStateChanges.safetyNetInterval) },
+         onSubscriberCountChanged: (@MainActor @Sendable (Int) -> Void)? = nil,
          snapshot: @escaping @Sendable @MainActor () async -> PanesStateMessage) {
         self.changes = changes
         self.settle = settle
         self.ticks = ticks
+        self.onSubscriberCountChanged = onSubscriberCountChanged
         self.snapshot = snapshot
     }
 
@@ -30,6 +33,7 @@ final class SharedPanesStateFeed {
         let (updates, update) = AsyncStream<PanesStatePublication>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let (initial, sentInitial) = AsyncStream<Void>.makeStream()
         subscribers[id] = update
+        onSubscriberCountChanged?(subscribers.count)
         if let latest { update.yield(latest) }
         let delivery = Task {
             defer { sentInitial.finish() }
@@ -64,7 +68,8 @@ final class SharedPanesStateFeed {
     }
 
     private func removeSubscriber(_ id: UUID) {
-        subscribers.removeValue(forKey: id)
+        guard subscribers.removeValue(forKey: id) != nil else { return }
+        onSubscriberCountChanged?(subscribers.count)
         guard subscribers.isEmpty else { return }
         generation = UUID()
         observer?.cancel()
@@ -72,7 +77,12 @@ final class SharedPanesStateFeed {
         latest = nil
     }
 
-    deinit { observer?.cancel() }
+    deinit {
+        observer?.cancel()
+        if !subscribers.isEmpty, let notify = onSubscriberCountChanged {
+            Task { @MainActor in notify(0) }
+        }
+    }
 }
 
 /// Mac host producer for `panes-state-v3@graftty.dev`, backed by `PanesStateV3Broker`.
@@ -85,22 +95,26 @@ final class SharedPanesStateV3Feed {
     private let settle: @Sendable (Duration) async -> Void
     private let ticks: @Sendable () -> AsyncStream<Void>
     private let snapshot: @Sendable @MainActor (Set<RemoteDeviceID>) async -> PanesStateMessage
+    private let onSubscriberCountChanged: (@MainActor @Sendable (Int) -> Void)?
     private let localDeviceID: RemoteDeviceID
     private var broker: PanesStateV3Broker?
     private var observer: Task<Void, Never>?
     private var generation = UUID()
+    private var lastReportedSubscriberCount = 0
 
     init(
         localDeviceID: RemoteDeviceID,
         changes: AppStateChanges,
         settle: @escaping @Sendable (Duration) async -> Void = AppStateChanges.waitToSettle,
         ticks: @escaping @Sendable () -> AsyncStream<Void> = { AppStateChanges.ticks(every: AppStateChanges.safetyNetInterval) },
+        onSubscriberCountChanged: (@MainActor @Sendable (Int) -> Void)? = nil,
         snapshot: @escaping @Sendable @MainActor (Set<RemoteDeviceID>) async -> PanesStateMessage
     ) {
         self.localDeviceID = localDeviceID
         self.changes = changes
         self.settle = settle
         self.ticks = ticks
+        self.onSubscriberCountChanged = onSubscriberCountChanged
         self.snapshot = snapshot
     }
 
@@ -133,6 +147,10 @@ final class SharedPanesStateV3Feed {
     private func reconcileObserver() async {
         guard let broker else { return }
         let subscriberCount = await broker.subscriberCount
+        if subscriberCount != lastReportedSubscriberCount {
+            lastReportedSubscriberCount = subscriberCount
+            onSubscriberCountChanged?(subscriberCount)
+        }
         if subscriberCount > 0 {
             guard observer == nil else { return }
             let generation = self.generation
@@ -156,5 +174,10 @@ final class SharedPanesStateV3Feed {
         }
     }
 
-    deinit { observer?.cancel() }
+    deinit {
+        observer?.cancel()
+        if lastReportedSubscriberCount > 0, let notify = onSubscriberCountChanged {
+            Task { @MainActor in notify(0) }
+        }
+    }
 }

@@ -33,6 +33,8 @@ public struct RootView: View {
     @State private var coordinator: RemoteConnectionCoordinator
     @State private var feed: MultiHostFeed
     @State private var foregroundConnectionConsumer = UUID()
+    @State private var connectionAccessGeneration: UInt64 = 0
+    @State private var suspendFlushTask: Task<Void, Never>?
     @State private var showsHosts = false
     @State private var projectIconCache = ProjectIconCache(diskCacheDirectory: DiskRevisionCache.defaultIconsDirectory)
     @State private var worktreeDrawingCache = WorktreeDrawingCache(diskCacheDirectory: DiskRevisionCache.defaultDrawingsDirectory)
@@ -477,8 +479,39 @@ public struct RootView: View {
     }
 
     private func updateConnectionAccess() {
-        if scenePhase == .background || gate.state != .unlocked { retainedPanes.suspendAll() }
         let allowed = scenePhase != .background && gate.state == .unlocked
+        if !allowed {
+            retainedPanes.suspendAll()
+            // Keep any in-flight `.pause` flush running rather than cancelling
+            // it and tearing down parent SSH transports early when a second
+            // `!allowed` transition arrives (e.g. lock followed by background).
+            if suspendFlushTask != nil { return }
+            if retainedPanes.hasPendingPauseFlushes {
+                connectionAccessGeneration &+= 1
+                let generation = connectionAccessGeneration
+                // Flush `.pause` frames onto the wire within a bounded window
+                // before tearing down parent SSH transports so the host parks
+                // warm streams instead of racing into unparked teardown.
+                let backgroundTask = PauseFlushBackgroundTask()
+                backgroundTask.begin()
+                suspendFlushTask = Task { @MainActor in
+                    defer { backgroundTask.end() }
+                    await retainedPanes.flushPendingPauses()
+                    guard !Task.isCancelled, connectionAccessGeneration == generation else { return }
+                    suspendFlushTask = nil
+                    applyConnectionAccess(false)
+                }
+                return
+            }
+        } else {
+            connectionAccessGeneration &+= 1
+            suspendFlushTask?.cancel()
+            suspendFlushTask = nil
+        }
+        applyConnectionAccess(allowed)
+    }
+
+    private func applyConnectionAccess(_ allowed: Bool) {
         if notificationIO == nil {
             MobileWatchCompanion.shared.setForegroundConnectionsAllowed(allowed, consumer: foregroundConnectionConsumer)
         }
@@ -711,6 +744,24 @@ public struct RootView: View {
 /// @spec IOS-4.38: When a compact mobile project is selected, the application shall push its worktrees as a separate native navigation destination so the system Back button and edge swipe return to the project list.
 struct ProjectStep: Hashable {
     let project: SidebarProject
+}
+
+@MainActor
+private final class PauseFlushBackgroundTask {
+    private var identifier: UIBackgroundTaskIdentifier = .invalid
+
+    func begin() {
+        identifier = UIApplication.shared.beginBackgroundTask(withName: "Flush terminal pause") { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard identifier != .invalid else { return }
+        let current = identifier
+        identifier = .invalid
+        UIApplication.shared.endBackgroundTask(current)
+    }
 }
 
 /// Runs the feed while the app can hold connections, and keeps the selected

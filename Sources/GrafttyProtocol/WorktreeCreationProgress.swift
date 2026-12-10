@@ -1,7 +1,6 @@
 import Foundation
 
 /// A bounded diagnostic record, shared by local rows, paired clients, and CLI status.
-/// This observes Git and hooks together. It does not infer which hook is executing.
 public struct WorktreeCreationProgress: Codable, Sendable, Hashable {
     public enum Phase: String, Codable, Sendable {
         case preparing, git, startingPane, ready, failed, interrupted
@@ -37,7 +36,7 @@ public struct WorktreeCreationProgress: Codable, Sendable, Hashable {
     public var label: String {
         switch phase {
         case .preparing: "Preparing worktree"
-        case .git: "Git and hooks running"
+        case .git: "Git running"
         case .startingPane: "Starting pane"
         case .ready: "Creation complete"
         case .failed: "Creation failed"
@@ -45,14 +44,14 @@ public struct WorktreeCreationProgress: Codable, Sendable, Hashable {
         }
     }
 
-    public static let interruptionMessage = "The host restarted before creation finished. Git or hooks may still be running. Pane launch will not resume automatically. Check those processes before reopening this worktree."
+    public static let interruptionMessage = "The host restarted before creation finished. Git may still be running. Check Git before reopening a pane manually."
 
     public func elapsed(at now: Date = Date()) -> TimeInterval {
         max(0, (finishedAt ?? now).timeIntervalSince(startedAt))
     }
 
     /// Surfaces place the captured output above or below this text, so it names no position.
-    public static let outputFailureSummary = "Git or one of its hooks reported an error. The captured output has the details."
+    public static let outputFailureSummary = "Git reported an error. The captured output has the details."
 
     public mutating func transition(to phase: Phase, error: String? = nil, now: Date = Date()) {
         self.phase = phase

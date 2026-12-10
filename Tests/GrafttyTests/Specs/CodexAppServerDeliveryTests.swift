@@ -15,7 +15,6 @@ struct CodexAppServerDeliveryTests {
 
         let calls = await f.client.calls()
         #expect(calls.count == 1)
-        #expect(calls[0].binaryPath == f.realBinaryPath)
         #expect(calls[0].socketPath == f.socketPath)
         #expect(calls[0].expectedCWD == f.worktree)
         #expect(calls[0].message == TeamPeerMessageFormatter.context(messages: [first, second]))
@@ -227,7 +226,6 @@ struct CodexAppServerDeliveryTests {
         let calls = await f.client.calls()
         #expect(calls.count == 1)
         #expect(calls[0].socketPath == f.socketPath)
-        #expect(calls[0].binaryPath == f.realBinaryPath)
         let event = try #require(f.readEvents().last)
         #expect(event.detail["paneSessionName"] == "graftty-owner")
         #expect(event.detail["outcome"] == "sent")
@@ -274,7 +272,6 @@ struct CodexAppServerDeliveryTests {
         let calls = await f.client.calls()
         #expect(calls.count == 1)
         #expect(calls[0].socketPath == "/tmp/later.sock")
-        #expect(calls[0].binaryPath == "/bin/later-codex")
     }
 
     struct Fixture {
@@ -419,7 +416,6 @@ struct CodexAppServerDeliveryTests {
 
     actor StubClient: CodexAppServerClienting {
         struct Call {
-            let binaryPath: String
             let socketPath: String
             let expectedCWD: String
             let message: String
@@ -440,14 +436,12 @@ struct CodexAppServerDeliveryTests {
         }
 
         func deliver(
-            binaryPath: String,
             socketPath: String,
             expectedCWD: String,
             message: String
         ) async throws -> CodexAppServerDeliveryResult {
             let callNumber = recordedCalls.count + 1
             recordedCalls.append(Call(
-                binaryPath: binaryPath,
                 socketPath: socketPath,
                 expectedCWD: expectedCWD,
                 message: message

@@ -17,7 +17,7 @@ struct SocketIntegrationTests {
         // sockaddr_un.sun_path limit. See startReplacesStaleSocketFile for
         // the gory details.
         let dir = URL(fileURLWithPath: "/tmp").appendingPathComponent("graftty-sock-\(UUID().uuidString.prefix(8))")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let socketPath = dir.appendingPathComponent("s").path
@@ -58,7 +58,7 @@ struct SocketIntegrationTests {
         // a UUID and filename blows past sockaddr_un.sun_path's 104-byte limit
         // and triggers SocketServerError.socketPathTooLong. /tmp is short.
         let dir = URL(fileURLWithPath: "/tmp").appendingPathComponent("graftty-stale-\(UUID().uuidString.prefix(8))")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let socketPath = dir.appendingPathComponent("s").path
@@ -166,7 +166,7 @@ struct SocketIntegrationTests {
 
     @Test func lastStartErrorClearsOnSuccessfulRestart() throws {
         let dir = URL(fileURLWithPath: "/tmp").appendingPathComponent("graftty-err-\(UUID().uuidString.prefix(8))")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: dir) }
         let goodPath = dir.appendingPathComponent("s").path
 
@@ -191,7 +191,8 @@ struct SocketIntegrationTests {
             .appendingPathComponent("graftty-async-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(
             at: dir,
-            withIntermediateDirectories: true
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
         )
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -229,7 +230,8 @@ struct SocketIntegrationTests {
             .appendingPathComponent("graftty-hol-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(
             at: dir,
-            withIntermediateDirectories: true
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
         )
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -307,7 +309,8 @@ struct SocketIntegrationTests {
             .appendingPathComponent("graftty-worker-saturation-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(
             at: dir,
-            withIntermediateDirectories: true
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
         )
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -385,7 +388,8 @@ struct SocketIntegrationTests {
             .appendingPathComponent("graftty-order-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(
             at: dir,
-            withIntermediateDirectories: true
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
         )
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -422,7 +426,8 @@ struct SocketIntegrationTests {
             .appendingPathComponent("graftty-timeout-order-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(
             at: dir,
-            withIntermediateDirectories: true
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
         )
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -465,7 +470,8 @@ struct SocketIntegrationTests {
             .appendingPathComponent("graftty-stop-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(
             at: dir,
-            withIntermediateDirectories: true
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
         )
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -567,7 +573,8 @@ struct SocketIntegrationTests {
             .appendingPathComponent("graftty-stop-barrier-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(
             at: dir,
-            withIntermediateDirectories: true
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
         )
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -670,7 +677,8 @@ struct SocketIntegrationTests {
             .appendingPathComponent("graftty-admit-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(
             at: dir,
-            withIntermediateDirectories: true
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
         )
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -747,7 +755,8 @@ struct SocketIntegrationTests {
             .appendingPathComponent("graftty-owner-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(
             at: dir,
-            withIntermediateDirectories: true
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
         )
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -779,7 +788,8 @@ struct SocketIntegrationTests {
             .appendingPathComponent("graftty-generation-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(
             at: dir,
-            withIntermediateDirectories: true
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
         )
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -832,7 +842,7 @@ struct SocketIntegrationTests {
     @Test func serverOmitsResponseWhenOnAsyncRequestUnset() async throws {
         // Fire-and-forget path must still work — notify/clear don't expect replies.
         let dir = URL(fileURLWithPath: "/tmp").appendingPathComponent("graftty-fnf-\(UUID().uuidString.prefix(8))")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let socketPath = dir.appendingPathComponent("s").path
@@ -860,7 +870,7 @@ struct SocketIntegrationTests {
 
     @Test func requestLineWithoutAsyncHandlerIsSkippedWithoutResponse() async throws {
         let dir = URL(fileURLWithPath: "/tmp").appendingPathComponent("graftty-nohandler-\(UUID().uuidString.prefix(8))")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let socketPath = dir.appendingPathComponent("s").path
@@ -912,7 +922,8 @@ struct SocketIntegrationTests {
         )
         try FileManager.default.createDirectory(
             at: dir,
-            withIntermediateDirectories: true
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
         )
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -1002,10 +1013,11 @@ struct SocketIntegrationTests {
         let started = clock.now
         #expect(throws: SocketIO.WriteError.self) {
             try payload.withUnsafeBufferPointer { buffer in
-                try SocketIO.writeAll(
+                try SocketIO.writeAllSocket(
                     fd: sockets[0],
                     bytes: buffer.baseAddress!,
-                    count: buffer.count
+                    count: buffer.count,
+                    deadline: started.advanced(by: .seconds(1))
                 )
             }
         }
@@ -1031,7 +1043,7 @@ struct SocketIntegrationTests {
     """)
     func slowRequestHandlerClosesClientFDAtTimeout() async throws {
         let dir = URL(fileURLWithPath: "/tmp").appendingPathComponent("graftty-slow-\(UUID().uuidString.prefix(8))")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let socketPath = dir.appendingPathComponent("s").path
@@ -1109,7 +1121,7 @@ struct SocketIntegrationTests {
     """)
     func silentClientDoesNotBlockOtherClients() async throws {
         let dir = URL(fileURLWithPath: "/tmp").appendingPathComponent("graftty-hang-\(UUID().uuidString.prefix(8))")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let socketPath = dir.appendingPathComponent("s").path

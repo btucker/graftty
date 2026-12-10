@@ -36,7 +36,9 @@ public struct AntigravityAgentClient: AntigravityAgentClienting {
         let request = try Self.sendRequest(
             content: content, title: title, conversationID: conversationID, port: port, token: token
         )
-        let (data, response) = try await Self.session.data(for: request)
+        let session = Self.loopbackSession()
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: request)
         try Self.validate(response, data: data)
     }
 
@@ -54,6 +56,8 @@ public struct AntigravityAgentClient: AntigravityAgentClienting {
         request.timeoutInterval = timeout
         let done = DispatchSemaphore(value: 0)
         let accepted = Accepted()
+        let session = loopbackSession()
+        defer { session.finishTasksAndInvalidate() }
         let task = session.dataTask(with: request) { _, response, _ in
             accepted.set((response as? HTTPURLResponse)?.statusCode == 200)
             done.signal()
@@ -79,6 +83,12 @@ public struct AntigravityAgentClient: AntigravityAgentClienting {
     }
 
     private static func request(method: String, body: [String: String], port: Int, token: String) throws -> URLRequest {
+        #if os(Linux)
+        // FoundationNetworking may use libcurl's inherited proxy variables.
+        guard permitsDirectLoopback(environment: ProcessInfo.processInfo.environment) else {
+            throw AntigravityAgentClientError.invalidResponse
+        }
+        #endif
         guard let url = URL(string: "http://127.0.0.1:\(port)/\(service)/\(method)") else {
             throw AntigravityAgentClientError.invalidResponse
         }
@@ -91,6 +101,15 @@ public struct AntigravityAgentClient: AntigravityAgentClienting {
         return request
     }
 
+    static func permitsDirectLoopback(environment: [String: String]) -> Bool {
+        let proxyConfigured = ["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"].contains {
+            environment[$0]?.isEmpty == false
+        }
+        guard proxyConfigured else { return true }
+        let bypass = environment["no_proxy"] ?? environment["NO_PROXY"] ?? ""
+        return bypass == "*" || bypass.split(separator: ",").contains("127.0.0.1")
+    }
+
     private static func validate(_ response: URLResponse, data: Data) throws {
         guard let http = response as? HTTPURLResponse else { throw AntigravityAgentClientError.invalidResponse }
         guard http.statusCode == 200 else {
@@ -101,12 +120,20 @@ public struct AntigravityAgentClient: AntigravityAgentClienting {
         }
     }
 
-    /// No cache, cookies, or proxy: the only peer is a loopback server.
-    private static let session: URLSession = {
+    static func loopbackSession(resourceTimeout: TimeInterval = 60) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.connectionProxyDictionary = [:]
-        return URLSession(configuration: configuration)
-    }()
+        configuration.timeoutIntervalForResource = resourceTimeout
+        return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+    }
+
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                        completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
 
     private final class Accepted: @unchecked Sendable {
         private let lock = NSLock()

@@ -9,7 +9,7 @@ import committed projects, and open persistent remote terminals.
 ## Prepare the host
 
 1. Use a Linux host with an x86_64 or ARM64 CPU and systemd. Archives are built and tested on Ubuntu 24.04. Other distributions and releases are untested, but setup allows them when the required capabilities and binaries work.
-2. Install Git, curl, Bash, GNU tar, GNU coreutils, and flock on the host.
+2. Install Git, curl, Bash, Python 3, GNU coreutils, and flock on the host.
 3. Verify that your Linux account has a working systemd user session:
 
    ```sh

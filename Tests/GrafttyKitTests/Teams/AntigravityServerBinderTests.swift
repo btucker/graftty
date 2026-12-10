@@ -8,13 +8,15 @@ import Glibc
 #endif
 
 @Suite("""
-@spec AGENT-6.175: When an Antigravity hook registers a session launched with a Graftty server credential, the application shall record the provider process's listening local port that accepts that credential for the session's conversation and shall store the credential in a file that only the user can read; if no listening port accepts the credential, then the application shall record no local agent server.
+@spec AGENT-6.175: When an Antigravity hook registers a session launched with a Graftty server credential, the application shall record the provider process's listening local port that accepts that credential for the session's conversation using the wrapper's private PID-keyed credential file. If the credential or the matching loopback listener is unavailable, then the application shall record no local agent server.
 """)
 struct AntigravityServerBinderTests {
     private let conversationID = "33baee6d-e7b9-450b-88d5-739d941230bf"
 
-    @Test func recordsTheAcceptingPortAndStoresTheCredentialPrivately() throws {
+    @Test func recordsTheAcceptingPortUsingThePrivateLaunchCredential() throws {
         let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let tokenPath = try writeToken(in: directory).path
         let probed = Probes()
         let binder = AntigravityServerBinder(
             tokenDirectory: directory,
@@ -26,18 +28,19 @@ struct AntigravityServerBinderTests {
             isAlive: { _ in true }
         )
 
-        let transport = binder.bind(pid: 4_242, conversationID: conversationID, token: "secret-token")
+        let transport = binder.bind(pid: 4_242, conversationID: conversationID)
 
-        let tokenPath = directory.appendingPathComponent("4242.token").path
         #expect(transport == .antigravity(port: 50_201, conversationID: conversationID, tokenPath: tokenPath))
         #expect(probed.values == [50_200, 50_201])
-        #expect(AntigravityServerBinder.readToken(atPath: tokenPath) == "secret-token")
+        #expect(binder.readToken(tokenPath) == "secret-token")
         let permissions = try FileManager.default.attributesOfItem(atPath: tokenPath)[.posixPermissions] as? NSNumber
         #expect(permissions?.intValue == 0o600)
     }
 
     @Test func recordsNoServerWhenNoPortAcceptsTheCredential() throws {
         let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let credential = try writeToken(in: directory)
         let binder = AntigravityServerBinder(
             tokenDirectory: directory,
             listeningPorts: { _ in [50_200, 50_201] },
@@ -45,24 +48,29 @@ struct AntigravityServerBinderTests {
             isAlive: { _ in true }
         )
 
-        #expect(binder.bind(pid: 4_242, conversationID: conversationID, token: "secret-token") == nil)
-        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("4242.token").path))
+        #expect(binder.bind(pid: 4_242, conversationID: conversationID) == nil)
+        #expect(FileManager.default.fileExists(atPath: credential.path))
     }
 
     @Test func recordsNoServerWithoutALaunchCredential() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
         let binder = AntigravityServerBinder(
-            tokenDirectory: try temporaryDirectory(),
+            tokenDirectory: directory,
             listeningPorts: { _ in [50_201] },
             servesConversation: { _, _, _ in true },
             isAlive: { _ in true }
         )
 
-        #expect(binder.bind(pid: 4_242, conversationID: conversationID, token: nil) == nil)
-        #expect(binder.bind(pid: 4_242, conversationID: conversationID, token: "") == nil)
+        #expect(binder.bind(pid: 4_242, conversationID: conversationID) == nil)
+        _ = try writeToken(in: directory, token: "")
+        #expect(binder.bind(pid: 4_242, conversationID: conversationID) == nil)
     }
 
     @Test func removesCredentialsOfExitedProviders() throws {
         let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        _ = try writeToken(in: directory)
         let stale = directory.appendingPathComponent("999.token")
         try Data("old".utf8).write(to: stale)
         let binder = AntigravityServerBinder(
@@ -72,7 +80,7 @@ struct AntigravityServerBinderTests {
             isAlive: { $0 == 4_242 }
         )
 
-        _ = binder.bind(pid: 4_242, conversationID: conversationID, token: "secret-token")
+        _ = binder.bind(pid: 4_242, conversationID: conversationID)
 
         #expect(!FileManager.default.fileExists(atPath: stale.path))
         #expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent("4242.token").path))
@@ -99,13 +107,42 @@ struct AntigravityServerBinderTests {
         try #require(named == 0)
         let port = Int(UInt16(bigEndian: address.sin_port))
 
-        #expect(ProcessListeningPortReader.listeningTCPPorts(ofPID: getpid()).contains(port))
+        #expect(ProcessListeningPortReader.listeningLoopbackTCPPorts(ofPID: getpid()).contains(port))
+        let start = try #require(ProcessIdentityReader.startTimeMicroseconds(ofPID: getpid()))
+        #expect(AntigravityServerBinder.ownsLoopbackPort(port, pid: getpid(), start: start))
+        #expect(!AntigravityServerBinder.ownsLoopbackPort(port, pid: getpid(), start: start - 1))
+    }
+
+    @Test("@spec AGENT-6.243: When the application reads an Antigravity server credential, it shall require a private PID-keyed file directly under the credential directory and reject links, non-regular files, and files larger than 256 bytes.")
+    func readsOnlyPrivateBoundedCredentials() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = try writeToken(in: directory)
+        let binder = AntigravityServerBinder(tokenDirectory: directory)
+        #expect(binder.readToken(file.path) == "secret-token")
+        #expect(AntigravityServerBinder.readToken(atPath: file.path) == nil)
+
+        let aliasFile = directory.appendingPathComponent("100.token")
+        try FileManager.default.createSymbolicLink(at: aliasFile, withDestinationURL: file)
+        #expect(binder.readToken(aliasFile.path) == nil)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        #expect(binder.readToken(file.path) == nil)
+
+        _ = try writeToken(in: directory, token: String(repeating: "a", count: 257))
+        #expect(binder.readToken(file.path) == nil)
+    }
+
+    private func writeToken(in directory: URL, token: String = "secret-token") throws -> URL {
+        let url = directory.appendingPathComponent("4242.token")
+        try Data(token.utf8).write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        return url
     }
 
     private func temporaryDirectory() throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("graftty-antigravity-binder-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return url
     }
 

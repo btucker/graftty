@@ -82,7 +82,7 @@ case "$1" in
 esac
 """)
 
-    def publish(self, version, *, invite_help=True, corrupt=False, online_after=3, hang=False):
+    def publish(self, version, *, invite_help=True, corrupt=False, online_after=3, hang=False, extra_entry=None):
         """Write a release archive whose install.sh installs a fake runner."""
         runner = (
             "#!/bin/sh\n"
@@ -97,6 +97,9 @@ esac
         )
         install = (
             "#!/bin/bash\nset -e\n"
+            + ('test "$(readlink "$(dirname "$0")/libexec/graftty-runner")" = ../bin/graftty-runner\n'
+               if extra_entry is not None and extra_entry.issym() else "")
+            +
             f"echo \"install $* stdin=$(test -t 0 && echo tty || cat | wc -c | tr -d ' ')\" >> {self.log}\n"
             "mkdir -p \"$HOME/.local/bin\"\n"
             "cp \"$(dirname \"$0\")/bin/graftty-runner\" \"$HOME/.local/bin/graftty-runner\"\n"
@@ -108,6 +111,8 @@ esac
                 info = tarfile.TarInfo(name)
                 info.size, info.mode = len(body), 0o755
                 archive.addfile(info, io.BytesIO(body))
+            if extra_entry is not None:
+                archive.addfile(extra_entry)
         directory = self.server / f"v{version}"
         directory.mkdir()
         name = f"graftty-linux-{version}-x86_64.tar.gz"
@@ -175,6 +180,30 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("sudo loginctl enable-linger", result.stderr)
         self.assertEqual(self.calls("install"), [])
+
+    def test_refuses_unsupported_entries_before_running_archive_code(self):
+        for index, (kind, mode) in enumerate([(tarfile.FIFOTYPE, 0o600), (tarfile.LNKTYPE, 0o644),
+                                               (tarfile.REGTYPE, 0o4600), (tarfile.REGTYPE, 0o2600)]):
+            with self.subTest(kind=kind, mode=oct(mode)):
+                entry = tarfile.TarInfo("extra")
+                entry.type, entry.mode = kind, mode
+                if kind == tarfile.LNKTYPE:
+                    entry.linkname = "install.sh"
+                version = f"1.0.{index}"
+                self.publish(version, extra_entry=entry)
+                result = self.run_installer("--version", version, "--no-invite")
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Unsafe Linux archive", result.stderr)
+                self.assertEqual(self.calls("runner"), [])
+                self.assertEqual(self.calls("install"), [])
+                self.assertEqual(self.calls("loginctl"), [])
+
+    def test_accepts_internal_relative_symlink(self):
+        entry = tarfile.TarInfo("libexec/graftty-runner")
+        entry.type, entry.linkname = tarfile.SYMTYPE, "../bin/graftty-runner"
+        self.publish("1.0.0", extra_entry=entry)
+        result = self.run_installer("--version", "1.0.0", "--no-invite")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_refuses_root(self):
         """Covered by DIST-4.21."""

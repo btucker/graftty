@@ -311,9 +311,8 @@ extension GrafttyApp {
                             return worktree.splitTree.allLeaves
                         }
                         let bindings = await panesPortScanner.refreshedBindings(for: paneIDs)
-                        let listeners = bindings.map {
-                            WorktreePort(port: $0.port, scope: $0.scope == .lan ? .lan : .loopback,
-                                         processName: $0.processName, host: $0.host)
+                        let listeners = bindings.filter { $0.scope == .loopback }.map {
+                            WorktreePort(port: $0.port, scope: .loopback, processName: $0.processName, host: $0.host)
                         }
                         return await MainActor.run {
                             guard let worktree = appStateBinding.wrappedValue.worktree(forPath: worktreeID),
@@ -333,8 +332,13 @@ extension GrafttyApp {
                         return await MainActor.run {
                             guard let worktree = appStateBinding.wrappedValue.worktree(forPath: worktreeID),
                                   worktree.state == .running, worktree.splitTree.allLeaves == paneIDs,
-                                  let url = listeners.first(where: { $0.port == port })?.url else {
+                                  let listener = listeners.first(where: { $0.port == port }),
+                                  let url = listener.url else {
                                 return .error(code: "port-unavailable", message: "This port is no longer listening in this worktree.", forceAllowed: false, shortStatus: nil)
+                            }
+                            // A wildcard/LAN bind can still advertise a loopback URL.
+                            guard BrowserTunnelApprovalStore.shared.permits(listener) else {
+                                return .error(code: "port-tunnel-loopback-only", message: "This network listener requires approval on the host.", forceAllowed: false, shortStatus: nil)
                             }
                             return .openResource(.url(url))
                         }
@@ -686,11 +690,18 @@ extension GrafttyApp {
     ) -> HostStreamServerFactory {
         let trustedPeerStore = services.trustedPeerStore
         let sshConnectionRegistry = services.sshConnectionRegistry
-        let localPanesFeed = SharedPanesStateFeed(changes: services.appStateChanges, snapshot: {
-            let projects = SidebarHostController.shared.localProjects(appStateBinding.wrappedValue.repos, owner: localWorktreeOrigin)
-            let navigation = SidebarSnapshot(projects: (appStateBinding.wrappedValue.sidebarNavigation?.order ?? .init()).sorted(projects))
-            return .snapshot(buildWorktreePanesSnapshot(), sidebar: navigation)
-        })
+        let portScanObservers = services.portScanObservers
+        let localPanesFeed = SharedPanesStateFeed(
+            changes: services.appStateChanges,
+            onSubscriberCountChanged: { [weak portScanObservers] count in
+                portScanObservers?.setPanesFeedSubscribers(feed: .local, count: count)
+            },
+            snapshot: {
+                let projects = SidebarHostController.shared.localProjects(appStateBinding.wrappedValue.repos, owner: localWorktreeOrigin)
+                let navigation = SidebarSnapshot(projects: (appStateBinding.wrappedValue.sidebarNavigation?.order ?? .init()).sorted(projects))
+                return .snapshot(buildWorktreePanesSnapshot(), sidebar: navigation)
+            }
+        )
         let panesStateSubscribe: PanesStateChannelHandler.Subscribe = { await localPanesFeed.subscribe($0) }
 
         let buildRelayedSnapshot: @Sendable @MainActor (Set<RemoteDeviceID>, Bool) async -> PanesStateMessage = { excludedDeviceIDs, mutateAppState in
@@ -727,14 +738,23 @@ extension GrafttyApp {
             return .snapshot(sorted, sidebar: navigation)
         }
 
-        let relayedPanesFeed = SharedPanesStateFeed(changes: services.appStateChanges, snapshot: {
-            await buildRelayedSnapshot([], true)
-        })
+        let relayedPanesFeed = SharedPanesStateFeed(
+            changes: services.appStateChanges,
+            onSubscriberCountChanged: { [weak portScanObservers] count in
+                portScanObservers?.setPanesFeedSubscribers(feed: .relayed, count: count)
+            },
+            snapshot: {
+                await buildRelayedSnapshot([], true)
+            }
+        )
         let panesStateV2Subscribe: PanesStateChannelHandler.Subscribe = { await relayedPanesFeed.subscribe($0) }
 
         let v3PanesFeed = SharedPanesStateV3Feed(
             localDeviceID: localWorktreeOrigin.deviceID,
             changes: services.appStateChanges,
+            onSubscriberCountChanged: { [weak portScanObservers] count in
+                portScanObservers?.setPanesFeedSubscribers(feed: .relayedV3, count: count)
+            },
             snapshot: { excludedDeviceIDs in
                 await buildRelayedSnapshot(excludedDeviceIDs, false)
             }
@@ -759,16 +779,51 @@ extension GrafttyApp {
                 localWorktreeOrigin: localWorktreeOrigin
             )
 
-        // Explicit phone launch opts into an isolated worktree profile.
-        let chromeBroker = ChromeTabBroker(authorize: { target, peerID in
+        let authorizeChrome: ChromeTabBroker.Authorize = { target, peerID in
             await MainActor.run {
-                guard let peer = try? trustedPeerStore.get(id: RemoteDeviceID(value: peerID)),
+                let deviceID = RemoteDeviceID(value: peerID)
+                guard let peer = try? trustedPeerStore.get(id: deviceID),
                       peer.capabilities.terminalControl == .allowed,
                       peer.capabilities.worktreeManagement == .allowed,
+                      peer.capabilities.portTunnel != .disabled,
                       terminalManager.paneID(forSessionName: target) != nil,
-                      let path = terminalManager.worktreePath(forSessionName: target),
-                      ChromeTabBroker.ownsDisplay(clientID: services.displayOwnershipStore.snapshot(sessionName: target).ownerClientID?.rawValue, peerID: peerID) else { return nil }
-                return path
+                      let path = terminalManager.worktreePath(forSessionName: target) else { return nil }
+                let owner = services.displayOwnershipStore.snapshot(sessionName: target).ownerClientID?.rawValue
+                return ChromeTabBroker.ownsDisplay(clientID: owner, peerID: peerID) ? path : nil
+            }
+        }
+        let authorizeCallback: ChromeTabBroker.AuthorizeOfferCallback = { path, target, peerID, offerID, rawURL in
+            let device = RemoteDeviceID(value: peerID)
+            let revision = BrowserTunnelApprovalStore.shared.revision(for: device)
+            let offers = await RemoteOpenStore.shared.list(worktree: path)
+            guard let offer = offers.first(where: { $0.id == offerID }),
+                  offer.paneSessionName == target, offer.browserOwnerDeviceID == device,
+                  let url = offer.url, url.absoluteString == rawURL, let createdAt = offer.createdAt,
+                  let authentication = WorktreeAuthenticationURL(url: url),
+                  let destination = BrowserDestination(url: authentication.callbackURL) else { return nil }
+            let request = WorktreeManagementRequest.openResource(worktreeID: path, request: .authenticate(url))
+            let response = await worktreeManagementMutator(request)
+            guard case .openResource(.authentication(let original, let host)) = response, original == url,
+                  let resolved = BrowserDestination(host: host, port: Int(destination.port)),
+                  resolved.isLoopback, let address = resolved.numericHost else { return nil }
+            return ChromeTabBroker.CallbackApproval(
+                destination: destination, numericHost: address, expires: createdAt.addingTimeInterval(900),
+                peerRevision: revision
+            )
+        }
+        let chromeBroker = ChromeTabBroker(authorize: authorizeChrome, authorizeLocalDestination: { _, peerID, destination in
+            let deviceID = RemoteDeviceID(value: peerID)
+            if !destination.isLoopback {
+                guard let peer = try? trustedPeerStore.get(id: deviceID), peer.capabilities.portTunnel == .askEachTime else {
+                    return false
+                }
+            }
+            return BrowserTunnelApprovalStore.shared.isApproved(deviceID: deviceID, host: destination.host,
+                port: Int(destination.port), requiresHostConfirmation: !destination.isLoopback)
+        }, authorizeOfferCallback: authorizeCallback, scopeExists: { path in
+            await MainActor.run {
+                appStateBinding.wrappedValue.worktree(forPath: path) != nil
+                    && FileManager.default.fileExists(atPath: path)
             }
         }, makeBackend: { DedicatedChromeBackend(worktreePath: $0) })
         let chromeTabMutator: ChromeTabChannelHandler.Mutator = { request, peer, viewer in
@@ -790,6 +845,11 @@ extension GrafttyApp {
         // Every device gets a fully configured connection agent. Shared
         // registries keep revocation and routing consistent across devices.
         let activeRemotePeers = ActiveRemotePeerRegistry()
+        activeRemotePeers.onCountChanged = { [weak portScanObservers, weak activeRemotePeers] in
+            Task { @MainActor in
+                portScanObservers?.setActiveRemotePeerCount(activeRemotePeers?.count ?? 0)
+            }
+        }
         let streamFactory: @Sendable (String, DisplayGrid?) async throws -> GrafttyKit.TerminalByteStream = {
             [registry = services.remoteAttachmentRegistry, terminalManager, remoteMacsModel = services.remoteMacsModel, zmxExe = zmxBinary, zmxDir] sessionName, initialGrid in
             if sessionName.hasPrefix("relay-pane-") {
