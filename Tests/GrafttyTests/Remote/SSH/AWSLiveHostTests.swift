@@ -46,12 +46,12 @@ struct AWSLiveHostTests {
             #expect(observation.sample.memoryAvailableBytes.map { $0 > 0 } == true)
             if ProcessInfo.processInfo.environment["GRAFTTY_LIVE_AWS_MCP"] == "1" || ProcessInfo.processInfo.environment["GRAFTTY_LIVE_AWS_MCP_CONTAINER"] != nil {
                 let worker = RemoteMacConnectionSummary.ID(deviceID: .init(value: identity.deviceID), fingerprint: fingerprint)
-                let parentIdentity = RemoteMacConnectionSummary.ID(deviceID: .init(value: parent.deviceID),
-                    fingerprint: RemoteIdentityFingerprint(of: try RemoteIdentityPublicKey(rawRepresentation: clientKey.publicKey.rawRepresentation)))
                 if let repository = ProcessInfo.processInfo.environment["GRAFTTY_LIVE_AWS_MCP_CONTAINER"] {
+                    let parentIdentity = RemoteMacConnectionSummary.ID(deviceID: .init(value: parent.deviceID),
+                        fingerprint: RemoteIdentityFingerprint(of: try RemoteIdentityPublicKey(rawRepresentation: clientKey.publicKey.rawRepresentation)))
                     try await exerciseManagedMCP(connection: connection, target: target, root: root, worker: worker, parent: parentIdentity, remoteRepository: repository)
                 } else {
-                    try await exerciseMCP(connection: connection, target: target, root: root, worker: worker, parent: parentIdentity)
+                    try await exerciseMCPReadiness(connection: connection, worker: worker)
                 }
             }
             if let repository = ProcessInfo.processInfo.environment["GRAFTTY_LIVE_AWS_REPOSITORY"] {

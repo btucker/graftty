@@ -15,12 +15,13 @@ public struct MCPProxyEndpoint: Sendable {
 /// reopened or moved to a new connection. A failed send is never retried here.
 public actor MCPProxyBroker {
     public typealias Authorize = @Sendable (MCPProxyScope, RemoteMacConnectionSummary.ID) throws -> MCPProxyPolicy.Server
+    public typealias AuthorizeGrant = @Sendable (MCPProxyScope, RemoteMacConnectionSummary.ID) throws -> MCPProxyPolicy.Authorization
     public typealias Factory = @Sendable (MCPProxyPolicy.Server) async throws -> MCPProxyEndpoint
     public static let maximumMessageBytes = 256 * 1024
     public static let maximumSessions = 32
     private struct Session {
         let scope: MCPProxyScope
-        let definition: MCPProxyPolicy.Server
+        let definition: MCPProxyPolicy.Authorization
         var endpoint: MCPProxyEndpoint?
         var reader: Task<Void, Never>?
         var monitor: Task<Void, Never>?
@@ -33,9 +34,48 @@ public actor MCPProxyBroker {
         var transportEnded = false
         var error: MCPProxyError?
         var lastActivity = ContinuousClock.now
+
+        /// Returns nil when a denied call was answered locally.
+        mutating func prepareSend(_ raw: Data) throws -> Data? {
+            guard let object = MCPProxyBroker.messageObject(raw) else { throw MCPProxyError.invalidRequest }
+            try budget.record(object, from: .worker)
+            lastActivity = .now
+            let message: Data
+            if let allowed = definition.allowedTools {
+                if object["method"] as? String == "tools/call" {
+                    let params = object["params"] as? [String: Any]
+                    guard let name = params?["name"] as? String, allowed.contains(Data(name.utf8)) else {
+                        if let callID = object["id"], !(callID is NSNull) {
+                            let denial: [String: Any] = ["jsonrpc": "2.0", "id": callID,
+                                "error": ["code": -32602, "message": "Tool is unavailable for this grant."]]
+                            try budget.record(denial, from: .parent)
+                            try enqueue(JSONSerialization.data(withJSONObject: denial))
+                        }
+                        return nil
+                    }
+                }
+                // Forward the same interpretation we authorized, including for repeated JSON keys.
+                message = try JSONSerialization.data(withJSONObject: object, options: .withoutEscapingSlashes)
+            } else {
+                message = raw
+            }
+            guard message.count <= MCPProxyBroker.maximumMessageBytes else { throw MCPProxyError.invalidRequest }
+            guard sends.count < 16, sendingBytes + message.count <= 2 * MCPProxyBroker.maximumMessageBytes else {
+                throw MCPProxyError.overloaded
+            }
+            return message
+        }
+
+        mutating func enqueue(_ reply: Data) throws {
+            guard queued.count < 32, queueBytes + reply.count <= MCPProxyBroker.maximumMessageBytes else {
+                throw MCPProxyError.overloaded
+            }
+            queued.append(reply)
+            queueBytes += reply.count
+        }
     }
     private let peer: RemoteMacConnectionSummary.ID
-    private let authorize: Authorize
+    private let authorizeGrant: AuthorizeGrant
     private let makeTransport: Factory
     private var sessions: [UUID: Session] = [:]
     private var closed = false
@@ -43,9 +83,16 @@ public actor MCPProxyBroker {
 
     public init(peer: RemoteMacConnectionSummary.ID, authorize: @escaping Authorize,
                 makeTransport: @escaping Factory = { try await MCPProxyUpstream.open($0) }) {
-        // The caller binds authorize to this authenticated peer, never to a
+        self.init(peer: peer, authorizeGrant: { scope, peer in
+            try MCPProxyPolicy.Authorization(server: authorize(scope, peer))
+        }, makeTransport: makeTransport)
+    }
+
+    public init(peer: RemoteMacConnectionSummary.ID, authorizeGrant: @escaping AuthorizeGrant,
+                makeTransport: @escaping Factory = { try await MCPProxyUpstream.open($0) }) {
+        // The caller binds authorization to this authenticated peer, never to a
         // worker-supplied identity. This broker is discarded on disconnect.
-        self.peer = peer; self.authorize = authorize; self.makeTransport = makeTransport
+        self.peer = peer; self.authorizeGrant = authorizeGrant; self.makeTransport = makeTransport
     }
 
     public func handle(_ bytes: Data) async -> Data {
@@ -63,19 +110,19 @@ public actor MCPProxyBroker {
         case .open(let id, let scope):
             guard sessions[id] == nil else { return .error(.invalidRequest) }
             guard sessions.count < 1024, sessions.values.filter({ $0.error == nil }).count < Self.maximumSessions else { return .error(.overloaded) }
-            let definition: MCPProxyPolicy.Server
-            do { definition = try authorize(scope, peer) } catch { return .error(.unauthorized) }
+            let definition: MCPProxyPolicy.Authorization
+            do { definition = try authorizeGrant(scope, peer) } catch { return .error(.unauthorized) }
             sessions[id] = Session(scope: scope, definition: definition)
             do {
-                let endpoint = try await makeTransport(definition)
+                let endpoint = try await makeTransport(definition.server)
                 guard !closed, sessions[id]?.error == nil, !Task.isCancelled,
-                      (try? authorize(scope, peer)) == definition else {
+                      (try? authorizeGrant(scope, peer)) == definition else {
                     await endpoint.close(); await fail(id, .unauthorized); return .error(.unauthorized)
                 }
                 sessions[id]?.endpoint = endpoint
                 try await endpoint.transport.connect()
                 guard !closed, sessions[id]?.error == nil, !Task.isCancelled,
-                      (try? authorize(scope, peer)) == definition else {
+                      (try? authorizeGrant(scope, peer)) == definition else {
                     await fail(id, .unauthorized); return .error(.unauthorized)
                 }
                 sessions[id]?.reader = Task { [weak self] in
@@ -98,16 +145,14 @@ public actor MCPProxyBroker {
         case .close(let id):
             await fail(id, .unavailable)
             return .closed
-        case .send(let id, let message):
+        case .send(let id, let rawMessage):
             guard await canSend(id), let session = sessions[id], let endpoint = session.endpoint else { return failure(id) }
-            guard Self.validMessage(message) else { await fail(id, .invalidRequest); return .error(.invalidRequest) }
-            guard session.sends.count < 16, session.sendingBytes + message.count <= 2 * Self.maximumMessageBytes else {
-                await fail(id, .overloaded); return .error(.overloaded)
-            }
-            do { try sessions[id]?.budget.record(message, from: .worker) }
-            catch let error as MCPProxyError { await fail(id, error); return .error(error) }
+            let message: Data
+            do {
+                guard let prepared = try sessions[id]?.prepareSend(rawMessage) else { return .accepted }
+                message = prepared
+            } catch let error as MCPProxyError { await fail(id, error); return .error(error) }
             catch { await fail(id, .invalidRequest); return .error(.invalidRequest) }
-            sessions[id]?.lastActivity = .now
             let sendID = UUID()
             sessions[id]?.sendingBytes += message.count
             let previous = session.lastSend
@@ -148,20 +193,40 @@ public actor MCPProxyBroker {
     }
     private func check(_ id: UUID) async -> Bool {
         guard !closed, let session = sessions[id], session.error == nil else { return false }
-        guard (try? authorize(session.scope, peer)) == session.definition else { await fail(id, .unauthorized); return false }
+        guard (try? authorizeGrant(session.scope, peer)) == session.definition else { await fail(id, .unauthorized); return false }
         guard !session.budget.hasExpired(), session.lastActivity.duration(to: .now) < .seconds(3600) else { await fail(id, .outcomeUnknown); return false }
         return true
     }
     private func enqueue(_ message: Data, id: UUID) async {
         guard await check(id) else { return }
-        guard Self.validMessage(message) else { await fail(id, .invalidRequest); return }
-        guard let session = sessions[id], session.queued.count < 32,
-              session.queueBytes + message.count <= Self.maximumMessageBytes else { await fail(id, .overloaded); return }
-        do { try sessions[id]?.budget.record(message, from: .parent) }
-        catch let error as MCPProxyError { await fail(id, error); return }
-        catch { await fail(id, .invalidRequest); return }
-        sessions[id]?.queued.append(message); sessions[id]?.queueBytes += message.count
+        guard let object = Self.messageObject(message) else { await fail(id, .invalidRequest); return }
+        do {
+            let listsTools = try sessions[id]?.budget.record(object, from: .parent)
+            let allowed = sessions[id]?.definition.allowedTools
+            // Under a restricted grant, an uncorrelated result cannot safely be classified.
+            if allowed != nil, object["result"] != nil, listsTools == nil { throw MCPProxyError.invalidRequest }
+            if listsTools == true, let allowed, object["result"] != nil {
+                let reply = try Self.filteredToolList(object, allowed: allowed)
+                try sessions[id]?.enqueue(reply)
+            } else {
+                try sessions[id]?.enqueue(message)
+            }
+        } catch let error as MCPProxyError { await fail(id, error) }
+        catch { await fail(id, .invalidRequest) }
     }
+
+    private static func filteredToolList(_ response: [String: Any], allowed: Set<Data>) throws -> Data {
+        var object = response
+        guard var result = object["result"] as? [String: Any],
+              let tools = result["tools"] as? [[String: Any]] else { throw MCPProxyError.invalidRequest }
+        result["tools"] = tools.filter { tool in
+            guard let name = tool["name"] as? String else { return false }
+            return allowed.contains(Data(name.utf8))
+        }
+        object["result"] = result
+        return try JSONSerialization.data(withJSONObject: object, options: .withoutEscapingSlashes)
+    }
+
     private func sent(_ id: UUID, sendID: UUID, bytes: Int) {
         guard sessions[id]?.sends.removeValue(forKey: sendID) != nil else { return }
         sessions[id]?.sendingBytes -= bytes
@@ -186,10 +251,13 @@ public actor MCPProxyBroker {
         session.sends.values.forEach { $0.cancel() }
         await session.endpoint?.close()
     }
-    static func validMessage(_ data: Data) -> Bool {
+    static func validMessage(_ data: Data) -> Bool { messageObject(data) != nil }
+
+    private static func messageObject(_ data: Data) -> [String: Any]? {
         guard data.count <= maximumMessageBytes,
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              object["jsonrpc"] as? String == "2.0" else { return false }
-        return object["method"] is String || object["result"] != nil || object["error"] != nil
+              object["jsonrpc"] as? String == "2.0",
+              object["method"] is String || object["result"] != nil || object["error"] != nil else { return nil }
+        return object
     }
 }
