@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -438,7 +439,7 @@ public final class TeamInbox {
         let url = cursorURL(teamID: teamID, sessionID: cursor.sessionID)
         try ensureParentDirectory(for: url)
         let data = try encoder.encode(cursor)
-        try data.write(to: url, options: .atomic)
+        try PrivateFile.write(data, to: url, createsDirectory: false)
     }
 
     public func cursor(teamID: String, sessionID: String) throws -> TeamInboxCursor? {
@@ -784,7 +785,7 @@ public final class TeamInbox {
         let url = watermarkURL(teamID: teamID, worktree: watermark.worktree)
         try ensureParentDirectory(for: url)
         let data = try encoder.encode(watermark)
-        try data.write(to: url, options: .atomic)
+        try PrivateFile.write(data, to: url, createsDirectory: false)
     }
 
     private func append(_ message: TeamInboxMessage, teamID: String) throws {
@@ -808,16 +809,31 @@ public final class TeamInbox {
     }
 
     private func openForAppend(at path: String) throws -> Int32 {
-        let permissions = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH
+        let permissions = S_IRUSR | S_IWUSR
         #if canImport(Darwin)
-        let fd = GrafttyPOSIX.open(path, O_WRONLY | O_CREAT | O_APPEND, permissions)
+        let fd = GrafttyPOSIX.open(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, permissions)
         #elseif canImport(Glibc)
-        let fd = Glibc.open(path, O_WRONLY | O_CREAT | O_APPEND, mode_t(permissions))
+        let fd = Glibc.open(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, mode_t(permissions))
         #else
         #error("Unsupported platform")
         #endif
         guard fd >= 0 else { throw currentPOSIXError() }
-        return fd
+        do {
+            try Self.restrictInboxFile(fd)
+            return fd
+        } catch {
+            close(fd)
+            throw error
+        }
+    }
+
+    private static func restrictInboxFile(_ fd: Int32) throws {
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_uid == geteuid(), info.st_nlink == 1 else { throw POSIXError(.EACCES) }
+        if info.st_mode & 0o7777 != 0o600, fchmod(fd, 0o600) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     private func withWorktreeWatermarkLock<T>(
@@ -834,17 +850,18 @@ public final class TeamInbox {
         defer { processLock.unlock() }
 
         try ensureParentDirectory(for: url)
-        let permissions = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH
+        let permissions = S_IRUSR | S_IWUSR
         #if canImport(Darwin)
-        let fd = GrafttyPOSIX.open(url.path, O_RDWR | O_CREAT, permissions)
+        let fd = GrafttyPOSIX.open(url.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, permissions)
         #elseif canImport(Glibc)
-        let fd = Glibc.open(url.path, O_RDWR | O_CREAT, mode_t(permissions))
+        let fd = Glibc.open(url.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, mode_t(permissions))
         #else
         #error("Unsupported platform")
         #endif
         guard fd >= 0 else { throw currentPOSIXError() }
         defer { close(fd) }
 
+        try Self.restrictInboxFile(fd)
         try acquireRecordLock(fd: fd, deadline: deadline)
         #if canImport(Darwin)
         defer { _ = GrafttyPOSIX.lockf(fd, F_ULOCK, 0) }
@@ -949,10 +966,8 @@ public final class TeamInbox {
     }
 
     private func ensureParentDirectory(for url: URL) throws {
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
+        try PrivateFile.ensureDirectory(at: rootDirectory)
+        try PrivateFile.createDirectories(at: url.deletingLastPathComponent())
     }
 
     /// Sanitizes an arbitrary string so it can be safely used as a single

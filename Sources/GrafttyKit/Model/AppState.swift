@@ -451,7 +451,7 @@ public struct AppState: Codable, Sendable, Equatable {
                 historyDirectoryEnsured = false
             }
         }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try PrivateFile.ensureDirectory(at: directory)
         historySync?.recordStateDirectoryEnsured()
         try WorktreeHistoryStore.withLock(in: directory, exclusive: true, saveLocked)
     }

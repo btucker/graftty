@@ -7,7 +7,7 @@ import GrafttyTestSupport
 @Suite("HostDeviceIDStore Tests")
 struct HostDeviceIDStoreTests {
 
-    @Test("@spec PERSIST-5.13: When host identity stores use their default locations, the application shall store the host key and device ID in the same state directory on every supported platform.")
+    @Test("@spec PERSIST-5.13: When host identity stores use their default locations, the application shall look for the file-backed host key and device ID in the same state directory, including during Keychain migration.")
     func defaultDirectoriesAgree() {
         #expect(HostDeviceIDStore.defaultDirectory == HostIdentityStore.defaultDirectory)
     }

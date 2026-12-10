@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -94,8 +95,7 @@ public struct TeamPresenceStorage: Sendable {
     }
 
     public func write(_ record: TeamPresenceRecord) throws {
-        let dir = presenceDirectory(teamID: record.teamID)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try PrivateFile.ensureDirectory(at: rootDirectory)
         let url = filePath(
             teamID: record.teamID,
             worktree: record.worktree,
@@ -112,7 +112,7 @@ public struct TeamPresenceStorage: Sendable {
         }
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(record)
-        try data.write(to: url, options: .atomic)
+        try PrivateFile.write(data, to: url)
         // An agent-ID-keyed record supersedes the pre-upgrade file that
         // keyed the same slot without an identity suffix. Leaving the old
         // file behind lists one live session as two agents, and the older
@@ -209,10 +209,8 @@ public struct TeamPresenceStorage: Sendable {
         processLock.lock()
         defer { processLock.unlock() }
 
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
+        try PrivateFile.ensureDirectory(at: rootDirectory)
+        try PrivateFile.createDirectories(at: url.deletingLastPathComponent())
         let permissions = S_IRUSR | S_IWUSR
         #if canImport(Darwin)
         let fd = GrafttyPOSIX.open(url.path, O_RDWR | O_CREAT, permissions)

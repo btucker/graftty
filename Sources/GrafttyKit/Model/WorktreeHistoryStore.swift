@@ -183,11 +183,11 @@ final class WorktreeHistoryStore {
                 files.contains(revision.uuidString + ".json") ? nil : snapshot
             }
         }
+        if !historyDirectoryEnsured {
+            try PrivateFile.ensureDirectory(at: directory)
+            historyDirectoryEnsured = true
+        }
         if !missing.isEmpty {
-            if !historyDirectoryEnsured {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                historyDirectoryEnsured = true
-            }
             for snapshot in missing {
                 let store = file(snapshot.revision, createsDirectory: false)
                 stagedFiles.append(store.fileURL)
@@ -195,7 +195,6 @@ final class WorktreeHistoryStore {
             }
             return
         }
-        historyDirectoryEnsured = true
         // A previous staging attempt may have renamed a file and then failed
         // its directory fsync. A successful new write above syncs all entries.
         let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)

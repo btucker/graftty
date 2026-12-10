@@ -164,19 +164,75 @@ public struct JSONFileStore<Value: Codable>: Sendable {
         beforeReplacing: (URL) throws -> Void,
         synchronizeDirectory: (Int32) -> Int32 = { fsync($0) }
     ) throws {
+        try PrivateFile.write(data, to: fileURL, createsDirectory: createsDirectory,
+                              permissions: posixPermissions ?? 0o600, beforeReplacing: beforeReplacing,
+                              synchronizeDirectory: synchronizeDirectory)
+    }
+
+    /// Deletes the file; a file that is already gone is not an error.
+    public func remove() throws {
+        do {
+            try FileManager.default.removeItem(at: fileURL)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            // Already gone.
+        }
+    }
+
+    /// Renames a corrupt file so the user's prior data survives replacement.
+    /// A failed rename throws and leaves the original and any prior backup intact.
+    @discardableResult
+    public func moveAsideCorruptFile(now: Date = Date()) throws -> URL {
+        let name = fileURL.lastPathComponent
+        let suffix: String
+        switch backupNaming {
+        case .dotMilliseconds: suffix = ".corrupt.\(Int(now.timeIntervalSince1970 * 1000))"
+        case .dashSeconds: suffix = ".corrupt-\(Int(now.timeIntervalSince1970))"
+        }
+        let backupURL = fileURL.deletingLastPathComponent().appendingPathComponent(name + suffix)
+        try moveItem(fileURL, backupURL)
+        return backupURL
+    }
+}
+
+/// Atomic publication for both JSON stores and pre-encoded local state.
+package enum PrivateFile {
+    /// Create each missing component privately, leaving existing ancestors alone.
+    package static func createDirectories(at directory: URL) throws {
+        if mkdir(directory.path, 0o700) == 0 { return }
+        if errno == ENOENT {
+            let parent = directory.deletingLastPathComponent()
+            guard parent.path != directory.path else { throw POSIXError(.ENOENT) }
+            try createDirectories(at: parent)
+            if mkdir(directory.path, 0o700) == 0 { return }
+        }
+        guard errno == EEXIST else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        var info = stat()
+        guard stat(directory.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else {
+            throw POSIXError(.ENOTDIR)
+        }
+    }
+
+    /// Tighten only a directory dedicated to application data, never its existing ancestors.
+    package static func ensureDirectory(at directory: URL) throws {
+        try createDirectories(at: directory)
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid() else { throw POSIXError(.EACCES) }
+        if info.st_mode & 0o7777 != 0o700, fchmod(fd, 0o700) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
+    package static func write(
+        _ data: Data, to fileURL: URL, createsDirectory: Bool = true, permissions: Int16 = 0o600,
+        beforeReplacing: (URL) throws -> Void = { _ in },
+        synchronizeDirectory: (Int32) -> Int32 = { fsync($0) }
+    ) throws {
         let directoryURL = fileURL.deletingLastPathComponent()
-        if createsDirectory {
-            try FileManager.default.createDirectory(
-                at: directoryURL,
-                withIntermediateDirectories: true
-            )
-        }
-        if let posixPermissions {
-            try writeRestricted(data, permissions: posixPermissions, beforeReplacing: beforeReplacing)
-        } else {
-            // Foundation synchronizes the file contents during its atomic write.
-            try data.write(to: fileURL, options: .atomic)
-        }
+        if createsDirectory { try createDirectories(at: directoryURL) }
+        try writeRestricted(data, to: fileURL, permissions: permissions, beforeReplacing: beforeReplacing)
 
         // File synchronization alone does not persist rename's directory entry.
         // Publish first, then synchronize this directory exactly once.
@@ -190,8 +246,9 @@ public struct JSONFileStore<Value: Codable>: Sendable {
         }
     }
 
-    private func writeRestricted(
+    private static func writeRestricted(
         _ data: Data,
+        to fileURL: URL,
         permissions posixPermissions: Int16,
         beforeReplacing: (URL) throws -> Void
     ) throws {
@@ -221,27 +278,4 @@ public struct JSONFileStore<Value: Codable>: Sendable {
         }
     }
 
-    /// Deletes the file; a file that is already gone is not an error.
-    public func remove() throws {
-        do {
-            try FileManager.default.removeItem(at: fileURL)
-        } catch let error as CocoaError where error.code == .fileNoSuchFile {
-            // Already gone.
-        }
-    }
-
-    /// Renames a corrupt file so the user's prior data survives replacement.
-    /// A failed rename throws and leaves the original and any prior backup intact.
-    @discardableResult
-    public func moveAsideCorruptFile(now: Date = Date()) throws -> URL {
-        let name = fileURL.lastPathComponent
-        let suffix: String
-        switch backupNaming {
-        case .dotMilliseconds: suffix = ".corrupt.\(Int(now.timeIntervalSince1970 * 1000))"
-        case .dashSeconds: suffix = ".corrupt-\(Int(now.timeIntervalSince1970))"
-        }
-        let backupURL = fileURL.deletingLastPathComponent().appendingPathComponent(name + suffix)
-        try moveItem(fileURL, backupURL)
-        return backupURL
-    }
 }
