@@ -327,7 +327,8 @@ public enum WorktreeDrawingSVG {
                 }
                 guard !sawRoot else { return fail(.malformed, parser) }
                 for key in ["width", "height"] {
-                    if let raw = attributes[key], Self.bounded(raw, limit: 256).map({ $0 > 0 }) != true {
+                    // The native wide icon is 384 × 256 pixels.
+                    if let raw = attributes[key], Self.bounded(raw, limit: 384).map({ $0 >= 1 }) != true {
                         return fail(.attribute(key), parser)
                     }
                 }
