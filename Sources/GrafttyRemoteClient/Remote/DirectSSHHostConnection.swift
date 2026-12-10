@@ -117,10 +117,15 @@ public actor DirectSSHHostConnection {
                 guard writer >= 0 else { closeDescriptor(reader); throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
                 let initialized = NIOLockedValueBox(false)
                 do {
-                    channel = try await NIOPipeBootstrap(group: MultiThreadedEventLoopGroup.singleton).channelInitializer { channel in
-                        initialized.withLockedValue { $0 = true }
-                        return initialize(channel)
-                    }
+                    channel = try await NIOPipeBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                        .channelOption(
+                            ChannelOptions.recvAllocator,
+                            value: AdaptiveRecvByteBufferAllocator(minimum: 4096, initial: 65536, maximum: 262144)
+                        )
+                        .channelInitializer { channel in
+                            initialized.withLockedValue { $0 = true }
+                            return initialize(channel)
+                        }
                         .takingOwnershipOfDescriptors(input: reader, output: writer).get()
                 } catch {
                     // Descriptor validation/construction failures retain caller

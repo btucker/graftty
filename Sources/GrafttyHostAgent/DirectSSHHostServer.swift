@@ -166,10 +166,15 @@ public actor DirectSSHHostServer {
         let initialized = NIOLockedValueBox(false)
         let channel: Channel
         do {
-            channel = try await NIOPipeBootstrap(group: group).channelInitializer { channel in
-                initialized.withLockedValue { $0 = true }
-                return initialize(channel)
-            }.takingOwnershipOfDescriptors(input: reader, output: writer).get()
+            channel = try await NIOPipeBootstrap(group: group)
+                .channelOption(
+                    ChannelOptions.recvAllocator,
+                    value: AdaptiveRecvByteBufferAllocator(minimum: 4096, initial: 65536, maximum: 262144)
+                )
+                .channelInitializer { channel in
+                    initialized.withLockedValue { $0 = true }
+                    return initialize(channel)
+                }.takingOwnershipOfDescriptors(input: reader, output: writer).get()
         } catch {
             // Validation failures retain caller ownership. After initialization,
             // NIO closes the duplicates even if pipeline setup fails.
