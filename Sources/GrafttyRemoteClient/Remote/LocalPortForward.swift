@@ -14,6 +14,7 @@ public final class LocalPortForward: Sendable {
         self.localPort = localPort
         self.listener = listener
     }
+    public func refreshIdleTimeout() -> Bool { listener.refreshIdleTimeout() }
     public func stop() { listener.stop() }
     deinit { listener.stop() }
 
@@ -72,7 +73,7 @@ struct SSHSocketTransport: @unchecked Sendable {
 }
 
 /// All mutable state is confined to queue; tasks return results through that queue.
-private final class LocalForwardListener: @unchecked Sendable {
+final class LocalForwardListener: @unchecked Sendable {
     private let queue = DispatchQueue(label: "graftty.local-port-forward")
     private let listener: NWListener
     private let connect: @Sendable (NWConnection) async throws -> Channel
@@ -81,9 +82,22 @@ private final class LocalForwardListener: @unchecked Sendable {
     private var channels: [UUID: Channel] = [:]
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var stopped = false
+    private let idleTimeout: DispatchTimeInterval
+    private var idleTimer: DispatchSourceTimer?
 
-    init(connect: @escaping @Sendable (NWConnection) async throws -> Channel) throws {
+    var isActive: Bool { queue.sync { !stopped } }
+
+    func refreshIdleTimeout() -> Bool {
+        queue.sync {
+            guard !stopped else { return false }
+            if sockets.isEmpty { scheduleIdleStop() }
+            return true
+        }
+    }
+
+    init(idleTimeout: DispatchTimeInterval = .seconds(600), connect: @escaping @Sendable (NWConnection) async throws -> Channel) throws {
         self.connect = connect
+        self.idleTimeout = idleTimeout
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
@@ -101,6 +115,7 @@ private final class LocalForwardListener: @unchecked Sendable {
                         switch state {
                         case .ready:
                             if let port = self.listener.port {
+                                self.scheduleIdleStop()
                                 self.ready?.resume(returning: port.rawValue)
                                 self.ready = nil
                             }
@@ -132,6 +147,8 @@ private final class LocalForwardListener: @unchecked Sendable {
     private func stopOnQueue() {
         guard !stopped else { return }
         stopped = true
+        idleTimer?.cancel()
+        idleTimer = nil
         ready?.resume(throwing: CancellationError())
         ready = nil
         listener.newConnectionHandler = nil
@@ -146,11 +163,26 @@ private final class LocalForwardListener: @unchecked Sendable {
         if let socket = sockets.removeValue(forKey: id) {
             socket.stateUpdateHandler = nil
             socket.cancel()
+            if sockets.isEmpty && !stopped { scheduleIdleStop() }
         }
+    }
+
+    private func scheduleIdleStop() {
+        idleTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + idleTimeout)
+        timer.setEventHandler { [weak self] in
+            guard let self, self.sockets.isEmpty else { return }
+            self.stopOnQueue()
+        }
+        idleTimer = timer
+        timer.activate()
     }
 
     private func accept(_ socket: NWConnection) {
         guard !stopped, sockets.count < 32 else { socket.cancel(); return }
+        idleTimer?.cancel()
+        idleTimer = nil
         let id = UUID()
         sockets[id] = socket
         socket.stateUpdateHandler = { [weak self] state in

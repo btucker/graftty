@@ -1,5 +1,106 @@
 import Foundation
 
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+/// The canonical authority of an HTTP(S) URL or a requested browser tunnel.
+public struct BrowserDestination: Hashable, Sendable {
+    public let host: String
+    public let port: UInt16
+
+    public init?(url: URL) {
+        let scheme = url.scheme?.lowercased()
+        guard scheme == "http" || scheme == "https", let host = url.host,
+              url.user == nil, url.password == nil else { return nil }
+        let port = url.port
+        guard port != nil || URLComponents(url: url, resolvingAgainstBaseURL: true)?.rangeOfPort == nil else { return nil }
+        self.init(host: host, port: port ?? (scheme == "https" ? 443 : 80))
+    }
+
+    public init?(host: String, port: Int) {
+        guard let port = UInt16(exactly: port), port > 0, host.utf8.count <= 253 else { return nil }
+        let host = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+        let lower = host.lowercased()
+        let name = lower.hasSuffix(".") ? String(lower.dropLast()) : lower
+        guard !name.isEmpty, name.utf8.allSatisfy({
+            (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 46 || $0 == 95
+        }) || Self.addressBytes(name) != nil else { return nil }
+        self.host = Self.numericAddress(name) ?? name
+        self.port = port
+    }
+
+    public var usesLocalhostName: Bool { host == "localhost" || host.hasSuffix(".localhost") }
+
+    public var numericHost: String? {
+        if usesLocalhostName { return "127.0.0.1" }
+        return Self.numericAddress(host)
+    }
+
+    public var isLoopback: Bool {
+        guard let numericHost, let bytes = Self.addressBytes(numericHost) else { return false }
+        return bytes.count == 4 ? bytes[0] == 127 : numericHost == "::1"
+    }
+
+    public var isBlocked: Bool {
+        guard let numericHost, let raw = Self.addressBytes(numericHost) else { return false }
+        let bytes = Self.unmapIPv4(raw)
+        if bytes.count == 4 {
+            return bytes[0] == 0 || (bytes[0] == 169 && bytes[1] == 254) || bytes == [100, 100, 100, 200]
+        }
+        return (bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80) || numericHost == "fd00:ec2::254" || numericHost == "::"
+    }
+
+    public var isPublicAddress: Bool {
+        guard !isBlocked, let numericHost, let raw = Self.addressBytes(numericHost) else { return false }
+        let bytes = Self.unmapIPv4(raw)
+        if bytes.count == 16 {
+            // Global unicast only. Exclude transition ranges that embed IPv4.
+            return bytes[0] & 0xe0 == 0x20 && !bytes.starts(with: [0x20, 0x02])
+                && !bytes.starts(with: [0x20, 0x01, 0x00, 0x00])
+        }
+        let a = bytes[0], b = bytes[1], c = bytes[2]
+        return a != 0 && a != 10 && a != 127 && a < 224
+            && !(a == 100 && (64...127).contains(b))
+            && !(a == 172 && (16...31).contains(b))
+            && !(a == 192 && (b == 168 || (b == 0 && c == 0)))
+            && !(a == 198 && (b == 18 || b == 19))
+    }
+
+    private static func unmapIPv4(_ bytes: [UInt8]) -> [UInt8] {
+        if bytes.count == 16, bytes.prefix(10).allSatisfy({ $0 == 0 }), bytes[10] == 255, bytes[11] == 255 {
+            return Array(bytes.suffix(4))
+        }
+        return bytes
+    }
+
+    private static func addressBytes(_ host: String) -> [UInt8]? {
+        #if canImport(Darwin) || canImport(Glibc)
+        var v4 = in_addr()
+        if inet_pton(AF_INET, host, &v4) == 1 { return withUnsafeBytes(of: &v4, Array.init) }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, host, &v6) == 1 { return withUnsafeBytes(of: &v6, Array.init) }
+        #endif
+        return nil
+    }
+
+    private static func numericAddress(_ host: String) -> String? {
+        #if canImport(Darwin) || canImport(Glibc)
+        guard let bytes = addressBytes(host) else { return nil }
+        var output = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+        return bytes.withUnsafeBytes { input in
+            guard inet_ntop(bytes.count == 4 ? AF_INET : AF_INET6, input.baseAddress, &output, socklen_t(output.count)) != nil
+            else { return nil }
+            return String(decoding: output.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+        }
+        #else
+        return nil
+        #endif
+    }
+}
+
 /// Typed commands only. CDP method names, sockets and profile paths stay on the host.
 public enum ChromeTabAction: Codable, Equatable, Sendable {
     case list
@@ -28,8 +129,9 @@ public enum ChromeTabAction: Codable, Equatable, Sendable {
         func point(_ x: Double, _ y: Double) -> Bool { x.isFinite && y.isFinite && (0...1).contains(x) && (0...1).contains(y) }
         switch self {
         case .launch(let raw), .launchOffer(_, let raw):
-            guard raw.utf8.count <= 8192, let url = URL(string: raw), let host = url.host, !host.isEmpty else { return false }
-            return ["https", "http"].contains(url.scheme?.lowercased() ?? "") && url.user == nil && url.password == nil
+            guard raw.utf8.count <= 8192, let url = URL(string: raw),
+                  let destination = BrowserDestination(url: url) else { return false }
+            return !destination.isBlocked
         case .tap(_, let x, let y): return point(x, y)
         case .scroll(_, let x, let y, let dx, let dy): return point(x, y) && dx.isFinite && dy.isFinite && abs(dx) <= 2000 && abs(dy) <= 2000
         case .text(_, let text): return text.utf8.count <= 4096

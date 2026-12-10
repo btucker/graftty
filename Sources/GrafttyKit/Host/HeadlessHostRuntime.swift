@@ -24,6 +24,7 @@ public final class HeadlessHostRuntime {
     let historySync = WorktreeHistorySyncCache()
     let commitStatsCache = GitCommitStatsCache()
     var portScanInFlight = false
+    var portScanWaiters: [CheckedContinuation<Void, Never>] = []
     var registeredPortSessions: [PaneSlotID: String] = [:]
     var portBindingSessions: [PaneSlotID: String] = [:]
     var portBindingsByPane: [PaneSlotID: [PortBinding]] = [:]

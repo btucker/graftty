@@ -62,28 +62,29 @@ struct RemoteOpenStoreTests {
         }
     }
 
-    @Test("@spec REMOTE-4.3: When graftty open offers a URL to a mobile pane, the application shall approve browser tunnels only for the paired device owning that pane until the offer expires.")
+    @Test("@spec REMOTE-4.3: When graftty open offers a URL to a mobile pane, the application shall grant an expiring tunnel approval only for the offered loopback host and port and the paired device owning the pane.")
     func urlOfferCreatesDeviceScopedTunnelApproval() async throws {
         let store = RemoteOpenStore()
+        let phone = RemoteDeviceID(value: UUID().uuidString)
+        let other = RemoteDeviceID(value: UUID().uuidString)
+        let owner = DisplayClientID("ssh-\(phone.value)-\(UUID().uuidString)")
+        let approvals = BrowserTunnelApprovalStore.shared
+        defer { approvals.revoke(deviceID: phone) }
+        let now = Date()
+        let localURL = URL(string: "http://localhost:3000/docs")!
         await #expect(throws: RemoteOpenStore.Failure.self) {
-            try await store.offer(file: URL(string: "https://example.com")!, worktree: "/project")
+            try await store.offer(file: localURL, worktree: "/project")
         }
-        let approvals = BrowserTunnelApprovalStore()
-        let expiry = Date(timeIntervalSince1970: 900)
-        let owner = DisplayClientID("ssh-phone-\(UUID().uuidString)")
-        let phone = RemoteDeviceID(value: "phone")
-        let other = RemoteDeviceID(value: "other")
-        #expect(!approvals.isApproved(deviceID: phone, now: Date(timeIntervalSince1970: 0)))
-        #expect(approvals.approve(ownerClientID: owner, until: expiry))
-        #expect(approvals.isApproved(deviceID: phone, now: Date(timeIntervalSince1970: 899)))
-        #expect(!approvals.isApproved(deviceID: other, now: Date(timeIntervalSince1970: 899)))
-        #expect(!approvals.isApproved(deviceID: phone, now: expiry))
-        let overlappingID = BrowserTunnelApprovalStore()
-        #expect(overlappingID.approve(
-            ownerClientID: DisplayClientID("ssh-phone-\(UUID().uuidString)-\(UUID().uuidString)"),
-            until: expiry
-        ))
-        #expect(!overlappingID.isApproved(deviceID: phone, now: Date(timeIntervalSince1970: 899)))
-        #expect(!overlappingID.approve(ownerClientID: DisplayClientID("ssh-phone-invalid"), until: expiry))
+        _ = try await store.offer(file: localURL, worktree: "/project", browserOwnerClientID: owner, now: now)
+        #expect(approvals.isApproved(deviceID: phone, host: "localhost", port: 3000, now: now))
+        #expect(!approvals.isApproved(deviceID: phone, host: "127.0.0.1", port: 3000, now: now))
+        #expect(!approvals.isApproved(deviceID: phone, host: "localhost", port: 3001, now: now))
+        #expect(!approvals.isApproved(deviceID: other, host: "localhost", port: 3000, now: now))
+        #expect(!approvals.isApproved(deviceID: phone, host: "localhost", port: 3000, now: now.addingTimeInterval(900)))
+        let lan = URL(string: "http://192.168.0.1:3000")!
+        _ = try await store.offer(file: lan, worktree: "/project", browserOwnerClientID: owner, now: now)
+        #expect(!approvals.isApproved(deviceID: phone, host: "192.168.0.1", port: 3000, now: now))
+        approvals.revoke(deviceID: phone)
+        #expect(!approvals.isApproved(deviceID: phone, host: "localhost", port: 3000, now: now))
     }
 }

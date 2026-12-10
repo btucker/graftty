@@ -2,10 +2,6 @@
 import Foundation
 import GrafttyProtocol
 import ImageIO
-import NIOCore
-import NIOHTTP1
-import NIOPosix
-import NIOWebSocket
 import Testing
 @testable import GrafttyKit
 
@@ -14,9 +10,7 @@ private enum CDPHistoryReply: Sendable {
 }
 
 /// A local CDP peer controls frame order and transport failures independently of Chrome rendering.
-private final class ViewportCDPPeer: ChannelInboundHandler, @unchecked Sendable {
-    typealias InboundIn = WebSocketFrame
-    typealias OutboundOut = WebSocketFrame
+private actor ViewportCDPPeer {
     struct Snapshot: Sendable {
         var session: String?
         var metricsCount = 0
@@ -27,17 +21,29 @@ private final class ViewportCDPPeer: ChannelInboundHandler, @unchecked Sendable 
     }
     let historyReply: CDPHistoryReply
     let longURL: String?
-    var channel: Channel?
+    let pipe: ChromeDebugPipe
     var snapshot = Snapshot()
     private var attachments = 0
-    init(historyReply: CDPHistoryReply, longURL: String? = nil) { self.historyReply = historyReply; self.longURL = longURL }
-    func handlerAdded(context: ChannelHandlerContext) { channel = context.channel }
+    init(historyReply: CDPHistoryReply, longURL: String? = nil, pipe: ChromeDebugPipe) {
+        self.historyReply = historyReply
+        self.longURL = longURL
+        self.pipe = pipe
+    }
 
-    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        let frame = unwrapInboundIn(data)
-        if frame.opcode == .connectionClose { context.close(promise: nil); return }
-        guard frame.opcode == .text,
-              let json = try? JSONSerialization.jsonObject(with: Data(frame.unmaskedData.readableBytesView)) as? [String: Any],
+    func run() async {
+        var buffer = Data()
+        while !Task.isCancelled, let chunk = try? await pipe.read(), !chunk.isEmpty {
+            buffer.append(chunk)
+            while let end = buffer.firstIndex(of: 0) {
+                let message = Data(buffer[..<end])
+                buffer.removeSubrange(...end)
+                await handle(message)
+            }
+        }
+    }
+
+    private func handle(_ bytes: Data) async {
+        guard let json = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
               let id = json["id"] as? Int, let method = json["method"] as? String else { return }
         var result: [String: Any] = [:]
         switch method {
@@ -62,38 +68,31 @@ private final class ViewportCDPPeer: ChannelInboundHandler, @unchecked Sendable 
             switch historyReply {
             case .normal: result = ["currentIndex": 0, "entries": [["id": 1]]]
             case .error(let message):
-                write(["id": id, "error": ["message": message]], context: context); return
-            case .disconnect: context.close(promise: nil); return
+                await write(["id": id, "error": ["message": message]])
+                return
+            case .disconnect: pipe.stop(); return
             case .stall: return
             }
         default: break
         }
-        write(["id": id, "result": result], context: context)
+        await write(["id": id, "result": result])
     }
 
-    private func write(_ json: [String: Any], context: ChannelHandlerContext) {
+    private func write(_ json: [String: Any]) async {
         guard let bytes = try? JSONSerialization.data(withJSONObject: json) else { return }
-        var buffer = context.channel.allocator.buffer(capacity: bytes.count)
-        buffer.writeBytes(bytes)
-        context.writeAndFlush(wrapOutboundOut(WebSocketFrame(fin: true, opcode: .text, data: buffer)), promise: nil)
+        try? await pipe.send(bytes)
     }
 
     func sendFrame(session: String, width: Int, height: Int, jpeg: Data) async throws {
-        let channel = try #require(channel)
         let bytes = try JSONSerialization.data(withJSONObject: [
             "method": "Page.screencastFrame", "sessionId": session,
             "params": ["sessionId": 1, "data": jpeg.base64EncodedString(),
                        "metadata": ["deviceWidth": width, "deviceHeight": height, "pageScaleFactor": 1]]
         ])
-        var buffer = channel.allocator.buffer(capacity: bytes.count)
-        buffer.writeBytes(bytes)
-        try await channel.writeAndFlush(WebSocketFrame(fin: true, opcode: .text, data: buffer)).get()
+        try await pipe.send(bytes)
     }
 
-    func readSnapshot() async throws -> Snapshot {
-        guard let channel else { return Snapshot() }
-        return try await channel.eventLoop.submit { self.snapshot }.get()
-    }
+    func readSnapshot() -> Snapshot { snapshot }
 }
 
 private actor ViewportPermission {
@@ -107,13 +106,13 @@ struct DedicatedChromeViewportTests {
     func rejectsStaleFramesAndInputAndRevokedResize() async throws {
         try await withCDPPeer(.normal) { backend, peer in
             let selected = try await backend.perform(.select(tabID: "tab"), authorize: { true })
-            let oldSession = try #require(try await peer.readSnapshot().session)
+            let oldSession = try #require(await peer.readSnapshot().session)
             let oldJPEG = try viewportJPEG(width: 1024, height: 768)
             try await peer.sendFrame(session: oldSession, width: 1024, height: 768, jpeg: oldJPEG)
             let initial = try await backend.perform(.frame(tabID: "tab"), authorize: { true })
             #expect(initial.frame?.jpeg == oldJPEG)
             let resized = try await backend.perform(.viewport(tabID: "tab", width: 375, height: 812), authorize: { true })
-            let newSession = try #require(try await peer.readSnapshot().session)
+            let newSession = try #require(await peer.readSnapshot().session)
             #expect(newSession != oldSession)
             #expect(resized.viewportID != selected.viewportID)
             #expect(resized.frame == nil)
@@ -126,7 +125,7 @@ struct DedicatedChromeViewportTests {
                            .text(tabID: "tab", text: "typed"), .key(tabID: "tab", key: .enter)] {
                 await #expect(throws: (any Error).self) { try await backend.perform(action, authorize: { true }) }
             }
-            #expect(try await peer.readSnapshot().inputCount == 0)
+            #expect(await peer.readSnapshot().inputCount == 0)
             let newJPEG = try viewportJPEG(width: 375, height: 812)
             try await peer.sendFrame(session: newSession, width: 375, height: 812, jpeg: newJPEG)
             let fresh = try await backend.perform(.frame(tabID: "tab"), authorize: { true })
@@ -134,7 +133,7 @@ struct DedicatedChromeViewportTests {
             #expect(fresh.frame?.viewportID == resized.viewportID)
             #expect(fresh.frame?.width == 375 && fresh.frame?.height == 812)
             _ = try await backend.perform(.tap(tabID: "tab", x: 0.75, y: 0.75), authorize: { true })
-            let input = try await peer.readSnapshot()
+            let input = await peer.readSnapshot()
             #expect(input.inputCount == 2)
             #expect(input.lastX == 281.25 && input.lastY == 609)
 
@@ -147,7 +146,7 @@ struct DedicatedChromeViewportTests {
             await #expect(throws: (any Error).self) {
                 try await backend.perform(.viewport(tabID: "tab", width: 400, height: 800), authorize: { await permission.permits() })
             }
-            #expect(try await peer.readSnapshot().metricsCount == 3)
+            #expect(await peer.readSnapshot().metricsCount == 3)
             #expect(try await backend.perform(.list, authorize: { true }).frame == nil)
             await #expect(throws: (any Error).self) {
                 try await backend.perform(.viewport(tabID: "unselected", width: 375, height: 812), authorize: { true })
@@ -172,7 +171,7 @@ struct DedicatedChromeViewportTests {
         try await withCDPPeer(.error("Not attached to an active page")) { backend, peer in
             await #expect(throws: (any Error).self) {
                 try await backend.perform(.select(tabID: "tab"), authorize: {
-                    if (try? await peer.readSnapshot().historyCount) ?? 0 > 0 { await backend.stopCapture() }
+                    if await peer.readSnapshot().historyCount > 0 { await backend.stopCapture() }
                     return true
                 })
             }
@@ -213,27 +212,21 @@ private func viewportJPEG(width: Int, height: Int) throws -> Data {
 private func withCDPPeer(_ history: CDPHistoryReply, longURL: String? = nil, body: @Sendable (DedicatedChromeBackend, ViewportCDPPeer) async throws -> Void) async throws {
     let root = URL.temporaryDirectory.appendingPathComponent("graftty-cdp-viewport-\(UUID())")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    let peer = ViewportCDPPeer(historyReply: history, longURL: longURL)
-    let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-    let server = try await ServerBootstrap(group: group).childChannelInitializer { channel in
-        let upgrader = NIOWebSocketServerUpgrader(maxFrameSize: 2 * 1024 * 1024, shouldUpgrade: { channel, _ in
-            channel.eventLoop.makeSucceededFuture(HTTPHeaders())
-        }, upgradePipelineHandler: { channel, _ in channel.pipeline.addHandler(peer) })
-        return channel.pipeline.configureHTTPServerPipeline(withServerUpgrade: (upgraders: [upgrader], completionHandler: { _ in }))
-    }.bind(host: "127.0.0.1", port: 0).get()
-    let port = try #require(server.localAddress?.port)
-    try "\(port)\n/devtools/browser/fixture\n".write(to: root.appendingPathComponent("DevToolsActivePort"), atomically: true, encoding: .utf8)
-    let backend = DedicatedChromeBackend(testProfile: root)
+    let (hostPipe, fixturePipe) = try ChromeDebugPipe.testPair()
+    let peer = ViewportCDPPeer(historyReply: history, longURL: longURL, pipe: fixturePipe)
+    let reader = Task { await peer.run() }
+    let backend = DedicatedChromeBackend(testProfile: root, pipe: hostPipe)
+    defer { try? FileManager.default.removeItem(at: root) }
     do {
         try await body(backend, peer)
     } catch {
+        fixturePipe.stop()
         await backend.shutdownForTesting()
-        try? await server.close().get(); try? await group.shutdownGracefully()
-        try? FileManager.default.removeItem(at: root)
+        await reader.value
         throw error
     }
     await backend.shutdownForTesting()
-    try await server.close().get(); try await group.shutdownGracefully()
-    try FileManager.default.removeItem(at: root)
+    fixturePipe.stop()
+    await reader.value
 }
 #endif

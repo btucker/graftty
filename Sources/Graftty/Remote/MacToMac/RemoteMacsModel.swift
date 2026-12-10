@@ -686,7 +686,17 @@ final class RemoteMacsModel: ObservableObject {
             throw RemoteWorktreePortTarget.Failure.unavailable
         }
         let target = try RemoteWorktreePortTarget(worktree: worktree, sessionName: sessionName, binding: binding)
-        return try await connectionRegistry.forwardedURL(identity: identity, host: target.host, port: target.port)
+        let response = try await sendWorktreeManagement(identity: identity,
+            request: .openResource(worktreeID: worktreePath, request: .port(binding.port)))
+        if case .error(code: "unsupported", _, _, _) = response {
+            // Older runners authorize the direct channel without the port request.
+            return try await connectionRegistry.forwardedURL(identity: identity, host: target.host, port: target.port)
+        }
+        guard case .openResource(.url(let url)) = response, let endpoint = BrowserDestination(url: url),
+              endpoint.isLoopback, endpoint.numericHost == target.host, endpoint.port == binding.port else {
+            throw RemoteWorktreePortTarget.Failure.unavailable
+        }
+        return try await connectionRegistry.forwardedURL(identity: identity, host: endpoint.host, port: target.port)
     }
 
     func sendPaneControl(
