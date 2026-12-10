@@ -47,10 +47,21 @@ public struct HostFileStaging: Sendable {
 
     /// Writes `data` as `<root>/<id>/<safe name>` and returns its URL.
     public func stage(_ data: Data, named name: String, id: UUID) throws -> URL {
+        try stageForPaste(data, named: name, id: id).url
+    }
+
+    /// Holding the folder lock keeps eviction from removing a path queued on a transport.
+    struct PendingFile: Sendable {
+        let url: URL
+        let directory: FileHandle
+    }
+
+    func stageForPaste(_ data: Data, named name: String, id: UUID) throws -> PendingFile {
         guard data.count <= maximumBytes, maximumFiles > 0 else { throw StagingError.quotaExceeded }
         try prepareRoot()
-        let transaction = try ExclusiveFileLock(url: root.appendingPathComponent(".staging.lock"))
-        defer { withExtendedLifetime(transaction) {} }
+        let descriptor = try LocalIPC.openOwnedDirectory(root.path)
+        defer { close(descriptor) }
+        guard flock(descriptor, LOCK_EX) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         try sweep(reserving: data.count)
         let folder = root.appendingPathComponent(id.uuidString, isDirectory: true)
         guard mkdir(folder.path, 0o700) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
@@ -60,7 +71,10 @@ public struct HostFileStaging: Sendable {
             try? FileManager.default.removeItem(at: folder)
             throw CocoaError(.fileWriteUnknown)
         }
-        return file
+        let fd = try LocalIPC.openOwnedDirectory(folder.path)
+        let directory = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        guard flock(fd, LOCK_EX) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        return PendingFile(url: file, directory: directory)
     }
 
     /// IOS-11.31: one path component that cannot leave its folder: the last component
@@ -110,30 +124,47 @@ public struct HostFileStaging: Sendable {
         let cutoff = Date().addingTimeInterval(-staleAge)
         var uploads: [(folder: URL, date: Date, bytes: Int, files: Int)] = []
         let folders = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey])
-        for folder in folders where UUID(uuidString: folder.lastPathComponent) != nil {
-            let attributes = try fm.attributesOfItem(atPath: folder.path)
-            let date = attributes[.modificationDate] as? Date ?? .distantPast
-            guard date >= cutoff, attributes[.type] as? FileAttributeType == .typeDirectory else {
-                try fm.removeItem(at: folder)
-                continue
+        folderLoop: for folder in folders where UUID(uuidString: folder.lastPathComponent) != nil {
+            do {
+                let attributes = try fm.attributesOfItem(atPath: folder.path)
+                let date = attributes[.modificationDate] as? Date ?? .distantPast
+                guard attributes[.type] as? FileAttributeType == .typeDirectory else {
+                    try fm.removeItem(at: folder)
+                    continue
+                }
+                let files = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
+                var size = 0
+                for file in files {
+                    let values = try fm.attributesOfItem(atPath: file.path)
+                    guard values[.type] as? FileAttributeType == .typeRegular,
+                          let count = values[.size] as? NSNumber else {
+                        try fm.removeItem(at: folder)
+                        continue folderLoop
+                    }
+                    size += count.intValue
+                }
+                uploads.append((folder, date, size, max(1, files.count)))
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                // Rescan if the folder still exists, so surviving bytes stay accounted for.
+                if fm.fileExists(atPath: folder.path) { throw error }
             }
-            let files = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
-            var size = 0
-            for file in files {
-                let values = try fm.attributesOfItem(atPath: file.path)
-                guard values[.type] as? FileAttributeType == .typeRegular,
-                      let count = values[.size] as? NSNumber else { throw StagingError.untrustedRoot }
-                size += count.intValue
-            }
-            uploads.append((folder, date, size, max(1, files.count)))
         }
         var retainedBytes = uploads.reduce(0) { $0 + $1.bytes }
         var retainedFiles = uploads.reduce(0) { $0 + $1.files }
         for upload in uploads.sorted(by: { $0.date < $1.date }) {
-            guard retainedBytes > maximumBytes - bytes || retainedFiles >= maximumFiles else { break }
+            guard upload.date < cutoff || retainedBytes > maximumBytes - bytes || retainedFiles >= maximumFiles else { break }
+            let fd: Int32
+            do { fd = try LocalIPC.openOwnedDirectory(upload.folder.path) }
+            catch let error as POSIXError where error.code == .ENOENT { continue }
+            defer { close(fd) }
+            if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+                guard errno == EWOULDBLOCK else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+                continue
+            }
             try fm.removeItem(at: upload.folder)
             retainedBytes -= upload.bytes
             retainedFiles -= upload.files
         }
+        guard retainedBytes <= maximumBytes - bytes, retainedFiles < maximumFiles else { throw StagingError.quotaExceeded }
     }
 }

@@ -6,6 +6,17 @@ import Testing
 @MainActor
 @Suite("@spec TERM-12.17: When the renderer requests clipboard types only, the application shall report available text types without reading clipboard contents or taking display control.")
 struct GhosttyClipboardReadTests {
+    @Test("@spec TERM-8.15: When a terminal clipboard write requires confirmation, the application shall discard it before changing the pasteboard.")
+    func clipboardWriteHonorsConfirmation() {
+        "text/plain".withCString { mime in
+            "A".withCString { bytes in
+                var entry = ghostty_clipboard_content_s(mime: mime, data: bytes, len: 1)
+                #expect(GhosttyClipboardWrite.text(from: &entry, count: 1, requiresConfirmation: true) == nil)
+                #expect(GhosttyClipboardWrite.text(from: &entry, count: 1, requiresConfirmation: false) == "A")
+            }
+        }
+    }
+
     @Test func acceptsTypeListingWithoutRequestedMIMEs() {
         #expect(GhosttyClipboardRead.accepts(nil, count: 0, listOnly: true))
         #expect(!GhosttyClipboardRead.accepts(nil, count: 0, listOnly: false))

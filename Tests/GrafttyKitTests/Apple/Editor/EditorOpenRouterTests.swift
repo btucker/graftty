@@ -36,6 +36,17 @@ final class EditorOpenRouterClassifyTests: XCTestCase {
         XCTAssertEqual(url.absoluteString, "https://example.com")
     }
 
+    func testRemotePaneAllowsHTTPSButNeverProbesLocalPaths() {
+        for link in ["/document", "file:///document", "notes.md:7"] {
+            XCTAssertEqual(EditorOpenRouter.classify(urlString: link, paneCwd: "/", allowsLocalFiles: false) { _ in
+                XCTFail("Resolved local file for remote pane")
+                return true
+            }, .invalid)
+        }
+        let url = URL(string: "HTTPS://example.org")!
+        XCTAssertEqual(EditorOpenRouter.classify(urlString: url.absoluteString, paneCwd: nil, allowsLocalFiles: false), .browser(url))
+    }
+
     func test_fileScheme_classifiesAsEditor() {
         let result = EditorOpenRouter.classify(
             urlString: "file:///etc/hosts",
@@ -289,7 +300,7 @@ final class EditorOpenRouterResolveTests: XCTestCase {
         XCTAssertEqual(app, dummyApp)
     }
 
-    /// @spec EDITOR-1.9: When the user cmd-clicks a binary file path in a terminal pane, the application shall open the file with its system default app, equivalent to `open <file>`, without creating an editor pane.
+    /// @spec EDITOR-1.9: When a terminal link targets a local binary document, the application shall open it with its default app and reveal executable files, scripts and active bundles in Finder.
     func test_binaryFile_usesSystemDefaultApp() throws {
         let cases: [(String, Data)] = [
             ("program", Data([0x7f, 0x45, 0x4c, 0x46, 0, 0xff])),
@@ -315,6 +326,16 @@ final class EditorOpenRouterResolveTests: XCTestCase {
                 XCTAssertEqual(guiAction, .openWithDefaultApp(file), name)
                 XCTAssertEqual(EditorOpenRouter.resolve(target: target, editor: nil),
                                .openWithDefaultApp(file), name)
+            }
+        }
+    }
+
+    func testExecutableAndScriptAreRevealedWithoutLaunching() throws {
+        for name in ["script.command", "run"] {
+            try withTemporaryFile(name: name, contents: Data("text".utf8)) { file in
+                if name == "run" { try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path) }
+                XCTAssertEqual(EditorOpenRouter.resolve(target: .editorOpen(absolutePath: file, line: nil, column: nil),
+                                                        editor: nil), .revealInFinder(file))
             }
         }
     }

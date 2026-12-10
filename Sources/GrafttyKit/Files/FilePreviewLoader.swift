@@ -14,7 +14,12 @@ public enum FilePreviewLoader {
     public struct Snapshot: Sendable {
         public let filename: String
         public let bytes: Data
-        public init(filename: String, bytes: Data) { self.filename = filename; self.bytes = bytes }
+        public let executable: Bool
+        public init(filename: String, bytes: Data, executable: Bool = false) {
+            self.filename = filename
+            self.bytes = bytes
+            self.executable = executable
+        }
     }
 
     public enum Failure: LocalizedError {
@@ -38,23 +43,37 @@ public enum FilePreviewLoader {
         public init(worktree: String) throws {
             guard worktree.hasPrefix("/"), !worktree.utf8.contains(0) else { throw Failure.unreadable }
             let root = URL(fileURLWithPath: worktree)
-            let physical = root.deletingLastPathComponent().resolvingSymlinksInPath()
+            let physical = try Self.physical(root.deletingLastPathComponent())
                 .appendingPathComponent(root.lastPathComponent)
             guard physical.path != "/" else { throw Failure.unreadable }
-            let fd = GrafttyPOSIX.open(physical.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            let fs = GrafttyPOSIX.open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            guard fs >= 0 else { throw Failure.unreadable }
+            defer { GrafttyPOSIX.close(fs) }
+            let fd = GrafttyPOSIX.openBeneath(directoryFD: fs, relativePath: String(physical.path.dropFirst()))
             guard fd >= 0 else { throw Failure.unreadable }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else {
+                GrafttyPOSIX.close(fd)
+                throw Failure.unreadable
+            }
             directory = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             prefix = physical.path + "/"
             excluded = [HostIdentityFile.defaultDirectory.deletingLastPathComponent(),
                         HostConfiguration.defaultStateDirectory(),
                         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh")]
-                .map { $0.resolvingSymlinksInPath().path.lowercased() + "/" }
+                .map { ((try? Self.physical($0)) ?? $0.standardizedFileURL).path.lowercased() + "/" }
+        }
+
+        private static func physical(_ url: URL) throws -> URL {
+            guard let path = realpath(url.path, nil) else { throw Failure.unreadable }
+            defer { free(path) }
+            return URL(fileURLWithPath: String(cString: path))
         }
 
         public func snapshots(_ urls: [URL]) throws -> [Snapshot] {
             try FilePreviewLoader.snapshots(urls) { url in
                 guard url.isFileURL, !url.path.utf8.contains(0) else { throw Failure.unreadable }
-                let path = url.resolvingSymlinksInPath().path
+                let path = try Self.physical(url).path
                 guard path.hasPrefix(prefix), !excluded.contains(where: path.lowercased().hasPrefix) else {
                     throw Failure.unreadable
                 }
@@ -97,6 +116,6 @@ public enum FilePreviewLoader {
         guard info.st_size <= RemoteOpenOffer.maxBytes else { throw Failure.tooLarge }
         let bytes = try handle.read(upToCount: RemoteOpenOffer.maxBytes + 1) ?? Data()
         guard bytes.count <= RemoteOpenOffer.maxBytes else { throw Failure.tooLarge }
-        return Snapshot(filename: url.lastPathComponent, bytes: bytes)
+        return Snapshot(filename: url.lastPathComponent, bytes: bytes, executable: info.st_mode & 0o111 != 0)
     }
 }

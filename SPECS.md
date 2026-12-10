@@ -790,6 +790,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-8.14** When a terminal selection starts mid-line, the application shall include the starting column when checking whether the next word fits on the first row, while preserving paragraph, item, and code boundaries.
 
+**TERM-8.15** When a terminal clipboard write requires confirmation, the application shall discard it before changing the pasteboard.
+
 ### TERM-9.x
 
 **TERM-9.1** When the user activates "Reload Ghostty Config"
@@ -3876,7 +3878,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **EDITOR-1.8** If `$EDITOR` is unset, the application shall fall back to `vi`.
 
-**EDITOR-1.9** When the user cmd-clicks a binary file path in a terminal pane, the application shall open the file with its system default app, equivalent to `open <file>`, without creating an editor pane.
+**EDITOR-1.9** When a terminal link targets a local binary document, the application shall open it with its default app and reveal executable files, scripts and active bundles in Finder.
 
 **EDITOR-1.10** When a native terminal restores a snapshot containing an OSC 7 working-directory URI, the application shall resolve local relative file links without aborting, preserve absolute and OSC8 link activation, and remain usable after repeated restoration.
 
@@ -5432,7 +5434,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IMAGE-1.14** While the native preview tray toolbar is visible, the application shall hide single-file navigation and keep available file selection, Open and Close controls legible and reachable in both wide and narrow panes.
 
-**IMAGE-1.15** When the user selects Open from a native preview tray, the application shall open the selected original file in its default application and display launch errors without dismissing the collection.
+**IMAGE-1.15** When the user selects Open from a native preview tray, the application shall open a permitted snapshot in its default application, block executable content and downloaded HTML, and display launch errors without dismissing the collection.
 
 **IMAGE-1.16** When the user drags the image tray header, corner grip, or bottom edge, the application shall move or resize the tray within the terminal content bounds while retaining usable controls and an unobscured terminal region, without resizing the terminal grid.
 
@@ -5529,6 +5531,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PREVIEW-1.27** When a Mac preview renders Markdown, the application shall use Ghostty's configured font size for proportional prose, use the configured terminal font families for fenced code, and highlight syntax for recognized language tags.
 
 **PREVIEW-1.28** When a pane previews files or reloads their contents, the host shall restrict reads to regular files inside the originating worktree and exclude Graftty private state.
+
+**PREVIEW-1.29** When the Mac stores a downloaded preview, it shall quarantine the file and block external launch of active content.
 
 ### PREVIEW-2.x
 

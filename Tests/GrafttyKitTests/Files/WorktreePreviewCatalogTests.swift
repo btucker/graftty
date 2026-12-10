@@ -29,6 +29,35 @@ struct WorktreePreviewCatalogTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["index.json"])
     }
 
+    @Test func enforcesGlobalByteAndCollectionLimits() async throws {
+        let store = RemoteOpenStore()
+        let payload = FilePreviewLoader.Snapshot(filename: "large", bytes: Data(count: 16 * 1024 * 1024))
+        for i in 0..<17 {
+            _ = try await store.publishPreviews([payload], worktree: "/tree-\(i)", paneSessionName: "p", ownerDeviceID: nil)
+        }
+        #expect(await store.list(worktree: "/tree-0").isEmpty)
+        #expect(await store.list(worktree: "/tree-1").count == 1)
+        for i in 17...129 {
+            _ = try await store.publishPreviews([.init(filename: "empty", bytes: Data())],
+                worktree: "/tree-\(i)", paneSessionName: "p", ownerDeviceID: nil)
+        }
+        #expect(await store.list(worktree: "/tree-1").isEmpty)
+        #expect(await store.list(worktree: "/tree-2").count == 1)
+    }
+
+    @Test func storesSharingAnIndexSeeEvictions() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = RemoteOpenStore(previewDirectory: root), second = RemoteOpenStore(previewDirectory: root)
+        let file = FilePreviewLoader.Snapshot(filename: "plan", bytes: Data([1]))
+        _ = try await first.publishPreviews([file], worktree: "/a", paneSessionName: "pane", ownerDeviceID: nil)
+        #expect(await second.list(worktree: "/a").count == 1)
+        try await first.removeWorktree("/a")
+        _ = try await second.publishPreviews([file], worktree: "/b", paneSessionName: "pane", ownerDeviceID: nil)
+        #expect(await first.list(worktree: "/b").count == 1)
+        #expect(await second.list(worktree: "/a").isEmpty)
+    }
+
     @Test("@spec IMAGE-2.12: When files are previewed in a worktree, the host shall retain their collections for all authorized clients of that worktree, independently of the originating pane, display owner, and temporary delivery expiry.")
     func sharedCollectionsSurviveNewRequestsAndRestart() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

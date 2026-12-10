@@ -65,6 +65,7 @@ public enum WorktreeDrawingSVG {
 
     /// Palette tokens as sRGB hex. The accent is the primary hue rotated 40°.
     public static func palette(hue: Double) -> [String: String] {
+        let hue = hue.isFinite ? hue.truncatingRemainder(dividingBy: 360) : 0
         let accent = (hue + 40).truncatingRemainder(dividingBy: 360)
         return [
             "primary": OKLCHColor.hex(lightness: 0.60, chroma: 0.15, hue: hue),
@@ -93,9 +94,9 @@ public enum WorktreeDrawingSVG {
         let range = NSRange(svg.startIndex..., in: svg)
         var filled = svg
         for match in (paintToken?.matches(in: svg, range: range) ?? []).reversed() {
-            guard let attribute = Range(match.range(at: 1), in: svg), let token = Range(match.range(at: 3), in: svg),
-                  let color = colors[String(svg[token])], let whole = Range(match.range, in: filled) else { continue }
-            filled.replaceSubrange(whole, with: "\(svg[attribute])=\"\(color)\"")
+            guard let token = Range(match.range(at: 3), in: svg),
+                  let color = colors[String(svg[token])], let range = Range(match.range(at: 3), in: filled) else { continue }
+            filled.replaceSubrange(range, with: color)
         }
         return filled
     }
@@ -132,8 +133,8 @@ public enum WorktreeDrawingSVG {
 
     /// Returns the trimmed drawing, or throws the first reason it is unsafe.
     public static func validate(_ svg: String) throws -> String {
+        guard svg.utf8.count <= maxBytes else { throw Rejection.tooLarge }
         let trimmed = svg.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.utf8.count <= maxBytes else { throw Rejection.tooLarge }
         // Entity declarations can expand far past the size limit.
         guard !trimmed.contains("<!") else { throw Rejection.malformed }
         let checker = Checker()
@@ -155,9 +156,7 @@ public enum WorktreeDrawingSVG {
         // Each frame carries the layer count and an upper bound on cumulative scale.
         private var stack: [(layers: Int, scale: Double)] = []
         private var elementCount = 0
-        private static let number = #"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"#
-        private static let pathToken = try! NSRegularExpression(pattern: number + "|[AaCcHhLlMmQqSsTtVvZz]")
-        private static let transform = try! NSRegularExpression(pattern: #"([A-Za-z]+)\s*\(([^()]*)\)"#)
+        private static let transform = try! NSRegularExpression(pattern: #"(translate|rotate|scale|matrix|skewX|skewY)\s*\(([^()]*)\)"#)
         private static let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ","))
 
         private static func bounded(_ text: String, limit: Double = 1024) -> Double? {
@@ -175,21 +174,102 @@ public enum WorktreeDrawingSVG {
         // Preserve compact SVG path syntax (M2-3, for example) and bound total
         // travel as well as individual operands, including relative coordinates.
         private static func validPath(_ text: String) -> Bool {
-            let string = text as NSString
-            var end = 0, total = 0.0
-            let tokens = pathToken.matches(in: text, range: NSRange(location: 0, length: string.length))
-            guard tokens.count <= 1024 else { return false }
-            for token in tokens {
-                let gap = string.substring(with: NSRange(location: end, length: token.range.location - end))
-                guard gap.trimmingCharacters(in: separators).isEmpty else { return false }
-                let word = string.substring(with: token.range)
-                if word.first?.isLetter != true {
-                    guard let operand = bounded(word), operand == 0 || abs(operand) >= 0.001 else { return false }
-                    total += abs(operand)
-                }
-                end = NSMaxRange(token.range)
+            let scanner = Scanner(string: text)
+            scanner.locale = Locale(identifier: "en_US_POSIX")
+            scanner.charactersToBeSkipped = nil
+            func skip() { _ = scanner.scanCharacters(from: separators) }
+            func number() -> Double? {
+                skip()
+                let start = scanner.currentIndex
+                guard let value = scanner.scanDouble(), value.isFinite, abs(value) <= 1024,
+                      text[start..<scanner.currentIndex].utf8.allSatisfy({ "0123456789eE+-.".utf8.contains($0) }) else { return nil }
+                return value
             }
-            return total <= 32_768 && string.substring(from: end).trimmingCharacters(in: separators).isEmpty
+            func flag() -> Bool {
+                skip()
+                return scanner.scanString("0") != nil || scanner.scanString("1") != nil
+            }
+
+            var command: Character?
+            var x = 0.0, y = 0.0, startX = 0.0, startY = 0.0
+            var previousControl: (Double, Double)?
+            var previousCurve = ""
+            var cost = 0.0, segments = 0
+            while true {
+                skip()
+                if scanner.isAtEnd { return true }
+                let next = text[scanner.currentIndex]
+                if next.isLetter {
+                    command = next
+                    scanner.currentIndex = text.index(after: scanner.currentIndex)
+                }
+                guard let op = command, segments < 512 else { return false }
+                segments += 1
+                let kind = op.uppercased()
+                if kind == "Z" {
+                    cost += hypot(x - startX, y - startY)
+                    guard cost <= 32_768 else { return false }
+                    previousCurve = ""
+                    x = startX
+                    y = startY
+                    command = nil
+                    continue
+                }
+                let count: Int
+                switch kind {
+                case "M", "L", "T", "A": count = 2
+                case "H", "V": count = 1
+                case "S", "Q": count = 4
+                case "C": count = 6
+                default: return false
+                }
+                var radii: (Double, Double)?
+                if kind == "A" {
+                    guard let rx = number(), let ry = number(), number() != nil, flag(), flag() else { return false }
+                    radii = (abs(rx), abs(ry))
+                }
+                var operands: [Double] = []
+                for _ in 0..<count {
+                    guard let n = number() else { return false }
+                    operands.append(n)
+                }
+                let dx = op.isLowercase ? x : 0
+                let dy = op.isLowercase ? y : 0
+                let endX = kind == "V" ? x : operands[max(0, count - 2)] + dx
+                let endY = kind == "H" ? y : operands[count - 1] + dy
+                let distance = hypot(endX - x, endY - y)
+                var controls: [(Double, Double)] = []
+                let curve = ["C", "S"].contains(kind) ? "C" : (["Q", "T"].contains(kind) ? "Q" : "")
+                if kind == "S" || kind == "T" {
+                    let last = curve == previousCurve ? previousControl : nil
+                    controls.append((2 * x - (last?.0 ?? x), 2 * y - (last?.1 ?? y)))
+                }
+                for i in stride(from: 0, to: count - 2, by: 2) {
+                    controls.append((operands[i] + dx, operands[i + 1] + dy))
+                }
+                previousCurve = curve
+                previousControl = controls.last
+                var last = (x, y)
+                for point in controls + [(endX, endY)] {
+                    cost += hypot(point.0 - last.0, point.1 - last.1)
+                    last = point
+                }
+                if let (rx, ry) = radii, rx > 0, ry > 0, distance > 0 {
+                    // SVG stretches undersized radii to reach the endpoints. Bound the
+                    // corrected ellipse before handing the path to any native renderer.
+                    let radius = max(rx, ry, distance * 0.5 * max(rx / ry, ry / rx))
+                    guard radius <= 1024 else { return false }
+                    cost += 2 * .pi * radius
+                }
+                guard cost <= 32_768, abs(endX) <= 2048, abs(endY) <= 2048 else { return false }
+                x = endX
+                y = endY
+                if kind == "M" {
+                    startX = x
+                    startY = y
+                    command = op.isLowercase ? "l" : "L"
+                }
+            }
         }
 
         private static func transformScale(_ text: String) -> Double? {
@@ -205,7 +285,9 @@ public enum WorktreeDrawingSVG {
                 case "translate" where (1...2).contains(args.count), "rotate" where [1, 3].contains(args.count): break
                 case "scale" where (1...2).contains(args.count): scale *= max(1, args.map(abs).max() ?? 1)
                 case "matrix" where args.count == 6:
-                    scale *= max(1, abs(args[0]) + abs(args[2]), abs(args[1]) + abs(args[3]))
+                    let rows = max(abs(args[0]) + abs(args[2]), abs(args[1]) + abs(args[3]))
+                    let columns = max(abs(args[0]) + abs(args[1]), abs(args[2]) + abs(args[3]))
+                    scale *= max(1, sqrt(rows * columns))
                 case "skewX" where args.count == 1, "skewY" where args.count == 1:
                     scale *= 1 + abs(tan(args[0] * .pi / 180))
                 default: return nil

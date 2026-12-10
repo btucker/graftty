@@ -350,21 +350,8 @@ final class GhosttyApp {
             }
         }
         let writeClipboardCallback: ghostty_runtime_write_clipboard_cb = { userdata, clipboardEnum, content, count, confirm in
-            guard !confirm else { return }
-            // libghostty hands us an array of `{mime, data}` pairs; we
-            // currently honor the plain-text entry (UTF-8 in `data`) and
-            // ignore other mime types. `count` is the array length.
-            guard count > 0, let pasteboard = pasteboardForClipboard(clipboardEnum) else { return }
-            var plainText: String?
-            for i in 0..<Int(count) {
-                let entry = content[i]
-                // Clipboard payloads are length-based; preserve embedded NULs
-                // and ignore formats other than UTF-8 plain text.
-                guard String(cString: entry.mime) == "text/plain" else { continue }
-                plainText = String(decoding: UnsafeRawBufferPointer(start: entry.data, count: entry.len), as: UTF8.self)
-                break
-            }
-            guard let text = plainText else { return }
+            guard let text = GhosttyClipboardWrite.text(from: content, count: count, requiresConfirmation: confirm),
+                  let pasteboard = pasteboardForClipboard(clipboardEnum) else { return }
             let box = userdata.map {
                 Unmanaged<SurfaceUserdataBox>.fromOpaque($0).takeUnretainedValue()
             }
@@ -438,6 +425,17 @@ final class GhosttyApp {
 }
 
 /// Adapts desktop text paste and type-list queries to the length-based clipboard ABI.
+enum GhosttyClipboardWrite {
+    static func text(from contents: UnsafePointer<ghostty_clipboard_content_s>, count: Int,
+                     requiresConfirmation: Bool) -> String? {
+        guard !requiresConfirmation else { return nil }
+        for entry in UnsafeBufferPointer(start: contents, count: count) where String(cString: entry.mime) == "text/plain" {
+            return String(decoding: UnsafeRawBufferPointer(start: entry.data, count: entry.len), as: UTF8.self)
+        }
+        return nil
+    }
+}
+
 enum GhosttyClipboardRead {
     private static let userInputKey = "net.graftty.clipboard-user-input"
 

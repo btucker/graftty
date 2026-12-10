@@ -267,7 +267,7 @@ final class NativeFilePreviewTray: NSView {
         next.isEnabled = selectedIndex + 1 < preview.files.count
         loadDocument()
         let file = preview.files[selectedIndex]
-        if let app = NSWorkspace.shared.urlForApplication(toOpen: file.sourceURL ?? file.url) {
+        if let app = NSWorkspace.shared.urlForApplication(toOpen: file.url) {
             let name = FileManager.default.displayName(atPath: app.path)
             open.title = "Open in " + (name as NSString).deletingPathExtension
         } else { open.title = "Open" }
@@ -275,6 +275,7 @@ final class NativeFilePreviewTray: NSView {
 
     private func loadDocument() {
         let url = previewURL
+        if openErrorMessage == nil { errorLabel.isHidden = true }
         if let view = SelectableFilePreview.displaying(url, markdownTheme: theme.core, reusing: textPreview) {
             if textPreview == nil {
                 textPreview = view
@@ -286,8 +287,13 @@ final class NativeFilePreviewTray: NSView {
         } else {
             textPreview?.removeFromSuperview()
             textPreview = nil
-            quickLook.isHidden = false
-            quickLook.previewItem = url as NSURL
+            let richTextFailed = SelectableFilePreview.rendersRichText(url)
+            quickLook.isHidden = richTextFailed
+            quickLook.previewItem = richTextFailed ? nil : url as NSURL
+            if richTextFailed {
+                errorLabel.stringValue = "This document could not be previewed."
+                errorLabel.isHidden = false
+            }
         }
     }
 
@@ -394,8 +400,8 @@ final class NativeFilePreviewTray: NSView {
         errorLabel.isHidden = true
         defer { isOpening = false; open.isEnabled = true }
         do {
-            let target = file.sourceURL ?? file.url
-            guard !EditorOpenRouter.requiresReveal(target, downloaded: file.sourceURL == nil) else {
+            let target = file.url
+            guard !file.executableSource, !EditorOpenRouter.requiresReveal(target, downloaded: file.sourceURL == nil) else {
                 throw FilePreviewExternalOpen.Failure.restricted
             }
             try await openFile(target)

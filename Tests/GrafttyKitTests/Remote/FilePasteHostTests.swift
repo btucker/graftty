@@ -155,6 +155,19 @@ struct FilePasteHostTests {
         #expect(throws: (any Error).self) { try staging.stage(Data(count: 5), named: "e", id: UUID()) }
     }
 
+    @Test func quotaProtectsAnUploadWaitingForTransport() throws {
+        let root = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staging = HostFileStaging(root: root, maximumBytes: 2, maximumFiles: 1)
+        let pending = try staging.stageForPaste(Data([1]), named: "pending", id: UUID())
+        try withExtendedLifetime(pending) {
+            #expect(throws: HostFileStaging.StagingError.quotaExceeded) {
+                try staging.stage(Data([2]), named: "next", id: UUID())
+            }
+            #expect(try Data(contentsOf: pending.url) == Data([1]))
+        }
+    }
+
     @Test("""
     @spec IOS-11.33: If a pane's shell cannot read the host's files, such as a pane relayed from another machine or one running in a dev container, then the host shall not advertise file uploads and shall reject one without writing a file or typing a path.
     """)

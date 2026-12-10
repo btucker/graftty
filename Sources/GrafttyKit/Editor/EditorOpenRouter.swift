@@ -47,7 +47,8 @@ public enum EditorOpenRouter {
         if let parsed, let scheme = parsed.scheme {
             switch scheme.lowercased() {
             case "http", "https", "mailto": return .browser(parsed)
-            case "file" where scheme == "file" && (parsed.host ?? "").isEmpty: break
+            case "file" where scheme == "file" && ["", "localhost"].contains(parsed.host?.lowercased() ?? "")
+                && parsed.user == nil && parsed.password == nil && parsed.port == nil: break
             default: return .invalid
             }
         }
@@ -58,13 +59,13 @@ public enum EditorOpenRouter {
         // Try raw candidate first so a real filename containing `:NN` wins
         // over the same string interpreted as `path:line`.
         if let resolved = resolvePath(candidate, paneCwd: paneCwd),
-           fileExists(resolved) {
+           resolved.path.rangeOfCharacter(from: .controlCharacters) == nil, fileExists(resolved) {
             return .editorOpen(absolutePath: resolved, line: nil, column: nil)
         }
 
         if let (stripped, line, col) = stripLineColSuffix(candidate),
            let resolved = resolvePath(stripped, paneCwd: paneCwd),
-           fileExists(resolved) {
+           resolved.path.rangeOfCharacter(from: .controlCharacters) == nil, fileExists(resolved) {
             return .editorOpen(absolutePath: resolved, line: line, column: col)
         }
 
@@ -219,7 +220,8 @@ public enum EditorOpenRouter {
         }
         if FileManager.default.isExecutableFile(atPath: target.path) { return true }
         if let type = try? target.resourceValues(forKeys: [.contentTypeKey]).contentType,
-           [.executable, .script, .applicationBundle, .aliasFile, .internetLocation].contains(where: type.conforms(to:)) { return true }
+           [.executable, .script, .applicationBundle, .aliasFile, .internetLocation].contains(where: type.conforms(to:))
+                || (downloaded && type.conforms(to: .html)) { return true }
         return sampleIfMaterialized(target)?.starts(with: [0x23, 0x21]) == true
     }
 

@@ -93,7 +93,11 @@ final class FilePreviewLiveReload {
                 let latestContent = await Task.detached(priority: .utility) { Self.digest(of: latest) }.value
                 guard !Task.isCancelled else { return }
                 if latestContent != content {
-                    do { try await self.apply(latest, urls: urls, group: group, worktreePath: worktreePath) } catch { continue }
+                    do { try await self.apply(latest, urls: urls, group: group, worktreePath: worktreePath) }
+                    catch RemoteOpenStore.Failure.expired {
+                        if !Task.isCancelled { self.stop(pane) }
+                        return
+                    } catch { continue }
                     content = latestContent
                 }
                 signature = current

@@ -19,7 +19,7 @@ enum StaleWorktreeDismissal {
         destroySurfaces: SurfaceDestroyer,
         clearPRStatus: PathCleaner,
         clearStats: PathCleaner
-    ) -> Bool {
+    ) async -> Bool {
         guard let (repoIndex, worktreeIndex) = indices(
             for: worktreeID,
             in: appState.wrappedValue
@@ -45,9 +45,9 @@ enum StaleWorktreeDismissal {
         // orphan cache survives a later same-path worktree re-add.
         clearPRStatus(worktree.path)
         clearStats(worktree.path)
-        return appState.wrappedValue.removeWorktree(
-            atPath: worktree.path
-        ) != nil
+        guard appState.wrappedValue.removeWorktree(atPath: worktree.path) != nil else { return false }
+        try? await RemoteOpenStore.shared.removeWorktree(worktree.path)
+        return true
     }
 
     @discardableResult
@@ -113,7 +113,7 @@ enum StaleWorktreeDismissal {
                     !discoveredPaths.contains(worktree.path) else {
                     continue
                 }
-                if dismiss(
+                if await dismiss(
                     worktreeID: candidateWorktree.id,
                     appState: appState,
                     destroySurfaces: destroySurfaces,

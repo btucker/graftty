@@ -6,6 +6,19 @@ import Testing
 
 @MainActor
 struct FilePreviewCollectionTests {
+    @Test("@spec PREVIEW-1.29: When the Mac stores a downloaded preview, it shall quarantine the file and block external launch of active content.")
+    func quarantinesDownloadedHTMLAndBlocksOpen() async throws {
+        for name in ["page.html", "script.command", "configuration.terminal", "link.webloc"] {
+            let file = try FilePreviewFile(.init(filename: name, bytes: Data()))
+            #expect(getxattr(file.url.path, "com.apple.quarantine", nil, 0, 0, 0) > 0)
+            let tray = NativeFilePreviewTray(preview: .init(files: [file]), onDismiss: {}, onInteraction: {},
+                openFile: { _ in Issue.record("Restricted preview reached external open") })
+            await tray.openInDefaultApp()
+            #expect(tray.openErrorMessage != nil)
+            tray.tearDown()
+        }
+    }
+
     @Test("@spec IMAGE-1.14: While the native preview tray toolbar is visible, the application shall hide single-file navigation and keep available file selection, Open and Close controls legible and reachable in both wide and narrow panes.")
     func toolbarControlsFitNarrowAndWidePanes() throws {
         _ = NSApplication.shared
@@ -52,8 +65,8 @@ struct FilePreviewCollectionTests {
         #expect(tray.selectedIndex == 1)
     }
 
-    @Test("@spec IMAGE-1.15: When the user selects Open from a native preview tray, the application shall open the selected original file in its default application and display launch errors without dismissing the collection.")
-    func opensOriginalAndReportsLaunchErrors() async throws {
+    @Test("@spec IMAGE-1.15: When the user selects Open from a native preview tray, the application shall open a permitted snapshot in its default application, block executable content and downloaded HTML, and display launch errors without dismissing the collection.")
+    func opensSnapshotAndReportsLaunchErrors() async throws {
         let original = URL(fileURLWithPath: "/tmp/original-report.html")
         let file = try FilePreviewFile(.init(filename: "report.html", bytes: Data()), sourceURL: original)
         var opened: [URL] = []
@@ -65,7 +78,7 @@ struct FilePreviewCollectionTests {
         })
         defer { tray.tearDown() }
         await tray.openInDefaultApp()
-        #expect(opened == [original])
+        #expect(opened == [file.url])
         #expect(tray.openErrorMessage != nil)
         #expect(!dismissed)
         shouldFail = false

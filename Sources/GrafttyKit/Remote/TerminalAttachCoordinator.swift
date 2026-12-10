@@ -172,6 +172,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
     private let fileStaging: HostFileStaging?
     private var imageUpload = ImagePasteUpload()
     private var reservation: HostUploadBudget.Reservation?
+    private var uploadDeadline: Task<Void, Never>?
     private var imageUploadEpoch: UInt64?
     /// The current upload's file name; nil for an image upload.
     private var imageUploadFileName: String?
@@ -324,12 +325,19 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                     guard fileName == nil ? supportsImagePaste : fileStaging != nil else {
                         throw ImagePasteUpload.UploadError.invalidUpload
                     }
-                    imageUpload = .init()
-                    reservation = nil
+                    guard (fileName?.utf8.count ?? 0) <= 4096 else { throw ImagePasteUpload.UploadError.invalidUpload }
+                    discardUpload()
                     reservation = try HostUploadBudget.shared.reserve(byteCount, id: id)
                     try imageUpload.begin(id: id, byteCount: byteCount)
                     imageUploadEpoch = snapshot.epoch
                     imageUploadFileName = fileName
+                    uploadDeadline = Task { [weak self, weak reservation] in
+                        do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                        guard let self, let reservation else { return }
+                        self.lock.withLock {
+                            if self.reservation === reservation { self.discardUpload() }
+                        }
+                    }
                 case .chunk(_, let offset, let data):
                     guard imageUploadEpoch == snapshot.epoch else { throw ImagePasteUpload.UploadError.invalidUpload }
                     try imageUpload.append(id: id, offset: offset, data: data)
@@ -337,9 +345,10 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                     guard imageUploadEpoch == snapshot.epoch else { throw ImagePasteUpload.UploadError.invalidUpload }
                     guard let reservation, reservation.id == id else { throw ImagePasteUpload.UploadError.invalidUpload }
                     let data = try imageUpload.finish(id: id)
-                    self.reservation = nil
+                    let name = imageUploadFileName
+                    discardUpload()
                     pendingImageCommit = id
-                    return (data, imageUploadFileName, reservation)
+                    return (data, name, reservation)
                 default:
                     break
                 }
@@ -385,8 +394,15 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
     }
 
     private func cancelUpload(_ id: UUID) {
-        imageUpload.cancel(id: id)
-        if reservation?.id == id { reservation = nil }
+        if reservation?.id == id { discardUpload() }
+    }
+
+    private func discardUpload() {
+        imageUpload = .init()
+        reservation = nil
+        uploadDeadline?.cancel()
+        uploadDeadline = nil
+        imageUploadFileName = nil
     }
 
     /// Writes an uploaded file where the pane's shell can read it, then
@@ -399,9 +415,9 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                            reservation: HostUploadBudget.Reservation) {
         Task.detached(priority: .userInitiated) { [weak self] in
             defer { withExtendedLifetime(reservation) {} }
-            let staged: URL
+            let staged: HostFileStaging.PendingFile
             do {
-                staged = try staging.stage(data, named: name, id: id)
+                staged = try staging.stageForPaste(data, named: name, id: id)
             } catch {
                 guard let self else { return }
                 self.lock.withLock { if self.pendingImageCommit == id { self.pendingImageCommit = nil } }
@@ -410,14 +426,15 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                 )).encoded())
                 return
             }
-            let input = Data("\u{1B}[200~\(FileDropFormatter.format(paths: [staged.path])) \u{1B}[201~".utf8)
+            let input = Data("\u{1B}[200~\(FileDropFormatter.format(paths: [staged.url.path])) \u{1B}[201~".utf8)
             // A path that is never typed leaves nothing to refer to its file.
-            let folder = staged.deletingLastPathComponent()
+            let folder = staged.url.deletingLastPathComponent()
             guard let self else {
                 try? FileManager.default.removeItem(at: folder)
                 return
             }
             self.dispatchImageCommit { [weak self] in
+                defer { withExtendedLifetime(staged) {} }
                 if self?.enqueuePaste(id: id, input: input) != true {
                     try? FileManager.default.removeItem(at: folder)
                 }
@@ -478,8 +495,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
             return
         }
         detached = true
-        imageUpload = .init()
-        reservation = nil
+        discardUpload()
         imageUploadEpoch = nil
         pendingImageCommit = nil
         let wasAttached = attached
@@ -585,8 +601,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
         lock.withLock {
             if let epoch = imageUploadEpoch,
                snapshot.epoch > epoch || (snapshot.epoch == epoch && snapshot.ownerClientID != clientID) {
-                imageUpload = .init()
-                reservation = nil
+                discardUpload()
                 imageUploadEpoch = nil
             }
         }

@@ -1,5 +1,10 @@
 import Foundation
 import GrafttyProtocol
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 /// Host-owned snapshots, indexed by worktree rather than the current display owner.
 /// Only opaque offer IDs cross the wire; filenames never become host paths.
@@ -12,6 +17,8 @@ struct WorktreePreviewCatalog {
     private var records: [Record] = []
     private var memory: [UUID: Data] = [:]
     private var loaded = false
+    private var indexSignature: TeamFileSignature?
+    private var needsBlobCleanup = false
 
     private static let lifetime: TimeInterval = 7 * 24 * 60 * 60
     private var nextExpiry = Date.distantPast
@@ -19,33 +26,55 @@ struct WorktreePreviewCatalog {
 
     init(directory: URL?) { self.directory = directory }
 
-    mutating func load(now: Date) throws {
-        if loaded {
-            if nextExpiry <= now { try replace(with: retained(records, now: now)) }
-            return
+    // Serialize the index and its payloads across store instances. Lock the
+    // directory itself so an empty catalog needs no companion file.
+    private func transaction(create: Bool = false) throws -> FileHandle? {
+        guard let directory else { return nil }
+        if create {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700])
         }
-        if let directory {
-            let index = directory.appendingPathComponent("index.json")
-            if FileManager.default.fileExists(atPath: index.path) {
-                records = try JSONDecoder().decode([Record].self, from: Data(contentsOf: index))
-            }
+        let fd = GrafttyPOSIX.open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        if fd < 0, errno == ENOENT { return nil }
+        guard fd >= 0 else { throw LocalIPC.posixError() }
+        let lock = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        guard flock(fd, LOCK_EX) == 0 else { throw LocalIPC.posixError() }
+        return lock
+    }
+
+    private var indexURL: URL? { directory?.appendingPathComponent("index.json") }
+
+    private mutating func load(now: Date) throws {
+        let signature = indexURL.flatMap { TeamFileSignature(path: $0.path) }
+        if !loaded || signature != indexSignature {
+            if let indexURL, signature != nil {
+                records = try JSONDecoder().decode([Record].self, from: Data(contentsOf: indexURL))
+            } else if directory != nil { records = [] }
+            needsBlobCleanup = true
+            nextExpiry = .distantPast
+            indexSignature = signature
+            loaded = true
         }
-        let kept = retained(records, now: now)
-        try replace(with: kept)
-        // A crash between writing bytes and committing the index, or between
-        // committing an eviction and unlinking it, leaves unreferenced blobs.
+        if nextExpiry <= now { try replace(with: retained(records, now: now)) }
+        if needsBlobCleanup { try cleanBlobs() }
+    }
+
+    /// Retry interrupted or failed eviction before admitting more bytes.
+    private mutating func cleanBlobs() throws {
         if let directory, FileManager.default.fileExists(atPath: directory.path) {
-            let live = Set(kept.flatMap(\.offers).map { storedFile(for: $0, in: directory).lastPathComponent })
+            let live = Set(records.flatMap(\.offers).map { storedFile(for: $0, in: directory).lastPathComponent })
             for name in try FileManager.default.contentsOfDirectory(atPath: directory.path)
             where !live.contains(name) && UUID(uuidString: String(name.prefix(36))) != nil {
                 try FileManager.default.removeItem(at: directory.appendingPathComponent(name))
             }
         }
-        loaded = true
+        needsBlobCleanup = false
     }
 
     mutating func publish(_ snapshots: [FilePreviewLoader.Snapshot], worktree: String,
                           paneSessionName: String, now: Date) throws -> [RemoteOpenOffer] {
+        let lock = try transaction(create: true)
+        defer { withExtendedLifetime(lock) {} }
         try load(now: now)
         try validate(snapshots)
         let group = UUID()
@@ -63,6 +92,8 @@ struct WorktreePreviewCatalog {
     /// can still straddle a revision: its stale offsets fail if a file shrank, and otherwise
     /// it holds the older revision number, so its next poll fetches the collection again.
     mutating func revise(group: UUID, snapshots: [FilePreviewLoader.Snapshot], worktree: String) throws -> [RemoteOpenOffer] {
+        let lock = try transaction()
+        defer { withExtendedLifetime(lock) {} }
         let now = Date()
         try load(now: now)
         try validate(snapshots)
@@ -101,6 +132,8 @@ struct WorktreePreviewCatalog {
     }
 
     mutating func remove(worktree: String) throws {
+        let lock = try transaction()
+        defer { withExtendedLifetime(lock) {} }
         try load(now: Date())
         try replace(with: records.filter { $0.worktree != worktree })
     }
@@ -110,13 +143,11 @@ struct WorktreePreviewCatalog {
         let retainedOffers = kept.flatMap(\.offers)
         let ids = Set(retainedOffers.map(\.id))
         if let directory, !offers.isEmpty || records.count != kept.count {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700])
+            // On write failure the old index still owns its files. The next
+            // transaction reconciles any new blobs that rollback could not unlink.
+            needsBlobCleanup = true
             try commit(offers, snapshots: snapshots, index: kept, to: directory)
-            let revised = Set(offers.map(\.id))
-            for old in records.flatMap(\.offers) where !ids.contains(old.id) || revised.contains(old.id) {
-                try? FileManager.default.removeItem(at: storedFile(for: old, in: directory))
-            }
+            indexSignature = indexURL.flatMap { TeamFileSignature(path: $0.path) }
         } else if directory == nil {
             memory = memory.filter { ids.contains($0.key) }
             for (offer, snapshot) in zip(offers, snapshots) { memory[offer.id] = snapshot.bytes }
@@ -124,6 +155,7 @@ struct WorktreePreviewCatalog {
         records = kept
         offerIDs = ids
         nextExpiry = kept.compactMap { $0.offers.first?.createdAt }.min()?.addingTimeInterval(Self.lifetime) ?? .distantFuture
+        if needsBlobCleanup { try cleanBlobs() }
     }
 
     /// Each revision has its own files, so the index alone commits it and a failure
@@ -156,11 +188,15 @@ struct WorktreePreviewCatalog {
     }
 
     mutating func list(worktree: String, now: Date) throws -> [RemoteOpenOffer] {
+        let lock = try transaction()
+        defer { withExtendedLifetime(lock) {} }
         try load(now: now)
         return records.filter { $0.worktree == worktree }.flatMap(\.offers)
     }
 
     mutating func read(id: UUID, worktree: String, offset: Int, now: Date) throws -> Data? {
+        let lock = try transaction()
+        defer { withExtendedLifetime(lock) {} }
         try load(now: now)
         guard let offer = records.first(where: { $0.worktree == worktree && $0.offers.contains { $0.id == id } })?.offers.first(where: { $0.id == id }) else { return nil }
         guard (0...offer.byteCount).contains(offset) else { throw RemoteOpenStore.Failure.invalidOffset }
