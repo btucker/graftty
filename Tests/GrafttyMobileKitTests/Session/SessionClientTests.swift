@@ -84,6 +84,60 @@ struct SessionClientTests {
         #expect(await capture.grids == [try DisplayGrid(cols: 117, rows: 43)])
     }
 
+    @Test("""
+    @spec IOS-7.15: When a fullscreen mobile terminal seeds a cached or estimated initial viewport before starting, `SessionClient` shall start `openTerminalSession` immediately in parallel with view mount rather than blocking on `initialViewportWaiter`, and adopt the confirmed physical viewport once layout completes.
+    """, .timeLimit(.minutes(1)))
+    func seededInitialViewportStartsOpenImmediatelyAndAdoptsConfirmedLayout() async throws {
+        let capture = StartupGridCapture()
+        let ws = FakeWS()
+        let client = SessionClient(
+            sessionName: "cold-open",
+            webSocketFactory: { ws },
+            webSocketFactoryWithInitialGrid: { grid in
+                await capture.record(grid)
+                return ws
+            }
+        )
+        defer { client.stop() }
+        client.seedInitialViewport(cols: 90, rows: 32)
+        client.start()
+        for _ in 0..<100 {
+            if await !capture.grids.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // Dial started immediately with seeded geometry before physicalViewportDidBecomeReady fired.
+        #expect(await capture.grids == [try DisplayGrid(cols: 90, rows: 32)])
+
+        let clientID = try await waitForHelloClientID(ws)
+        let owned = try ownershipSnapshot(ownerClientID: clientID, ownerKind: .ios, cols: 90, rows: 32, epoch: 1)
+        client.handleTextFrame(WebControlEnvelope.ownership(owned).encoded())
+        ws.clearSent()
+
+        // Pre-layout placeholder resize (1x1) before physicalViewportDidBecomeReady
+        // must NOT trigger a premature ownerResize on the live PTY.
+        primeViewport(client, columns: 1, rows: 1)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!envelopes(ws).contains {
+            if case .ownerResize = $0 { return true }
+            return false
+        })
+
+        // Once UIKit layout confirms the real physical viewport, ownerResize reconciles it.
+        client.physicalViewportDidBecomeReady(InMemoryTerminalViewport(
+            columns: 102, rows: 38,
+            widthPixels: 1224, heightPixels: 912,
+            cellWidthPixels: 12, cellHeightPixels: 24
+        ))
+        try await waitUntil("confirmed physical viewport sent as ownerResize") {
+            envelopes(ws).contains {
+                if case .ownerResize(_, _, let cols, let rows, _, _) = $0 {
+                    return cols == 102 && rows == 38
+                }
+                return false
+            }
+        }
+    }
+
     @Test("@spec AGENT-6.145: When a mobile conversation restarts with the same terminal name, the application shall discard the retained previous-assignment client before attaching even if its process-end event has not arrived.")
     func resumedAssignmentReplacesLiveRetainedClient() {
         let pool = RetainedPaneClientPool<RetainedMobilePane>(capacity: 2)
