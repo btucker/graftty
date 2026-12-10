@@ -653,3 +653,73 @@ final class TerminalReadabilityInteractionTests: XCTestCase {
         add(attachment)
     }
 }
+
+@MainActor
+final class WorktreeDeleteInteractionTests: XCTestCase {
+    /// @spec IOS-13.37: When the user triggers delete or dismiss from a mobile worktree row's trailing swipe action, the application shall keep the confirmation popover presented until the user confirms or cancels it.
+    func testWorktreeDeleteConfirmationStaysPresented() throws {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+        }
+        defer {
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                XCUIDevice.shared.orientation = .portrait
+            }
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--worktree-delete-fixture"]
+        app.launch()
+        defer { app.terminate() }
+
+        func dismissConfirmation(_ dialogTitle: XCUIElement) {
+            let cancel = app.buttons["Cancel"].firstMatch
+            if cancel.exists {
+                cancel.tap()
+            } else {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).tap()
+            }
+            XCTAssertTrue(dialogTitle.waitForNonExistence(timeout: 3), "Failed to dismiss confirmation")
+        }
+
+        func revealSwipeAction(for name: String, button: String) -> XCUIElement {
+            let cell = app.cells.containing(.button, identifier: name).firstMatch
+            let target = cell.waitForExistence(timeout: 10) ? cell : app.buttons[name].firstMatch
+            XCTAssertTrue(target.waitForExistence(timeout: 5), app.debugDescription)
+            let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+            let end = target.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: end)
+            let actionButton = app.buttons[button].firstMatch
+            XCTAssertTrue(actionButton.waitForExistence(timeout: 5), app.debugDescription)
+            return actionButton
+        }
+
+        let deleteTitle = app.staticTexts["Delete Worktree?"].firstMatch
+        let dismissTitle = app.staticTexts["Dismiss Worktree?"].firstMatch
+
+        // 1. Swipe Delete on non-merged row
+        revealSwipeAction(for: "feature-wt", button: "Delete").tap()
+        XCTAssertTrue(deleteTitle.waitForExistence(timeout: 5), "Swipe Delete confirmation never appeared\n\(app.debugDescription)")
+        XCTAssertFalse(deleteTitle.waitForNonExistence(timeout: 1.0), "Swipe Delete confirmation disappeared\n\(app.debugDescription)")
+        dismissConfirmation(deleteTitle)
+
+        // 2. Trash button on merged row
+        let trash = app.buttons["Remove worktree merged-wt"].firstMatch
+        XCTAssertTrue(trash.waitForExistence(timeout: 5), app.debugDescription)
+        trash.tap()
+        XCTAssertTrue(deleteTitle.waitForExistence(timeout: 5), "Trash button confirmation never appeared\n\(app.debugDescription)")
+        XCTAssertFalse(deleteTitle.waitForNonExistence(timeout: 1.0), "Trash button confirmation disappeared\n\(app.debugDescription)")
+        dismissConfirmation(deleteTitle)
+
+        // 3. Swipe Delete on merged row
+        revealSwipeAction(for: "merged-wt", button: "Delete").tap()
+        XCTAssertTrue(deleteTitle.waitForExistence(timeout: 5), "Merged swipe Delete confirmation never appeared\n\(app.debugDescription)")
+        XCTAssertFalse(deleteTitle.waitForNonExistence(timeout: 1.0), "Merged swipe Delete confirmation disappeared\n\(app.debugDescription)")
+        dismissConfirmation(deleteTitle)
+
+        // 4. Swipe Dismiss on stale row
+        revealSwipeAction(for: "stale-wt", button: "Dismiss").tap()
+        XCTAssertTrue(dismissTitle.waitForExistence(timeout: 5), "Swipe Dismiss confirmation never appeared\n\(app.debugDescription)")
+        XCTAssertFalse(dismissTitle.waitForNonExistence(timeout: 1.0), "Swipe Dismiss confirmation disappeared\n\(app.debugDescription)")
+        dismissConfirmation(dismissTitle)
+    }
+}

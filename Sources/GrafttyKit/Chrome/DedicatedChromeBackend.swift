@@ -4,15 +4,19 @@ import Darwin
 import CryptoKit
 import GrafttyProtocol
 import ImageIO
+import Network
 
 /// Launches only Graftty's isolated headless profile. Never attaches to personal Chrome.
 public actor DedicatedChromeBackend: ChromeTabBackend {
     public enum Failure: Error { case unavailable, launchFailed, disconnected, busy, timeout, invalidTab, tooManyTabs, protocolError(String) }
     private let profile: URL
     private let executable: URL
-    private let portOwner = UUID()
-    private var process: Process?
-    private var socket: URLSessionWebSocketTask?
+    private let testPipe: ChromeDebugPipe?
+    private let testLocalAccess: Bool
+    private var localAccess: ChromeLocalDestinationAuthorization?
+    private var pipe: ChromeDebugPipe?
+    private var proxy: ChromeNetworkProxy?
+    private var browserContextID: String?
     private var receiver: Task<Void, Never>?
     private var nextID = 0
     private struct Pending {
@@ -43,31 +47,49 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
 
     public init(worktreePath: String) {
         executable = Self.chromeExecutable
+        testPipe = nil
+        testLocalAccess = false
         let hash = SHA256.hash(data: Data(worktreePath.utf8)).map { String(format: "%02x", $0) }.joined()
-        profile = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Graftty/ChromeMux/\(hash)", isDirectory: true)
-        offerLaunches = ChromeOfferLaunchLedger(storageURL: profile.appendingPathComponent("GrafttyOfferLaunches.json"))
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        profile = support.appendingPathComponent("Graftty/ChromeMuxPipe/\(hash)", isDirectory: true)
+        let legacyReceipts = support.appendingPathComponent("Graftty/ChromeMux/\(hash)/GrafttyOfferLaunches.json")
+        let receipts = FileManager.default.fileExists(atPath: legacyReceipts.path)
+            ? legacyReceipts : profile.appendingPathComponent("GrafttyOfferLaunches.json")
+        offerLaunches = ChromeOfferLaunchLedger(storageURL: receipts)
+    }
+
+    deinit {
+        receiver?.cancel()
+        pipe?.stop()
+        proxy?.stop()
     }
 
     private static let chromeExecutable = URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 
-    init(testProfile: URL, executable: URL = DedicatedChromeBackend.chromeExecutable) {
+    init(testProfile: URL, executable: URL = DedicatedChromeBackend.chromeExecutable,
+         pipe: ChromeDebugPipe? = nil, allowLoopback: Bool = true) {
         profile = testProfile
         self.executable = executable
+        testPipe = pipe
+        testLocalAccess = allowLoopback
         offerLaunches = ChromeOfferLaunchLedger(storageURL: profile.appendingPathComponent("GrafttyOfferLaunches.json"))
     }
 
-    func shutdownForTesting() async {
-        await stopCapture()
-        if let socket { lostSocket(socket) }
-        if process?.isRunning == true { process?.terminate() }
-        for _ in 0..<100 {
-            if process?.isRunning != true { break }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        process = nil
-        ChromeDebugPortRegistry.shared.unregister(owner: portOwner)
+    public func setLocalDestinationAuthorization(_ authorize: ChromeLocalDestinationAuthorization?) async {
+        localAccess = authorize
+        if authorize == nil { proxy?.closeLocalConnections() }
     }
+
+    public func shutdown() async {
+        await stopCapture()
+        if let pipe {
+            _ = try? await call("Browser.close", checkAuthorization: false)
+            lostPipe(pipe)
+            _ = await pipe.waitForExit()
+        }
+    }
+
+    func shutdownForTesting() async { await shutdown() }
 
     func evaluateForTesting(_ expression: String) async throws -> String {
         // Internal test seam. No remote command accepts JavaScript or CDP methods.
@@ -82,20 +104,36 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
         authorization = authorize
         defer { busy = false; authorization = nil }
         try Task.checkCancellation()
+        switch action {
+        case .launch(let raw), .launchOffer(_, let raw):
+            guard let url = URL(string: raw), let destination = BrowserDestination(url: url) else {
+                throw Failure.protocolError("Invalid Chrome URL.")
+            }
+            if destination.numericHost != nil,
+               await ChromeNetworkProxy.allowedEndpoints(destination, authorizeLocal: { [weak self] in
+                   await self?.approvedLocalAddress($0)
+               }).isEmpty {
+                throw Failure.protocolError("Chrome cannot access this destination.")
+            }
+        default: break
+        }
         try await connect()
         var tabs = try await listTabs()
         switch action {
         case .launch(let url):
             guard tabs.count < 32 else { throw Failure.tooManyTabs }
-            let result = try await call("Target.createTarget", params: ["url": url])
+            let result = try await call("Target.createTarget", params: targetParameters(url: url))
             guard let id = result["targetId"] as? String else { throw Failure.launchFailed }
             try await select(id, tabs: try await listTabs())
         case .launchOffer(let offerID, let url):
             if let id = try offerLaunches.tab(for: offerID, url: url) {
+                guard tabs.contains(where: { $0.id == id }) else {
+                    throw Failure.protocolError("This sign-in tab has closed. Start a new sign-in on the host.")
+                }
                 try await select(id, tabs: tabs)
             } else {
                 guard tabs.count < 32 else { throw Failure.tooManyTabs }
-                let result = try await call("Target.createTarget", params: ["url": url], offer: (offerID, url))
+                let result = try await call("Target.createTarget", params: targetParameters(url: url), offer: (offerID, url))
                 guard let id = result["targetId"] as? String else { throw Failure.launchFailed }
                 try await select(id, tabs: try await listTabs())
             }
@@ -223,13 +261,13 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
             // a successful navigation. Refresh on the next poll, but keep
             // ownership and cancellation failures visible.
             guard case Failure.protocolError("Not attached to an active page") = error,
-                  session == sessionID, socket?.state == .running else { throw error }
+                  session == sessionID, pipe != nil else { throw error }
             try Task.checkCancellation()
             guard let authorization, await authorization() else {
                 throw Failure.protocolError("Pane ownership changed.")
             }
             try Task.checkCancellation()
-            guard session == sessionID, socket?.state == .running else { throw error }
+            guard session == sessionID, pipe != nil else { throw error }
         }
     }
 
@@ -279,10 +317,20 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
         } catch { await stopCapture(); throw error }
     }
 
+    private func targetParameters(url: String) -> [String: String] {
+        var parameters = ["url": url]
+        parameters["browserContextId"] = browserContextID
+        return parameters
+    }
+
     private func listTabs() async throws -> [ChromeTab] {
+        let contextID = browserContextID
+        guard testPipe != nil || contextID != nil else { throw Failure.disconnected }
         let result = try await call("Target.getTargets")
         let targets = result["targetInfos"] as? [[String: Any]] ?? []
-        return targets.filter { $0["type"] as? String == "page" }.prefix(32).compactMap {
+        return targets.filter {
+            $0["type"] as? String == "page" && (testPipe != nil || $0["browserContextId"] as? String == contextID)
+        }.prefix(32).compactMap {
             guard let id = $0["targetId"] as? String, id.utf8.count <= 128 else { return nil }
             let rawURL = $0["url"] as? String ?? ""
             // Reserve wire space for the JPEG and JSON escaping across all 32 tabs.
@@ -301,36 +349,54 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
     }
 
     private func connect() async throws {
-        if socket != nil { return }
-        let binary = executable
-        guard FileManager.default.isExecutableFile(atPath: binary.path) else { throw Failure.unavailable }
-        try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let activePort = profile.appendingPathComponent("DevToolsActivePort")
-        // A live dedicated process may survive a host connection or app restart.
-        if let endpoint = endpoint(from: activePort), await openSocket(endpoint) { return }
-        // A failed DevTools probe does not prove the profile is free to launch.
-        if process?.isRunning == true || hasLiveProfileLock() { throw Failure.disconnected }
-        try? FileManager.default.removeItem(at: activePort)
-        let chrome = Process()
-        chrome.executableURL = binary
-        chrome.arguments = ["--headless=new", "--user-data-dir=\(profile.path)", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--window-size=1024,768", "about:blank"]
-        chrome.standardOutput = FileHandle.nullDevice; chrome.standardError = FileHandle.nullDevice
-        guard let authorization, await authorization(), !Task.isCancelled else { throw Failure.protocolError("Pane ownership changed.") }
-        try chrome.run()
-        process = chrome
-        // Cold launches can take longer than five seconds on a busy host.
-        // Bound elapsed time rather than the number of scheduled polls.
-        let deadline = ContinuousClock.now + .seconds(15)
-        while ContinuousClock.now < deadline {
-            try Task.checkCancellation()
-            if let endpoint = endpoint(from: activePort) {
-                guard await openSocket(endpoint) else { throw Failure.disconnected }
-                return
-            }
-            guard chrome.isRunning else { throw Failure.launchFailed }
-            try await Task.sleep(for: .milliseconds(50))
+        if pipe != nil { return }
+        if let testPipe {
+            startReceiving(testPipe)
+            _ = try await call("Browser.getVersion", timeout: .seconds(15))
+            return
         }
-        throw Failure.launchFailed
+        guard FileManager.default.isExecutableFile(atPath: executable.path) else { throw Failure.unavailable }
+        try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard !hasLiveProfileLock() else { throw Failure.protocolError("This dedicated Chrome profile is already running.") }
+        let proxy = try ChromeNetworkProxy { [weak self] in await self?.approvedLocalAddress($0) }
+        let port = try await proxy.start()
+        let proxyServer = "socks5://127.0.0.1:\(port)"
+        do {
+            guard let authorization, await authorization(), !Task.isCancelled else {
+                throw Failure.protocolError("Pane ownership changed.")
+            }
+            let pipe = try ChromeDebugPipe.launch(executable: executable, arguments: [
+                "--headless=new", "--user-data-dir=\(profile.path)", "--remote-debugging-pipe",
+                "--proxy-server=\(proxyServer)", "--proxy-bypass-list=<-loopback>",
+                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+                "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                "--disable-extensions", "--disable-background-networking",
+                "--no-first-run", "--no-default-browser-check", "--window-size=1024,768", "about:blank"
+            ])
+            self.proxy = proxy
+            startReceiving(pipe)
+            do {
+                _ = try await call("Browser.getVersion", timeout: .seconds(15))
+                // Pin the proxy in the network context. Machine proxy policy can
+                // override Chrome's command-line proxy settings.
+                let result = try await call("Target.createBrowserContext",
+                    params: ["proxyServer": proxyServer, "proxyBypassList": "<-loopback>", "disposeOnDetach": true])
+                guard let contextID = result["browserContextId"] as? String else { throw Failure.launchFailed }
+                browserContextID = contextID
+                _ = try await call("Target.createTarget", params: targetParameters(url: "about:blank"))
+            } catch {
+                lostPipe(pipe)
+                throw error
+            }
+        } catch {
+            proxy.stop()
+            throw error
+        }
+    }
+
+    private func approvedLocalAddress(_ destination: BrowserDestination) async -> String? {
+        if testLocalAccess, destination.isLoopback { return destination.host }
+        return await localAccess?(destination)
     }
 
     private func hasLiveProfileLock() -> Bool {
@@ -339,55 +405,48 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
         return kill(pid, 0) == 0 || errno == EPERM
     }
 
-    private func endpoint(from file: URL) -> URL? {
-        guard let data = try? Data(contentsOf: file), data.count < 1024,
-              let value = String(data: data, encoding: .utf8) else { return nil }
-        let lines = value.split(separator: "\n")
-        guard lines.count == 2, let port = UInt16(lines[0]), port > 0,
-              lines[1].hasPrefix("/devtools/browser/"), lines[1].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_/".contains($0)) }) else { return nil }
-        return URL(string: "ws://127.0.0.1:\(port)\(lines[1])")
-    }
-
-    private func openSocket(_ endpoint: URL) async -> Bool {
-        guard let port = endpoint.port else { return false }
-        let profile = self.profile
-        ChromeDebugPortRegistry.shared.register(port: port, owner: portOwner, isAlive: {
-            ChromeDebugPortRegistry.ownsDebugPort(profile: profile, port: port)
-        })
-        let ws = URLSession.shared.webSocketTask(with: endpoint)
-        ws.maximumMessageSize = 2 * 1024 * 1024
-        socket = ws
-        ws.resume()
+    private func startReceiving(_ pipe: ChromeDebugPipe) {
+        self.pipe = pipe
         receiver = Task { [weak self] in
-            while !Task.isCancelled {
-                do {
-                    let message = try await ws.receive()
+            var buffered = Data()
+            receiveLoop: while !Task.isCancelled, let chunk = try? await pipe.read() {
+                guard !chunk.isEmpty else { break }
+                buffered.append(chunk)
+                while let terminator = buffered.firstIndex(of: 0) {
+                    let message = Data(buffered[..<terminator])
+                    buffered.removeSubrange(...terminator)
+                    guard message.count <= 2 * 1024 * 1024 else { break receiveLoop }
                     await self?.received(message)
-                } catch { await self?.lostSocket(ws); return }
+                }
+                if buffered.count > 2 * 1024 * 1024 { break }
             }
+            await self?.lostPipe(pipe)
         }
-        do { _ = try await call("Browser.getVersion"); return true }
-        catch { lostSocket(ws); return false }
     }
 
-    private func lostSocket(_ ws: URLSessionWebSocketTask) {
-        guard socket === ws else { return }
-        socket = nil; receiver?.cancel(); receiver = nil
-        ws.cancel(with: .goingAway, reason: nil)
+    private func lostPipe(_ pipe: ChromeDebugPipe) {
+        guard self.pipe === pipe else { return }
+        self.pipe = nil
+        browserContextID = nil
+        receiver?.cancel()
+        receiver = nil
+        pipe.stop()
+        proxy?.stop()
+        proxy = nil
         sessionID = nil; selectedTabID = nil; latestFrame = nil
         canGoBack = nil; canGoForward = nil; navigationHistoryDirty = false
         let entries = pending.values; pending.removeAll()
         for entry in entries { entry.timeout.cancel(); entry.send?.cancel(); entry.continuation.resume(throwing: Failure.disconnected) }
     }
 
-    private func call(_ method: String, params: [String: Any] = [:], session: String? = nil, checkAuthorization: Bool = true, offer: (id: UUID, url: String)? = nil) async throws -> [String: Any] {
+    private func call(_ method: String, params: [String: Any] = [:], session: String? = nil, checkAuthorization: Bool = true, timeout: Duration = .seconds(5), offer: (id: UUID, url: String)? = nil) async throws -> [String: Any] {
         if checkAuthorization {
             try Task.checkCancellation()
             guard let authorization, await authorization() else { throw Failure.protocolError("Pane ownership changed.") }
             try Task.checkCancellation()
             if let session, session != sessionID { throw Failure.invalidTab }
         }
-        guard let ws = socket else { throw Failure.disconnected }
+        guard let pipe else { throw Failure.disconnected }
         guard pending.count < 8 else { throw Failure.busy }
         nextID += 1
         let id = nextID
@@ -396,22 +455,22 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
         let data = try JSONSerialization.data(withJSONObject: envelope)
         let reply: Data = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let timeout = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(5))
-                if !Task.isCancelled { await self?.expireCommand(id: id, socket: ws) }
-            }
-            pending[id] = Pending(continuation: continuation, timeout: timeout, send: nil, offer: offer)
-            pending[id]?.send = Task { [weak self] in
-                await self?.sendCommand(id: id, data: data, socket: ws, session: session, checkAuthorization: checkAuthorization)
-            }
+                let deadline = Task { [weak self] in
+                    try? await Task.sleep(for: timeout)
+                    if !Task.isCancelled { await self?.expireCommand(id: id, pipe: pipe) }
+                }
+                pending[id] = Pending(continuation: continuation, timeout: deadline, send: nil, offer: offer)
+                pending[id]?.send = Task { [weak self] in
+                    await self?.sendCommand(id: id, data: data, pipe: pipe, session: session, checkAuthorization: checkAuthorization)
+                }
             }
         } onCancel: {
-            Task { [weak self] in await self?.cancelCommand(id: id, socket: ws) }
+            Task { [weak self] in await self?.cancelCommand(id: id, pipe: pipe) }
         }
         if Task.isCancelled {
-            // Closing the browser socket detaches a target even when its attach
+            // Closing the debugging pipe detaches a target even when its attach
             // response arrived after the viewer went away.
-            lostSocket(ws)
+            lostPipe(pipe)
             throw CancellationError()
         }
         guard let json = try JSONSerialization.jsonObject(with: reply) as? [String: Any] else { throw Failure.disconnected }
@@ -419,7 +478,7 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
         return json["result"] as? [String: Any] ?? [:]
     }
 
-    private func sendCommand(id: Int, data: Data, socket ws: URLSessionWebSocketTask, session: String?, checkAuthorization: Bool) async {
+    private func sendCommand(id: Int, data: Data, pipe: ChromeDebugPipe, session: String?, checkAuthorization: Bool) async {
         var preparedOffer: UUID?
         var sent = false
         do {
@@ -429,7 +488,7 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
                 if let session, session != sessionID { throw Failure.invalidTab }
             }
             try Task.checkCancellation()
-            guard pending[id] != nil, socket === ws else { return }
+            guard pending[id] != nil, self.pipe === pipe else { return }
             if let offer = pending[id]?.offer {
                 try offerLaunches.dispatched(offer.id, url: offer.url)
                 preparedOffer = offer.id
@@ -437,24 +496,24 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
                 guard let authorization, await authorization() else { throw Failure.protocolError("Pane ownership changed.") }
             }
             try Task.checkCancellation()
-            guard pending[id] != nil, socket === ws else { throw Failure.disconnected }
+            guard pending[id] != nil, self.pipe === pipe else { throw Failure.disconnected }
             sent = true
-            try await ws.send(.string(String(decoding: data, as: UTF8.self)))
+            try await pipe.send(data)
         } catch {
             if let preparedOffer, !sent { try? offerLaunches.abandonUnsent(preparedOffer) }
             fail(id, error: error)
         }
     }
 
-    private func expireCommand(id: Int, socket ws: URLSessionWebSocketTask) {
+    private func expireCommand(id: Int, pipe: ChromeDebugPipe) {
         guard pending[id] != nil else { return }
-        lostSocket(ws)
+        lostPipe(pipe)
     }
 
-    private func cancelCommand(id: Int, socket ws: URLSessionWebSocketTask) {
+    private func cancelCommand(id: Int, pipe: ChromeDebugPipe) {
         guard pending[id] != nil else { return }
         // This also releases successful but not-yet-observed CDP attachments.
-        lostSocket(ws)
+        lostPipe(pipe)
     }
 
     private func fail(_ id: Int, error: Error) {
@@ -462,9 +521,7 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
         entry.timeout.cancel(); entry.send?.cancel(); entry.continuation.resume(throwing: error)
     }
 
-    private func received(_ message: URLSessionWebSocketTask.Message) async {
-        let data: Data
-        switch message { case .data(let value): data = value; case .string(let value): data = Data(value.utf8); @unknown default: return }
+    private func received(_ data: Data) async {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         if let id = json["id"] as? Int, let entry = pending.removeValue(forKey: id) {
             if let offer = entry.offer, let result = json["result"] as? [String: Any], let tabID = result["targetId"] as? String {
@@ -502,8 +559,8 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
         }
         // ACK after replacing the one-frame cache, including when an oversized frame is dropped.
         nextID += 1
-        if let socket, let ack = try? JSONSerialization.data(withJSONObject: ["id": nextID, "method": "Page.screencastFrameAck", "params": ["sessionId": ackID], "sessionId": eventSession]) {
-            try? await socket.send(.string(String(decoding: ack, as: UTF8.self)))
+        if let pipe, let ack = try? JSONSerialization.data(withJSONObject: ["id": nextID, "method": "Page.screencastFrameAck", "params": ["sessionId": ackID], "sessionId": eventSession]) {
+            try? await pipe.send(ack)
         }
         if let pushedFrame {
             // Non-blocking enqueue onto the single-slot latest-frame-wins pump
@@ -530,6 +587,461 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
             }
         }
         return nil
+    }
+}
+#endif
+
+#if os(macOS)
+/// An inherited full-duplex Unix stream. Chrome reads on FD 3 and writes on FD 4.
+/// Neither endpoint has an address or a listening socket.
+final class ChromeDebugPipe: Sendable {
+    private let file: FileHandle
+    private let reader = DispatchQueue(label: "graftty.chrome.cdp.read")
+    private let writer = DispatchQueue(label: "graftty.chrome.cdp.write")
+    private let child: ChromeChildProcess?
+
+    private init(_ descriptor: Int32, child: ChromeChildProcess? = nil) {
+        file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        self.child = child
+    }
+
+    private static func pair() throws -> (Int32, Int32) {
+        var descriptors: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else { throw failure(errno) }
+        defer { descriptors.forEach { _ = close($0) } }
+        // Keep source descriptors outside the FD 3/4 range for spawn's dup2 actions.
+        let parent = fcntl(descriptors[0], F_DUPFD_CLOEXEC, 5)
+        guard parent >= 0 else { throw failure(errno) }
+        let child = fcntl(descriptors[1], F_DUPFD_CLOEXEC, 5)
+        guard child >= 0 else {
+            let error = failure(errno)
+            close(parent)
+            throw error
+        }
+        var enabled: Int32 = 1
+        guard setsockopt(parent, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size)) == 0,
+              setsockopt(child, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            let error = failure(errno)
+            close(parent)
+            close(child)
+            throw error
+        }
+        return (parent, child)
+    }
+
+    static func testPair() throws -> (ChromeDebugPipe, ChromeDebugPipe) {
+        let (one, two) = try pair()
+        return (ChromeDebugPipe(one), ChromeDebugPipe(two))
+    }
+
+    static func launch(executable: URL, arguments: [String]) throws -> ChromeDebugPipe {
+        let (parent, child) = try pair()
+        defer { close(child) }
+        do {
+            var actions: posix_spawn_file_actions_t?
+            try check(posix_spawn_file_actions_init(&actions))
+            defer { posix_spawn_file_actions_destroy(&actions) }
+            try check(posix_spawn_file_actions_adddup2(&actions, child, 3))
+            try check(posix_spawn_file_actions_adddup2(&actions, child, 4))
+            for fd in 0...2 {
+                try check(posix_spawn_file_actions_addopen(&actions, Int32(fd), "/dev/null", O_RDWR, 0))
+            }
+            var attributes: posix_spawnattr_t?
+            try check(posix_spawnattr_init(&attributes))
+            defer { posix_spawnattr_destroy(&attributes) }
+            try check(posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)))
+            var argv = ([executable.path] + arguments).map { strdup($0) }
+            defer { argv.forEach { free($0) } }
+            guard argv.allSatisfy({ $0 != nil }) else { throw failure(ENOMEM) }
+            argv.append(nil)
+            var pid: pid_t = 0
+            var envp = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") }
+            defer { envp.forEach { free($0) } }
+            guard envp.allSatisfy({ $0 != nil }) else { throw failure(ENOMEM) }
+            envp.append(nil)
+            try check(posix_spawn(&pid, executable.path, &actions, &attributes, &argv, &envp))
+            return ChromeDebugPipe(parent, child: ChromeChildProcess(pid: pid))
+        } catch {
+            close(parent)
+            throw error
+        }
+    }
+
+    func read() async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            reader.async { [file] in
+                var bytes = Data(count: 64 * 1024)
+                let count = bytes.withUnsafeMutableBytes { buffer in
+                    var count: Int
+                    repeat { count = Darwin.read(file.fileDescriptor, buffer.baseAddress, buffer.count) }
+                    while count == -1 && errno == EINTR
+                    return count
+                }
+                if count < 0 { continuation.resume(throwing: Self.failure(errno)) }
+                else { continuation.resume(returning: bytes.prefix(count)) }
+            }
+        }
+    }
+
+    func send(_ message: Data) async throws {
+        var frame = message
+        frame.append(0)
+        let bytes = frame
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            writer.async { [file] in
+                continuation.resume(with: Result { try file.write(contentsOf: bytes) })
+            }
+        }
+    }
+
+    func stop() {
+        _ = Darwin.shutdown(file.fileDescriptor, SHUT_RDWR)
+        child?.scheduleTermination()
+    }
+
+    func waitForExit() async -> Bool {
+        guard let child else { return true }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: child.waitForExit())
+            }
+        }
+    }
+
+    private static func check(_ code: Int32) throws {
+        guard code == 0 else { throw failure(code) }
+    }
+
+    private static func failure(_ code: Int32) -> POSIXError {
+        POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+    }
+}
+
+/// Reap and signal the exact child under one lock. Once reaped, its PID can be
+/// assigned to another process and must never be signalled again.
+private final class ChromeChildProcess: @unchecked Sendable {
+    private let lock = NSLock()
+    private let exit = DispatchGroup()
+    private let watcher: any DispatchSourceProcess
+    private var pid: pid_t?
+    private var terminationScheduled = false
+
+    init(pid: pid_t) {
+        self.pid = pid
+        watcher = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
+        exit.enter()
+        watcher.setEventHandler { [self] in reap() }
+        watcher.activate()
+        // The child can exit before the process source has registered.
+        reap()
+    }
+
+    private func reap() {
+        lock.withLock {
+            guard let pid else { return }
+            var result: pid_t
+            repeat { result = waitpid(pid, nil, WNOHANG) } while result == -1 && errno == EINTR
+            guard result == pid || (result == -1 && errno == ECHILD) else { return }
+            self.pid = nil
+            watcher.setEventHandler(handler: nil)
+            watcher.cancel()
+            exit.leave()
+        }
+    }
+
+    func scheduleTermination() {
+        let schedule = lock.withLock {
+            guard pid != nil, !terminationScheduled else { return false }
+            terminationScheduled = true
+            return true
+        }
+        guard schedule else { return }
+        DispatchQueue.global().async { [self] in
+            if exit.wait(timeout: .now() + 1) == .timedOut { signal(SIGTERM) }
+            if exit.wait(timeout: .now() + 2) == .timedOut { signal(SIGKILL) }
+        }
+    }
+
+    func waitForExit() -> Bool { exit.wait(timeout: .now() + 4) == .success }
+
+    private func signal(_ number: Int32) {
+        lock.withLock {
+            if let pid { _ = kill(pid, number) }
+        }
+    }
+}
+
+#endif
+
+#if os(macOS)
+/// Chrome has no DIRECT fallback. This SOCKS endpoint resolves each CONNECT
+/// and dials the exact address it checked, including for redirect destinations.
+private final class ChromeNetworkProxy: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "graftty.chrome.egress")
+    private let authorizeLocal: ChromeLocalDestinationAuthorization
+    private let registryOwner = UUID()
+    private var ready: CheckedContinuation<UInt16, Error>?
+    private var connections: [UUID: NWConnection] = [:]
+    private var localConnections: Set<UUID> = []
+    private var stopped = false
+
+    init(authorizeLocal: @escaping ChromeLocalDestinationAuthorization) throws {
+        self.authorizeLocal = authorizeLocal
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+    }
+
+    func start() async throws -> UInt16 {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                queue.async { [self] in
+                    guard !self.stopped else { continuation.resume(throwing: CancellationError()); return }
+                    self.ready = continuation
+                    self.listener.stateUpdateHandler = { [weak self] state in
+                        guard let self else { return }
+                        switch state {
+                        case .ready:
+                            guard let port = self.listener.port?.rawValue else { self.stopOnQueue(); return }
+                            ChromeDebugPortRegistry.shared.register(port: Int(port), owner: self.registryOwner)
+                            self.ready?.resume(returning: port)
+                            self.ready = nil
+                        case .failed(let error):
+                            self.ready?.resume(throwing: error)
+                            self.ready = nil
+                            self.stopOnQueue()
+                        case .cancelled: self.stopOnQueue()
+                        default: break
+                        }
+                    }
+                    self.listener.newConnectionHandler = { [weak self] connection in
+                        guard let self else { connection.cancel(); return }
+                        self.accept(connection)
+                    }
+                    self.listener.start(queue: self.queue)
+                    self.queue.asyncAfter(deadline: .now() + 10) { [weak self] in
+                        guard let self, self.ready != nil else { return }
+                        self.stopOnQueue()
+                    }
+                }
+            }
+        } onCancel: { stop() }
+    }
+
+    func stop() { queue.async { self.stopOnQueue() } }
+
+    func closeLocalConnections() {
+        queue.async {
+            for id in self.localConnections { self.connections[id]?.cancel() }
+        }
+    }
+
+    private func stopOnQueue() {
+        guard !stopped else { return }
+        stopped = true
+        ready?.resume(throwing: DedicatedChromeBackend.Failure.disconnected)
+        ready = nil
+        listener.cancel()
+        connections.values.forEach { $0.cancel() }
+        connections.removeAll()
+        localConnections.removeAll()
+        ChromeDebugPortRegistry.shared.unregister(owner: registryOwner)
+    }
+
+    private func accept(_ connection: NWConnection) {
+        guard !stopped, connections.count < 64 else { connection.cancel(); return }
+        let id = UUID()
+        connections[id] = connection
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .cancelled, .failed:
+                self?.connections[id] = nil
+                self?.localConnections.remove(id)
+            default: break
+            }
+        }
+        connection.start(queue: queue)
+        let handshakeDeadline = DispatchWorkItem { connection.cancel() }
+        queue.asyncAfter(deadline: .now() + 15, execute: handshakeDeadline)
+        Task {
+            defer { handshakeDeadline.cancel(); connection.cancel() }
+            do {
+                let destination = try await Self.readDestination(connection)
+                if destination.numericHost != nil && !destination.isPublicAddress {
+                    // Track an in-flight local connection before checking authorization,
+                    // so clearing the viewer also cancels suspended handshakes.
+                    await withCheckedContinuation { continuation in
+                        queue.async {
+                            if self.connections[id] != nil { self.localConnections.insert(id) }
+                            continuation.resume()
+                        }
+                    }
+                }
+                let endpoints = await Self.allowedEndpoints(destination, authorizeLocal: authorizeLocal)
+                guard !endpoints.isEmpty else {
+                    try await Self.send(Data([5, 2, 0, 1, 0, 0, 0, 0, 0, 0]), to: connection)
+                    return
+                }
+                let target = try await Self.connect(endpoints, on: queue)
+                defer { target.cancel() }
+                try await Self.send(Data([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]), to: connection)
+                handshakeDeadline.cancel()
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    group.addTask { try await Self.relay(from: connection, to: target) }
+                    group.addTask { try await Self.relay(from: target, to: connection) }
+                    defer { connection.cancel(); target.cancel() }
+                    try await group.waitForAll()
+                }
+            } catch {}
+        }
+    }
+
+    static func allowedEndpoints(_ destination: BrowserDestination,
+                                 authorizeLocal: ChromeLocalDestinationAuthorization) async -> [NWEndpoint] {
+        guard !destination.isBlocked, !ChromeDebugPortRegistry.shared.contains(port: Int(destination.port)),
+              let port = NWEndpoint.Port(rawValue: destination.port) else { return [] }
+        if let numericHost = destination.numericHost {
+            if destination.isPublicAddress { return [.hostPort(host: NWEndpoint.Host(numericHost), port: port)] }
+            guard let approved = await authorizeLocal(destination),
+                  let pinned = BrowserDestination(host: approved, port: Int(destination.port)),
+                  !pinned.isBlocked, let host = pinned.numericHost,
+                  destination.isLoopback ? pinned.isLoopback : pinned == destination else { return [] }
+            let first = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: port)
+            return pinned.usesLocalhostName ? [first, .hostPort(host: "::1", port: port)] : [first]
+        }
+        // Connect to the approved address directly so DNS cannot change the destination.
+        let publicIP = await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+            DispatchQueue.global().async {
+                continuation.resume(returning: publicAddress(for: destination))
+            }
+        }
+        guard let publicIP else { return [] }
+        return [.hostPort(host: NWEndpoint.Host(publicIP), port: port)]
+    }
+
+    private static func connect(_ endpoints: [NWEndpoint], on queue: DispatchQueue) async throws -> NWConnection {
+        for endpoint in endpoints {
+            let tcp = NWProtocolTCP.Options()
+            tcp.connectionTimeout = 10
+            let connection = NWConnection(to: endpoint, using: NWParameters(tls: nil, tcp: tcp))
+            do {
+                try await start(connection, on: queue)
+                return connection
+            } catch { connection.cancel() }
+        }
+        throw DedicatedChromeBackend.Failure.disconnected
+    }
+
+    private static func publicAddress(for destination: BrowserDestination) -> String? {
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        hints.ai_protocol = IPPROTO_TCP
+        var head: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(destination.host, nil, &hints, &head) == 0, let head else { return nil }
+        defer { freeaddrinfo(head) }
+        var next: UnsafeMutablePointer<addrinfo>? = head
+        while let address = next {
+            next = address.pointee.ai_next
+            var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(address.pointee.ai_addr, address.pointee.ai_addrlen, &name, socklen_t(name.count),
+                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let ip = String(decoding: name.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+            if let resolved = BrowserDestination(host: ip, port: Int(destination.port)), resolved.isPublicAddress {
+                return resolved.numericHost
+            }
+        }
+        return nil
+    }
+
+    private static func readDestination(_ connection: NWConnection) async throws -> BrowserDestination {
+        let greeting = try await read(2, from: connection)
+        guard greeting[0] == 5, greeting[1] > 0,
+              try await read(Int(greeting[1]), from: connection).contains(0) else {
+            throw DedicatedChromeBackend.Failure.disconnected
+        }
+        try await send(Data([5, 0]), to: connection)
+        let header = try await read(4, from: connection)
+        guard header.prefix(3) == [5, 1, 0] else { throw DedicatedChromeBackend.Failure.disconnected }
+        let host: String
+        switch header[3] {
+        case 1: host = try await read(4, from: connection).map(String.init).joined(separator: ".")
+        case 3:
+            let length = try await read(1, from: connection)
+            host = String(decoding: try await read(Int(length[0]), from: connection), as: UTF8.self)
+        case 4:
+            guard let address = IPv6Address(Data(try await read(16, from: connection))) else {
+                throw DedicatedChromeBackend.Failure.disconnected
+            }
+            host = address.debugDescription
+        default: throw DedicatedChromeBackend.Failure.disconnected
+        }
+        let port = try await read(2, from: connection)
+        guard let destination = BrowserDestination(host: host, port: Int(port[0]) * 256 + Int(port[1])) else {
+            throw DedicatedChromeBackend.Failure.disconnected
+        }
+        return destination
+    }
+
+    private static func read(_ count: Int, from connection: NWConnection) async throws -> [UInt8] {
+        guard count > 0 else { return [] }
+        let (bytes, _) = try await receive(from: connection, minimum: count, maximum: count)
+        guard bytes?.count == count, let bytes else { throw DedicatedChromeBackend.Failure.disconnected }
+        return Array(bytes)
+    }
+
+    private static func receive(from connection: NWConnection, minimum: Int, maximum: Int) async throws -> (Data?, Bool) {
+        try await withCheckedThrowingContinuation { continuation in
+            connection.receive(minimumIncompleteLength: minimum, maximumLength: maximum) { bytes, _, eof, error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume(returning: (bytes, eof)) }
+            }
+        }
+    }
+
+    private static func send(_ data: Data?, to connection: NWConnection, eof: Bool = false) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            connection.send(content: data, contentContext: eof ? .finalMessage : .defaultMessage,
+                            isComplete: true, completion: .contentProcessed { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            })
+        }
+    }
+
+    private static func relay(from source: NWConnection, to target: NWConnection) async throws {
+        do {
+            while true {
+                let (bytes, eof) = try await receive(from: source, minimum: 1, maximum: 64 * 1024)
+                if let bytes, !bytes.isEmpty { try await send(bytes, to: target) }
+                if eof { try await send(nil, to: target, eof: true); return }
+            }
+        } catch {
+            source.cancel()
+            target.cancel()
+            throw error
+        }
+    }
+
+    private static func start(_ target: NWConnection, on queue: DispatchQueue) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            target.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    target.stateUpdateHandler = nil
+                    continuation.resume()
+                case .failed(let error), .waiting(let error):
+                    target.stateUpdateHandler = nil
+                    continuation.resume(throwing: error)
+                case .cancelled:
+                    target.stateUpdateHandler = nil
+                    continuation.resume(throwing: CancellationError())
+                default: break
+                }
+            }
+            target.start(queue: queue)
+        }
     }
 }
 #endif

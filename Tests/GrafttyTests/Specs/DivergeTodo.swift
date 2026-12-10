@@ -72,9 +72,4 @@ struct DivergeTodo {
 @spec DIVERGE-4.1: When a repository is added to the sidebar, the application shall compute divergence counts for each of its worktrees.
 """, .disabled("not yet implemented"))
     func diverge_4_1() async throws { }
-
-    @Test("""
-@spec DIVERGE-4.8: While the Mac is inactive and memory pressure is below critical, the application shall continue polling divergence stats.
-""", .disabled("not yet implemented"))
-    func diverge_4_8() async throws { }
 }

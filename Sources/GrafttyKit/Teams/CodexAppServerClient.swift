@@ -25,25 +25,22 @@ public struct CodexAppServerTarget: Sendable, Equatable {
 }
 
 public protocol CodexAppServerClienting: Sendable {
-    func turnLiveness(binaryPath: String, socketPath: String, expectedCWD: String,
+    func turnLiveness(socketPath: String, expectedCWD: String,
                       target: CodexAppServerTarget) async -> AgentLiveness?
 
     func sleepActivity(
-        binaryPath: String,
         socketPath: String,
         expectedCWD: String,
         target: CodexAppServerTarget
     ) async -> ProviderSleepActivity
 
     func deliver(
-        binaryPath: String,
         socketPath: String,
         expectedCWD: String,
         message: String
     ) async throws -> CodexAppServerDeliveryResult
 
     func deliver(
-        binaryPath: String,
         socketPath: String,
         expectedCWD: String,
         message: String,
@@ -52,25 +49,22 @@ public protocol CodexAppServerClienting: Sendable {
 }
 
 public extension CodexAppServerClienting {
-    func turnLiveness(binaryPath: String, socketPath: String, expectedCWD: String,
+    func turnLiveness(socketPath: String, expectedCWD: String,
                       target: CodexAppServerTarget) async -> AgentLiveness? { nil }
 
     func sleepActivity(
-        binaryPath: String,
         socketPath: String,
         expectedCWD: String,
         target: CodexAppServerTarget
     ) async -> ProviderSleepActivity { .unknown }
 
     func deliver(
-        binaryPath: String,
         socketPath: String,
         expectedCWD: String,
         message: String,
         target: CodexAppServerTarget?
     ) async throws -> CodexAppServerDeliveryResult {
         try await deliver(
-            binaryPath: binaryPath,
             socketPath: socketPath,
             expectedCWD: expectedCWD,
             message: message
@@ -93,13 +87,11 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
     }
 
     public func deliver(
-        binaryPath: String,
         socketPath: String,
         expectedCWD: String,
         message: String
     ) async throws -> CodexAppServerDeliveryResult {
         try await deliver(
-            binaryPath: binaryPath,
             socketPath: socketPath,
             expectedCWD: expectedCWD,
             message: message,
@@ -108,7 +100,6 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
     }
 
     public func deliver(
-        binaryPath: String,
         socketPath: String,
         expectedCWD: String,
         message: String,
@@ -119,7 +110,6 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
             DispatchQueue.global(qos: .utility).async {
                 do {
                     continuation.resume(returning: try deliverOnMacOS(
-                        binaryPath: binaryPath,
                         socketPath: socketPath,
                         expectedCWD: expectedCWD,
                         message: message,
@@ -145,19 +135,18 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
     /// --experimental; no live provider process was queried during development.
     /// https://learn.chatgpt.com/docs/app-server
     public func sleepActivity(
-        binaryPath: String,
         socketPath: String,
         expectedCWD: String,
         target: CodexAppServerTarget
     ) async -> ProviderSleepActivity {
-        await activity(binaryPath: binaryPath, socketPath: socketPath, expectedCWD: expectedCWD,
+        await activity(socketPath: socketPath, expectedCWD: expectedCWD,
                        target: target, currentTurnOnly: false)
     }
 
     /// Reads only the bound thread's current turn, including whether it waits for input.
-    public func turnLiveness(binaryPath: String, socketPath: String, expectedCWD: String,
+    public func turnLiveness(socketPath: String, expectedCWD: String,
                              target: CodexAppServerTarget) async -> AgentLiveness? {
-        switch await activity(binaryPath: binaryPath, socketPath: socketPath, expectedCWD: expectedCWD,
+        switch await activity(socketPath: socketPath, expectedCWD: expectedCWD,
                               target: target, currentTurnOnly: true) {
         case .busy: .busy
         case .idle: .idle
@@ -165,14 +154,14 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
         }
     }
 
-    private func activity(binaryPath: String, socketPath: String, expectedCWD: String,
+    private func activity(socketPath: String, expectedCWD: String,
                           target: CodexAppServerTarget, currentTurnOnly: Bool) async -> ProviderSleepActivity {
         guard !target.threadID.isEmpty, !expectedCWD.isEmpty else { return .unknown }
         #if os(macOS)
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let activity = try? readActivityOnMacOS(
-                    binaryPath: binaryPath, socketPath: socketPath,
+                    socketPath: socketPath,
                     expectedCWD: expectedCWD, target: target, currentTurnOnly: currentTurnOnly
                 )
                 continuation.resume(returning: activity ?? .unknown)
@@ -185,7 +174,6 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
 
     #if os(macOS)
     private func readActivityOnMacOS(
-        binaryPath: String,
         socketPath: String,
         expectedCWD: String,
         target: CodexAppServerTarget,
@@ -213,54 +201,7 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
                 try sendRequest(["method": method], to: connection, deadline: deadline)
             }
         }
-        // The provider proxy copies bytes between stdio and this Unix socket.
-        // A read-only observation can use the same WebSocket directly.
-        var address = sockaddr_un()
-        let bytes = Array(socketPath.utf8) + [0]
-        guard !socketPath.isEmpty, !socketPath.utf8.contains(0) else { return .unknown }
-        if bytes.count > MemoryLayout.size(ofValue: address.sun_path) {
-            // Some providers resolve a long registered path internally. Keep
-            // their supported route when Darwin cannot address it directly.
-            let process = Process()
-            let stdin = Pipe()
-            let stdout = Pipe()
-            process.executableURL = URL(fileURLWithPath: binaryPath)
-            process.arguments = ["app-server", "proxy", "--sock", socketPath]
-            process.standardInput = stdin
-            process.standardOutput = stdout
-            process.standardError = FileHandle.nullDevice
-            try process.run()
-            defer { cleanup(process: process, stdin: stdin, stdout: stdout) }
-            let fd = stdin.fileHandleForWriting.fileDescriptor
-            try setNoSigPipe(fd)
-            try makeNonBlocking(fd)
-            return try query(CodexAppServerWebSocketConnection(inputFD: fd, outputFD: stdout.fileHandleForReading.fileDescriptor))
-        }
-        address.sun_family = sa_family_t(AF_UNIX)
-        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return .unknown }
-        defer { Darwin.close(fd) }
-        guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 else { return .unknown }
-        guard GrafttyPOSIX.configureNoSigPipe(fd) == 0 else { return .unknown }
-        try makeNonBlocking(fd)
-        let connection = CodexAppServerWebSocketConnection(inputFD: fd, outputFD: fd)
-        let addressLength = socklen_t(address.sun_len)
-        let result = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, addressLength) }
-        }
-        if result != 0 {
-            guard errno == EINPROGRESS else { return .unknown }
-            try connection.waitForWritable(deadline: deadline)
-            var error: Int32 = 0
-            var length = socklen_t(MemoryLayout.size(ofValue: error))
-            guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0, error == 0 else { return .unknown }
-        }
-        var uid: uid_t = 0
-        var gid: gid_t = 0
-        guard getpeereid(fd, &uid, &gid) == 0, uid == geteuid() else { return .unknown }
-        return try query(connection)
+        return try query(CodexAppServerWebSocketConnection(socketPath: socketPath, deadline: deadline))
     }
 
     /// Runs the read-only activity exchange independently of process startup
@@ -323,139 +264,107 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
 
     #if os(macOS)
     private func deliverOnMacOS(
-        binaryPath: String,
         socketPath: String,
         expectedCWD: String,
         message: String,
         target: CodexAppServerTarget?
     ) throws -> CodexAppServerDeliveryResult {
-        let process = Process()
-        let stdin = Pipe()
-        let stdout = Pipe()
-        let stderrCapture = CodexAppServerProxyStderrCapture.make()
-        process.executableURL = URL(fileURLWithPath: binaryPath)
-        process.arguments = ["app-server", "proxy", "--sock", socketPath]
-        process.standardInput = stdin
-        process.standardOutput = stdout
-        process.standardError = stderrCapture?.fileHandle ?? FileHandle.nullDevice
-
-        do {
-            try process.run()
-        } catch {
-            stderrCapture?.closeAndRemove()
-            throw CodexAppServerClientError.subprocessLaunchFailed(String(describing: error))
-        }
-        defer {
-            cleanup(process: process, stdin: stdin, stdout: stdout)
-            stderrCapture?.closeAndRemove()
-        }
-
         let deadline = Date().addingTimeInterval(timeout)
-        let stdinFD = stdin.fileHandleForWriting.fileDescriptor
-        try setNoSigPipe(stdinFD)
-        try makeNonBlocking(stdinFD)
-        let connection = CodexAppServerWebSocketConnection(
-            inputFD: stdinFD,
-            outputFD: stdout.fileHandleForReading.fileDescriptor
+        let connection = try CodexAppServerWebSocketConnection(socketPath: socketPath, deadline: deadline)
+        try connection.performHandshake(deadline: deadline)
+
+        try sendRequest(
+            ["id": 1, "method": "initialize", "params": [
+                "clientInfo": ["name": "graftty", "version": clientVersion()],
+            ]],
+            to: connection,
+            deadline: deadline
         )
-        do {
-            try connection.performHandshake(deadline: deadline)
+        _ = try resultObject(
+            from: readResponse(connection: connection, deadline: deadline, expectedID: 1, method: "initialize"),
+            method: "initialize"
+        )
 
-            try sendRequest(
-                ["id": 1, "method": "initialize", "params": [
-                    "clientInfo": ["name": "graftty", "version": clientVersion()],
-                ]],
-                to: connection,
-                deadline: deadline
-            )
-            _ = try resultObject(
-                from: readResponse(connection: connection, deadline: deadline, expectedID: 1, method: "initialize"),
-                method: "initialize"
-            )
+        try sendRequest(
+            ["method": "initialized"],
+            to: connection,
+            deadline: deadline
+        )
 
-            try sendRequest(
-                ["method": "initialized"],
-                to: connection,
-                deadline: deadline
+        var nextRequestID = 2
+        let threadID: String
+        if let target {
+            threadID = target.threadID
+        } else {
+            let threadIDs = try loadedThreadIDs(
+                connection: connection,
+                deadline: deadline,
+                nextRequestID: &nextRequestID
             )
+            threadID = try matchingLoadedThreadID(
+                from: threadIDs,
+                expectedCWD: expectedCWD,
+                connection: connection,
+                deadline: deadline,
+                nextRequestID: &nextRequestID
+            )
+        }
 
-            var nextRequestID = 2
-            let threadID: String
-            if let target {
-                threadID = target.threadID
+        var activeTurnID = target == nil ? nil : try readActiveTurnID(
+            threadID: threadID,
+            expectedCWD: expectedCWD,
+            connection: connection,
+            deadline: deadline,
+            nextRequestID: &nextRequestID
+        )
+        var attempt = 0
+        while true {
+            let method: String
+            var params: [String: Any] = [
+                "threadId": threadID,
+                "input": [["type": "text", "text": message]],
+            ]
+            if let activeTurnID {
+                method = "turn/steer"
+                params["expectedTurnId"] = activeTurnID
             } else {
-                let threadIDs = try loadedThreadIDs(
-                    connection: connection,
-                    deadline: deadline,
-                    nextRequestID: &nextRequestID
+                method = "turn/start"
+                params["cwd"] = expectedCWD
+            }
+            let requestID = nextRequestID
+            nextRequestID += 1
+            try sendRequest(
+                ["id": requestID, "method": method, "params": params],
+                to: connection,
+                deadline: deadline
+            )
+            do {
+                try requireNoRPCError(
+                    in: readResponse(
+                        connection: connection,
+                        deadline: deadline,
+                        expectedID: requestID,
+                        method: method
+                    ),
+                    method: method
                 )
-                threadID = try matchingLoadedThreadID(
-                    from: threadIDs,
+                break
+            } catch CodexAppServerClientError.jsonRPCError where target != nil && attempt == 0 {
+                // The turn may have started or completed between the exact
+                // thread/read and the mutation. Refresh once and retry with
+                // the protocol's expectedTurnId precondition.
+                attempt += 1
+                activeTurnID = try readActiveTurnID(
+                    threadID: threadID,
                     expectedCWD: expectedCWD,
                     connection: connection,
                     deadline: deadline,
                     nextRequestID: &nextRequestID
                 )
             }
-
-            var activeTurnID = target == nil ? nil : try readActiveTurnID(
-                threadID: threadID,
-                expectedCWD: expectedCWD,
-                connection: connection,
-                deadline: deadline,
-                nextRequestID: &nextRequestID
-            )
-            var attempt = 0
-            while true {
-                let method: String
-                var params: [String: Any] = [
-                    "threadId": threadID,
-                    "input": [["type": "text", "text": message]],
-                ]
-                if let activeTurnID {
-                    method = "turn/steer"
-                    params["expectedTurnId"] = activeTurnID
-                } else {
-                    method = "turn/start"
-                    params["cwd"] = expectedCWD
-                }
-                let requestID = nextRequestID
-                nextRequestID += 1
-                try sendRequest(
-                    ["id": requestID, "method": method, "params": params],
-                    to: connection,
-                    deadline: deadline
-                )
-                do {
-                    try requireNoRPCError(
-                        in: readResponse(
-                            connection: connection,
-                            deadline: deadline,
-                            expectedID: requestID,
-                            method: method
-                        ),
-                        method: method
-                    )
-                    break
-                } catch CodexAppServerClientError.jsonRPCError where target != nil && attempt == 0 {
-                    // The turn may have started or completed between the exact
-                    // thread/read and the mutation. Refresh once and retry with
-                    // the protocol's expectedTurnId precondition.
-                    attempt += 1
-                    activeTurnID = try readActiveTurnID(
-                        threadID: threadID,
-                        expectedCWD: expectedCWD,
-                        connection: connection,
-                        deadline: deadline,
-                        nextRequestID: &nextRequestID
-                    )
-                }
-            }
-
-            return CodexAppServerDeliveryResult(threadID: threadID)
-        } catch let error as CodexAppServerClientError {
-            throw error.appendingProxyStderr(stderrCapture?.contents())
         }
+
+        return CodexAppServerDeliveryResult(threadID: threadID)
     }
     #endif
 
@@ -474,24 +383,6 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
             throw error
         } catch {
             throw CodexAppServerClientError.writeFailed(String(describing: error))
-        }
-    }
-
-    #if os(macOS)
-    private func setNoSigPipe(_ fd: Int32) throws {
-        guard fcntl(fd, F_SETNOSIGPIPE, 1) >= 0 else {
-            throw CodexAppServerClientError.writeFailed(String(cString: strerror(errno)))
-        }
-    }
-    #endif
-
-    private func makeNonBlocking(_ fd: Int32) throws {
-        let flags = fcntl(fd, F_GETFL)
-        guard flags >= 0 else {
-            throw CodexAppServerClientError.writeFailed(String(cString: strerror(errno)))
-        }
-        guard fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0 else {
-            throw CodexAppServerClientError.writeFailed(String(cString: strerror(errno)))
         }
     }
 
@@ -746,39 +637,16 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
     }
 
-    #if os(macOS)
-    private func cleanup(process: Process, stdin: Pipe, stdout: Pipe) {
-        try? stdin.fileHandleForWriting.close()
-        try? stdout.fileHandleForReading.close()
-        guard process.isRunning else { return }
 
-        process.terminate()
-        if waitForExit(process: process, timeout: 0.2) {
-            return
-        }
-
-        kill(process.processIdentifier, SIGKILL)
-        _ = waitForExit(process: process, timeout: 0.5)
-    }
-
-    private func waitForExit(process: Process, timeout: TimeInterval) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while process.isRunning && Date() < deadline {
-            usleep(10_000)
-        }
-        return !process.isRunning
-    }
-    #endif
 }
 
 enum CodexAppServerClientError: Error, Equatable, CustomStringConvertible {
     case unsupportedPlatform
-    case subprocessLaunchFailed(String)
+    case untrustedSocket
     case writeFailed(String)
     case writeTimedOut
     case timeout
     case closed
-    case closedWithStderr(String)
     case readFailed(String)
     case invalidResponse(String)
     case mismatchedResponseID(method: String, expected: Int, actual: Int)
@@ -793,22 +661,20 @@ enum CodexAppServerClientError: Error, Equatable, CustomStringConvertible {
         switch self {
         case .unsupportedPlatform:
             "Codex app-server delivery is only supported on macOS."
-        case .subprocessLaunchFailed(let detail):
-            "Codex app-server proxy failed to launch: \(detail)"
+        case .untrustedSocket:
+            "Codex app-server socket or peer failed validation. Relaunch Codex to create a private socket."
         case .writeFailed(let detail):
-            "Codex app-server proxy write failed: \(detail)"
+            "Codex app-server write failed: \(detail)"
         case .writeTimedOut:
-            "Codex app-server proxy write timed out."
+            "Codex app-server write timed out."
         case .timeout:
-            "Codex app-server proxy timed out waiting for a response."
+            "Codex app-server timed out waiting for a response."
         case .closed:
-            "Codex app-server proxy closed before sending a response."
-        case .closedWithStderr(let detail):
-            "Codex app-server proxy closed before sending a response: \(detail)"
+            "Codex app-server closed before sending a response."
         case .readFailed(let detail):
-            "Codex app-server proxy read failed: \(detail)"
+            "Codex app-server read failed: \(detail)"
         case .invalidResponse(let detail):
-            "Codex app-server proxy returned an invalid response: \(detail)"
+            "Codex app-server returned an invalid response: \(detail)"
         case .mismatchedResponseID(let method, let expected, let actual):
             "Codex app-server \(method) response id mismatch: expected id \(expected), got \(actual)."
         case .jsonRPCError(let method, let message):
@@ -826,66 +692,78 @@ enum CodexAppServerClientError: Error, Equatable, CustomStringConvertible {
         }
     }
 
-    func appendingProxyStderr(_ stderr: String?) -> CodexAppServerClientError {
-        guard case .closed = self,
-              let stderr,
-              !stderr.isEmpty
-        else {
-            return self
-        }
-        return .closedWithStderr(stderr)
-    }
-}
-
-private final class CodexAppServerProxyStderrCapture {
-    let fileHandle: FileHandle
-    private let url: URL
-
-    private init(fileHandle: FileHandle, url: URL) {
-        self.fileHandle = fileHandle
-        self.url = url
-    }
-
-    static func make() -> CodexAppServerProxyStderrCapture? {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("graftty-codex-proxy-stderr-\(UUID().uuidString).log")
-        _ = FileManager.default.createFile(atPath: url.path, contents: nil)
-        guard let fileHandle = try? FileHandle(forWritingTo: url) else {
-            try? FileManager.default.removeItem(at: url)
-            return nil
-        }
-        return CodexAppServerProxyStderrCapture(fileHandle: fileHandle, url: url)
-    }
-
-    func contents() -> String? {
-        try? fileHandle.synchronize()
-        guard let data = try? Data(contentsOf: url), !data.isEmpty else {
-            return nil
-        }
-        let capped = data.count > 4096 ? Data(data.suffix(4096)) : data
-        let text = String(decoding: capped, as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? nil : text
-    }
-
-    func closeAndRemove() {
-        try? fileHandle.close()
-        try? FileManager.default.removeItem(at: url)
-    }
 }
 
 /// One thread may read while another sends. Sends are serialized, including
 /// the pong a read answers a ping with.
 final class CodexAppServerWebSocketConnection: @unchecked Sendable {
-    private let inputFD: Int32
-    private let outputFD: Int32
+    private let fd: Int32
+    private static let maxMessageBytes = 256 << 20
     private var buffer: [UInt8] = []
     private let writeLock = NSLock()
 
-    init(inputFD: Int32, outputFD: Int32) {
-        self.inputFD = inputFD
-        self.outputFD = outputFD
+    init(socketPath: String, deadline: Date) throws {
+        let error = CodexAppServerClientError.untrustedSocket
+        guard socketPath.hasPrefix("/"), !socketPath.utf8.contains(0) else { throw error }
+        guard let aliasParent = try? LocalIPC.openOwnedDirectory((socketPath as NSString).deletingLastPathComponent) else {
+            throw error
+        }
+        defer { close(aliasParent) }
+
+        // Recent Codex versions publish a rendezvous symlink. Connect to
+        // the resolved socket after checking its own directory and owner.
+        guard let resolved = realpath(socketPath, nil) else { throw LocalIPC.posixError() }
+        defer { free(resolved) }
+        let path = String(cString: resolved)
+        guard let parent = try? LocalIPC.openOwnedDirectory((path as NSString).deletingLastPathComponent) else {
+            throw error
+        }
+        defer { close(parent) }
+        var info = stat()
+        guard fstat(parent, &info) == 0, info.st_mode & 0o777 == 0o700,
+              fstatat(parent, (path as NSString).lastPathComponent, &info, AT_SYMLINK_NOFOLLOW) == 0,
+              info.st_mode & S_IFMT == S_IFSOCK, info.st_uid == geteuid() else { throw error }
+        // A system alias such as /tmp can fit sockaddr_un even when
+        // resolving it adds enough bytes to exceed the native path limit.
+        var address = try (try? LocalIPC.unixAddress(path)) ?? LocalIPC.unixAddress(socketPath)
+
+        let fd = GrafttyPOSIX.socket(AF_UNIX, GrafttyPOSIX.streamSocket, 0)
+        guard fd >= 0 else { throw LocalIPC.posixError() }
+        do {
+            let flags = fcntl(fd, F_GETFL)
+            guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0,
+                  fcntl(fd, F_SETFD, FD_CLOEXEC) == 0,
+                  GrafttyPOSIX.configureNoSigPipe(fd) == 0 else { throw LocalIPC.posixError() }
+
+            let result = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    GrafttyPOSIX.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            if result != 0 {
+                guard errno == EINPROGRESS else { throw LocalIPC.posixError() }
+                try Self.waitForWritable(fd: fd, deadline: deadline)
+                var code: Int32 = 0
+                var size = socklen_t(MemoryLayout<Int32>.size)
+                guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &code, &size) == 0 else { throw LocalIPC.posixError() }
+                guard code == 0 else { throw LocalIPC.posixError(code) }
+            }
+            var current = stat()
+            guard GrafttyPOSIX.peerUserID(fd) == geteuid(),
+                  stat(socketPath, &current) == 0,
+                  current.st_dev == info.st_dev, current.st_ino == info.st_ino else { throw error }
+            self.fd = fd
+        } catch {
+            close(fd)
+            throw error
+        }
     }
+
+    deinit { close(fd) }
+
+    var peerProcessID: Int32? { GrafttyPOSIX.peerProcessID(fd) }
+
+    func disconnect() { GrafttyPOSIX.shutdown(fd, Int32(SHUT_RDWR)) }
 
     func performHandshake(deadline: Date) throws {
         let request = """
@@ -919,8 +797,11 @@ final class CodexAppServerWebSocketConnection: @unchecked Sendable {
             let frame = try readFrame(deadline: deadline)
             switch frame.opcode {
             case 0x0:
-                guard fragments != nil else {
+                guard let count = fragments?.count else {
                     throw CodexAppServerClientError.invalidResponse("websocket continuation frame without text frame")
+                }
+                guard count + frame.payload.count <= Self.maxMessageBytes else {
+                    throw CodexAppServerClientError.invalidResponse("websocket message was too large")
                 }
                 fragments?.append(contentsOf: frame.payload)
                 if frame.fin {
@@ -964,6 +845,9 @@ final class CodexAppServerWebSocketConnection: @unchecked Sendable {
                 }
                 return header
             }
+            guard buffer.count < 65_536 else {
+                throw CodexAppServerClientError.invalidResponse("websocket upgrade response was too large")
+            }
             try readMore(deadline: deadline)
         }
     }
@@ -979,7 +863,7 @@ final class CodexAppServerWebSocketConnection: @unchecked Sendable {
         } else if length == 127 {
             length = Self.bigEndianUInt64(try readExact(8, deadline: deadline))
         }
-        guard length <= UInt64(Int.max) else {
+        guard length <= Self.maxMessageBytes else {
             throw CodexAppServerClientError.invalidResponse("websocket frame was too large")
         }
         let mask = isMasked ? try readExact(4, deadline: deadline) : []
@@ -1004,12 +888,12 @@ final class CodexAppServerWebSocketConnection: @unchecked Sendable {
     private func readMore(deadline: Date) throws {
         try waitForReadable(deadline: deadline)
         var chunk = [UInt8](repeating: 0, count: 4096)
-        let count = GrafttyPOSIX.read(outputFD, &chunk, chunk.count)
+        let count = GrafttyPOSIX.read(fd, &chunk, chunk.count)
         if count > 0 {
             buffer.append(contentsOf: chunk.prefix(count))
         } else if count == 0 {
             throw CodexAppServerClientError.closed
-        } else if errno != EINTR {
+        } else if errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK {
             throw CodexAppServerClientError.readFailed(String(cString: strerror(errno)))
         }
     }
@@ -1047,9 +931,9 @@ final class CodexAppServerWebSocketConnection: @unchecked Sendable {
             guard let baseAddress = rawBuffer.baseAddress else { return }
             var offset = 0
             while offset < data.count {
-                try waitForWritable(deadline: deadline)
+                try Self.waitForWritable(fd: fd, deadline: deadline)
                 let pointer = baseAddress.advanced(by: offset)
-                let count = GrafttyPOSIX.write(inputFD, pointer, data.count - offset)
+                let count = GrafttyPOSIX.write(fd, pointer, data.count - offset)
                 if count > 0 {
                     offset += count
                 } else if count == 0 {
@@ -1057,7 +941,7 @@ final class CodexAppServerWebSocketConnection: @unchecked Sendable {
                 } else if errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR {
                     continue
                 } else if errno == EPIPE {
-                    throw CodexAppServerClientError.writeFailed("stdin pipe closed")
+                    throw CodexAppServerClientError.writeFailed("socket closed")
                 } else {
                     throw CodexAppServerClientError.writeFailed(String(cString: strerror(errno)))
                 }
@@ -1065,20 +949,20 @@ final class CodexAppServerWebSocketConnection: @unchecked Sendable {
         }
     }
 
-    fileprivate func waitForWritable(deadline: Date) throws {
+    private static func waitForWritable(fd: Int32, deadline: Date) throws {
         while true {
             let remaining = deadline.timeIntervalSinceNow
             guard remaining > 0 else {
                 throw CodexAppServerClientError.writeTimedOut
             }
             let timeoutMilliseconds = max(1, Int32((min(remaining, 60) * 1000).rounded(.up)))
-            var descriptor = pollfd(fd: inputFD, events: Int16(POLLOUT), revents: 0)
+            var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
             let result = poll(&descriptor, 1, timeoutMilliseconds)
             if result > 0 {
                 if descriptor.revents & Int16(POLLOUT) != 0 {
                     return
                 }
-                throw CodexAppServerClientError.writeFailed("stdin pipe is no longer writable")
+                throw CodexAppServerClientError.writeFailed("socket is no longer writable")
             }
             if result == 0 {
                 continue
@@ -1096,7 +980,7 @@ final class CodexAppServerWebSocketConnection: @unchecked Sendable {
                 throw CodexAppServerClientError.timeout
             }
             let timeoutMilliseconds = max(1, Int32((min(remaining, 60) * 1000).rounded(.up)))
-            var descriptor = pollfd(fd: outputFD, events: Int16(POLLIN), revents: 0)
+            var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             let result = poll(&descriptor, 1, timeoutMilliseconds)
             if result > 0 {
                 return

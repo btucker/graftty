@@ -716,7 +716,7 @@ struct RemoteTerminalSurfaceBackendTests {
     }
 
     @MainActor
-    @Test("@spec REMOTE-36.14: When a Mac viewer opens a remote terminal with a bundled hello, RemoteTerminalSurfaceBackend shall skip redundant sendHello, recognize ownership for the bundled client ID, track streamSync and resumeAck stream cursors, and call closeAfterPause when suspending for fast-resume.")
+    @Test("@spec REMOTE-36.15: When a Mac viewer opens a remote terminal with a bundled hello, RemoteTerminalSurfaceBackend shall skip redundant sendHello, recognize ownership for the bundled client ID, track streamSync and resumeAck stream cursors, and call closeAfterPause when suspending for fast-resume.")
     func bundledHelloStreamSyncResumeAckAndCloseForFastResume() async throws {
         let bundledID = DisplayClientID("mac-bundled-client")
         let client = FakeRemoteTerminalWebSocketClient(
@@ -854,7 +854,7 @@ struct RemoteTerminalSurfaceBackendTests {
     }
 
     @MainActor
-    @Test("@spec REMOTE-36.18: While the main thread is busy, RemoteTerminalSurfaceBackend shall keep delivering remote paged binary output off the main actor straight to the surface without waiting for a main-actor turn, and RelayedPagedEventBuffer shall enqueue and dequeue relay items in O(1) time via a circular buffer.")
+    @Test("@spec REMOTE-36.19: While the main thread is busy, RemoteTerminalSurfaceBackend shall keep delivering remote paged binary output off the main actor straight to the surface without waiting for a main-actor turn, and RelayedPagedEventBuffer shall enqueue and dequeue relay items in O(1) time via a circular buffer.")
     func pagedRemoteBinaryOutputDeliversWhileMainThreadIsBlocked() async throws {
         let client = FakeRemoteTerminalWebSocketClient(
             supportsWebControlTextFrames: true,

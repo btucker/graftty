@@ -4,10 +4,17 @@ import GrafttyProtocol
 public extension HeadlessHostRuntime {
     /// Poll independently of Git metadata. Only currently running, live zmx
     /// sessions can contribute listeners to the wire snapshot.
-    func refreshPortBindings() async {
-        guard !portScanInFlight else { return }
+    func refreshPortBindings(waitForCurrent: Bool = false) async {
+        if portScanInFlight {
+            if waitForCurrent { await withCheckedContinuation { portScanWaiters.append($0) } }
+            return
+        }
         portScanInFlight = true
-        defer { portScanInFlight = false }
+        defer {
+            portScanInFlight = false
+            portScanWaiters.forEach { $0.resume() }
+            portScanWaiters.removeAll()
+        }
         let desired = currentPortSessions()
         guard !desired.isEmpty else {
             if !registeredPortSessions.isEmpty {

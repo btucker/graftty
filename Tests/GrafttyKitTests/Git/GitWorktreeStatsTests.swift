@@ -556,7 +556,7 @@ struct GitWorktreeStatsResolveUpstreamRefsTests {
 """)
 struct GitWorktreeStatsRevListTests {
     private static func stubDiffAndStatus(_ executor: FakeCLIExecutor, diffBase: String) {
-        executor.stub(command: "git", args: ["diff", "--shortstat", "\(diffBase)...HEAD"],
+        executor.stub(command: "git", args: ["diff", "--shortstat", "--no-ext-diff", "--no-textconv", "\(diffBase)...HEAD", "--"],
                       output: .init(stdout: "", stderr: "", exitCode: 0))
         executor.stub(command: "git", args: ["-c", "core.quotePath=true", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"],
                       output: .init(stdout: "", stderr: "", exitCode: 0))

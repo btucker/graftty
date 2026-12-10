@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import GrafttyKit
 
 struct LinuxHostPackagingTests {
     @Test("@spec DIST-4.8: When a Linux zmx build restores compiled artifacts, the release scripts shall execute the unit tests again, retain format validation and ReleaseSafe compilation, and isolate cache entries by architecture and build inputs.")
@@ -95,6 +96,21 @@ struct LinuxHostPackagingTests {
     func bootstrapBoundsTheInviteWait() throws {
         #expect(try runBootstrapTest("test_reports_the_runner_error_when_it_never_comes_online",
                                      "test_unresponsive_runner_cannot_outlast_the_invite_timeout") == 0)
+    }
+
+    @Test("@spec DIST-4.24: When a Linux installer unpacks a release, it shall reject absolute or parent paths, hardlinks, special files, setuid and setgid modes, and symlinks that resolve outside the unpack directory before running archive code.")
+    func bootstrapValidatesArchiveEntries() throws {
+        let bootstrap = try String(contentsOf: repository.appendingPathComponent("scripts/linux/install-runner.sh"), encoding: .utf8)
+        let remoteInstall = LinuxHostScripts.install(staging: "/staging", archiveURL: nil)
+        func extractor(in script: String) throws -> Substring {
+            let start = try #require(script.range(of: "<<'GRAFTTY_EXTRACT'"))
+            let body = try #require(script[start.upperBound...].firstIndex(of: "\n"))
+            let end = try #require(script.range(of: "\nGRAFTTY_EXTRACT\n", range: body..<script.endIndex))
+            return script[body..<end.lowerBound]
+        }
+        #expect(try extractor(in: bootstrap) == extractor(in: remoteInstall))
+        #expect(try runBootstrapTest("test_refuses_unsupported_entries_before_running_archive_code",
+                                     "test_accepts_internal_relative_symlink") == 0)
     }
 
     private func runBootstrapTest(_ names: String...) throws -> Int32 {

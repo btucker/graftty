@@ -21,6 +21,15 @@ struct BrowserTunnelAuthorizationTests {
         _ = await box.manage(request, using: { _ in .openResource(.url(URL(string: "http://localhost:3000/")!)) }, approvals: approvals)
         #expect(approvals.isApproved(deviceID: device, host: "localhost", port: 3000))
         #expect(!approvals.isApproved(deviceID: device, host: "localhost", port: 3001))
+        let lan = await box.manage(request, using: { _ in .openResource(.url(URL(string: "http://192.168.0.5:3000/")!)) }, approvals: approvals)
+        guard case .error = lan else { Issue.record("LAN listener requires separate host approval"); return }
+        #expect(!approvals.isApproved(deviceID: device, host: "192.168.0.5", port: 3000))
+        let revoked = await box.manage(request, using: { _ in
+            approvals.revoke(deviceID: device)
+            return .openResource(.url(URL(string: "http://localhost:3000/")!))
+        }, approvals: approvals)
+        guard case .error = revoked else { Issue.record("A request started before revocation cannot restore approval"); return }
+        #expect(!approvals.isApproved(deviceID: device, host: "localhost", port: 3000))
         capability.portTunnel = .disabled
         box.peer?.capabilities = capability
         let denied = await box.manage(request, using: { _ in
@@ -32,7 +41,7 @@ struct BrowserTunnelAuthorizationTests {
         #expect(!box.browserTunnelAllowed(host: "localhost", port: 3000))
     }
 
-    @Test("@spec REMOTE-4.1: If a paired client requests a port tunnel under the default ask-each-time policy, then the host shall require an active approval created by graftty open URL or a discovered worktree port tap before connecting to the target.")
+    @Test("@spec REMOTE-4.1: If a paired client requests a port tunnel under the default ask-each-time policy, then the host shall require active approval for the exact destination and shall require host confirmation for a non-loopback address.")
     func askEachTimeRequiresHostApproval() {
         #expect(!BrowserTunnelAuthorization.allows(
             capability: .askEachTime,
@@ -41,7 +50,7 @@ struct BrowserTunnelAuthorizationTests {
         ))
         #expect(BrowserTunnelAuthorization.allows(
             capability: .askEachTime,
-            host: "example.com",
+            host: "192.168.1.2",
             hasUserApproval: true
         ))
         #expect(!BrowserTunnelAuthorization.allows(
@@ -51,14 +60,11 @@ struct BrowserTunnelAuthorizationTests {
         ))
     }
 
-    @Test("@spec REMOTE-4.2: While a paired client has loopback-only port-tunnel permission, the host shall reject non-loopback targets before connecting to them.")
+    @Test("@spec REMOTE-4.2: While a paired client has loopback-only port-tunnel permission, the host shall require an approved loopback endpoint before connecting.")
     func loopbackPermissionRejectsOtherTargets() {
         for host in ["localhost", "api.localhost", "127.0.0.1", "127.42.3.9", "::1"] {
-            #expect(BrowserTunnelAuthorization.allows(
-                capability: .allowedLoopback,
-                host: host,
-                hasUserApproval: false
-            ))
+            #expect(!BrowserTunnelAuthorization.allows(capability: .allowedLoopback, host: host, hasUserApproval: false))
+            #expect(BrowserTunnelAuthorization.allows(capability: .allowedLoopback, host: host, hasUserApproval: true))
         }
         for host in ["example.com", "192.168.1.1", "8.8.8.8", "::2"] {
             #expect(!BrowserTunnelAuthorization.allows(
@@ -68,6 +74,29 @@ struct BrowserTunnelAuthorizationTests {
             ))
         }
     }
+    @Test("@spec REMOTE-4.6: When an ask-each-time peer requests a LAN-bound listener, the host shall require an explicit approval for the advertised endpoint, including wildcard listeners advertised on loopback.")
+    func lanPortRequiresHostConfirmation() {
+        let approvals = BrowserTunnelApprovalStore()
+        let device = RemoteDeviceID(value: UUID().uuidString)
+        let context = BrowserTunnelApprovalStore.PortRequestContext(deviceID: device, capability: .askEachTime)
+        let port = WorktreePort(port: 3000, scope: .lan, processName: "fixture", host: "::1")
+        let deadline = Date().addingTimeInterval(60)
+        approvals.approve(deviceID: device, host: "::1", port: 3000, until: deadline)
+        #expect(!approvals.permits(port, request: context))
+        approvals.approve(deviceID: device, host: "::1", port: 3000, until: deadline, hostConfirmed: true)
+        #expect(approvals.permits(port, request: context))
+        let other = WorktreePort(port: 3001, scope: .lan, processName: "fixture", host: "::1")
+        #expect(!approvals.permits(other, request: context))
+        approvals.revoke(deviceID: device)
+        #expect(!approvals.permits(port, request: context))
+    }
+
+    @Test("@spec REMOTE-4.5: If a browser tunnel targets a link-local or cloud metadata address, then the host shall deny the request even when the paired peer has destination approval.",
+          arguments: ["169.254.169.254", "169.254.1.2", "fe80::1", "febf::1", "fd00:ec2::254", "::ffff:169.254.169.254", "100.100.100.200"])
+    func blocksMetadata(host: String) {
+        #expect(!BrowserTunnelAuthorization.allows(capability: .askEachTime, host: host, hasUserApproval: true))
+    }
+
     @Test("@spec PORTS-5.17: When a paired device requests worktree OAuth sign-in, the host shall grant temporary browser approval only after resolving the callback listener and shall honor disabled or loopback-only tunnel permissions.")
     func authenticationApprovalRequiresValidatedCallback() async throws {
         let box = AuthenticatedPeerBox()
@@ -82,10 +111,10 @@ struct BrowserTunnelAuthorizationTests {
         _ = await box.manage(request, using: { _ in
             .error(code: "authentication-unavailable", message: "Stopped", forceAllowed: false, shortStatus: nil)
         }, approvals: approvals)
-        #expect(!approvals.isApproved(deviceID: device))
+        #expect(!approvals.isApproved(deviceID: device, host: "example.com", port: 443))
         _ = await box.manage(request, using: { _ in .openResource(.authentication(url: url, callbackHost: "127.0.0.1")) }, approvals: approvals)
         #expect(approvals.isApproved(deviceID: device, host: "127.0.0.1", port: 43210))
-        #expect(!approvals.isApproved(deviceID: device))
+        #expect(!approvals.isApproved(deviceID: device, host: "example.com", port: 443))
         for destination in [("127.0.0.1", 43211), ("example.com", 443), ("192.168.1.1", 80)] {
             #expect(!approvals.isApproved(deviceID: device, host: destination.0, port: destination.1))
         }

@@ -146,4 +146,55 @@ struct Phase4MobileSessionTests {
         model.close()
         await runTask.value
     }
+
+    private final class FlushingSpyClient: PauseFlushingRetainedClient {
+        let sessionName: String
+        var suspended = 0
+        var flushed = 0
+        let flushDelay: Duration
+        var hasPendingPauseFlush: Bool { suspended > flushed }
+
+        init(sessionName: String, flushDelay: Duration) {
+            self.sessionName = sessionName
+            self.flushDelay = flushDelay
+        }
+
+        func start() {}
+        func suspend() { suspended += 1 }
+        func resume() {}
+        func stop() {}
+        func waitForPendingPauseFlush(timeout: Duration) async {
+            let start = ContinuousClock.now
+            let sleepDuration = flushDelay < timeout ? flushDelay : timeout
+            try? await Task.sleep(for: sleepDuration)
+            if ContinuousClock.now - start >= flushDelay {
+                flushed += 1
+            }
+        }
+    }
+
+    @Test("""
+    @spec IOS-7.13: When mobile backgrounds or locks with retained panes, `RetainedPaneClientPool.suspendAllAndFlush(timeout:)` shall synchronously suspend every pane and await their `.pause` flush completions within the bounded timeout before parent SSH transports close.
+    """, .timeLimit(.minutes(1)))
+    func retainedPoolSuspendAllAndFlushAwaitsBoundedFlushConcurrently() async {
+        let pool = RetainedPaneClientPool<FlushingSpyClient>(capacity: 4)
+        let hostID = UUID()
+        let keyA = RetainedPaneClientPool<FlushingSpyClient>.Key(hostID: hostID, sessionName: "pane-a")
+        let keyB = RetainedPaneClientPool<FlushingSpyClient>.Key(hostID: hostID, sessionName: "pane-b")
+        let fastA = pool.acquire(keyA) { FlushingSpyClient(sessionName: "pane-a", flushDelay: .milliseconds(30)) }
+        let fastB = pool.acquire(keyB) { FlushingSpyClient(sessionName: "pane-b", flushDelay: .milliseconds(30)) }
+
+        await pool.suspendAllAndFlush(timeout: .milliseconds(250))
+        #expect(fastA.suspended == 1 && fastA.flushed == 1)
+        #expect(fastB.suspended == 1 && fastB.flushed == 1)
+
+        // A stalled transport flush is bounded by the timeout rather than hanging teardown.
+        let keySlow = RetainedPaneClientPool<FlushingSpyClient>.Key(hostID: hostID, sessionName: "pane-slow")
+        let slow = pool.acquire(keySlow) { FlushingSpyClient(sessionName: "pane-slow", flushDelay: .seconds(5)) }
+        let started = ContinuousClock.now
+        await pool.suspendAllAndFlush(timeout: .milliseconds(80))
+        let elapsed = started.duration(to: .now)
+        #expect(slow.suspended == 1)
+        #expect(elapsed < .milliseconds(500))
+    }
 }

@@ -115,7 +115,10 @@ public struct AgentHookInstaller: Sendable {
             written: &written
         )
         try writeIfChanged(
-            Self.antigravityWrapperScript(wrapperDirectory: binDirectory.path),
+            Self.antigravityWrapperScript(wrapperDirectory: binDirectory.path,
+                tokenDirectory: AntigravityServerBinder.defaultTokenDirectory(
+                    stateDirectory: rootDirectory.deletingLastPathComponent()
+                )),
             to: binDirectory.appendingPathComponent("agy"),
             executable: true,
             written: &written
@@ -474,9 +477,12 @@ public struct AgentHookInstaller: Sendable {
     /// The AGY launch wrapper. The Antigravity provider plugin owns lifecycle
     /// hooks; the wrapper only chooses the credential of the `agy` process's
     /// local agent server, so Graftty can deliver messages through it. AGY
-    /// withholds `ANTIGRAVITY_SERVER_CSRF_TOKEN` from hooks, so hooks read
-    /// the copy.
-    public static func antigravityWrapperScript(wrapperDirectory: String) -> String {
+    /// withholds `ANTIGRAVITY_SERVER_CSRF_TOKEN` from hooks. The wrapper writes
+    /// a private credential file keyed by the PID that exec preserves.
+    public static func antigravityWrapperScript(
+        wrapperDirectory: String,
+        tokenDirectory: URL = AntigravityServerBinder.defaultTokenDirectory()
+    ) -> String {
         """
         #!/bin/sh
         # GRAFTTY_AGENT_HOOK_WRAPPER version=\(version)
@@ -499,14 +505,37 @@ public struct AgentHookInstaller: Sendable {
           exit 127
         fi
 
-        if [ -z "${ANTIGRAVITY_SERVER_CSRF_TOKEN:-}" ]; then
-          ANTIGRAVITY_SERVER_CSRF_TOKEN="$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]')"
-          if [ "${#ANTIGRAVITY_SERVER_CSRF_TOKEN}" -ne 36 ]; then
-            ANTIGRAVITY_SERVER_CSRF_TOKEN="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \\n')"
+        unset _graftty_agy_token
+        _graftty_agy_token="${ANTIGRAVITY_SERVER_CSRF_TOKEN:-}"
+        unset ANTIGRAVITY_SERVER_CSRF_TOKEN GRAFTTY_ANTIGRAVITY_SERVER_TOKEN
+        if [ -z "$_graftty_agy_token" ]; then
+          _graftty_agy_token="$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+          if [ "${#_graftty_agy_token}" -ne 36 ]; then
+            _graftty_agy_token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \\n')"
           fi
         fi
-        \(AntigravityServerBinder.tokenEnvironmentKey)="$ANTIGRAVITY_SERVER_CSRF_TOKEN"
-        export ANTIGRAVITY_SERVER_CSRF_TOKEN \(AntigravityServerBinder.tokenEnvironmentKey)
+        token_dir=\(shellLiteral(tokenDirectory.path))
+        if ! (
+          umask 077
+          [ -n "$_graftty_agy_token" ] && [ "${#_graftty_agy_token}" -le 256 ] || exit 1
+          [ -d "$token_dir" ] || mkdir -p "$token_dir" || exit 1
+          [ ! -L "$token_dir" ] || exit 1
+          uid="$(id -u)"
+          case "$(uname -s)" in
+            Darwin) mode="$(stat -f '%u:%Lp' "$token_dir")"; move_option=-fh ;;
+            *) mode="$(stat -c '%u:%a' "$token_dir")"; move_option=-fT ;;
+          esac
+          [ "$mode" = "$uid:700" ] || exit 1
+          temporary="$(mktemp "$token_dir/.launch.XXXXXXXX")" || exit 1
+          trap 'rm -f "$temporary"' EXIT
+          printf '%s' "$_graftty_agy_token" > "$temporary" || exit 1
+          mv "$move_option" -- "$temporary" "$token_dir/$$.token"
+        ); then
+          printf '%s\\n' "graftty: could not store the agy server credential; team delivery will use hooks" >&2
+        fi
+        ANTIGRAVITY_SERVER_CSRF_TOKEN="$_graftty_agy_token"
+        export ANTIGRAVITY_SERVER_CSRF_TOKEN
+        unset _graftty_agy_token
         exec "$real_binary" "$@"
 
         """

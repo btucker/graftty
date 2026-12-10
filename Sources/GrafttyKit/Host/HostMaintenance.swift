@@ -96,7 +96,7 @@ public extension HeadlessHostRuntime {
             throw HostRuntimeError.busy("repository operations in progress")
         }
         let generation = operationGeneration
-        let registered = try await GitWorktreeDiscovery.discover(repoPath: path)
+        let registered = try await GitWorktreeDiscovery.discover(repoPath: path, using: gitExecutor)
         // A vanished checkout can retain its Git registration when locked.
         // Treat it as absent so a dismissed row stays gone across refreshes.
         let discovered = await withCheckedContinuation { continuation in
@@ -106,7 +106,7 @@ public extension HeadlessHostRuntime {
                 })
             }
         }
-        let branches = try await RemoteBranchStore.defaultList(path)
+        let branches = try await RemoteBranchStore.makeDefaultList(executor: gitExecutor)(path)
         guard generation == operationGeneration, !busyPaths.contains(where: { $0 == path || $0.hasPrefix(path + "/") }),
               !repo.worktrees.contains(where: { busyPaths.contains($0.path) }) else { throw HostRuntimeError.busy("repository changed during discovery") }
         guard let ri = state.repos.firstIndex(where: { $0.path == path }) else { return }
@@ -143,8 +143,10 @@ public extension HeadlessHostRuntime {
             // When for-each-ref succeeded and ASCII origin/<defaultBranch> is absent,
             // every per-worktree rev-list against origin/<defaultBranch> would fail.
             if !(defaultIsASCII && defaultTip == nil && hasSnapshotRefs) {
-                let isShallow = await Self.isShallowRepository(at: path)
-                let statsCache = isShallow ? nil : commitStatsCache
+                let isShallow = await OffMainIO.run {
+                    OriginMetadataInspector.isShallowRepository(repoPath: path)
+                }
+                let statsCache = (isShallow == false) ? commitStatsCache : nil
                 for worktree in refreshed.worktrees where worktree.state.hasOnDiskWorktree {
                     let branchIsASCII = worktree.branch.utf8.allSatisfy { $0 < 128 }
                     let refs: UpstreamRefs
@@ -170,8 +172,12 @@ public extension HeadlessHostRuntime {
                         }
                     } else {
                         refs = await GitWorktreeStats.resolveUpstreamRefs(
-                            worktreePath: worktree.path, branch: worktree.branch,
-                            defaultBranch: defaultBranch, timeout: .seconds(5))
+                            worktreePath: worktree.path,
+                            branch: worktree.branch,
+                            defaultBranch: defaultBranch,
+                            deadline: GitCommandDeadline(timeout: .seconds(5)),
+                            using: gitExecutor
+                        )
                         resolvedRefs = nil
                     }
                     let deadline = GitCommandDeadline(timeout: .seconds(5))
@@ -179,22 +185,18 @@ public extension HeadlessHostRuntime {
                         worktreePath: worktree.path,
                         upstreamRefs: refs,
                         deadline: deadline,
+                        using: gitExecutor,
                         resolvedRefs: resolvedRefs,
                         cache: statsCache
                     ) {
-                        worktreeStats[worktree.path] = stats.toWire()
+                        if state.worktree(forPath: worktree.path)?.state.hasOnDiskWorktree == true {
+                            worktreeStats[worktree.path] = stats.toWire()
+                        } else {
+                            commitStatsCache.remove(at: worktree.path)
+                        }
                     }
                 }
             }
-        }
-    }
-
-    private nonisolated static func isShallowRepository(at repoPath: String) async -> Bool {
-        await OffMainIO.run {
-            // Fail closed: if the common git directory cannot be resolved, treat
-            // as shallow so commitStatsCache is never consulted with stale data.
-            guard let commonDir = GitdirResolver.resolveCommonGitDirectory(repoPath: repoPath) else { return true }
-            return FileManager.default.fileExists(atPath: commonDir + "/shallow")
         }
     }
 

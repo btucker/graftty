@@ -57,6 +57,22 @@ public enum ProcessAncestryReader {
         #endif
     }
 
+    /// Kernel-retained process name without resolving the controlling terminal.
+    static func processName(forPID pid: pid_t) -> String? {
+        #if os(Linux)
+        guard let name = LinuxProcessStat.read(pid: pid)?.commandName, !name.isEmpty else { return nil }
+        return name
+        #else
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        let rc = withUnsafeMutablePointer(to: &info) { ptr -> Int32 in
+            proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, ptr, size)
+        }
+        guard rc == size else { return nil }
+        return decodeCString(info.pbi_name) ?? decodeCString(info.pbi_comm)
+        #endif
+    }
+
     #if !os(Linux)
     private static func decodeCString<T>(_ buffer: T) -> String? {
         withUnsafeBytes(of: buffer) { raw in

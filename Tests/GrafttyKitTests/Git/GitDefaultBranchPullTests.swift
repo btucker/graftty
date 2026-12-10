@@ -5,6 +5,18 @@ import Foundation
 @Suite("GitDefaultBranchPull Tests")
 struct GitDefaultBranchPullTests {
 
+    @Test("@spec GIT-2.14: When GitRunner launches a host Git command, the application shall override repository hooks, filesystem monitor, external diff, and SSH command configuration and enable system SSH only for an explicit transport operation.")
+    func hostCommandsOverrideRepositoryExecutionSettings() async throws {
+        let fake = FakeCLIExecutor()
+        let options = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+        let restrictions = ["-c", "diff.external=", "-c", "protocol.ext.allow=never"]
+        fake.stub(command: "git", args: options + ["-c", "core.sshCommand=/usr/bin/false"] + restrictions
+                  + ["branch", "--show-current"], output: .init(stdout: "main\n", stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: options + ["-c", "core.sshCommand=ssh"] + restrictions
+                  + ["pull", "--ff-only", "--", "origin", "refs/heads/main"], output: .init(stdout: "", stderr: "", exitCode: 0))
+        try await GitDefaultBranchPull.pull(repoPath: "/tmp/repo", branchName: "main", using: fake)
+    }
+
     @Test("@spec GIT-5.32: When pulling the default checkout before worktree creation, the application shall bound branch validation to five seconds and retain the fast-forward pull's twenty-second timeout.")
     func pullTargetsAdvertisedOriginBranch() async throws {
         let fake = FakeCLIExecutor()
@@ -15,7 +27,7 @@ struct GitDefaultBranchPullTests {
         )
         fake.stub(
             command: "git",
-            args: ["pull", "--ff-only", "origin", "main"],
+            args: ["pull", "--ff-only", "--", "origin", "refs/heads/main"],
             output: CLIOutput(stdout: "", stderr: "", exitCode: 0)
         )
 
@@ -23,7 +35,7 @@ struct GitDefaultBranchPullTests {
 
         #expect(fake.invocations.map { $0.args } == [
             ["branch", "--show-current"],
-            ["pull", "--ff-only", "origin", "main"],
+            ["pull", "--ff-only", "--", "origin", "refs/heads/main"],
         ])
         #expect(fake.invocations.allSatisfy { $0.directory == "/tmp/repo" })
         #expect(fake.invocations.map { $0.timeout } == [.seconds(5), .seconds(20)])
@@ -49,7 +61,7 @@ struct GitDefaultBranchPullTests {
         let fake = FakeCLIExecutor()
         fake.stub(command: "git", args: ["branch", "--show-current"],
                   output: CLIOutput(stdout: "main\n", stderr: "", exitCode: 0))
-        fake.stub(command: "git", args: ["pull", "--ff-only", "origin", "main"],
+        fake.stub(command: "git", args: ["pull", "--ff-only", "--", "origin", "refs/heads/main"],
                   error: .timedOut(command: "git", seconds: 20))
 
         await #expect(throws: GitDefaultBranchPull.Error.gitFailed(
@@ -75,12 +87,13 @@ struct GitDefaultBranchPullTests {
         #expect(fake.invocations.map { $0.args } == [["branch", "--show-current"]])
     }
 
-    @Test func unknownBranchPreventsAllCommands() async throws {
+    @Test(arguments: [" \n", "-topic"])
+    func invalidBranchPreventsAllCommands(branch: String) async throws {
         let fake = FakeCLIExecutor()
         await #expect(throws: GitDefaultBranchPull.Error.gitFailed(
             exitCode: 1, stderr: "default branch is unknown"
         )) {
-            try await GitDefaultBranchPull.pull(repoPath: "/tmp/repo", branchName: " \n", using: fake)
+            try await GitDefaultBranchPull.pull(repoPath: "/tmp/repo", branchName: branch, using: fake)
         }
         #expect(fake.invocations.isEmpty)
     }
@@ -127,7 +140,7 @@ struct GitDefaultBranchPullTests {
         )
         fake.stub(
             command: "git",
-            args: ["pull", "--ff-only", "origin", "main"],
+            args: ["pull", "--ff-only", "--", "origin", "refs/heads/main"],
             output: CLIOutput(stdout: "", stderr: originalStderr, exitCode: 128)
         )
 

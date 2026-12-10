@@ -50,7 +50,7 @@ struct RemoteMacPaneEnvironmentTests {
         #expect(panesDriver.closeCount == 1)
     }
 
-    @Test("@spec REMOTE-36.17: When a Mac connects to a remote host, RemoteMacPaneEnvironment.build shall open PanesStateSubscription and PaneControlClient concurrently and clean up any opened channel if its sibling fails.", .timeLimit(.minutes(1)))
+    @Test("@spec REMOTE-36.18: When a Mac connects to a remote host, RemoteMacPaneEnvironment.build shall open PanesStateSubscription and PaneControlClient concurrently and clean up any opened channel if its sibling fails.", .timeLimit(.minutes(1)))
     func builderOpensPanesAndControlConcurrently() async throws {
         let barrier = TwoPartyBarrier()
         let panesDriver = BarrierPanesStateDriver(barrier: barrier)

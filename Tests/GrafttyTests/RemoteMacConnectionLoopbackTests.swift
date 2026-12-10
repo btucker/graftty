@@ -13,11 +13,11 @@ import Testing
 @Suite("Mac-to-Mac authenticated SSH loopback", .serialized)
 struct RemoteMacConnectionLoopbackTests {
     @Test(
-        "@spec IOS-12.5: When a mobile browser requests a URL through its authenticated SOCKS proxy, the application shall relay HTTP bytes through authenticated SSH to a TCP connection on the paired host.",
+        "@spec IOS-12.5: When a mobile browser requests an approved loopback endpoint through its authenticated SOCKS proxy, the application shall relay HTTP bytes through authenticated SSH to the paired host.",
         .timeLimit(.minutes(1))
     )
     func terminalAndSOCKSProxyRoundTripOverDirectSSH() async throws {
-        let clientDeviceID = RemoteDeviceID(value: "mac-loopback-client")
+        let clientDeviceID = RemoteDeviceID(value: UUID().uuidString)
         let clientKey = Curve25519.Signing.PrivateKey()
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("graftty-mac-ssh-loopback-\(UUID().uuidString)", isDirectory: true)
@@ -68,6 +68,9 @@ struct RemoteMacConnectionLoopbackTests {
             .bind(host: "127.0.0.1", port: 0)
             .get()
         let httpPort = try #require(httpChannel.localAddress?.port)
+        BrowserTunnelApprovalStore.shared.approve(deviceID: clientDeviceID, host: "127.0.0.1",
+                                                   port: UInt16(httpPort), until: .now.addingTimeInterval(60))
+        defer { BrowserTunnelApprovalStore.shared.revoke(deviceID: clientDeviceID) }
 
         let connection = DirectSSHHostConnection(
             clientKey: clientKey,
@@ -99,7 +102,9 @@ struct RemoteMacConnectionLoopbackTests {
             var settings = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: proxyPort)!))
             settings.applyCredential(username: proxy.username, password: proxy.password)
             settings.allowFailover = false
-            settings.matchDomains = ["", "localhost", "127.0.0.1", "::1"]
+            // URLSession can bypass proxies for loopback names. The fixture
+            // uses one synthetic name and maps it to the approved SSH endpoint.
+            settings.matchDomains = ["host-only.invalid"]
             settings.excludedDomains = []
             configuration.proxyConfigurations = [settings]
             configuration.timeoutIntervalForRequest = 15

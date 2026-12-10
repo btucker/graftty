@@ -113,8 +113,8 @@ struct TeamCodexAppServerRegistrationTests {
         #expect(loaded == record)
     }
 
-    @Test("App-server register stores the native Codex binary when the wrapper resolved a Node shim.")
-    func codexAppServerRegisterStoresNativeCodexBinaryForNodeShim() throws {
+    @Test("The Codex launch resolver finds the native binary next to a Node shim.")
+    func resolvesNativeCodexBinaryForNodeShim() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let (shim, native) = try Self.installNodeShim(root: dir) { packageRoot in
@@ -123,14 +123,11 @@ struct TeamCodexAppServerRegistrationTests {
                 .appendingPathComponent(CodexDeliveryBinaryResolver.platformPackageDirectoryName, isDirectory: true))
         }
 
-        let storage = CodexAppServerSessionStorage(rootDirectory: dir.appendingPathComponent("records"))
-        let record = try Self.register(storage: storage, realBinaryPath: shim.path)
-
-        #expect(record.realBinaryPath == native.path)
+        #expect(CodexDeliveryBinaryResolver.resolve(shim.path) == native.path)
     }
 
-    @Test("@spec TEAM-10.20: When a Codex Node launcher has a nested npm platform package, the application shall register that package's native binary before sibling or in-package vendor fallbacks.", arguments: [false, true])
-    func codexAppServerRegisterStoresNestedNpmBinary(withCompetingFallbacks: Bool) throws {
+    @Test("@spec TEAM-10.20: When a Codex Node launcher has a nested npm platform package, the launch wrapper shall choose that package's native binary before sibling or in-package vendor fallbacks.", arguments: [false, true])
+    func resolvesNestedNpmBinary(withCompetingFallbacks: Bool) throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let (shim, native) = try Self.installNodeShim(root: dir) { packageRoot in
@@ -149,23 +146,18 @@ struct TeamCodexAppServerRegistrationTests {
             }
         }
 
-        let storage = CodexAppServerSessionStorage(rootDirectory: dir.appendingPathComponent("records"))
-        let record = try Self.register(storage: storage, realBinaryPath: shim.path)
-        #expect(record.realBinaryPath == native.path)
+        #expect(CodexDeliveryBinaryResolver.resolve(shim.path) == native.path)
     }
 
-    @Test("App-server register stores the native Codex binary from the in-package vendor fallback layout.")
-    func codexAppServerRegisterStoresNativeCodexBinaryForInPackageVendorLayout() throws {
+    @Test("The Codex launch resolver supports the in-package vendor fallback.")
+    func resolvesNativeCodexBinaryInPackageVendorLayout() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let (shim, native) = try Self.installNodeShim(root: dir) { packageRoot in
             Self.vendoredBinary(in: packageRoot)
         }
 
-        let storage = CodexAppServerSessionStorage(rootDirectory: dir.appendingPathComponent("records"))
-        let record = try Self.register(storage: storage, realBinaryPath: shim.path)
-
-        #expect(record.realBinaryPath == native.path)
+        #expect(CodexDeliveryBinaryResolver.resolve(shim.path) == native.path)
     }
 
     @Test("App-server unregister deletes only the exact team/worktree/pane record.")

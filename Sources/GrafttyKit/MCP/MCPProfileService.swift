@@ -30,10 +30,7 @@ import GrafttyProtocol
         let gate = MCPProfileGate(configurations: configurations, send: send)
         let socket = SocketServer(socketPath: path)
         socket.onAsyncRequest = { await gate.handle($0) }
-        do {
-            try socket.start()
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
-        } catch { socket.stop(); throw error }
+        try socket.start()
         let result = MCPProfileMount(directory: mount.directory, runtime: runtime.path, configurations: configurations)
         endpoints[operationID] = Endpoint(socket: socket, gate: gate, mount: result)
         return result

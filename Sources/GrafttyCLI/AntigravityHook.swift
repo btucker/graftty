@@ -119,10 +119,7 @@ struct AntigravityHook {
             startTimeMicroseconds: start,
             storage: storage
         ) {
-            AntigravityServerBinder().bind(
-                pid: pid, conversationID: sessionID,
-                token: ProcessInfo.processInfo.environment[AntigravityServerBinder.tokenEnvironmentKey]
-            )
+            AntigravityServerBinder().bind(pid: pid, conversationID: sessionID)
         }
     }
 

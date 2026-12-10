@@ -30,12 +30,28 @@ public final class PanesStateChannelClient: @unchecked Sendable {
     /// while a broken server that never sends `.snapshot` still fails cleanly.
     private static let maxInFlightDeltasDuringResync = 16
 
-    private let channel: SubsystemChannel
+    private let channel: SubsystemChannel?
+    private let parentChannel: Channel
+    private let parentHandler: NIOSSHHandler
+    private let subsystemName: String
+    private let requestReply: Bool
+    private let subsystemReplyTimeout: TimeAmount
+    private let childOpenTimeout: Duration
+    private let onSubsystemOutcome: (@Sendable (Bool) -> Void)?
     private let compressed: Bool
     private let isV3: Bool
     public var supportsKeepalive: Bool { compressed }
 
+    private enum V3ChannelState {
+        case idle
+        case opening
+        case open(Channel)
+        case closed
+    }
+
     private let lock = NIOLock()
+    private var v3ChannelState: V3ChannelState = .idle
+    private var v3AckWaiter: SSHSubsystemReplyWaiter?
     /// Callbacks are mutable so the construction site can build the
     /// client with placeholders, hand it to its owning store, then
     /// backfill the closures pointing at the store.
@@ -55,7 +71,7 @@ public final class PanesStateChannelClient: @unchecked Sendable {
     private var pendingPing: SSHReplyWaiter<Void>?
     private var didNotifyClosed = false
     private static let closedReason = "channel-closed"
-    public var observedCloseReason: String? { channel.isClosed ? Self.closedReason : nil }
+    public var observedCloseReason: String? { isUnderlyingChannelClosed ? Self.closedReason : nil }
     private let onSidebarSnapshot: @Sendable (SidebarSnapshot?) async -> Void
 
     /// Serial inbound queue preserving wire order across async actor hops.
@@ -68,7 +84,7 @@ public final class PanesStateChannelClient: @unchecked Sendable {
     private let controlContinuation: AsyncStream<PanesStateMessage>.Continuation
     private let controlStream: AsyncStream<PanesStateMessage>
 
-    public init(
+    public convenience init(
         parentChannel: Channel,
         parentHandler: NIOSSHHandler,
         subsystemName: String = SSHChannelTypeNames.panesState,
@@ -82,11 +98,50 @@ public final class PanesStateChannelClient: @unchecked Sendable {
         onSidebarSnapshot: @escaping @Sendable (SidebarSnapshot?) async -> Void = { _ in },
         onResources: @escaping OnResources = { _ in }
     ) {
+        self.init(
+            parentChannel: parentChannel,
+            parentHandler: parentHandler,
+            subsystemName: subsystemName,
+            compressed: compressed,
+            v3Options: v3Options,
+            requestReply: requestReply,
+            subsystemReplyTimeout: subsystemReplyTimeout,
+            childOpenTimeout: childOpenTimeout,
+            onSubsystemOutcome: nil,
+            onSnapshot: onSnapshot,
+            onClosed: onClosed,
+            onSidebarSnapshot: onSidebarSnapshot,
+            onResources: onResources
+        )
+    }
+
+    init(
+        parentChannel: Channel,
+        parentHandler: NIOSSHHandler,
+        subsystemName: String = SSHChannelTypeNames.panesState,
+        compressed: Bool = false,
+        v3Options: PanesStateV3Options? = nil,
+        requestReply: Bool = false,
+        subsystemReplyTimeout: TimeAmount = .seconds(30),
+        childOpenTimeout: Duration = RemoteLinkDeadlines.childChannelOpen,
+        onSubsystemOutcome: (@Sendable (Bool) -> Void)?,
+        onSnapshot: @escaping OnSnapshot,
+        onClosed: @escaping OnClosed,
+        onSidebarSnapshot: @escaping @Sendable (SidebarSnapshot?) async -> Void = { _ in },
+        onResources: @escaping OnResources = { _ in }
+    ) {
+        self.parentChannel = parentChannel
+        self.parentHandler = parentHandler
+        self.subsystemName = subsystemName
+        self.requestReply = requestReply
+        self.subsystemReplyTimeout = subsystemReplyTimeout
+        self.childOpenTimeout = childOpenTimeout
+        self.onSubsystemOutcome = onSubsystemOutcome
         self.isV3 = v3Options != nil || subsystemName == SSHChannelTypeNames.panesStateV3
         self.compressed = compressed || self.isV3
         self.initialResumeSeed = v3Options?.resumeSeed
         self.currentDirectDeviceIDs = Self.normalizedDirectDeviceIDs(v3Options?.directDeviceIDs ?? [])
-        self.channel = SubsystemChannel(
+        self.channel = self.isV3 ? nil : SubsystemChannel(
             parentChannel: parentChannel,
             parentHandler: parentHandler,
             subsystem: subsystemName,
@@ -112,6 +167,26 @@ public final class PanesStateChannelClient: @unchecked Sendable {
         var ctrlCont: AsyncStream<PanesStateMessage>.Continuation!
         self.controlStream = AsyncStream { c in ctrlCont = c }
         self.controlContinuation = ctrlCont
+    }
+
+    private var activeChildChannel: Channel? {
+        if isV3 {
+            return lock.withLock {
+                if case .open(let child) = v3ChannelState { return child }
+                return nil
+            }
+        }
+        return channel?.channel
+    }
+
+    private var isUnderlyingChannelClosed: Bool {
+        if isV3 {
+            return lock.withLock {
+                if case .closed = v3ChannelState { return true }
+                return false
+            }
+        }
+        return channel?.isClosed ?? true
     }
 
     public func setCallbacks(
@@ -146,7 +221,7 @@ public final class PanesStateChannelClient: @unchecked Sendable {
 
     /// Sends a lightweight `.ping` on compressed channels and waits for `.pong`.
     func ping(deadline: ReplyDeadline) async throws {
-        guard compressed, let child = channel.channel else { throw ClientError.channelClosed }
+        guard compressed, let child = activeChildChannel else { throw ClientError.channelClosed }
         let waiter = SSHReplyWaiter<Void>()
         let registered = lock.withLock { () -> Bool in
             guard !didNotifyClosed, pendingPing == nil else { return false }
@@ -168,44 +243,25 @@ public final class PanesStateChannelClient: @unchecked Sendable {
         )
     }
 
-    /// Opens the SSH child channel. On `panes-state-v3`, immediately sends
-    /// `.hello(lastRevision:directDeviceIDs:)` after the subsystem ack.
+    /// Opens the SSH child channel. On `panes-state-v3`, pipelines
+    /// `.hello(lastRevision:directDeviceIDs:)` on the same event-loop turn as
+    /// `SubsystemRequest("panes-state-v3")` to save 1 RTT on every open.
     public func open() async throws {
-        do {
-            try await channel.open(
-                onFrame: { [inboundContinuation] in inboundContinuation.yield($0) },
-                onError: { [weak self] _ in self?.failFeed() },
-                onClose: { [self] in handleChildClose() }
-            )
-            guard !channel.isClosed else { throw ClientError.channelClosed }
-        } catch {
-            throw ClientError.openFailed(error)
-        }
-
         if isV3 {
-            let hello = lock.withLock { () -> PanesStateMessage in
-                hasSentInitialHello = true
-                return PanesStateMessage.hello(
-                    lastRevision: initialResumeSeed?.revision,
-                    directDeviceIDs: currentDirectDeviceIDs
-                )
-            }
-            guard let child = channel.channel,
-                  let data = try? JSONEncoder.shared.encode(hello) else {
-                failFeed()
-                throw ClientError.channelClosed
-            }
             do {
-                try await child.writeAndFlush(child.allocator.buffer(bytes: data)).get()
+                try await openV3Pipelined()
             } catch {
-                failFeed()
+                if case ClientError.subsystemRejected = error {
+                    onSubsystemOutcome?(false)
+                }
                 throw ClientError.openFailed(error)
             }
+            onSubsystemOutcome?(true)
 
             // Drain subsequent control frames serially in lock-acquisition order.
             Task { [controlStream, weak self] in
                 for await message in controlStream {
-                    guard let self, let child = self.channel.channel else { return }
+                    guard let self, let child = self.activeChildChannel else { return }
                     guard let data = try? JSONEncoder.shared.encode(message) else { continue }
                     let buf = child.allocator.buffer(bytes: data)
                     do {
@@ -217,6 +273,21 @@ public final class PanesStateChannelClient: @unchecked Sendable {
                 }
             }
         } else {
+            do {
+                guard let channel else { throw ClientError.channelClosed }
+                try await channel.open(
+                    onFrame: { [inboundContinuation] in inboundContinuation.yield($0) },
+                    onError: { [weak self] _ in self?.failFeed() },
+                    onClose: { [self] in handleChildClose() }
+                )
+                guard !channel.isClosed else { throw ClientError.channelClosed }
+            } catch {
+                if case ClientError.subsystemRejected = error {
+                    onSubsystemOutcome?(false)
+                }
+                throw ClientError.openFailed(error)
+            }
+            onSubsystemOutcome?(true)
             controlContinuation.finish()
         }
 
@@ -335,6 +406,138 @@ public final class PanesStateChannelClient: @unchecked Sendable {
         }
     }
 
+    private func openV3Pipelined() async throws {
+        let waiter: SSHSubsystemReplyWaiter? = requestReply ? SSHSubsystemReplyWaiter() : nil
+        // Reject repeat open() outside the do/catch so an already-open v3
+        // channel stays undisturbed (matching SubsystemChannel.open() / REMOTE-6.5).
+        try lock.withLock {
+            guard case .idle = v3ChannelState else { throw ClientError.channelClosed }
+            v3ChannelState = .opening
+            v3AckWaiter = waiter
+        }
+        do {
+            let inbound = inboundContinuation
+            let child = try await openChildChannel(
+                parentChannel: parentChannel,
+                parentHandler: parentHandler,
+                timeout: childOpenTimeout,
+                closeParentOnTimeout: false
+            ) { [weak self] child, _ in
+                child.eventLoop.makeCompletedFuture {
+                    try installSubsystemPipeline(
+                        on: child,
+                        maximumBufferSize: nil,
+                        compressed: true,
+                        relay: FrameRelay(
+                            onFrame: { inbound.yield($0) },
+                            onError: { [weak self] _ in self?.failFeed() }
+                        ),
+                        ack: waiter.map {
+                            SubsystemAckRelay(
+                                waiter: $0,
+                                rejected: ClientError.subsystemRejected,
+                                closed: ClientError.channelClosed
+                            )
+                        }
+                    )
+                }
+            }
+            let accepted = lock.withLock { () -> Bool in
+                guard case .opening = v3ChannelState else { return false }
+                v3ChannelState = .open(child)
+                return true
+            }
+            guard accepted else {
+                child.close(promise: nil)
+                throw ClientError.channelClosed
+            }
+            child.closeFuture.whenComplete { [self] _ in
+                _ = markV3Closed()
+                handleChildClose()
+            }
+
+            let hello = lock.withLock { () -> PanesStateMessage in
+                hasSentInitialHello = true
+                return PanesStateMessage.hello(
+                    lastRevision: initialResumeSeed?.revision,
+                    directDeviceIDs: currentDirectDeviceIDs
+                )
+            }
+            let helloData = try JSONEncoder.shared.encode(hello)
+            let subsystem = subsystemName
+
+            if let waiter {
+                // Pipeline SubsystemRequest + `.hello` in the same event-loop turn (1 RTT).
+                // Await subsystem ack BEFORE inspecting writeFuture so an older host
+                // rejecting `panes-state-v3` always surfaces `ClientError.subsystemRejected`
+                // rather than a racing write error.
+                let writeFutureBox = NIOLockedValueBox<EventLoopFuture<Void>?>(nil)
+                try await waiter.wait(
+                    timeout: .nanoseconds(subsystemReplyTimeout.nanoseconds),
+                    timeoutError: ClientError.timedOut,
+                    onAbort: { child.close(promise: nil) },
+                    start: {
+                        let writePromise = child.eventLoop.makePromise(of: Void.self)
+                        writeFutureBox.withLockedValue { $0 = writePromise.futureResult }
+                        child.eventLoop.execute {
+                            child.triggerUserOutboundEvent(
+                                SSHChannelRequestEvent.SubsystemRequest(
+                                    subsystem: subsystem,
+                                    wantReply: true
+                                )
+                            ).whenFailure { waiter.finish(.failure($0)) }
+                            child.writeAndFlush(child.allocator.buffer(bytes: helloData), promise: writePromise)
+                        }
+                    }
+                )
+                if let writeFuture = writeFutureBox.withLockedValue({ $0 }) {
+                    try await writeFuture.get()
+                }
+            } else {
+                let reqPromise = child.eventLoop.makePromise(of: Void.self)
+                let writePromise = child.eventLoop.makePromise(of: Void.self)
+                child.eventLoop.execute {
+                    child.triggerUserOutboundEvent(
+                        SSHChannelRequestEvent.SubsystemRequest(
+                            subsystem: subsystem,
+                            wantReply: false
+                        ),
+                        promise: reqPromise
+                    )
+                    child.writeAndFlush(child.allocator.buffer(bytes: helloData), promise: writePromise)
+                }
+                try await reqPromise.futureResult.get()
+                try await writePromise.futureResult.get()
+            }
+            guard !isUnderlyingChannelClosed else { throw ClientError.channelClosed }
+        } catch {
+            closeUnderlyingChannel()
+            throw error
+        }
+    }
+
+    @discardableResult
+    private func markV3Closed() -> Channel? {
+        let (child, waiter) = lock.withLock { () -> (Channel?, SSHSubsystemReplyWaiter?) in
+            var openChild: Channel?
+            if case .open(let ch) = v3ChannelState { openChild = ch }
+            v3ChannelState = .closed
+            let w = v3AckWaiter
+            v3AckWaiter = nil
+            return (openChild, w)
+        }
+        waiter?.finish(.failure(ClientError.channelClosed))
+        return child
+    }
+
+    private func closeUnderlyingChannel() {
+        if isV3 {
+            markV3Closed()?.close(promise: nil)
+        } else {
+            channel?.close()
+        }
+    }
+
     private static func normalizedDirectDeviceIDs(_ ids: [RemoteDeviceID]) -> [RemoteDeviceID] {
         Array(Set(ids)).sorted { $0.value < $1.value }
     }
@@ -342,7 +545,7 @@ public final class PanesStateChannelClient: @unchecked Sendable {
     public func close() {
         inboundContinuation.finish()
         controlContinuation.finish()
-        channel.close()
+        closeUnderlyingChannel()
     }
 
     private func failFeed() {

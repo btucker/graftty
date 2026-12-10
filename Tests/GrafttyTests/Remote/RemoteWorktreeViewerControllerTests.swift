@@ -294,7 +294,7 @@ struct RemoteWorktreeViewerControllerTests {
         #expect(viewer.surfaces.visibility[b] == true)
     }
 
-    @Test("@spec REMOTE-36.15: When a Mac selects a remote worktree, the viewer shall attach SSH terminal sessions lazily for visible panes rather than unmounted gallery tabs or closed-drawer shells, and shall thread initial bundled hello and visibility into each remote terminal open.")
+    @Test("@spec REMOTE-36.16: When a Mac selects a remote worktree, the viewer shall attach SSH terminal sessions lazily for visible panes rather than unmounted gallery tabs or closed-drawer shells, and shall thread initial bundled hello and visibility into each remote terminal open.")
     func hiddenGalleryAndDrawerPanesAttachLazilyWithBundledHello() async throws {
         let surfaces = FakeViewerSurfaces()
         surfaces.startupGrid = try DisplayGrid(cols: 110, rows: 36)
@@ -355,7 +355,7 @@ struct RemoteWorktreeViewerControllerTests {
         #expect(surfaces.liveTerminal(forSession: "drawer-sh") != nil)
     }
 
-    @Test("@spec REMOTE-36.16: While switching between remote worktrees or to local worktrees on Mac, the viewer shall retain a bounded LRU of recent remote worktree surfaces transitioned to hidden visibility instead of destroying them immediately, and on eviction or sleep shall call closeAfterPause and retain each pane's resume cursor for fast reattachment.")
+    @Test("@spec REMOTE-36.17: While switching between remote worktrees or to local worktrees on Mac, the viewer shall retain a bounded LRU of recent remote worktree surfaces transitioned to hidden visibility instead of destroying them immediately, and on eviction or sleep shall call closeAfterPause and retain each pane's resume cursor for fast reattachment.")
     func warmRemoteRetentionEvictsLRUWithPauseAndRetainsResumeCursor() async throws {
         let surfaces = FakeViewerSurfaces()
         let harness = try ViewerHarness(surfaces: surfaces, warmWorktreeCapacity: 2, warmPaneCapacity: 4)

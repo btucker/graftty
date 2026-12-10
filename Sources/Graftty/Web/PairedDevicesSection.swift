@@ -57,6 +57,10 @@ struct PairedDevicesSection: View {
     @State private var hostWindow = WeakWindow()
     /// Peer whose detail popover is currently open.
     @State private var inspectedPeerID: RemoteDeviceID?
+    @State private var approvalPeer: TrustedPeer?
+    @State private var showingApproval = false
+    @State private var approvalAddress = ""
+    @State private var approvalPort = ""
 
     /// Guards against a double-tap on a single row's Remove button firing
     /// two overlapping `performRemove` calls: `remove(_:)` spawns a `Task`
@@ -103,6 +107,14 @@ struct PairedDevicesSection: View {
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
                 if let window = hostWindow.window, (note.object as? NSWindow) === window { refreshPeers() }
             }
+        }
+        .alert("Approve a port endpoint", isPresented: $showingApproval, presenting: approvalPeer) { peer in
+            TextField("Numeric IP address", text: $approvalAddress)
+            TextField("TCP port", text: $approvalPort)
+            Button("Approve for 15 minutes") { approveEndpoint(for: peer) }
+            Button("Cancel", role: .cancel) {}
+        } message: { peer in
+            Text("Allow \(peer.displayName) to connect to this exact address and port through this Mac.")
         }
     }
 
@@ -180,6 +192,7 @@ struct PairedDevicesSection: View {
                     portSelection: portBinding(for: peer),
                     isBusy: isBusy,
                     relativePairedDate: pairedRelative,
+                    onApprovePort: { beginEndpointApproval(for: peer) },
                     onRemove: {
                         inspectedPeerID = nil
                         remove(peer)
@@ -196,6 +209,9 @@ struct PairedDevicesSection: View {
                 portMenuButton(peer, title: "Ask through host", permission: .askEachTime)
                 portMenuButton(peer, title: "Allow localhost", permission: .allowedLoopback)
                 portMenuButton(peer, title: "Disabled", permission: .disabled)
+                if peer.capabilities.portTunnel == .askEachTime {
+                    Button("Approve a port endpoint…") { beginEndpointApproval(for: peer) }
+                }
             }
             .disabled(isBusy)
             Divider()
@@ -224,6 +240,34 @@ struct PairedDevicesSection: View {
     }
 
     // MARK: - Actions
+
+    private func beginEndpointApproval(for peer: TrustedPeer) {
+        inspectedPeerID = nil
+        approvalPeer = peer
+        approvalAddress = ""
+        approvalPort = ""
+        showingApproval = true
+    }
+
+    private func approveEndpoint(for peer: TrustedPeer) {
+        let approvals = BrowserTunnelApprovalStore.shared
+        let revision = approvals.revision(for: peer.id)
+        let address = approvalAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let port = UInt16(approvalPort.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let endpoint = BrowserDestination(host: address, port: Int(port)),
+              !endpoint.usesLocalhostName, endpoint.numericHost != nil, !endpoint.isBlocked else {
+            listError = "Enter a permitted numeric IP address and a TCP port between 1 and 65535."
+            return
+        }
+        guard let current = try? trustedPeerStore.get(id: peer.id), current.fingerprint == peer.fingerprint,
+              current.capabilities.portTunnel == .askEachTime,
+              approvals.approve(deviceID: peer.id, host: endpoint.host, port: port, until: .now.addingTimeInterval(900),
+                                requiredRevision: revision, hostConfirmed: true) else {
+            listError = "This device’s port forwarding permission changed."
+            return
+        }
+        listError = nil
+    }
 
     private func updatePortPermission(_ peer: TrustedPeer, permission: PairedDeviceCapabilities.PortTunnel) {
         guard !removingPeerIDs.contains(peer.id) else { return }
@@ -322,6 +366,7 @@ private struct PairedDeviceDetailPopover: View {
     let portSelection: Binding<PairedDeviceCapabilities.PortTunnel>
     let isBusy: Bool
     let relativePairedDate: String
+    let onApprovePort: () -> Void
     let onRemove: () -> Void
 
     var body: some View {
@@ -353,6 +398,10 @@ private struct PairedDeviceDetailPopover: View {
                     .labelsHidden()
                     .controlSize(.small)
                     .disabled(isBusy)
+                }
+                if peer.capabilities.portTunnel == .askEachTime {
+                    Button("Approve a port endpoint…", action: onApprovePort)
+                        .disabled(isBusy)
                 }
                 Text("Changing this permission disconnects the device. Reconnect to use the new setting.")
                     .font(.caption)

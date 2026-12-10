@@ -54,6 +54,41 @@ public enum SocketIO {
         }
     }
 
+    /// Bounds a socket write even when the platform ignores SO_SNDTIMEO.
+    static func writeAllSocket(fd: Int32, bytes: UnsafePointer<UInt8>, count: Int, deadline: ContinuousClock.Instant) throws {
+        var offset = 0
+        while offset < count {
+            guard ContinuousClock.now < deadline else { throw WriteError.writeFailed(errno: ETIMEDOUT) }
+            let sent = GrafttyPOSIX.send(fd, bytes.advanced(by: offset), count - offset, Int32(MSG_DONTWAIT))
+            if sent > 0 {
+                offset += sent
+            } else if sent == 0 {
+                throw WriteError.writeFailed(errno: EPIPE)
+            } else if errno == EAGAIN || errno == EWOULDBLOCK {
+                try waitForSocketWrite(fd, deadline: deadline)
+            } else if errno != EINTR {
+                throw WriteError.writeFailed(errno: errno)
+            }
+        }
+    }
+
+    private static func waitForSocketWrite(_ fd: Int32, deadline: ContinuousClock.Instant) throws {
+        while true {
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            guard remaining > .zero else { throw WriteError.writeFailed(errno: ETIMEDOUT) }
+            let duration = min(remaining, .seconds(60)).components
+            let fractionalMilliseconds = (duration.attoseconds + 999_999_999_999_999) / 1_000_000_000_000_000
+            let timeout = Int32(duration.seconds * 1_000 + fractionalMilliseconds)
+            var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            let result = GrafttyPOSIX.poll(&descriptor, 1, timeout)
+            if result > 0 {
+                guard descriptor.revents & Int16(POLLOUT) != 0 else { throw WriteError.writeFailed(errno: EPIPE) }
+                return
+            }
+            if result < 0, errno != EINTR { throw WriteError.writeFailed(errno: errno) }
+        }
+    }
+
     /// Convenience wrapper that writes the UTF-8 bytes of a `String`
     /// (without a trailing terminator).
     public static func writeAll(fd: Int32, string: String) throws {

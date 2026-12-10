@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import GrafttyProtocol
 import GrafttyRemoteClient
 import Network
 import SwiftUI
@@ -96,7 +97,8 @@ enum HostBrowserProxyConfiguration {
     static func make(
         proxy: BrowserProxy,
         port: UInt16,
-        dataStoreIdentifier: UUID
+        dataStoreIdentifier: UUID,
+        proxyHost: String? = nil
     ) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
         // This is GrafttyMobile's own per-host browser state. It never imports
@@ -105,13 +107,16 @@ enum HostBrowserProxyConfiguration {
         var settings = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!))
         settings.applyCredential(username: proxy.username, password: proxy.password)
         settings.allowFailover = false
-        settings.matchDomains = ["", "localhost", "127.0.0.1", "::1"]
+        // Unmatched requests use the phone's network.
+        settings.matchDomains = ["localhost", "127.0.0.1", "::1"] + (proxyHost.map { [$0] } ?? [])
         settings.excludedDomains = []
         store.proxyConfigurations = [settings]
         configuration.websiteDataStore = store
         return configuration
     }
 }
+
+private enum HostBrowserError: Error { case unsupportedTunnelDestination }
 
 @MainActor
 private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
@@ -136,7 +141,17 @@ private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDe
                 error = "The paired host is unavailable."
                 return
             }
-            let configuration = try await network.start(url: url, dataStoreIdentifier: host.id, callbackHost: callbackHost) { socket, host, port, reply in
+            let lanDestination: BrowserDestination?
+            if let destination = BrowserDestination(url: url), destination.numericHost != nil,
+               !destination.isLoopback, !destination.isPublicAddress, !destination.isBlocked {
+                lanDestination = destination
+            } else { lanDestination = nil }
+            let configuration = try await network.start(url: url, dataStoreIdentifier: host.id,
+                callbackHost: callbackHost, proxyHost: lanDestination?.host) { socket, host, port, reply in
+                guard let destination = BrowserDestination(host: host, port: port),
+                      destination.isLoopback || destination == lanDestination else {
+                    throw HostBrowserError.unsupportedTunnelDestination
+                }
                 try await connection.openBrowserTunnel(socket, host: host, port: port, handshakeReply: reply)
             }
             guard self.operation == operation, !Task.isCancelled else { return }
