@@ -96,6 +96,12 @@ actor CodexChatSession: AgentChatBackend {
         }
     }
 
+    func subscribe(features: AgentChatFeatures, resume: AgentChatResumeCursor?) -> AgentChatFeed {
+        feed.subscribe(features: features, resume: resume) { [weak self] id in
+            Task { await self?.removeSubscriber(id) }
+        }
+    }
+
     func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
         await submit(submissionID: submission.submissionID, text: submission.text)
     }

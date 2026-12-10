@@ -132,14 +132,37 @@ final class ChromeTabViewerModel {
             } else if let selected = state.tabs.first(where: { $0.id == (selectedBeforeReconnect ?? initialLaunch?.action.tabID) })?.id ?? state.tabs.first?.id {
                 if await send(.select(tabID: selected), target: target), let initialLaunch, initialLaunch.accept(.init(state: state)) { onLaunch() }
             }
-            while !Task.isCancelled, generation == epoch {
-                try await Task.sleep(for: .milliseconds(250))
-                if pendingCount == 0 {
-                    let action: ChromeTabAction = state.selectedTabID.map { tabID in
-                        let seq = shownFrame?.tabID == tabID ? shownFrame?.sequence : nil
-                        return .frame(tabID: tabID, lastSequence: seq)
-                    } ?? .list
-                    await send(action, target: target, polling: true)
+            if let pushedStream = connectionClient.pushedFrames {
+                // Server-push mode (`chrome-tabs-v3`): apply pushed binary JPEG
+                // frames immediately on CDP arrival (0ms polling delay). Also
+                // surface unexpected disconnect cleanly if the stream closes.
+                let metadataTask = Task { @MainActor [weak self] in
+                    while !Task.isCancelled, let self, self.generation == epoch {
+                        try? await Task.sleep(for: .seconds(2))
+                        guard !Task.isCancelled, self.generation == epoch else { return }
+                        if self.pendingCount == 0, self.state.selectedTabID == nil {
+                            await self.send(.list, target: target, polling: true)
+                        }
+                    }
+                }
+                defer { metadataTask.cancel() }
+                for await frame in pushedStream {
+                    guard !Task.isCancelled, generation == epoch else { return }
+                    applyPushedFrame(frame)
+                }
+                if !Task.isCancelled, generation == epoch, self.error == nil {
+                    self.error = "Chrome connection ended. Close and reopen to reconnect."
+                }
+            } else {
+                while !Task.isCancelled, generation == epoch {
+                    try await Task.sleep(for: .milliseconds(250))
+                    if pendingCount == 0 {
+                        let action: ChromeTabAction = state.selectedTabID.map { tabID in
+                            let seq = shownFrame?.tabID == tabID ? shownFrame?.sequence : nil
+                            return .frame(tabID: tabID, lastSequence: seq)
+                        } ?? .list
+                        await send(action, target: target, polling: true)
+                    }
                 }
             }
         } catch {
@@ -204,6 +227,19 @@ final class ChromeTabViewerModel {
             }
             return false
         }
+    }
+
+    private func applyPushedFrame(_ frame: ChromeTabFrame) {
+        guard pendingSelectionOrdinal == nil,
+              frame.tabID == state.selectedTabID else { return }
+        if let shown = shownFrame, shown.tabID == frame.tabID, frame.sequence <= shown.sequence {
+            return
+        }
+        var updated = state
+        updated.frame = frame
+        updated.frameUnchanged = nil
+        state = updated
+        updateImage(updated)
     }
 
     private func invalidateFrame() {

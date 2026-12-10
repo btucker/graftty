@@ -71,26 +71,82 @@ public enum WorktreeConversationMigration {
         var received = false
         var exportID: UUID?
         var upload: UUID?
-        func capture(to owner: UUID?) async throws -> ConversationSnapshot {
+        func capture(
+            to owner: UUID?,
+            fromOffset: Int? = nil,
+            prefixSHA256: String? = nil
+        ) async throws -> (snapshot: ConversationSnapshot, suffixOffset: Int) {
             let operation: ConversationTransferAction
             if let owner {
                 guard let destinationKey else { throw Failure("Update the destination host to verify the writer handoff.") }
-                operation = .handoff(path: tree.path, conversation: row.id, destinationID: owner, key: destinationKey)
+                operation = .handoff(
+                    path: tree.path,
+                    conversation: row.id,
+                    destinationID: owner,
+                    key: destinationKey,
+                    fromOffset: fromOffset,
+                    prefixSHA256: prefixSHA256
+                )
             } else {
-                operation = .export(path: tree.path, conversation: row.id, destinationID: nil)
+                operation = .export(
+                    path: tree.path,
+                    conversation: row.id,
+                    destinationID: nil,
+                    fromOffset: fromOffset,
+                    prefixSHA256: prefixSHA256
+                )
             }
             let response = try await check(source(.projectSetup(.conversations(operation))))
-            guard case let .projectSetup(.conversations(.exported(id, snapshot))) = response else { throw unexpected }
+            let id: UUID
+            let snapshot: ConversationSnapshot
+            let confirmedOffset: Int
+            switch response {
+            case let .projectSetup(.conversations(.exportedSuffix(exportID, snap, fromOffset: offset))):
+                id = exportID
+                snapshot = snap
+                confirmedOffset = offset
+            case let .projectSetup(.conversations(.exported(exportID, snap))):
+                id = exportID
+                snapshot = snap
+                confirmedOffset = 0
+            default:
+                throw unexpected
+            }
             exportID = id
             guard snapshot.conversation.id == row.id else { throw unexpected }
-            return snapshot
+            return (snapshot, confirmedOffset)
         }
-        func stage(_ snapshot: ConversationSnapshot) async throws -> String? {
+        func stage(
+            _ snapshot: ConversationSnapshot,
+            fromOffset: Int? = nil,
+            prefixSHA256: String? = nil
+        ) async throws -> String? {
             guard let exportID else { throw unexpected }
-            let begin = try await check(destination(.projectSetup(.conversations(.receive(path: path, commit: commit, snapshot: snapshot)))))
-            guard case .projectSetup(.started(let id)) = begin else { throw unexpected }
+            let begin = try await check(destination(.projectSetup(.conversations(
+                .receive(path: path, commit: commit, snapshot: snapshot, fromOffset: fromOffset, prefixSHA256: prefixSHA256)
+            ))))
+            let id: UUID
+            let startOffset: Int
+            switch begin {
+            case let .projectSetup(.conversations(.receivingSuffix(receiveID, fromOffset: offset))):
+                guard let fromOffset, offset == fromOffset else { throw unexpected }
+                id = receiveID
+                startOffset = offset
+            case let .projectSetup(.started(receiveID)):
+                id = receiveID
+                startOffset = 0
+            default:
+                throw unexpected
+            }
             upload = id
-            try await transfer(exportID: exportID, receiveID: id, size: snapshot.size, source: source, destination: destination)
+            try await transfer(
+                exportID: exportID,
+                receiveID: id,
+                startOffset: startOffset,
+                size: snapshot.size,
+                source: source,
+                destination: destination
+            )
             let result = try await check(destination(.projectSetup(.conversations(.install(id)))))
             switch result {
             case .projectSetup(.conversations(.copied)): break
@@ -102,18 +158,21 @@ public enum WorktreeConversationMigration {
             return snapshot.resumeIssue
         }
         func handoff() async throws -> State {
-            let initial = try await capture(to: nil)
+            let initial = try await capture(to: nil).snapshot
             if let issue = try await stage(initial) { return .copiedOnly(issue) }
             if let exportID { _ = try await source(.projectSetup(.close(exportID))) }
             exportID = nil
             // The receiver now holds a validated durable copy. Stop the writer and capture its final records.
-            let final = try await capture(to: destinationID)
+            let finalCapture = try await capture(to: destinationID, fromOffset: initial.size, prefixSHA256: initial.sha256)
+            let final = finalCapture.snapshot
             if final.sha256 == initial.sha256, let upload {
                 guard case .ok = try await check(destination(.projectSetup(.conversations(.acceptHandoff(upload, final))))) else { throw unexpected }
             } else {
                 if let upload { _ = try await destination(.projectSetup(.close(upload))) }
                 upload = nil
-                if let issue = try await stage(final) { return .copiedOnly(issue) }
+                let suffixOffset = finalCapture.suffixOffset == initial.size ? initial.size : nil
+                let prefixHash = suffixOffset != nil ? initial.sha256 : nil
+                if let issue = try await stage(final, fromOffset: suffixOffset, prefixSHA256: prefixHash) { return .copiedOnly(issue) }
             }
             if let issue = final.resumeIssue { return .copiedOnly(issue) }
             guard let upload else { throw unexpected }
@@ -158,9 +217,9 @@ public enum WorktreeConversationMigration {
         await close(exportID, upload, source, destination)
     }
 
-    static func transfer(exportID: UUID, receiveID: UUID, size: Int, source: ProjectSetupSend,
+    static func transfer(exportID: UUID, receiveID: UUID, startOffset: Int = 0, size: Int, source: ProjectSetupSend,
                          destination: ProjectSetupSend) async throws {
-        var offset = 0
+        var offset = startOffset
         while offset < size {
             try Task.checkCancellation()
             let chunk = try await check(source(.projectSetup(.read(exportID, offset: offset))))

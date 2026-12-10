@@ -177,7 +177,11 @@ public extension HeadlessHostRuntime {
                 guard let repo = state.repos.first(where: { $0.path == repositoryID }),
                       let icon = currentProjectIcon(for: repo), icon.revision == revision else { return .icon(nil) }
                 return .icon(icon.data)
-            case .worktreeIcon(let worktreeID, let revision):
+            case .worktreeIcon(let worktreeID, let revision, let preferSVG):
+                if preferSVG == true,
+                   let drawing = WorktreeDrawingRenderer.svgResponse(for: state.repos, worktreeID: worktreeID, revision: revision) {
+                    return .worktreeDrawing(svg: drawing.svg, hue: drawing.hue)
+                }
                 #if canImport(AppKit)
                 return .icon(WorktreeDrawingRenderer.iconResponse(for: state.repos, worktreeID: worktreeID, revision: revision))
                 #elseif os(Linux)

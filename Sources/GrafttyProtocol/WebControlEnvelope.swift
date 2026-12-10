@@ -69,6 +69,16 @@ public enum WebControlEnvelope: Equatable {
     )
     case ownership(DisplayOwnershipSnapshot)
     case imagePaste(ImagePasteMessage)
+    /// Client → server: adjust live PTY streaming for pane visibility.
+    case visibility(TerminalVisibility)
+    /// Client → server: pause live PTY streaming while retaining the attachment.
+    case pause
+    /// Client → server: resume live PTY streaming from a known stream cursor.
+    case resume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64)
+    /// Server → client: anchor the current stream cursor after a checkpoint/attach.
+    case streamSync(incarnation: UInt64, mutationEpoch: UInt64, seq: UInt64)
+    /// Server → client: confirm delta resume succeeded without wiping scrollback.
+    case resumeAck(incarnation: UInt64, mutationEpoch: UInt64, fromSeq: UInt64, currentSeq: UInt64)
 
     public enum ParseError: Error, Equatable {
         case notJSON
@@ -151,6 +161,28 @@ public enum WebControlEnvelope: Equatable {
             } catch {
                 throw ParseError.invalidField("snapshot")
             }
+        case "visibility":
+            guard let raw = dict["mode"] as? String else { throw ParseError.missingField("mode") }
+            guard let mode = TerminalVisibility(rawValue: raw) else { throw ParseError.invalidField("mode") }
+            return .visibility(mode)
+        case "pause":
+            return .pause
+        case "resume":
+            let incarnation = try parseUInt64(dict, field: "incarnation")
+            let mutationEpoch = try parseUInt64(dict, field: "mutationEpoch")
+            let lastSeq = try parseUInt64(dict, field: "lastSeq")
+            return .resume(incarnation: incarnation, mutationEpoch: mutationEpoch, lastSeq: lastSeq)
+        case "streamSync":
+            let incarnation = try parseUInt64(dict, field: "incarnation")
+            let mutationEpoch = try parseUInt64(dict, field: "mutationEpoch")
+            let seq = try parseUInt64(dict, field: "seq")
+            return .streamSync(incarnation: incarnation, mutationEpoch: mutationEpoch, seq: seq)
+        case "resumeAck":
+            let incarnation = try parseUInt64(dict, field: "incarnation")
+            let mutationEpoch = try parseUInt64(dict, field: "mutationEpoch")
+            let fromSeq = try parseUInt64(dict, field: "fromSeq")
+            let currentSeq = try parseUInt64(dict, field: "currentSeq")
+            return .resumeAck(incarnation: incarnation, mutationEpoch: mutationEpoch, fromSeq: fromSeq, currentSeq: currentSeq)
         default:
             throw ParseError.unknownType(type)
         }
@@ -201,6 +233,32 @@ public enum WebControlEnvelope: Equatable {
             let snapshotData = try! JSONEncoder.shared.encode(snapshot)
             let snapshotObject = try! JSONSerialization.jsonObject(with: snapshotData)
             return Self.encodeObject(["snapshot": snapshotObject, "type": "ownership"])
+        case let .visibility(mode):
+            return Self.encodeObject(["mode": mode.rawValue, "type": "visibility"])
+        case .pause:
+            return Self.encodeObject(["type": "pause"])
+        case let .resume(incarnation, mutationEpoch, lastSeq):
+            return Self.encodeObject([
+                "incarnation": incarnation,
+                "lastSeq": lastSeq,
+                "mutationEpoch": mutationEpoch,
+                "type": "resume",
+            ])
+        case let .streamSync(incarnation, mutationEpoch, seq):
+            return Self.encodeObject([
+                "incarnation": incarnation,
+                "mutationEpoch": mutationEpoch,
+                "seq": seq,
+                "type": "streamSync",
+            ])
+        case let .resumeAck(incarnation, mutationEpoch, fromSeq, currentSeq):
+            return Self.encodeObject([
+                "currentSeq": currentSeq,
+                "fromSeq": fromSeq,
+                "incarnation": incarnation,
+                "mutationEpoch": mutationEpoch,
+                "type": "resumeAck",
+            ])
         }
     }
 
@@ -241,19 +299,23 @@ public enum WebControlEnvelope: Equatable {
     }
 
     private static func parseEpoch(_ dict: [String: Any]) throws -> UInt64 {
-        guard let rawEpoch = dict["epoch"] else { throw ParseError.missingField("epoch") }
-        guard let epoch = rawEpoch as? NSNumber, CFGetTypeID(epoch) != CFBooleanGetTypeID() else {
-            throw ParseError.invalidField("epoch")
+        try parseUInt64(dict, field: "epoch")
+    }
+
+    private static func parseUInt64(_ dict: [String: Any], field: String) throws -> UInt64 {
+        guard let raw = dict[field] else { throw ParseError.missingField(field) }
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else {
+            throw ParseError.invalidField(field)
         }
 
-        switch String(cString: epoch.objCType) {
+        switch String(cString: number.objCType) {
         case "c", "s", "i", "l", "q":
-            guard epoch.int64Value >= 0 else { throw ParseError.invalidField("epoch") }
-            return UInt64(epoch.int64Value)
+            guard number.int64Value >= 0 else { throw ParseError.invalidField(field) }
+            return UInt64(number.int64Value)
         case "C", "S", "I", "L", "Q":
-            return epoch.uint64Value
+            return number.uint64Value
         default:
-            throw ParseError.invalidField("epoch")
+            throw ParseError.invalidField(field)
         }
     }
 

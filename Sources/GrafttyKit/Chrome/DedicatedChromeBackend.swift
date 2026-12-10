@@ -29,6 +29,9 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
     private var canGoForward: Bool?
     private var navigationHistoryDirty = false
     private var latestFrame: ChromeTabFrame?
+    private var frameSink: (@Sendable (ChromeTabFrame) async -> Void)?
+    private var framePushContinuation: AsyncStream<ChromeTabFrame>.Continuation?
+    private var framePushTask: Task<Void, Never>?
     private var viewportWidth = ChromeTabFrame.viewportWidth
     private var viewportHeight = ChromeTabFrame.viewportHeight
     private var viewportID: UInt64 = 0
@@ -227,6 +230,23 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
             }
             try Task.checkCancellation()
             guard session == sessionID, socket?.state == .running else { throw error }
+        }
+    }
+
+    public func setFrameSink(_ sink: (@Sendable (ChromeTabFrame) async -> Void)?) async {
+        framePushContinuation?.finish()
+        framePushContinuation = nil
+        framePushTask?.cancel()
+        framePushTask = nil
+        frameSink = sink
+        guard let sink else { return }
+        let (stream, continuation) = AsyncStream<ChromeTabFrame>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        framePushContinuation = continuation
+        framePushTask = Task {
+            for await frame in stream {
+                guard !Task.isCancelled else { return }
+                await sink(frame)
+            }
         }
     }
 
@@ -467,6 +487,7 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
         }
         guard method == "Page.screencastFrame", let tabID = selectedTabID,
               let params = json["params"] as? [String: Any], let ackID = params["sessionId"] as? Int else { return }
+        var pushedFrame: ChromeTabFrame?
         if let metadata = params["metadata"] as? [String: Any],
            metadata["deviceWidth"] as? Double == Double(viewportWidth),
            metadata["deviceHeight"] as? Double == Double(viewportHeight),
@@ -474,13 +495,20 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
            let capture = Data(base64Encoded: encoded), capture.count <= Self.maximumCaptureJPEGBytes,
            let jpeg = Self.boundedViewportJPEG(capture, width: viewportWidth, height: viewportHeight) {
             sequence &+= 1
-            latestFrame = .init(tabID: tabID, jpeg: jpeg, sequence: sequence,
-                                width: viewportWidth, height: viewportHeight, viewportID: viewportID)
+            let frame = ChromeTabFrame(tabID: tabID, jpeg: jpeg, sequence: sequence,
+                                       width: viewportWidth, height: viewportHeight, viewportID: viewportID)
+            latestFrame = frame
+            pushedFrame = frame
         }
         // ACK after replacing the one-frame cache, including when an oversized frame is dropped.
         nextID += 1
         if let socket, let ack = try? JSONSerialization.data(withJSONObject: ["id": nextID, "method": "Page.screencastFrameAck", "params": ["sessionId": ackID], "sessionId": eventSession]) {
             try? await socket.send(.string(String(decoding: ack, as: UTF8.self)))
+        }
+        if let pushedFrame {
+            // Non-blocking enqueue onto the single-slot latest-frame-wins pump
+            // so `received(_:)` never deadlocks awaiting broker revocation/stopCapture.
+            framePushContinuation?.yield(pushedFrame)
         }
     }
 

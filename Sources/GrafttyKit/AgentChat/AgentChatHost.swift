@@ -189,10 +189,24 @@ public actor AgentChatHost {
     public func open(
         _ endpoint: AgentChatEndpoint, features: AgentChatFeatures = []
     ) async throws -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>) {
+        let feed = try await openFeed(endpoint, features: features, resume: nil)
+        if case .attached(let snapshot, let updates) = feed {
+            return (snapshot, updates)
+        }
+        preconditionFailure("openFeed with resume == nil always returns .attached")
+    }
+
+    /// Attaches a viewer, attempting delta resume from `resume` only when
+    /// rejoining an already-live backend session for `endpoint`.
+    public func openFeed(
+        _ endpoint: AgentChatEndpoint,
+        features: AgentChatFeatures = [],
+        resume: AgentChatResumeCursor? = nil
+    ) async throws -> AgentChatFeed {
         let agentID = endpoint.binding.agentID
         if let existing = sessions[agentID] {
             if existing.endpoint == endpoint, await existing.session.snapshot.endedReason == nil {
-                return await existing.session.subscribe(features: features)
+                return await existing.session.subscribe(features: features, resume: resume)
             }
             sessions[agentID] = nil
             // The agent is still running when only its conversation changed.
@@ -214,10 +228,10 @@ public actor AgentChatHost {
             await session.stop(reason: AgentChatBackendReason.agentExited)
             throw error
         }
-        if let raced = sessions[agentID], raced.endpoint == endpoint {
+        if let raced = sessions[agentID], raced.endpoint == endpoint, await raced.session.snapshot.endedReason == nil {
             // Another viewer attached while this one was connecting.
             await session.stop(reason: AgentChatBackendReason.agentExited)
-            return await raced.session.subscribe(features: features)
+            return await raced.session.subscribe(features: features, resume: nil)
         }
         let replaced = sessions[agentID]
         sessions[agentID] = (endpoint, session)
@@ -227,7 +241,8 @@ public actor AgentChatHost {
             await replaced.session.stop(reason: replaced.endpoint.binding == endpoint.binding
                 ? AgentChatBackendReason.agentExited : AgentChatBackendReason.conversationChanged)
         }
-        return await session.subscribe(features: features)
+        // A freshly created backend starts at sequence 0; never delta-resume against it.
+        return await session.subscribe(features: features, resume: nil)
     }
 
     /// `current` is the tab's binding as resolved now.

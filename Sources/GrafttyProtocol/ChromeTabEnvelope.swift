@@ -166,3 +166,69 @@ public struct ChromeTabResponse: Codable, Equatable, Sendable {
         return response
     }
 }
+
+/// Wire message sent host → client on `chrome-tabs-v3@graftty.dev`, carrying
+/// either an RPC reply (`ChromeTabResponse`) or an unsolicited server-pushed
+/// binary JPEG frame (`"\x89GCF"` magic) emitted on CDP `screencastFrame` arrival.
+public enum ChromeTabWireMessage: Equatable, Sendable {
+    case response(ChromeTabResponse)
+    case pushedFrame(ChromeTabFrame)
+
+    private static let pushMagic: [UInt8] = [0x89, 0x47, 0x43, 0x46] // "\x89GCF"
+    private static let pushVersion: UInt8 = 1
+    private static let metadataLimit = 16 * 1024
+
+    public static func isPushedFrame(_ wire: Data) -> Bool {
+        wire.starts(with: pushMagic)
+    }
+
+    public static func encodePushedFrame(_ frame: ChromeTabFrame) throws -> Data {
+        guard !frame.jpeg.isEmpty, frame.jpeg.count <= ChromeTabFrame.maximumJPEGBytes else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Invalid Chrome pushed frame JPEG"))
+        }
+        let metaFrame = ChromeTabFrame(
+            tabID: frame.tabID,
+            jpeg: Data(),
+            sequence: frame.sequence,
+            width: frame.width,
+            height: frame.height,
+            viewportID: frame.viewportID
+        )
+        let metadata = try JSONEncoder.shared.encode(metaFrame)
+        guard metadata.count <= metadataLimit else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Chrome pushed frame metadata too large"))
+        }
+        let count = UInt32(metadata.count)
+        var wire = Data(pushMagic)
+        wire.reserveCapacity(9 + metadata.count + frame.jpeg.count)
+        wire.append(contentsOf: [
+            pushVersion,
+            UInt8(count >> 24), UInt8(truncatingIfNeeded: count >> 16),
+            UInt8(truncatingIfNeeded: count >> 8), UInt8(truncatingIfNeeded: count),
+        ])
+        wire.append(metadata)
+        wire.append(frame.jpeg)
+        return wire
+    }
+
+    public static func decodeAuto(_ wire: Data) throws -> ChromeTabWireMessage {
+        guard wire.starts(with: pushMagic) else {
+            return .response(try ChromeTabResponse.decodeAuto(wire))
+        }
+        let header = Array(wire.prefix(9))
+        guard header.count == 9, header[4] == pushVersion else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Invalid Chrome pushed frame header"))
+        }
+        let metaLen = Int(UInt32(header[5]) << 24 | UInt32(header[6]) << 16 | UInt32(header[7]) << 8 | UInt32(header[8]))
+        guard metaLen > 0, metaLen <= metadataLimit, metaLen <= wire.count - 9 else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Invalid Chrome pushed frame metadata length"))
+        }
+        var frame = try JSONDecoder.shared.decode(ChromeTabFrame.self, from: Data(wire.dropFirst(9).prefix(metaLen)))
+        let jpeg = Data(wire.dropFirst(9 + metaLen))
+        guard !jpeg.isEmpty, jpeg.count <= ChromeTabFrame.maximumJPEGBytes else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Invalid Chrome pushed JPEG payload"))
+        }
+        frame.jpeg = jpeg
+        return .pushedFrame(frame)
+    }
+}

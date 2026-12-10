@@ -454,10 +454,11 @@ final class MacPagedAttachment {
     private var queuedHistoryDemand = false
 
     init(renderer: any PagedTerminalRenderer, historyLoading: HistoryLoading = .eager, requestTimeout: Duration = .seconds(15),
+         maxInFlightPages: Int = 2,
          shouldPrefetch: @escaping () -> Bool = { true },
          sourceGrid: @escaping (DisplayGrid?) -> Void = { _ in }, finishGrid: @escaping () -> Void,
          send: @escaping @MainActor (PagedTerminalRequest) async throws -> Void) {
-        coordinator = PagedTerminalCoordinator(renderer: renderer, requestTimeout: requestTimeout, send: send)
+        coordinator = PagedTerminalCoordinator(renderer: renderer, requestTimeout: requestTimeout, maxInFlightPages: maxInFlightPages, send: send)
         self.historyLoading = historyLoading
         self.shouldPrefetch = shouldPrefetch
         self.requestTimeout = requestTimeout

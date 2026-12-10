@@ -100,6 +100,12 @@ actor ClaudeChatSession: AgentChatBackend {
         }
     }
 
+    func subscribe(features: AgentChatFeatures, resume: AgentChatResumeCursor?) -> AgentChatFeed {
+        feed.subscribe(features: features, resume: resume) { [weak self] id in
+            Task { await self?.removeSubscriber(id) }
+        }
+    }
+
     /// One pass: new transcript rows, the session status, requests, and the
     /// mirrored draft.
     func tick() async {

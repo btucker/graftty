@@ -196,9 +196,9 @@ final class SidebarHostController: ObservableObject {
         return nil
     }
 
-    let remoteIconCache = ProjectIconCache(diskCacheDirectory: DiskRevisionCache.defaultIconsDirectory)
+    let remoteIconCache: ProjectIconCache
     var remoteIcons: [ProjectIconCache.Key: Data] { remoteIconCache.icons }
-    let remoteDrawingCache = WorktreeDrawingCache(diskCacheDirectory: DiskRevisionCache.defaultDrawingsDirectory)
+    let remoteDrawingCache: WorktreeDrawingCache
 
     func remoteDrawingData(for worktree: WorktreePanes) -> Data? {
         guard case .drawing(let revision, _) = worktree.iconIdentity else { return nil }
@@ -206,11 +206,32 @@ final class SidebarHostController: ObservableObject {
     }
 
     /// Call with live, relay-promoted rows so requests use the delivering host's route.
+    /// Requests compact SVG + hue and renders locally on Mac, falling back to PNG
+    /// for older hosts or if local rendering rejects an SVG.
     func loadRemoteDrawings(_ worktrees: [WorktreePanes],
                             send: @escaping @MainActor (WorktreeManagementRequest) async -> WorktreeManagementResponse?) async {
         let pending = worktrees.compactMap { worktree -> (WorktreePanes, String)? in
             guard case .drawing(let revision, _) = worktree.iconIdentity else { return nil }
             return (worktree, revision)
+        }
+        @MainActor func fetchDrawing(worktree: WorktreePanes, revision: String) async -> Data? {
+            let response = await send(.worktreeIcon(worktreeID: worktree.path, revision: revision, preferSVG: true))
+            switch response {
+            case .worktreeDrawing(let svg, let hue):
+                if let png = await Task.detached(priority: .userInitiated, operation: {
+                    WorktreeDrawingLocalRenderer.renderPNG(svg: svg, hue: hue, expectedRevision: revision)
+                }).value {
+                    return png
+                }
+                if case .icon(let fallback) = await send(.worktreeIcon(worktreeID: worktree.path, revision: revision, preferSVG: false)) {
+                    return fallback
+                }
+                return nil
+            case .icon(let data):
+                return data
+            default:
+                return nil
+            }
         }
         await withTaskGroup(of: Void.self) { group in
             var iterator = pending.makeIterator()
@@ -218,10 +239,7 @@ final class SidebarHostController: ObservableObject {
                 guard let (worktree, revision) = iterator.next() else { break }
                 group.addTask { @MainActor in
                     await self.remoteDrawingCache.load(revision: revision) {
-                        if case .icon(let data) = await send(.worktreeIcon(worktreeID: worktree.path, revision: revision)) {
-                            return data
-                        }
-                        return nil
+                        await fetchDrawing(worktree: worktree, revision: revision)
                     }
                 }
             }
@@ -230,10 +248,7 @@ final class SidebarHostController: ObservableObject {
                 guard let (worktree, revision) = iterator.next() else { continue }
                 group.addTask { @MainActor in
                     await self.remoteDrawingCache.load(revision: revision) {
-                        if case .icon(let data) = await send(.worktreeIcon(worktreeID: worktree.path, revision: revision)) {
-                            return data
-                        }
-                        return nil
+                        await fetchDrawing(worktree: worktree, revision: revision)
                     }
                 }
             }
@@ -249,8 +264,14 @@ final class SidebarHostController: ObservableObject {
     private var iconMetadata: [UUID: IconMetadata] = [:]
     private let resolveAccent: (Data) -> String?
 
-    init(resolveAccent: @escaping (Data) -> String? = ProjectIconDiscovery.accentHex) {
+    init(
+        resolveAccent: @escaping (Data) -> String? = ProjectIconDiscovery.accentHex,
+        iconCacheDirectory: URL? = DiskRevisionCache.defaultIconsDirectory,
+        drawingCacheDirectory: URL? = DiskRevisionCache.defaultDrawingsDirectory
+    ) {
         self.resolveAccent = resolveAccent
+        self.remoteIconCache = ProjectIconCache(diskCacheDirectory: iconCacheDirectory)
+        self.remoteDrawingCache = WorktreeDrawingCache(diskCacheDirectory: drawingCacheDirectory)
     }
 
     private var checked: [UUID: Date] = [:]

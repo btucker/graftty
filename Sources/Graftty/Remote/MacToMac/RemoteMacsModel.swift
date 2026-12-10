@@ -673,13 +673,15 @@ final class RemoteMacsModel: ObservableObject {
         identity: RemoteMacIdentity,
         sessionName: String,
         preferPaged: Bool = MacPagedTerminalRenderer.isSupported,
-        initialGrid: DisplayGrid? = nil
+        initialGrid: DisplayGrid? = nil,
+        passThroughBinaryPaging: Bool = false
     ) async throws -> any WebSocketClient & Sendable {
         try await connectionRegistry.openTerminalSession(
             identity: identity,
             sessionName: sessionName,
             preferPaged: preferPaged,
-            initialGrid: initialGrid
+            initialGrid: initialGrid,
+            passThroughBinaryPaging: passThroughBinaryPaging
         )
     }
 
@@ -1407,9 +1409,12 @@ final class RemoteMacsModel: ObservableObject {
             }
             return response
 
-        case let .worktreeIcon(worktreeID, revision):
+        case let .worktreeIcon(worktreeID, revision, preferSVG):
             guard let route = relayRouter.resolveWorktree(worktreeID) else { return nil }
-            return await forwardManagement(identity: route.identity, request: .worktreeIcon(worktreeID: route.path, revision: revision))
+            return await forwardManagement(
+                identity: route.identity,
+                request: .worktreeIcon(worktreeID: route.path, revision: revision, preferSVG: preferSVG)
+            )
 
         case let .projectIcon(repositoryID, revision):
             guard let route = relayRouter.resolveRepository(repositoryID) else { return nil }
@@ -1576,7 +1581,12 @@ final class RemoteMacsModel: ObservableObject {
         )
     }
 
-    private func relayedTerminalClient(alias: String, preferPaged: Bool, initialGrid: DisplayGrid?) async throws -> any WebSocketClient & Sendable {
+    private func relayedTerminalClient(
+        alias: String,
+        preferPaged: Bool,
+        initialGrid: DisplayGrid?,
+        passThroughBinaryPaging: Bool = false
+    ) async throws -> any WebSocketClient & Sendable {
         guard let target = relayRouter.resolvePane(alias),
               let remoteMac = savedRemoteMacs.first(where: {
                   RemoteMacIdentity($0) == target.identity
@@ -1588,7 +1598,8 @@ final class RemoteMacsModel: ObservableObject {
             identity: target.identity,
             sessionName: target.sessionName,
             preferPaged: preferPaged,
-            initialGrid: initialGrid
+            initialGrid: initialGrid,
+            passThroughBinaryPaging: passThroughBinaryPaging
         )
     }
 
@@ -1597,7 +1608,14 @@ final class RemoteMacsModel: ObservableObject {
     }
 
     func openRelayedPagedTerminal(alias: String, initialGrid: DisplayGrid? = nil) async throws -> RelayedPagedTerminalStream {
-        try RelayedPagedTerminalStream(client: await relayedTerminalClient(alias: alias, preferPaged: true, initialGrid: initialGrid))
+        try RelayedPagedTerminalStream(
+            client: await relayedTerminalClient(
+                alias: alias,
+                preferPaged: true,
+                initialGrid: initialGrid,
+                passThroughBinaryPaging: true
+            )
+        )
     }
 
     private func applyPaneSnapshot(

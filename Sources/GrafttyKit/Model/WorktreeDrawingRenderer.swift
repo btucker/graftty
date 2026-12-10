@@ -5,9 +5,10 @@ import Foundation
 import GrafttyProtocol
 
 /// @spec LAYOUT-2.201
-/// Turns a validated drawing into the PNG every client shows. Clients never
-/// parse agent SVG; they receive pixels rendered here with the worktree's
-/// palette and a white outline that separates the drawing from dark headers.
+/// Turns a validated drawing into a PNG with the worktree's palette and a
+/// white outline that separates the drawing from dark headers, serving older
+/// clients and fallback requests while SVG-capable clients may fetch compact
+/// SVG + hue and render locally.
 public enum WorktreeDrawingRenderer {
     public static let pixels = 256
     public static let maxPNGBytes = 262_144
@@ -22,40 +23,18 @@ public enum WorktreeDrawingRenderer {
         #endif
     }
 
-    /// Agents often single-quote attributes so the SVG fits in recap JSON.
-    private static let paintToken = try? NSRegularExpression(pattern: #"(fill|stroke|stop-color)=(["'])([a-z-]+)\2"#)
-
     /// Palette tokens as sRGB hex. The accent is the primary hue rotated 40°.
     public static func palette(hue: Double) -> [String: String] {
-        let accent = (hue + 40).truncatingRemainder(dividingBy: 360)
-        return [
-            "primary": OKLCHColor.hex(lightness: 0.60, chroma: 0.15, hue: hue),
-            "primary-light": OKLCHColor.hex(lightness: 0.88, chroma: 0.06, hue: hue),
-            "primary-dark": OKLCHColor.hex(lightness: 0.42, chroma: 0.12, hue: hue),
-            "accent": OKLCHColor.hex(lightness: 0.74, chroma: 0.16, hue: accent),
-            "accent-light": OKLCHColor.hex(lightness: 0.90, chroma: 0.08, hue: accent),
-            "ink": "#24242c",
-            "white": "#ffffff",
-            "none": "none",
-        ]
+        WorktreeDrawingSVG.palette(hue: hue)
     }
 
     /// The palette's primary as sRGB components, for chrome that matches a drawing (LAYOUT-2.264).
     public static func primary(hue: Double) -> (red: Double, green: Double, blue: Double) {
-        let value = UInt32(palette(hue: hue)["primary"]?.dropFirst() ?? "", radix: 16) ?? 0
-        return (Double(value >> 16 & 0xff) / 255, Double(value >> 8 & 0xff) / 255, Double(value & 0xff) / 255)
+        WorktreeDrawingSVG.primary(hue: hue)
     }
 
     static func coloredSVG(_ svg: String, hue: Double) -> String {
-        let colors = palette(hue: hue)
-        let range = NSRange(svg.startIndex..., in: svg)
-        var filled = svg
-        for match in (paintToken?.matches(in: svg, range: range) ?? []).reversed() {
-            guard let attribute = Range(match.range(at: 1), in: svg), let token = Range(match.range(at: 3), in: svg),
-                  let color = colors[String(svg[token])], let whole = Range(match.range, in: filled) else { continue }
-            filled.replaceSubrange(whole, with: "\(svg[attribute])=\"\(color)\"")
-        }
-        return filled
+        WorktreeDrawingSVG.coloredSVG(svg, hue: hue)
     }
 
     #if canImport(AppKit)
@@ -93,6 +72,13 @@ public enum WorktreeDrawingRenderer {
             return (drawing, hue)
         }
         return nil
+    }
+
+    /// Compact validated SVG + hue payload for SVG-capable clients, or nil if
+    /// the drawing is absent or stale.
+    public static func svgResponse(for repos: [RepoEntry], worktreeID: String, revision: String) -> (svg: String, hue: Double)? {
+        guard let (drawing, hue) = currentDrawing(for: repos, worktreeID: worktreeID, revision: revision) else { return nil }
+        return (drawing.svg, hue)
     }
 
     #if canImport(AppKit)

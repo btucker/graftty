@@ -60,6 +60,8 @@ struct TerminalReceiveBuffer {
             case .page(let value): value.data.count + 4096
             default: 4096
             }
+        case .rawPaged(let raw):
+            raw.wire.count + 64
         }
     }
 

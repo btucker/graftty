@@ -7,6 +7,11 @@ public protocol PanePreviewClienting: AnyObject {
     func suspend()
     func resume()
     func stop()
+    func setVisibility(_ visibility: TerminalVisibility)
+}
+
+public extension PanePreviewClienting {
+    func setVisibility(_ visibility: TerminalVisibility) {}
 }
 
 @MainActor
@@ -38,6 +43,7 @@ public final class PanePreviewClientPool<Client: PanePreviewClienting> {
         for sessionName in wantedSessionNames where clients[sessionName] == nil {
             let client = makeClient(sessionName)
             clients[sessionName] = client
+            client.setVisibility(.preview)
             client.start()
         }
     }
@@ -51,12 +57,14 @@ public final class PanePreviewClientPool<Client: PanePreviewClienting> {
 
     public func suspendAll() {
         for client in clients.values {
+            client.setVisibility(.hidden)
             client.suspend()
         }
     }
 
     public func resumeAll() {
         for client in clients.values {
+            client.setVisibility(.preview)
             client.resume()
         }
     }

@@ -44,6 +44,9 @@ public final class AgentChatModel {
     private var mirroredBase: String?
     /// The conversation lives in a terminal whose input box Chat mirrors.
     private var mirrorsTerminal = false
+    /// Retained across Chat ↔ Terminal switches and brief disconnects so
+    /// re-entering Chat can request delta resume via `sinceSequence` + `binding`.
+    private var resumeSnapshot: AgentChatSnapshot?
     private var isFollowingTerminal = false
 
     public init() {}
@@ -65,12 +68,25 @@ public final class AgentChatModel {
     }
 
     /// Attaches and follows the conversation until the view goes away or the
-    /// conversation ends.
+    /// conversation ends. Re-entering Chat after switching to Terminal sends
+    /// `sinceSequence` + `binding` so the host replays only missed updates.
     public func run(_ connection: AgentChatConnection) async {
         self.connection = connection
-        let feed = await connection.open()
+        let priorSnapshot = snapshot ?? resumeSnapshot
+        let cursor: AgentChatResumeCursor? = if let priorSnapshot, let token = priorSnapshot.sessionToken {
+            AgentChatResumeCursor(binding: priorSnapshot.binding, sinceSequence: priorSnapshot.sequence, sessionToken: token)
+        } else {
+            nil
+        }
+        var feed = await connection.openResuming(cursor)
         // The view left while Chat was attaching. This answer is not for it.
         guard !Task.isCancelled else { return }
+        // Defensive fallback if host resumed without a matching local base/session.
+        if case .resumed(let binding, _, _, _, let token) = feed,
+           priorSnapshot?.binding != binding || priorSnapshot?.sessionToken == nil || priorSnapshot?.sessionToken != token {
+            feed = await connection.openResuming(nil)
+            guard !Task.isCancelled else { return }
+        }
         switch feed {
         case .unavailable(let reason):
             snapshot = nil
@@ -79,29 +95,59 @@ public final class AgentChatModel {
             unavailable = nil
             var transcript = AgentChatTranscript(snapshot: initial)
             snapshot = initial
+            resumeSnapshot = initial
             if let pendingSend, pendingSend.binding != initial.binding {
                 self.pendingSend = nil
                 if notice == Self.uncertainNotice { notice = nil }
             }
             observeUserRows(in: initial)
             followTerminalDraft()
-            for await update in updates {
-                if Task.isCancelled { return }
-                if transcript.apply(update) {
-                    snapshot = transcript.snapshot
-                    if case .terminalDraft = update.event { followTerminalDraft() }
-                    if case .item(let item) = update.event, item.kind == .user,
-                       let id = item.submissionID, id == pendingSend?.submissionID {
-                        observeUserRows(in: transcript.snapshot)
-                    }
+            await consume(updates, into: &transcript)
+        case .resumed(let binding, let resumedSequence, let missed, let updates, let token):
+            guard var base = priorSnapshot,
+                  base.binding == binding,
+                  let priorToken = base.sessionToken,
+                  priorToken == token else {
+                snapshot = nil
+                unavailable = "Chat could not resume this conversation."
+                return
+            }
+            base.sessionToken = token
+            unavailable = nil
+            var transcript = AgentChatTranscript(snapshot: base)
+            for update in missed {
+                _ = transcript.apply(update)
+            }
+            transcript.advanceSequence(to: resumedSequence)
+            snapshot = transcript.snapshot
+            resumeSnapshot = transcript.snapshot
+            observeUserRows(in: transcript.snapshot)
+            followTerminalDraft()
+            await consume(updates, into: &transcript)
+        }
+    }
+
+    private func consume(
+        _ updates: AsyncStream<AgentChatUpdate>,
+        into transcript: inout AgentChatTranscript
+    ) async {
+        for await update in updates {
+            if Task.isCancelled { return }
+            if transcript.apply(update) {
+                snapshot = transcript.snapshot
+                resumeSnapshot = transcript.snapshot
+                if case .terminalDraft = update.event { followTerminalDraft() }
+                if case .item(let item) = update.event, item.kind == .user,
+                   let id = item.submissionID, id == pendingSend?.submissionID {
+                    observeUserRows(in: transcript.snapshot)
                 }
             }
-            // The feed stopped while the conversation is still going: the
-            // link to the host dropped. A stale transcript would look live.
-            if !Task.isCancelled, transcript.snapshot.endedReason == nil {
-                snapshot = nil
-                unavailable = "Chat lost its connection to the agent."
-            }
+        }
+        // The feed stopped while the conversation is still going: the
+        // link to the host dropped. A stale transcript would look live.
+        if !Task.isCancelled, transcript.snapshot.endedReason == nil {
+            snapshot = nil
+            unavailable = "Chat lost its connection to the agent."
         }
     }
 
