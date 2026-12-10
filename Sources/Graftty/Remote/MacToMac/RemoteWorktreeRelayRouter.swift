@@ -670,9 +670,9 @@ final class RelayedTerminalByteStream:
     private var ownershipSnapshot: DisplayOwnershipSnapshot?
     private var latestPTYSize: (cols: UInt16, rows: UInt16)?
     private var ptySizeHandler: ((_ cols: UInt16, _ rows: UInt16) -> Void)?
-    private var cols = 80
-    private var rows = 24
-    private let displayClientID = DisplayClientID(UUID().uuidString)
+    private var cols: Int
+    private var rows: Int
+    private let displayClientID: DisplayClientID
 
     var onPTYSize: ((_ cols: UInt16, _ rows: UInt16) -> Void)? {
         get { lock.withLock { ptySizeHandler } }
@@ -687,8 +687,17 @@ final class RelayedTerminalByteStream:
         }
     }
 
-    init(client: any WebSocketClient & Sendable, paged: Bool = false) {
+    init(
+        client: any WebSocketClient & Sendable,
+        paged: Bool = false,
+        displayClientID: DisplayClientID = DisplayClientID(UUID().uuidString),
+        initialGrid: DisplayGrid = .daemonFallback,
+        initialVisibility: TerminalVisibility = .visible
+    ) {
         self.client = client
+        self.displayClientID = displayClientID
+        self.cols = Int(initialGrid.cols)
+        self.rows = Int(initialGrid.rows)
         let buffer = pagedBuffer
         self.inboundBytes = AsyncStream(unfolding: {
             while let event = await buffer.next() {
@@ -703,10 +712,13 @@ final class RelayedTerminalByteStream:
                     clientID: displayClientID,
                     kind: .mac,
                     role: .interactive,
-                    visible: true,
-                    cols: 80,
-                    rows: 24
+                    visible: initialVisibility == .visible,
+                    cols: Int(initialGrid.cols),
+                    rows: Int(initialGrid.rows)
                 )
+                if initialVisibility != .visible {
+                    await client.sendVisibility(initialVisibility)
+                }
             }
             while !Task.isCancelled {
                 do {
@@ -926,12 +938,23 @@ final class RelayedPagedTerminalStream:
         get { stream.onPTYSize }
         set { stream.onPTYSize = newValue }
     }
-    init(client: any WebSocketClient & Sendable) throws {
+    init(
+        client: any WebSocketClient & Sendable,
+        displayClientID: DisplayClientID = DisplayClientID(UUID().uuidString),
+        initialGrid: DisplayGrid = .daemonFallback,
+        initialVisibility: TerminalVisibility = .visible
+    ) throws {
         guard client.supportsPagedHistory else {
             client.close()
             throw PagedZmxAttachEngine.Error.unsupported
         }
-        stream = RelayedTerminalByteStream(client: client, paged: true)
+        stream = RelayedTerminalByteStream(
+            client: client,
+            paged: true,
+            displayClientID: displayClientID,
+            initialGrid: initialGrid,
+            initialVisibility: initialVisibility
+        )
     }
     func send(_ bytes: Data) async throws { try await stream.send(bytes) }
     func resize(cols: Int, rows: Int) async { await stream.resize(cols: cols, rows: rows) }
