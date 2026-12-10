@@ -1600,8 +1600,9 @@ final class TerminalManager: ObservableObject {
         forSessionName sessionName: String,
         defaults: UserDefaults = .standard
     ) async throws -> ZmxSpawnConfiguration? {
-        guard let id = paneSlotIDsBySessionName[sessionName], let sessionID = paneSessionIDs[id],
-              paneWorktreePaths[id] != nil else { return nil }
+        guard ZmxAttachEngine.isValidSessionName(sessionName),
+              let id = paneSlotIDsBySessionName[sessionName], let sessionID = paneSessionIDs[id],
+              paneWorktreePaths[id] != nil else { throw HostRuntimeError.notFound("pane session is missing") }
         // The first remote attach can create the daemon. It needs the same
         // decision about replaying a pending startup command as the Mac pane.
         while let restore = pendingSurfaceRestore(for: id) { _ = await restore.value }

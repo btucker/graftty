@@ -48,7 +48,7 @@ struct RemoteMacsModelTests {
         #expect(model.promotedWorktreesForRelay(includeRelayed: true).count == 1)
     }
 
-    @Test("@spec REMOTE-13.52: When a Mac opens a downstream worktree, the application shall route terminal and management identifiers through the paired intermediary, retain the downstream owner, and omit that worktree from onward relay snapshots.")
+    @Test("@spec REMOTE-13.52: When a Mac opens a downstream worktree, the application shall route terminal and management identifiers through the paired intermediary, retain the downstream owner, and keep its aliases out of paired-client snapshots and request handlers.")
     func downstreamWorktreeKeepsOwnerAndIntermediary() async throws {
         let remote = try remoteMac()
         let recorder = RemoteMacsModelManagementRecorder(response: .ok)
@@ -69,9 +69,14 @@ struct RemoteMacsModelTests {
         #expect(local.projects.first?.owner?.deviceID == downstream.deviceID)
         #expect(await model.sidebarRelaySnapshot().worktrees.isEmpty)
         #expect(await model.sidebarRelaySnapshot().projects.isEmpty)
+        #expect(await model.sendPairedClientWorktreeManagement(.open(worktreeID: promoted.path)) == nil)
         // An outward snapshot must not invalidate the local viewer's aliases.
         #expect(model.relayRouter.resolveWorktree(promoted.path)?.path == row.path)
         let pane = try #require(promoted.layout?.leaves.first?.sessionName)
+        #expect(await model.sendRelayedPaneControl(.close(target: pane)) == nil)
+        if let project = local.projects.first {
+            #expect(await model.sendPairedClientWorktreeManagement(.pullDefaultBranch(repositoryID: project.repositoryID)) == nil)
+        }
         #expect(model.relayRouter.resolvePane(pane)?.sessionName == "pane-alias")
         #expect(model.relayRouter.resolvePane(pane)?.identity == identity)
         #expect(await model.sendRelayedWorktreeManagement(.open(worktreeID: promoted.path)) == .ok)
@@ -263,7 +268,7 @@ struct RemoteMacsModelTests {
         #expect(model.promotedWorktreesForRelay().isEmpty)
     }
 
-    @Test func liveRelaySuppressesStaleSleepingSnapshotForSameHost() async throws {
+    @Test func liveRelayPreservesSleepingSnapshotOfDirectlySavedHost() async throws {
         let store = RemoteMacStore(storeURL: try tempStoreURL())
         let worker = try remoteMac(id: RemoteDeviceID(value: "worker-mac"), label: "Worker", fingerprintByte: 1)
         let gateway = try remoteMac(id: RemoteDeviceID(value: "gateway-mac"), label: "Gateway", fingerprintByte: 2)
@@ -290,8 +295,8 @@ struct RemoteMacsModelTests {
         _ = try await model.connect(to: gateway)
         await paneStore.applySnapshot([relayedRow])
         registry.onPaneSnapshot(RemoteMacIdentity(gateway), [relayedRow])
-        #expect(model.sleepingSnapshot().rows.isEmpty)
-        #expect(!model.sleepingSnapshot().hostIDs.contains(worker.id))
+        #expect(model.sleepingSnapshot().rows.map(\.path) == ["/repo/w"])
+        #expect(model.sleepingSnapshot().hostIDs.contains(worker.id))
     }
 
     @Test func wakeReportsFailure() async throws {

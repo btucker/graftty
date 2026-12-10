@@ -79,6 +79,19 @@ struct RemoteWorktreeRelayRouterTests {
         #expect(router.resolvePane(session)?.sessionName == "agent-session")
     }
 
+    @Test("An onward router drops pending routes as soon as the snapshot identifies their target as downstream")
+    func pendingRouteBecomesDownstream() throws {
+        let remote = try makeRemoteMac()
+        let identity = RemoteMacIdentity(remote)
+        let router = RemoteWorktreeRelayRouter(directRoutesOnly: true)
+        let created = router.registerCreatedWorktree(identity: identity, path: "route", paneSessionName: "pane")
+        let row = worktree(path: "route", repositoryID: "project", layout: nil,
+            origin: .init(deviceID: .generate(), deviceLabel: "Downstream", relayDepth: 1))
+        #expect(router.promotedWorktrees(snapshots: [identity: [row]], remoteMacs: [remote]).isEmpty)
+        #expect(router.resolveWorktree(created.worktreeID) == nil)
+        #expect(router.resolvePane(created.paneID) == nil)
+    }
+
     @Test("Listing onward repositories preserves local downstream project routes")
     func onwardRepositoryListPreservesDownstreamRoute() throws {
         let remote = try makeRemoteMac()

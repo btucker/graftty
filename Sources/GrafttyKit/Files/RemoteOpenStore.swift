@@ -174,6 +174,19 @@ public actor RemoteOpenStore {
         return delivery.filter { !storedIDs.contains($0.id) } + stored.map { overrides[$0.id] ?? $0 }
     }
 
+    /// Remote callers must supply the authenticated transport identity.
+    public func list(worktree: String, deviceID: RemoteDeviceID, now: Date = Date()) -> [RemoteOpenOffer] {
+        list(worktree: worktree, now: now).filter { isVisible($0, to: deviceID) }
+    }
+
+    public func read(id: UUID, worktree: String, offset: Int, deviceID: RemoteDeviceID, now: Date = Date()) throws -> Data {
+        purge(now: now)
+        let delivery = entries.first { $0.offer.id == id && $0.worktree == worktree }
+        let offer = try delivery?.offer ?? catalog.list(worktree: worktree).first { $0.id == id }
+        guard let offer, isVisible(offer, to: deviceID) else { throw Failure.expired }
+        return try read(id: id, worktree: worktree, offset: offset, now: now)
+    }
+
     public func read(id: UUID, worktree: String, offset: Int, now: Date = Date()) throws -> Data {
         purge(now: now)
         if let bytes = try catalog.read(id: id, worktree: worktree, offset: offset) { return bytes }
@@ -182,6 +195,11 @@ public actor RemoteOpenStore {
         }
         guard offset >= 0, offset <= entry.bytes.count else { throw Failure.invalidOffset }
         return entry.bytes.subdata(in: offset..<min(entry.bytes.count, offset + RemoteOpenOffer.chunkBytes))
+    }
+
+    private func isVisible(_ offer: RemoteOpenOffer, to deviceID: RemoteDeviceID) -> Bool {
+        (offer.previewOwnerDeviceID == nil || offer.previewOwnerDeviceID == deviceID)
+            && (offer.browserOwnerDeviceID == nil || offer.browserOwnerDeviceID == deviceID)
     }
 
     private func evictOldest() {

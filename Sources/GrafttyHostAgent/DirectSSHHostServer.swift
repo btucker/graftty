@@ -249,6 +249,9 @@ public actor DirectSSHHostServer {
     }
 
     public func close() async {
+        configuration.acceptsParkedSessions.withLockedValue { $0 = false }
+        // Connections admitted after a restart use a new lifetime.
+        configuration.acceptsParkedSessions = .init(true)
         generation &+= 1
         starting = false
         streamsStarted = false
@@ -263,6 +266,7 @@ public actor DirectSSHHostServer {
         try? await listener?.close().get()
         for channel in channels { try? await channel.close().get() }
         try? await group?.shutdownGracefully()
+        await TerminalWarmSessionStore.shared.evictAll()
     }
 
     public enum ServerError: Error { case alreadyStarted, invalidPort, missingBoundPort }

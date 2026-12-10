@@ -1,3 +1,5 @@
+import Foundation
+import GrafttyKit
 import Testing
 @testable import GrafttyHostAgent
 import GrafttyProtocol
@@ -58,6 +60,29 @@ private actor Gate {
 
 @Suite("SSHConnectionRegistry tracks peer-keyed closable SSH connections")
 struct SSHConnectionRegistryTests {
+
+    @Test("@spec REMOTE-13.84: When the runner observes a changed authorization grant, it shall close the transport registered under the previous grant even if its key has not changed.")
+    func monitoredRegistryClosesDowngradedPeer() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = TrustedPeerStore(directory: directory)
+        let key = try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 1, count: 32))
+        var peer = TrustedPeer(id: .generate(), kind: .mac, publicKey: key, displayName: "Test",
+                               capabilities: .defaultsAfterPairing, pairedAt: .now, lastSeenAt: nil)
+        try store.add(peer)
+        let registry = SSHConnectionRegistry(monitoredStore: store)
+        let spy = CloseSpy()
+        await registry.register(deviceID: peer.id) { await spy.close() }
+        peer.displayName = "Renamed"
+        try store.update(peer)
+        await registry.closeUnauthorizedTransports()
+        #expect(await spy.closeCount == 0)
+        peer.capabilities.worktreeManagement = .disabled
+        try store.update(peer)
+        await registry.closeUnauthorizedTransports()
+        #expect(await spy.closeCount == 1)
+        #expect(await registry.count == 0)
+    }
 
     @Test func revokeInvokesCloseAndRemoves() async {
         let registry = SSHConnectionRegistry()

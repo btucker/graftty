@@ -70,6 +70,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
     private let singleRTTAttach: Bool
     private let coalesceWindow: Duration
     private let previewRefreshInterval: Duration
+    private let canPark: @Sendable () -> Bool
     private let warmSessionStore: TerminalWarmSessionStore?
     private var initialVisibility: TerminalVisibility = .visible
     private var pendingAttachHello: WebControlEnvelope?
@@ -192,7 +193,8 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         singleRTTAttach: Bool = false,
         coalesceWindow: Duration = TerminalOutputCoalescer.defaultWindow,
         previewRefreshInterval: Duration = .milliseconds(600),
-        warmSessionStore: TerminalWarmSessionStore? = .shared
+        warmSessionStore: TerminalWarmSessionStore? = .shared,
+        canPark: @escaping @Sendable () -> Bool = { true }
     ) {
         self.streamFactory = streamFactory
         self.pagedFactory = pagedFactory
@@ -205,6 +207,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         self.coalesceWindow = coalesceWindow
         self.previewRefreshInterval = previewRefreshInterval
         self.warmSessionStore = warmSessionStore
+        self.canPark = canPark
     }
 
     public func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -405,8 +408,8 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         coordinatorSnapshot?.detach()
 
         if let (store, key, warmHub) = parkedWarmHub {
-            Task {
-                await store.registerParked(key: key, hub: warmHub)
+            Task { [canPark] in
+                await store.registerParkedIfAuthorized(key: key, hub: warmHub, canPark: canPark)
             }
         } else if let hub {
             hub.close()
@@ -1410,6 +1413,11 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         wantReply: Bool,
         sendAttachAck: Bool
     ) {
+        guard ZmxAttachEngine.isValidSessionName(sessionName), canPark() else {
+            if wantReply { pipeline.triggerUserOutboundEvent(ChannelFailureEvent(), promise: nil) }
+            channel.close(promise: nil)
+            return
+        }
         let factory = streamFactory
         let pagedFactory = pagedFactory
         let ownership = ownershipStore.snapshot(sessionName: sessionName)
@@ -1649,5 +1657,13 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
             cols: WebControlEnvelope.clampedGridDimension(cols),
             rows: WebControlEnvelope.clampedGridDimension(rows)
         )
+    }
+}
+
+private extension TerminalWarmSessionStore {
+    // Check and insert in the same actor turn as peer eviction.
+    func registerParkedIfAuthorized(key: Key, hub: TerminalStreamHub, canPark: @Sendable () -> Bool) {
+        guard canPark() else { hub.close(); return }
+        registerParked(key: key, hub: hub)
     }
 }

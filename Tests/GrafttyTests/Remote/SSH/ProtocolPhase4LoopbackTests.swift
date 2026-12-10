@@ -9,6 +9,24 @@ import Testing
 
 @Suite("ProtocolPhase4Loopback", .serialized)
 struct ProtocolPhase4LoopbackTests {
+    @Test("@spec REMOTE-36.15: When a host revokes a peer, it shall evict warm streams registered while closing that peer's transport.")
+    func revocationEvictsStreamsParkedDuringClose() async {
+        let registry = SSHConnectionRegistry()
+        let device = RemoteDeviceID.generate()
+        let key = TerminalWarmSessionStore.Key(deviceID: device, sessionName: "fixture")
+        let stream = ScriptablePagedStream()
+        let hub = TerminalStreamHub(stream: stream)
+        await registry.register(deviceID: device) {
+            await TerminalWarmSessionStore.shared.registerParked(key: key, hub: hub)
+        }
+        await registry.revoke(deviceID: device)
+        for _ in 0..<100 where !stream.didClose {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(stream.didClose)
+        await TerminalWarmSessionStore.shared.evict(deviceID: device)
+    }
+
     private func makeFixtureKeys() throws -> (
         hostKey: Curve25519.Signing.PrivateKey,
         hostFP: RemoteIdentityFingerprint,
@@ -777,6 +795,8 @@ private final class ScriptablePagedStream: PagedTerminalStream, @unchecked Senda
     private var _historyRequests: [PagedTerminalHistoryRequest] = []
     private var _checkpointRequests = 0
 
+    private var closed = false
+    var didClose: Bool { lock.withLock { closed } }
     var receivedHistoryRequests: [PagedTerminalHistoryRequest] { lock.withLock { _historyRequests } }
     var checkpointRequestCount: Int { lock.withLock { _checkpointRequests } }
 
@@ -793,5 +813,5 @@ private final class ScriptablePagedStream: PagedTerminalStream, @unchecked Senda
     func requestCheckpoint() async throws {
         lock.withLock { _checkpointRequests += 1 }
     }
-    func close() async { cont.finish() }
+    func close() async { lock.withLock { closed = true }; cont.finish() }
 }

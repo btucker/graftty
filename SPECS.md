@@ -3720,7 +3720,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEAM-14.22** If a team response does not arrive before its deadline, then the application shall fail that request without matching its late response to another request.
 
-**TEAM-14.23** When a peer opens the team subsystem, the application shall admit the channel only when team messaging is configured and the authenticated peer is an allowed Mac.
+**TEAM-14.23** When a peer opens the team subsystem, the application shall require a currently paired computer with terminal and worktree management permissions.
 
 **TEAM-14.24** When a paired Mac opens a team channel, the application shall expose that same channel for host-originated requests and remove its session after channel closure.
 
@@ -4262,7 +4262,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.51** While a Mac receives a downstream host's worktrees through a paired Mac, the application shall show those worktrees in unified projects, prefer direct deliveries, and exclude rows owned by this Mac.
 
-**REMOTE-13.52** When a Mac opens a downstream worktree, the application shall route terminal and management identifiers through the paired intermediary, retain the downstream owner, and omit that worktree from onward relay snapshots.
+**REMOTE-13.52** When a Mac opens a downstream worktree, the application shall route terminal and management identifiers through the paired intermediary, retain the downstream owner, and keep its aliases out of paired-client snapshots and request handlers.
 
 **REMOTE-13.53** When an intermediary disconnects after reporting downstream hosts, the application shall retain its known routes for an explicit reconnect, keep background polling quiet, and remove the routes when that intermediary is forgotten.
 
@@ -4303,6 +4303,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-13.79** When the user chooses an interactive origin clone, setup shall run Git on a host PTY and carry its prompts and the user's input over the authorized paired connection.
 
 **REMOTE-13.80** When runner setup reports skipped configuration, the application shall show the total and each item's full name and reason. While the iPhone setup sheet awaits acknowledgment, the application shall let the user scroll through all skipped items and keep Continue and Cancel reachable at every supported text size.
+
+**REMOTE-13.81** When a remote terminal requests a local session name, the Mac shall require a registered pane session before preparing its launch.
+
+**REMOTE-13.82** When opening an SSH terminal, the host shall require a nonempty single-component session name without whitespace, NUL, a leading dash or a dot-directory name.
+
+**REMOTE-13.83** When a preview names a recipient, the host shall disclose its offer and bytes only to that authenticated device or a local viewer.
+
+**REMOTE-13.84** When the runner observes a changed authorization grant, it shall close the transport registered under the previous grant even if its key has not changed.
 
 ### REMOTE-14.x — Shared project navigation
 
@@ -5205,6 +5213,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-36.13** When a Mac relay forwards compressed `PagedTerminalBinary` checkpoints and pages between peers sharing the same binary paging version, `RelayedPagedTerminalStream` and `TerminalSessionHandler` shall forward the opaque compressed wire bytes without inflating or re-encoding the payload.
 
 **REMOTE-36.14** When `TerminalSessionClient.closeAfterPause(flushTimeout:)` runs immediately before the parent SSH connection closes, the client shall flush `.pause` ahead of channel close within the bounded timeout so the host parks the warm stream in `TerminalWarmSessionStore` and replays only missed delta bytes on reconnect.
+
+**REMOTE-36.15** When a host revokes a peer, it shall evict warm streams registered while closing that peer's transport.
 
 ### REMOTE-37.x
 

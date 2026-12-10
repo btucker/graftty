@@ -181,7 +181,8 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
                         ownershipStore: ownershipStore,
                         ownershipBroadcaster: ownershipBroadcaster,
                         deviceID: deviceID,
-                        defaultKind: displayKindProvider()
+                        defaultKind: displayKindProvider(),
+                        canPark: terminalControlAllowed
                     ),
                     position: .after(self)
                 )
@@ -244,7 +245,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
                     ownershipStore: ownershipStore, ownershipBroadcaster: ownershipBroadcaster,
                     deviceID: deviceIDProvider() ?? RemoteDeviceID.generate(), defaultKind: displayKindProvider(),
                     compressedOutput: compressedOutput,
-                    singleRTTAttach: singleRTTAttach
+                    singleRTTAttach: singleRTTAttach, canPark: terminalControlAllowed
                 ), position: .after(self))
                 if request.wantReply { context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil) }
                 context.pipeline.syncOperations.removeHandler(context: context, promise: nil)
@@ -363,7 +364,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
         SSHChannelTypeNames.team: SubsystemSpec(
             maximumBufferSize: TeamRPCSession.maximumEnvelopeBytes
         ) { dispatcher in
-            guard dispatcher.teamAllowed(),
+            guard dispatcher.teamAllowed(), dispatcher.worktreeManagementAllowed(),
                   let deviceID = dispatcher.deviceIDProvider(),
                   let handler = dispatcher.teamHandler else { return nil }
             return TeamChannelHandler(
@@ -376,7 +377,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
             compressed: true,
             maxDecompressedBytes: TeamRPCSession.maximumEnvelopeBytes
         ) { dispatcher in
-            guard dispatcher.teamAllowed(),
+            guard dispatcher.teamAllowed(), dispatcher.worktreeManagementAllowed(),
                   let deviceID = dispatcher.deviceIDProvider(),
                   let handler = dispatcher.teamHandler else { return nil }
             return TeamChannelHandler(
