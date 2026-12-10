@@ -10,8 +10,9 @@ import WebKit
 @MainActor
 @Suite("@spec IOS-12.7: When displaying an offered file, the application shall use the sandboxed document viewer for HTML and Markdown, Quick Look for other supported files, and the system sharing interface for other file types.")
 struct NativeFilePreviewTests {
-    @Test func standaloneHTMLUsesWebView() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".html")
+    @Test(arguments: ["html", "md", "markdown"])
+    func standaloneRichTextUsesWebView(extension suffix: String) throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + suffix)
         try Data("Preview".utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
         let controller = NativeFilePreview.makeController(url: url, dataSource: NativeFilePreview.Coordinator(url: url))
@@ -114,8 +115,8 @@ struct NativeFilePreviewTests {
         source.done()
         #expect(dismissed)
     }
-    @Test(arguments: ["html", "csv", "txt"])
-    func supportedFilesUseApplesPreview(extension suffix: String) throws {
+    @Test(arguments: ["csv", "txt"])
+    func supportedPlainFilesUseQuickLook(extension suffix: String) throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + suffix)
         try Data("hello".utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
