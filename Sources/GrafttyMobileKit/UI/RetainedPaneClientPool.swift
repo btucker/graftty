@@ -1,5 +1,6 @@
 import Foundation
 import GrafttyProtocol
+import GrafttyRemoteClient
 import Observation
 
 /// Mounted panes stay alive; the cache bounds recently hidden connections.
@@ -99,4 +100,51 @@ final class RetainedPaneClientPool<Client: PanePreviewClienting> {
     func suspendAll() {
         for client in clients.values { client.suspend() }
     }
+
+    nonisolated static var defaultPauseFlushTimeout: Duration {
+        TerminalSessionClient.defaultPauseFlushTimeout
+    }
+
+    var hasPendingPauseFlushes: Bool {
+        clients.values.contains { ($0 as? any PauseFlushingRetainedClient)?.hasPendingPauseFlush == true }
+    }
+
+    /// Synchronously suspends every retained pane (queuing `.pause` ahead of
+    /// child close) and awaits flush completion concurrently across all panes
+    /// up to `timeout`, so parent SSH transports do not close before `.pause`
+    /// hits the wire.
+    func suspendAllAndFlush(timeout: Duration = defaultPauseFlushTimeout) async {
+        suspendAll()
+        await flushPendingPauses(timeout: timeout)
+    }
+
+    func flushPendingPauses(timeout: Duration = defaultPauseFlushTimeout) async {
+        let flushing = clients.values.compactMap { $0 as? any PauseFlushingRetainedClient }
+            .filter(\.hasPendingPauseFlush)
+        guard !flushing.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for client in flushing {
+                group.addTask { @MainActor in
+                    await client.waitForPendingPauseFlush(timeout: timeout)
+                }
+            }
+            await group.waitForAll()
+        }
+    }
 }
+
+@MainActor
+protocol PauseFlushingRetainedClient: PanePreviewClienting {
+    var hasPendingPauseFlush: Bool { get }
+    func waitForPendingPauseFlush(timeout: Duration) async
+}
+
+#if canImport(UIKit)
+extension RetainedMobilePane: PauseFlushingRetainedClient {
+    var hasPendingPauseFlush: Bool { client.hasPendingPauseFlush }
+
+    func waitForPendingPauseFlush(timeout: Duration) async {
+        await client.waitForPendingPauseFlush(timeout: timeout)
+    }
+}
+#endif
