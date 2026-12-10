@@ -11,7 +11,7 @@ struct FilePreviewCollectionTests {
         for name in ["page.html", "script.command", "configuration.terminal", "link.webloc"] {
             let file = try FilePreviewFile(.init(filename: name, bytes: Data()))
             #expect(getxattr(file.url.path, "com.apple.quarantine", nil, 0, 0, 0) > 0)
-            let tray = NativeFilePreviewTray(preview: .init(files: [file]), onDismiss: {}, onInteraction: {},
+            let tray = NativeFilePreviewTray(preview: .init(files: [file]), onDismiss: {}, onInteraction: { _ in },
                 openFile: { _ in Issue.record("Restricted preview reached external open") })
             await tray.openInDefaultApp()
             #expect(tray.openErrorMessage != nil)
