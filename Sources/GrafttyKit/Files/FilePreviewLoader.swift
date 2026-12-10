@@ -111,12 +111,16 @@ public enum FilePreviewLoader {
         guard fd >= 0 else { throw Failure.unreadable }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
+        return try snapshot(handle, filename: url.lastPathComponent, confined: confined)
+    }
+
+    static func snapshot(_ handle: FileHandle, filename: String, confined: Bool = false) throws -> Snapshot {
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+        guard fstat(handle.fileDescriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
               !confined || info.st_nlink == 1 else { throw Failure.unreadable }
         guard info.st_size <= RemoteOpenOffer.maxBytes else { throw Failure.tooLarge }
         let bytes = try handle.read(upToCount: RemoteOpenOffer.maxBytes + 1) ?? Data()
         guard bytes.count <= RemoteOpenOffer.maxBytes else { throw Failure.tooLarge }
-        return Snapshot(filename: url.lastPathComponent, bytes: bytes, executable: info.st_mode & 0o111 != 0)
+        return Snapshot(filename: filename, bytes: bytes, executable: info.st_mode & 0o111 != 0)
     }
 }
