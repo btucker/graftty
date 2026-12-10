@@ -53,7 +53,7 @@ public struct IPadRootLayout: View {
     }
 
     private var selectedHostIsLive: Bool {
-        appState.selectedHostId.map { feed?.state.isLive($0) == true } ?? false
+        appState.selectedHostId.map { feed?.isLive($0) == true } ?? false
     }
 
     public var body: some View {

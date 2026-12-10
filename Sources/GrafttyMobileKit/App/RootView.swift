@@ -47,7 +47,9 @@ public struct RootView: View {
     public init() {
         let coordinator = MobileWatchCompanion.shared.coordinator
         _coordinator = State(initialValue: coordinator)
-        _feed = State(initialValue: MultiHostFeed(coordinator: coordinator))
+        _feed = State(initialValue: MultiHostFeed(coordinator: coordinator, onStateChange: { feed in
+            MobileWatchCompanion.shared.update(from: feed)
+        }))
     }
 
     // The isolated native interaction host supplies controlled remote I/O while
@@ -82,7 +84,6 @@ public struct RootView: View {
     public var body: some View {
         rootContent
             .environment(\.multiHostFeed, feed)
-            .onChange(of: feed.state) { _, _ in MobileWatchCompanion.shared.update(from: feed) }
             .onAppear { updateConnectionAccess() }
             .onDisappear {
                 if notificationIO == nil {

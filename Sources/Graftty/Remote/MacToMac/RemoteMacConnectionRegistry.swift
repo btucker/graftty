@@ -165,6 +165,8 @@ final class RemoteMacConnectionRegistry {
     private var portForwards: [ForwardKey: ForwardAttempt] = [:]
     private var entries: [RemoteMacIdentity: Entry] = [:]
     private var resumeSeeds: [RemoteDeviceID: PanesStateResumeSeed] = [:]
+    private var missingResumeSeedIDs: Set<RemoteDeviceID> = []
+    private var resumeSeedGenerations: [RemoteDeviceID: UInt64] = [:]
     private var resumeSeedSavedAt: [RemoteDeviceID: Date] = [:]
     private var suppressedResumeSaves: Set<RemoteDeviceID> = []
     private let snapshotCache: HostSnapshotCache
@@ -784,8 +786,23 @@ final class RemoteMacConnectionRegistry {
         return sidebar
     }
 
-    func resumeSeed(for deviceID: RemoteDeviceID) -> PanesStateResumeSeed? {
-        resumeSeeds[deviceID] ?? snapshotCache.loadResumeState(for: deviceID)
+    func resumeSeed(for deviceID: RemoteDeviceID) async -> PanesStateResumeSeed? {
+        if let cached = resumeSeeds[deviceID] { return cached }
+        if missingResumeSeedIDs.contains(deviceID) { return nil }
+        let generation = resumeSeedGenerations[deviceID, default: 0]
+        let cache = snapshotCache
+        let loaded = await Task.detached(priority: .utility) {
+            cache.loadResumeState(for: deviceID)
+        }.value
+        guard resumeSeedGenerations[deviceID, default: 0] == generation else {
+            return resumeSeeds[deviceID]
+        }
+        if let loaded {
+            resumeSeeds[deviceID] = loaded
+            return loaded
+        }
+        missingResumeSeedIDs.insert(deviceID)
+        return nil
     }
 
     func currentDirectDeviceIDs(excluding deviceID: RemoteDeviceID) -> [RemoteDeviceID] {
@@ -827,6 +844,8 @@ final class RemoteMacConnectionRegistry {
     func clearResumeSeed(for deviceID: RemoteDeviceID) {
         suppressedResumeSaves.insert(deviceID)
         resumeSeeds[deviceID] = nil
+        missingResumeSeedIDs.remove(deviceID)
+        resumeSeedGenerations[deviceID, default: 0] &+= 1
         resumeSeedSavedAt[deviceID] = nil
     }
 
@@ -839,6 +858,8 @@ final class RemoteMacConnectionRegistry {
             guard let seed = await store.currentResumeSeed, let self else { return }
             guard !self.suppressedResumeSaves.contains(deviceID) else { return }
             self.resumeSeeds[deviceID] = seed
+            self.missingResumeSeedIDs.remove(deviceID)
+            self.resumeSeedGenerations[deviceID, default: 0] &+= 1
             let timestamp = nowProvider()
             let shouldWriteDisk = forceDisk
                 || timestamp.timeIntervalSince(self.resumeSeedSavedAt[deviceID] ?? .distantPast) >= 30
@@ -930,8 +951,11 @@ final class RemoteMacConnectionRegistry {
         teamClients.removeValue(forKey: entry.id)?.close()
         await entry.connection.setOnStateChange(nil)
         if !suppressedResumeSaves.contains(entry.identity.id),
-           let seed = await entry.paneEnvironment.worktreePanesStore?.currentResumeSeed {
+           let seed = await entry.paneEnvironment.worktreePanesStore?.currentResumeSeed,
+           !suppressedResumeSaves.contains(entry.identity.id) {
             resumeSeeds[entry.identity.id] = seed
+            missingResumeSeedIDs.remove(entry.identity.id)
+            resumeSeedGenerations[entry.identity.id, default: 0] &+= 1
             let deviceID = entry.identity.id
             let cache = snapshotCache
             resumeSeedSavedAt[deviceID] = now()

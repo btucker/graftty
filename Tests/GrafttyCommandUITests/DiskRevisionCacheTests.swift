@@ -68,6 +68,31 @@ struct DiskRevisionCacheTests {
         #expect(secondDrawings.images[drawingRev] != nil)
     }
 
+    @Test("@spec PERF-1.76: When DiskRevisionCache writes entries within its capacity, the application shall avoid scanning the cache directory on every write while still evicting the oldest entries once capacity is exceeded.")
+    func avoidsDirectoryScanOnEveryWriteAndEvictsWhenOverCapacity() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-disk-prune-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let cache = DiskRevisionCache(directory: root, maxEntries: 10, maxEntryBytes: 1024)
+        let payload = Data([0x89, 0x50, 0x4E, 0x47])
+
+        // Writing 10 unique entries performs only the initial directory scan.
+        for index in 0..<10 {
+            cache.write(payload, revision: "rev-\(index)")
+        }
+        #expect(cache.directoryScanCount == 1)
+
+        // Re-writing an existing revision is a no-op with zero directory scans.
+        cache.write(payload, revision: "rev-0")
+        #expect(cache.directoryScanCount == 1)
+
+        // Exceeding capacity triggers one scan and evicts down within maxEntries.
+        cache.write(payload, revision: "rev-10")
+        #expect(cache.directoryScanCount == 2)
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        #expect(remaining.count <= 10)
+    }
+
     private func makeSolidPNG(width: Int, height: Int) throws -> Data {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let context = try #require(CGContext(

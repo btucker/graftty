@@ -90,6 +90,28 @@ struct RemoteMacConnectionRegistryTests {
         #expect(updatedPin.value?.lastConnectedAt != nil)
     }
 
+    @Test("@spec PERF-1.78: When RemoteMacConnectionRegistry loads a missing HostSnapshotCache resume seed, it shall read off @MainActor and cache the negative hit until a seed is cleared or recorded.")
+    func resumeSeedLoadsOffMainActorAndCachesNegativeHits() async throws {
+        let dir = URL.temporaryDirectory.appendingPathComponent("resume-neg-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = HostSnapshotCache(directory: dir)
+        let registry = RemoteMacConnectionRegistry(snapshotCache: cache)
+        let deviceID = RemoteDeviceID(value: "missing-host")
+
+        // First lookup misses disk and caches the negative hit.
+        #expect(await registry.resumeSeed(for: deviceID) == nil)
+
+        // Writing a seed directly to disk does not cause a re-read while negative hit is cached.
+        let seed = PanesStateResumeSeed(revision: "rev-1", rows: [], sidebar: nil)
+        try cache.saveResumeState(seed, for: deviceID)
+        #expect(await registry.resumeSeed(for: deviceID) == nil)
+
+        // Clearing invalidates the negative-hit cache so subsequent lookup loads from disk.
+        registry.clearResumeSeed(for: deviceID)
+        #expect(await registry.resumeSeed(for: deviceID) == seed)
+    }
+
     @Test("@spec REMOTE-2.13: When the Mac application connects to a paired Mac host, it shall request the host's separately signed wake addresses and save them with the refreshed pin before reporting the connection ready.", .timeLimit(.minutes(1)))
     func connectSavesSignedWakeAddressesBeforeReturning() async throws {
         let (remote, pinned, advertisement) = try wakeableMacFixture()

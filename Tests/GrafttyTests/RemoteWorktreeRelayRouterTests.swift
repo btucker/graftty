@@ -92,6 +92,62 @@ struct RemoteWorktreeRelayRouterTests {
         #expect(before.downstreamOwnerID == owner.deviceID)
     }
 
+    @Test("@spec PERF-1.73: When RemoteWorktreeRelayRouter promotes snapshots across repeated projections or single-host updates, the application shall memoize SHA-256 relay aliases and reuse cached promoted rows for unchanged hosts, evicting a host's caches when it disconnects.")
+    func memoizesAliasesAndCachesPromotedRowsPerHost() throws {
+        let hostA = try makeRemoteMac(id: "host-a", label: "Host A", fingerprintByte: 1)
+        let hostB = try makeRemoteMac(id: "host-b", label: "Host B", fingerprintByte: 2)
+        let idA = RemoteMacIdentity(hostA)
+        let idB = RemoteMacIdentity(hostB)
+        let router = RemoteWorktreeRelayRouter()
+
+        let rowA = worktree(
+            path: "/repo-a/feature", repositoryID: "/repo-a",
+            layout: .leaf(sessionName: "pane-a", title: "Shell", attentionText: nil, isBusy: false, attentionSource: nil),
+            origin: .init(deviceID: hostA.id, deviceLabel: hostA.label, relayDepth: 0)
+        )
+        let rowB = worktree(
+            path: "/repo-b/main", repositoryID: "/repo-b",
+            layout: .leaf(sessionName: "pane-b", title: "Tests", attentionText: nil, isBusy: false, attentionSource: nil),
+            origin: .init(deviceID: hostB.id, deviceLabel: hostB.label, relayDepth: 0)
+        )
+        let snapshots: [RemoteMacIdentity: [WorktreePanes]] = [idA: [rowA], idB: [rowB]]
+
+        let first = router.promotedWorktrees(snapshots: snapshots, remoteMacs: [hostA, hostB])
+        let initialAliases = router.aliasComputeCount
+        #expect(initialAliases > 0)
+        #expect(router.promotedHostComputeCount == 2)
+
+        // Repeated projections reuse both cached promoted rows and memoized aliases.
+        for _ in 0..<3 {
+            let repeated = router.promotedWorktrees(snapshots: snapshots, remoteMacs: [hostA, hostB])
+            #expect(repeated == first)
+        }
+        #expect(router.aliasComputeCount == initialAliases)
+        #expect(router.promotedHostComputeCount == 2)
+
+        // Single-host delta updates only hostA, reuses memoized aliases, and does not touch hostB.
+        var updatedRowA = rowA
+        updatedRowA.attentionText = "Needs input"
+        router.updateRoutes(for: hostA, snapshot: [updatedRowA])
+        #expect(router.promotedHostComputeCount == 3)
+        #expect(router.aliasComputeCount == initialAliases)
+        let promotedA = try #require(first.first(where: { $0.origin?.deviceID == hostA.id }))
+        let promotedB = try #require(first.first(where: { $0.origin?.deviceID == hostB.id }))
+        #expect(router.resolveWorktree(promotedA.path)?.identity == idA)
+        #expect(router.resolveWorktree(promotedB.path)?.identity == idB)
+
+        // Evicting hostA removes only hostA's routes and alias cache.
+        router.evictHost(idA)
+        #expect(router.resolveWorktree(promotedA.path) == nil)
+        #expect(router.resolveWorktree(promotedB.path)?.identity == idB)
+
+        // Re-promoting hostA after eviction recomputes its aliases and promoted rows.
+        router.updateRoutes(for: hostA, snapshot: [updatedRowA])
+        #expect(router.aliasComputeCount > initialAliases)
+        #expect(router.promotedHostComputeCount == 4)
+        #expect(router.resolveWorktree(promotedA.path)?.identity == idA)
+    }
+
     @Test("@spec REMOTE-13.32: When a paged relay reports checkpoint or grid dimensions, the application shall publish the size callback only after earlier output events have been consumed.", arguments: [false, true])
     func pagedSizeCallbacksFollowQueuedOutput(checkpoint: Bool) async throws {
         let client = RelayWebSocketClient()

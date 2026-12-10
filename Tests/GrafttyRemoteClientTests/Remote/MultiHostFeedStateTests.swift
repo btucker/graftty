@@ -182,4 +182,42 @@ struct MultiHostFeedStateTests {
         #expect(state.hostID(for: legacy) == hostA)
         #expect(state.merged(localDeviceID: nil).projects.count == 1)
     }
+
+    @Test("@spec PERF-1.71: While a host is already live in MultiHostFeedState, when a single-host delta updates rows with unchanged identities and relay depths, the application shall update deliveries in-place without a full multi-host rebuild and short-circuit identical frames.")
+    func singleHostDeltaUpdatesInPlaceAndShortCircuitsIdenticalFrames() {
+        var state = state()
+        let initialA = [row("one", device: deviceA), row("two", device: deviceA)]
+        let initialB = [row("three", device: deviceB)]
+        let projectsA = [project(deviceA)]
+        let projectsB = [project(deviceB)]
+        state.apply(rows: initialA, projects: projectsA, from: hostA)
+        state.apply(rows: initialB, projects: projectsB, from: hostB)
+        let rebuildsAfterInit = state.fullRebuildCount
+
+        // Identical frame short-circuits without mutating or rebuilding.
+        #expect(!state.applyIfChanged(rows: initialA, projects: projectsA, from: hostA))
+        #expect(state.fullRebuildCount == rebuildsAfterInit)
+
+        // Updating a single row's displayName/attention while preserving identity and relayDepth updates in-place.
+        var updatedFirst = initialA[0]
+        updatedFirst.displayName = "one-updated"
+        updatedFirst.attentionText = "Ready for review"
+        let updatedA = [updatedFirst, initialA[1]]
+        #expect(state.applyIfChanged(rows: updatedA, projects: projectsA, from: hostA))
+        #expect(state.fullRebuildCount == rebuildsAfterInit)
+
+        // Must match a freshly built MultiHostFeedState bit-for-bit.
+        var reference = self.state()
+        reference.apply(rows: updatedA, projects: projectsA, from: hostA)
+        reference.apply(rows: initialB, projects: projectsB, from: hostB)
+        #expect(state == reference)
+        #expect(state.rows.first(where: { $0.path == updatedFirst.path })?.attentionText == "Ready for review")
+
+        // Changing row count falls back to full rebuild and still matches reference.
+        let expandedA = updatedA + [row("four", device: deviceA)]
+        #expect(state.applyIfChanged(rows: expandedA, projects: projectsA, from: hostA))
+        #expect(state.fullRebuildCount == rebuildsAfterInit + 1)
+        reference.apply(rows: expandedA, projects: projectsA, from: hostA)
+        #expect(state == reference)
+    }
 }

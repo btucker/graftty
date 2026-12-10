@@ -25,9 +25,9 @@ struct MainWindow: View {
     let remoteBranchStore: RemoteBranchStore
     let worktreeMonitor: WorktreeMonitor
     let teamEventDispatcher: TeamEventDispatcher
-    @ObservedObject private var iconStore = SidebarHostController.shared
+    private let iconStore = SidebarHostController.shared
     @ObservedObject private var previewWindows = FilePreviewWindows.shared
-    @ObservedObject var remoteMacsModel: RemoteMacsModel
+    let remoteMacsModel: RemoteMacsModel
 
     @EnvironmentObject private var updaterController: UpdaterController
     @Environment(\.agentWorkspaceRequest) private var agentWorkspaceRequest
@@ -48,7 +48,16 @@ struct MainWindow: View {
     /// can present the Add Worktree sheet pre-scoped to the current repo.
     @State private var pendingAddWorktree: AddWorktreeRequest?
     @State private var worktreeHistory = WorktreeNavigationHistory()
+    @State private var remoteHistorySignature: [RemoteHistoryEntry] = []
     @State private var localBreadcrumbs = LocalBreadcrumbCache()
+
+    private struct RemoteHistoryEntry: Equatable {
+        let target: WorktreeNavigationTarget
+        let repoName: String
+        let worktreeName: String
+        let branchName: String
+        let macLabel: String
+    }
     @State private var attentionOpenGeneration: UInt64 = 0
     @State private var retryingAgentLaunch = false
     @StateObject private var voiceDictation = VoiceDictationController()
@@ -422,9 +431,10 @@ struct MainWindow: View {
         }
         .onReceive(remoteMacsModel.worktreePanesDidChange) { snapshots in
             remoteViewer.reconcile(worktreePanesByRemote: snapshots)
+            refreshRemoteHistorySignatureIfNeeded()
             retryPendingRemoteNotificationActivation()
         }
-        .onChange(of: remoteMacsModel.notificationActivation) { _, _ in
+        .onReceive(remoteMacsModel.notificationActivationDidChange) { _ in
             activatePendingRemoteNotification()
         }
         .modifier(AgentNotificationActivationHandler(
@@ -614,6 +624,25 @@ struct MainWindow: View {
         }
     }
 
+    private func refreshRemoteHistorySignatureIfNeeded() {
+        var entries: [RemoteHistoryEntry] = []
+        for target in worktreeHistory.recentTargets {
+            guard case let .remote(identity, path) = target else { continue }
+            if let (mac, row) = remoteHistoryLocation(mac: identity, path: path) {
+                entries.append(RemoteHistoryEntry(
+                    target: target,
+                    repoName: row.repoDisplayName,
+                    worktreeName: row.displayName,
+                    branchName: row.displayBranch,
+                    macLabel: mac.label
+                ))
+            }
+        }
+        if remoteHistorySignature != entries {
+            remoteHistorySignature = entries
+        }
+    }
+
     private func remoteHistoryLocation(mac identity: RemoteMacIdentity, path: String) -> (RemoteMac, WorktreePanes)? {
         guard remoteMacsModel.connectionState(for: identity) == .connected,
               let mac = remoteMacsModel.savedRemoteMacs.first(where: { RemoteMacIdentity($0) == identity }),
@@ -663,7 +692,7 @@ struct MainWindow: View {
             return WorktreeHostLabel.text(isLocal: false, hostLabel: remote.label, projectIsOnSeveralHosts: true)
         }
         guard let local else { return nil }
-        let isShared = local.repo.originKey.map { iconStore.multiHostOriginKeys.contains($0) } ?? false
+        let isShared = local.repo.originKey.map { iconStore.headerState.multiHostOriginKeys.contains($0) } ?? false
         return WorktreeHostLabel.text(isLocal: true, hostLabel: "", projectIsOnSeveralHosts: isShared)
     }
 
@@ -685,6 +714,7 @@ struct MainWindow: View {
     }
 
     private var breadcrumbBar: BreadcrumbBar {
+        _ = remoteHistorySignature
         let recent = worktreeHistory.recentTargets
         let state = appState
         let rows = localBreadcrumbs.rows(in: state, selectedID: workspaceWindow.worktreeID, recent: recent,

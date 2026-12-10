@@ -98,6 +98,8 @@ public final class RemoteConnectionCoordinator {
     private let snapshotCache: HostSnapshotCache
     private var hostDeviceIDs: [UUID: RemoteDeviceID] = [:]
     private var resumeSeeds: [RemoteDeviceID: PanesStateResumeSeed] = [:]
+    private var missingResumeSeedIDs: Set<RemoteDeviceID> = []
+    private var resumeSeedGenerations: [RemoteDeviceID: UInt64] = [:]
     private let connectionFactory: @Sendable (Curve25519.Signing.PrivateKey, RemoteIdentityFingerprint) -> DirectSSHHostConnection
     private let tailcatEndpoint: TailcatHostDialer.EndpointLookup
     private let dialEndpoint: @Sendable (DirectSSHHostConnection, TailcatEndpoint) async throws -> Void
@@ -393,7 +395,7 @@ public final class RemoteConnectionCoordinator {
         }
         let connection = liveConnections.byHost.removeValue(forKey: host.id)
         if persistResumeSeed, let panesStore, let deviceID = host.remoteDeviceID, let seed = await panesStore.currentResumeSeed {
-            resumeSeeds[deviceID] = seed
+            recordResumeSeed(seed, for: deviceID)
             let cache = snapshotCache
             Task.detached(priority: .utility) { try? cache.saveResumeState(seed, for: deviceID) }
         }
@@ -456,7 +458,7 @@ public final class RemoteConnectionCoordinator {
     private func closeDetachedConnections(_ teardown: DetachedConnections) async {
         for (hostID, store) in teardown.stores {
             if let deviceID = hostDeviceIDs[hostID], let seed = await store.currentResumeSeed {
-                resumeSeeds[deviceID] = seed
+                recordResumeSeed(seed, for: deviceID)
                 let cache = snapshotCache
                 Task.detached(priority: .utility) { try? cache.saveResumeState(seed, for: deviceID) }
             }
@@ -654,10 +656,15 @@ public final class RemoteConnectionCoordinator {
         previewHistory.remove(hostID: host.id)
         guard let deviceID = host.remoteDeviceID else { return }
         resumeSeeds[deviceID] = nil
+        missingResumeSeedIDs.remove(deviceID)
+        resumeSeedGenerations[deviceID, default: 0] &+= 1
         hostDeviceIDs[host.id] = nil
         let existingPin = try? pinnedHostStore.get(id: deviceID)
-        snapshotCache.remove(hostID: deviceID)
-        HostSnapshotCache().remove(hostID: deviceID)
+        let cache = snapshotCache
+        await Task.detached(priority: .utility) {
+            cache.remove(hostID: deviceID)
+            HostSnapshotCache().remove(hostID: deviceID)
+        }.value
         if let fingerprint = existingPin?.fingerprint {
             if let endpoint = try? tailcatEndpoint(fingerprint) {
                 await RemoteTailcatPeerPool.invalidate(address: endpoint.address)
@@ -670,6 +677,11 @@ public final class RemoteConnectionCoordinator {
             // A legacy host row may have no surviving pin. Forget is
             // idempotent from the user's point of view.
         }
+        // Re-clear after async disk removal and pin deletion so a concurrent
+        // dial during the suspension cannot resurrect a stale in-memory seed.
+        resumeSeeds[deviceID] = nil
+        missingResumeSeedIDs.remove(deviceID)
+        resumeSeedGenerations[deviceID, default: 0] &+= 1
     }
 
     private func pinnedHost(for host: Host) -> PinnedHost? {
@@ -758,10 +770,27 @@ public final class RemoteConnectionCoordinator {
     /// Records the latest `panes-state-v3` revision state for instant reconnect resume.
     func recordResumeSeed(_ seed: PanesStateResumeSeed, for deviceID: RemoteDeviceID) {
         resumeSeeds[deviceID] = seed
+        missingResumeSeedIDs.remove(deviceID)
+        resumeSeedGenerations[deviceID, default: 0] &+= 1
     }
 
-    func resumeSeed(for deviceID: RemoteDeviceID) -> PanesStateResumeSeed? {
-        resumeSeeds[deviceID] ?? snapshotCache.loadResumeState(for: deviceID)
+    func resumeSeed(for deviceID: RemoteDeviceID) async -> PanesStateResumeSeed? {
+        if let cached = resumeSeeds[deviceID] { return cached }
+        if missingResumeSeedIDs.contains(deviceID) { return nil }
+        let generation = resumeSeedGenerations[deviceID, default: 0]
+        let cache = snapshotCache
+        let loaded = await Task.detached(priority: .utility) {
+            cache.loadResumeState(for: deviceID)
+        }.value
+        guard resumeSeedGenerations[deviceID, default: 0] == generation else {
+            return resumeSeeds[deviceID]
+        }
+        if let loaded {
+            resumeSeeds[deviceID] = loaded
+            return loaded
+        }
+        missingResumeSeedIDs.insert(deviceID)
+        return nil
     }
 
     func currentDirectDeviceIDs(excluding hostID: UUID) -> [RemoteDeviceID] {
