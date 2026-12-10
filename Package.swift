@@ -121,7 +121,6 @@ let linuxPendingKitTests = [
     "Git/WorktreeMonitorTests.swift", // contentStreamCountForTesting is macOS-only (FSEvents)
     "Remote/ZmxAttachEngineTests.swift", // runs the bundled macOS zmx
     "SidebarHostNavigationTests.swift", // uses ProjectIconDiscovery (ImageIO)
-    "Teams/AgentPluginInstallerTests.swift", // #667: Codex TOML parse differs on Linux
     "Teams/ShellStartupCommandTests.swift", // needs zsh
     "Web/AgentCompletionsEndpointTests.swift", // HTTPS via the trust-all URLSession client (Security serverTrust)
     "Web/GhosttyKeybindingsEndpointTests.swift", // HTTPS via the trust-all URLSession client (Security serverTrust)

@@ -6228,6 +6228,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.241** When a viewer reopens AgentChat with `sinceSequence` and `binding` matching an active host session whose update ring buffer still covers `sinceSequence`, the host shall reply with only missed updates rather than re-sending the full snapshot, and shall fall back to a full snapshot when the binding differs, the sequence was evicted, or the peer is older.
 
+**AGENT-6.242** When Graftty discovers or refreshes Codex plugin state from config.toml, the application shall parse enabled and disabled plugin switches consistently across macOS and Linux for quoted tables, dotted keys, comments, multiline strings, and LF or CRLF line endings while leaving config.toml untouched.
+
 ## CLI — CLI
 
 ### CLI-1.x
