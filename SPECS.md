@@ -1016,7 +1016,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-12.82** When peers negotiate binary-v2 terminal paging, PagedTerminalBinary shall compress checkpoint and page payloads, decode both v1 and v2 frames losslessly, and reject decompressed payloads exceeding paging limits.
 
-**TERM-12.83** When a terminal client reports `visibility(.hidden)`, the host shall pause live PTY output streaming and replay only missed bytes on returning to `visible`; when `visibility(.preview)` is active, the host shall suppress raw live PTY streaming and throttle updates to compact viewport checkpoints.
+**TERM-12.83** When a terminal client reports `visibility(.hidden)`, the host shall pause live PTY output streaming and replay only missed bytes on returning to `visible`; when `visibility(.preview)` is active, the host shall suppress raw live PTY streaming, throttle updates to delta bytes when missed output is small and fall back to compact viewport checkpoints on overflow or above threshold, and replay missed delta bytes on returning to `visible` before forcing a full checkpoint.
 
 **TERM-12.84** When a client pipelines two or more history page requests in flight on a paged terminal channel, `TerminalSessionHandler` shall forward them in strict FIFO order without dropping concurrent requests and deliver each page back to the client.
 
@@ -5166,7 +5166,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-36.11** When a client sends `pause` and later sends `resume(incarnation, mutationEpoch, lastSeq)` either on the same channel or across a brief reconnect via `TerminalAttachRequest`, the host shall replay only the missed PTY bytes when `(incarnation, mutationEpoch)` matches within the delta buffer without re-sending a full checkpoint.
 
-**REMOTE-36.12** Before feeding `WireDeflateStream`, the terminal host shall coalesce small outbound PTY writes over a 12–16 ms window and flush immediately upon synchronized-output ESU (`\x1b[?2026l`), reaching 32 KiB, or hitting an ordering barrier, reducing packet count by at least 5x during high-frequency spinner bursts.
+**REMOTE-36.12** Before feeding `WireDeflateStream`, the terminal host shall flush leading-edge and recent-input PTY output immediately, coalesce rapid follow-up writes over a 12–16 ms window (and use a zero coalesce window on relayed streams), and flush immediately upon synchronized-output ESU (`\x1b[?2026l`), reaching 32 KiB, or hitting an ordering barrier, reducing packet count by at least 5x during high-frequency spinner bursts.
 
 **REMOTE-36.13** When a Mac relay forwards compressed `PagedTerminalBinary` checkpoints and pages between peers sharing the same binary paging version, `RelayedPagedTerminalStream` and `TerminalSessionHandler` shall forward the opaque compressed wire bytes without inflating or re-encoding the payload.
 

@@ -38,28 +38,30 @@ struct ProtocolPhase4LoopbackTests {
     }
 
     @Test("""
-    @spec REMOTE-36.12: Before feeding `WireDeflateStream`, the terminal host shall coalesce small outbound PTY writes over a 12–16 ms window and flush immediately upon synchronized-output ESU (`\\x1b[?2026l`), reaching 32 KiB, or hitting an ordering barrier, reducing packet count by at least 5x during high-frequency spinner bursts.
+    @spec REMOTE-36.12: Before feeding `WireDeflateStream`, the terminal host shall flush leading-edge and recent-input PTY output immediately, coalesce rapid follow-up writes over a 12–16 ms window (and use a zero coalesce window on relayed streams), and flush immediately upon synchronized-output ESU (`\\x1b[?2026l`), reaching 32 KiB, or hitting an ordering barrier, reducing packet count by at least 5x during high-frequency spinner bursts.
     """)
     func ptyOutputCoalescerBatchesSpinnersAndFlushesOnESUOr32KB() {
         var coalescer = TerminalOutputCoalescer()
-        // 25 small spinner updates (~40 B each) coalesce into a single batch instead of 25 writes (>=5x reduction).
+        let t0 = ContinuousClock.now
+        // 25 rapid spinner updates (~40 B each): first chunk flushes immediately on the leading edge,
+        // remaining 24 coalesce into a single batch -> 2 writes instead of 25 (>=5x reduction).
         var immediateFlushes = 0
         for i in 0..<25 {
             let chunk = Data("\r\u{1b}[2KSpinner frame \(i)...".utf8)
-            if case .flushNow = coalescer.append(chunk) {
+            if case .flushNow = coalescer.append(chunk, now: t0) {
                 immediateFlushes += 1
             }
         }
-        #expect(immediateFlushes == 0)
-        let batched = coalescer.flush()
+        #expect(immediateFlushes == 1)
+        let batched = coalescer.flush(now: t0 + .milliseconds(14))
         #expect(batched != nil)
         #expect(batched!.count > 400)
 
         // Split ESU across chunk boundary triggers immediate flush.
         let part1 = Data("frame-body\u{1b}[?20".utf8)
         let part2 = Data("26l".utf8)
-        #expect(coalescer.append(part1) == .buffered)
-        if case .flushNow(let flushed) = coalescer.append(part2) {
+        #expect(coalescer.append(part1, now: t0 + .milliseconds(15)) == .buffered)
+        if case .flushNow(let flushed) = coalescer.append(part2, now: t0 + .milliseconds(16)) {
             #expect(flushed == part1 + part2)
         } else {
             Issue.record("expected immediate flush on split ESU")
@@ -67,8 +69,8 @@ struct ProtocolPhase4LoopbackTests {
 
         // Reaching 32 KiB triggers immediate flush.
         let half = Data(repeating: 0x41, count: 16 * 1024)
-        #expect(coalescer.append(half) == .buffered)
-        if case .flushNow(let flushed) = coalescer.append(half) {
+        #expect(coalescer.append(half, now: t0 + .milliseconds(17)) == .buffered)
+        if case .flushNow(let flushed) = coalescer.append(half, now: t0 + .milliseconds(18)) {
             #expect(flushed.count == 32 * 1024)
         } else {
             Issue.record("expected immediate flush at 32 KiB threshold")
@@ -294,7 +296,7 @@ struct ProtocolPhase4LoopbackTests {
     }
 
     @Test("""
-    @spec TERM-12.83: When a terminal client reports `visibility(.hidden)`, the host shall pause live PTY output streaming and replay only missed bytes on returning to `visible`; when `visibility(.preview)` is active, the host shall suppress raw live PTY streaming and throttle updates to compact viewport checkpoints.
+    @spec TERM-12.83: When a terminal client reports `visibility(.hidden)`, the host shall pause live PTY output streaming and replay only missed bytes on returning to `visible`; when `visibility(.preview)` is active, the host shall suppress raw live PTY streaming, throttle updates to delta bytes when missed output is small and fall back to compact viewport checkpoints on overflow or above threshold, and replay missed delta bytes on returning to `visible` before forcing a full checkpoint.
     """, .timeLimit(.minutes(1)))
     func visibilityHiddenPausesAndPreviewThrottlesToCheckpoints() async throws {
         let fx = try makeFixtureKeys()
