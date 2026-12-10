@@ -765,7 +765,9 @@ struct DirectSSHLoopbackTests {
         let client = try f.client()
         let echo = try ForwardEchoServer()
         let echoPort = try await echo.start()
-        defer { echo.stop() }
+        let peerID = try f.peer(key: f.clientKey, tunnelAllowed: true).id
+        BrowserTunnelApprovalStore.shared.approve(deviceID: peerID, host: "127.0.0.1", port: echoPort, until: .now.addingTimeInterval(60))
+        defer { echo.stop(); BrowserTunnelApprovalStore.shared.revoke(deviceID: peerID) }
         let token = UUID()
         defer { ChromeDebugPortRegistry.shared.unregister(owner: token) }
         do {
@@ -800,7 +802,9 @@ struct DirectSSHLoopbackTests {
         let client = try f.client()
         let echo = try ForwardEchoServer()
         let echoPort = try await echo.start()
-        defer { echo.stop() }
+        let peerID = try f.peer(key: f.clientKey, tunnelAllowed: true).id
+        BrowserTunnelApprovalStore.shared.approve(deviceID: peerID, host: "127.0.0.1", port: echoPort, until: .now.addingTimeInterval(60))
+        defer { echo.stop(); BrowserTunnelApprovalStore.shared.revoke(deviceID: peerID) }
         do {
             try await client.connect(host: "127.0.0.1", port: port)
             let forward = try await client.forwardLocalPort(host: "127.0.0.1", port: Int(echoPort))
@@ -832,7 +836,9 @@ struct DirectSSHLoopbackTests {
         let payload = Data(repeating: 0x5a, count: 8 * 1024 * 1024)
         let echo = try ForwardEchoServer(response: payload)
         let echoPort = try await echo.start()
-        defer { echo.stop() }
+        let peerID = try f.peer(key: f.clientKey, tunnelAllowed: true).id
+        BrowserTunnelApprovalStore.shared.approve(deviceID: peerID, host: "127.0.0.1", port: echoPort, until: .now.addingTimeInterval(60))
+        defer { echo.stop(); BrowserTunnelApprovalStore.shared.revoke(deviceID: peerID) }
         do {
             try await client.connect(host: "127.0.0.1", port: port)
             let forward = try await client.forwardLocalPort(host: "127.0.0.1", port: Int(echoPort))
@@ -857,6 +863,20 @@ struct DirectSSHLoopbackTests {
             #expect(response == payload)
         } catch { await client.close(); await server.close(); throw error }
         await client.close(); await server.close()
+    }
+
+    @Test("@spec PORTS-5.47: When a local port forward has no active connections for its idle interval, the application shall close its listener without closing the SSH transport.", .timeLimit(.minutes(1)))
+    func localForwardStopsWhenUnused() async throws {
+        let listener = try LocalForwardListener(idleTimeout: .milliseconds(100)) { _ in
+            throw CancellationError()
+        }
+        _ = try await listener.start()
+        defer { listener.stop() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while listener.isActive, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!listener.isActive)
     }
 
     @Test("@spec PORTS-5.27: If a host denies tunneling, local port forwarding shall fail before exposing a listener without bypassing host authorization.", .timeLimit(.minutes(1)))

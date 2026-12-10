@@ -23,6 +23,7 @@ public final class HeadlessHostRuntime {
     let logPIDCache = ZmxPIDLookup.LogPIDCache()
     let historySync = WorktreeHistorySyncCache()
     var portScanInFlight = false
+    var portScanWaiters: [CheckedContinuation<Void, Never>] = []
     var registeredPortSessions: [PaneSlotID: String] = [:]
     var portBindingSessions: [PaneSlotID: String] = [:]
     var portBindingsByPane: [PaneSlotID: [PortBinding]] = [:]

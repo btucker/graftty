@@ -3100,9 +3100,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-12.3** When the user runs graftty open with a file path, the CLI shall send the caller's pane session with the file in its tracked worktree and report request failures.
 
-**IOS-12.4** When graftty open receives an HTTP or HTTPS URL on a directly paired host, the application shall preserve its origin, offer it to mobile, and carry its browser connections through the authenticated host connection so localhost and DNS resolve on the host.
+**IOS-12.4** When graftty open receives an HTTP or HTTPS URL on a directly paired host, the application shall preserve its origin and offer it to mobile with tunnel approval limited to the offered loopback endpoint.
 
-**IOS-12.5** When a mobile browser requests a URL through its authenticated SOCKS proxy, the application shall relay HTTP bytes through authenticated SSH to a TCP connection on the paired host.
+**IOS-12.5** When a mobile browser requests an approved loopback endpoint through its authenticated SOCKS proxy, the application shall relay HTTP bytes through authenticated SSH to the paired host.
 
 **IOS-12.6** If a browser tunnel cannot connect before its deadline, then the application shall fail that browser connection without disconnecting terminal panes sharing the host transport.
 
@@ -3958,13 +3958,17 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### REMOTE-4.x — Port Tunnels
 
-**REMOTE-4.1** If a paired client requests a port tunnel under the default ask-each-time policy, then the host shall require an active approval created by graftty open URL or a discovered worktree port tap before connecting to the target.
+**REMOTE-4.1** If a paired client requests a port tunnel under the default ask-each-time policy, then the host shall require active approval for the exact destination and shall require host confirmation for a non-loopback address.
 
-**REMOTE-4.2** While a paired client has loopback-only port-tunnel permission, the host shall reject non-loopback targets before connecting to them.
+**REMOTE-4.2** While a paired client has loopback-only port-tunnel permission, the host shall require an approved loopback endpoint before connecting.
 
-**REMOTE-4.3** When graftty open offers a URL to a mobile pane, the application shall approve browser tunnels only for the paired device owning that pane until the offer expires.
+**REMOTE-4.3** When graftty open offers a URL to a mobile pane, the application shall grant an expiring tunnel approval only for the offered loopback host and port and the paired device owning the pane.
 
 **REMOTE-4.4** When a paired device opens a discovered worktree port, the application shall approve only that device's connections to the advertised listening endpoint until the approval expires.
+
+**REMOTE-4.5** If a browser tunnel targets a link-local or cloud metadata address, then the host shall deny the request even when the paired peer has destination approval.
+
+**REMOTE-4.6** When an ask-each-time peer requests a LAN-bound listener, the host shall require an explicit approval for the advertised endpoint, including wildcard listeners advertised on loopback.
 
 ### REMOTE-5.x — Web Terminal Endpoint (`/ws`)
 
@@ -5216,9 +5220,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CHROME-1.x — Host profiles and ownership
 
-**CHROME-1.1** If a Chrome request lacks live pane ownership for its authenticated peer, then the application shall reject it before accessing a dedicated profile.
+**CHROME-1.1** If a Chrome request lacks live pane ownership or browser tunnel permission for its authenticated peer, then the application shall reject it before accessing a dedicated profile.
 
-**CHROME-1.2** When an authorized viewer reconnects, the application shall list the persistent host tabs without relaunching Chrome.
+**CHROME-1.2** When an authorized viewer reconnects to a running Chrome profile, the application shall list its existing host tabs without relaunching Chrome.
 
 **CHROME-1.3** If a viewer sends an unsupported launch URL or oversized input, then the application shall reject it before calling Chrome.
 
@@ -5228,7 +5232,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHROME-1.6** If an OAuth offer launch reply is lost, then the application shall bind its identity to the original URL and host tab, return that tab on retry, and refuse an ambiguous launch replay.
 
-**CHROME-1.7** When a host Chrome OAuth launch succeeds but its viewer reply is lost, the application shall preserve the original state and callback URL and select the same host tab on reconnection without relaunching it.
+**CHROME-1.7** When a host Chrome OAuth launch succeeds but its viewer reply is lost, the application shall preserve the original state and callback URL and select the same host tab if the viewer reconnects to the running profile.
 
 **CHROME-1.8** If pane ownership changes while an OAuth dispatch receipt is persisted, then the application shall recheck ownership before Chrome navigation and release the unsent receipt for a later authorized retry.
 
@@ -5250,7 +5254,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHROME-1.17** When a high-entropy page produces an oversized JPEG at an allowed host viewport, the application shall provide a frame within 512 KiB without changing its CSS dimensions and allow input after that fresh frame.
 
-**CHROME-1.18** When a dedicated Chrome process is still starting, the application shall allow up to fifteen seconds for its DevTools endpoint to appear while honoring cancellation and detecting process exit.
+**CHROME-1.18** When a dedicated Chrome process is still starting, the application shall allow up to fifteen seconds for the DevTools pipe to respond while honoring cancellation and detecting process exit.
+
+**CHROME-1.19** When a dedicated Chrome profile has no viewer for its idle interval or its worktree is deleted, the application shall shut down and release the backend.
+
+**CHROME-1.20** When dedicated Chrome follows an HTTP redirect, the application shall enforce the same destination policy used for its initial connection.
+
+**CHROME-1.21** If the dedicated Chrome child does not exit after the debugging pipe closes, then the application shall terminate and reap that child.
 
 ### CHROME-2.x — Phone controls
 
@@ -6970,7 +6980,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.13** When the host browser loads a worktree URL, the application shall send WebKit's HTTP request through the paired host's authenticated tunnel and render the host's response.
 
-**PORTS-5.14** When a host browser sign-in page redirects to its loopback OAuth callback, the application shall forward the unchanged callback path and query through the same paired Mac.
+**PORTS-5.14** When a host browser sign-in page redirects to its loopback OAuth callback, the application shall load the provider on the phone and forward the unchanged callback path and query through the paired Mac.
 
 **PORTS-5.15** When a terminal offers an OAuth authorization URL with one HTTP(S) loopback redirect, the application shall preserve the authorization and callback URLs and reject ambiguous or non-loopback redirects.
 
@@ -7008,7 +7018,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.32** When Linux setup enrolls a Mac, the application shall permit loopback port forwarding while preserving an existing explicit tunnel denial.
 
-**PORTS-5.33** When the host changes a paired device's port permission, the application shall persist that permission before closing its existing connection, and shall not close a connection after a failed update.
+**PORTS-5.33** When the host changes a paired device's port permission, the application shall persist that permission, clear endpoint approvals, and close its existing connection only after a successful update.
 
 **PORTS-5.34** If a peer's authenticated identity or permissions change before SSH registration completes, then the application shall close the stale connection while preserving connections whose only changes are descriptive metadata.
 
@@ -7035,6 +7045,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-5.45** When an already patched Codex source tree is supplied, the patch tool shall reject repeated application without modifying source and preserve successful patch validation.
 
 **PORTS-5.46** When successive TUI browser handoffs overlap, the application shall enqueue them without blocking the TUI and preserve submission order even when the first helper stalls.
+
+**PORTS-5.47** When a local port forward has no active connections for its idle interval, the application shall close its listener without closing the SSH transport.
+
+**PORTS-5.48** When the mobile host browser configures its proxy, the application shall route loopback domains and the selected private origin through the authenticated host tunnel.
+
+**PORTS-5.49** When a direct TCP tunnel uses a localhost name, the application shall connect only to numeric loopback addresses and shall support listeners on either IP family.
 
 ## PROJECT — PROJECT
 

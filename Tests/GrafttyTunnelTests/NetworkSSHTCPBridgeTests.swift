@@ -8,6 +8,34 @@ import NIOSSH
 import Testing
 
 struct NetworkSSHTCPBridgeTests {
+    @Test("@spec PORTS-5.49: When a direct TCP tunnel uses a localhost name, the application shall connect only to numeric loopback addresses and shall support listeners on either IP family.", .timeLimit(.minutes(1)))
+    func localhostReachesIPv6OnlyListener() async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "::1", port: .any)
+        let listener = try NWListener(using: parameters)
+        defer { listener.cancel() }
+        let queue = DispatchQueue(label: "bridge-localhost-ipv6-test")
+        let channel = NIOAsyncTestingChannel()
+        let accepted = channel.eventLoop.makePromise(of: NWConnection.self)
+        listener.newConnectionHandler = { socket in
+            socket.start(queue: queue)
+            accepted.succeed(socket)
+        }
+        let listening = channel.eventLoop.makePromise(of: Void.self)
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { listening.succeed(()) }
+            if case .failed(let error) = state { listening.fail(error) }
+        }
+        listener.start(queue: queue)
+        try await listening.futureResult.get()
+        let port = try #require(listener.port?.rawValue)
+        try await channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).get()
+        try await SSHTCPBridge.connect(host: "localhost", port: Int(port), channel: channel).get()
+        let socket = try await accepted.futureResult.get()
+        defer { socket.cancel() }
+        _ = try await channel.finish()
+    }
+
     @Test("@spec PORTS-5.29: When SSH upload writes fail with EOF after response reads, the TCP bridge shall drain the queued response before closing.", .timeLimit(.minutes(1)))
     func uploadEOFDrainsResponse() async throws {
         let listener = try NWListener(using: .tcp, on: .any)
