@@ -131,12 +131,11 @@ struct FilePasteHostTests {
     @Test("@spec IOS-11.38: While file and image uploads are in flight, the host shall reserve their declared byte counts against one shared budget until the corresponding buffers are released.")
     func reservesUploadCapacity() throws {
         let budget = HostUploadBudget(limit: 10)
-        var first: HostUploadBudget.Reservation? = try budget.reserve(6, id: UUID())
-        #expect(first != nil)
-        withExtendedLifetime(first) {
+        do {
+            let first = try budget.reserve(6, id: UUID())
+            defer { withExtendedLifetime(first) {} }
             #expect(throws: (any Error).self) { try budget.reserve(5, id: UUID()) }
         }
-        first = nil
         _ = try budget.reserve(10, id: UUID())
     }
 
@@ -160,12 +159,12 @@ struct FilePasteHostTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let staging = HostFileStaging(root: root, maximumBytes: 2, maximumFiles: 1)
         let pending = try staging.stageForPaste(Data([1]), named: "pending", id: UUID())
-        try withExtendedLifetime(pending) {
-            #expect(throws: HostFileStaging.StagingError.quotaExceeded) {
-                try staging.stage(Data([2]), named: "next", id: UUID())
-            }
-            #expect(try Data(contentsOf: pending.url) == Data([1]))
+        defer { withExtendedLifetime(pending) {} }
+        #expect(throws: HostFileStaging.StagingError.quotaExceeded) {
+            try staging.stage(Data([2]), named: "next", id: UUID())
         }
+        let bytes = try Data(contentsOf: pending.url)
+        #expect(bytes == Data([1]))
     }
 
     @Test("""
