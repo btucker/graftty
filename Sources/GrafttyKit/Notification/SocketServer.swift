@@ -6,6 +6,32 @@ public final class SocketServer: @unchecked Sendable {
     /// Direct in-process handlers have no socket lifetime to check.
     @TaskLocal public static var requestIsActive: @Sendable () -> Bool = { true }
 
+    public struct RequestPeer: Sendable, Equatable {
+        public let pid: Int32?
+        public let startTime: Int64?
+
+        fileprivate static func identify(_ fd: Int32) -> Self {
+            let unknown = Self(pid: nil, startTime: nil)
+            guard let pid = GrafttyPOSIX.peerProcessID(fd), pid > 1,
+                  let start = ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) else { return unknown }
+            #if os(macOS)
+            // LOCAL_PEERPID can outlive its process when a descriptor is passed
+            // on. Verify the kernel peer audit token still refers to this PID generation.
+            var token = audit_token_t()
+            var size = socklen_t(MemoryLayout.size(ofValue: token))
+            var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+            guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &size) == 0,
+                  size == MemoryLayout.size(ofValue: token),
+                  proc_pidpath_audittoken(&token, &buffer, UInt32(buffer.count)) > 0 else { return unknown }
+            #endif
+            return Self(pid: pid, startTime: start)
+        }
+    }
+    /// Present even if the kernel could not identify the socket peer. A nil
+    /// context is reserved for direct in-process invocations.
+    @TaskLocal public static var requestPeer: RequestPeer?
+    public var allowsHostConfirmation = false
+
     private let socketPath: String
     private var listenFD: Int32 = -1
     private var source: DispatchSourceRead?
@@ -331,14 +357,16 @@ public final class SocketServer: @unchecked Sendable {
             }
             let nextIndex = index + 1
 
-            guard let requestID = registerRequest(fd: fd, lease: lease) else {
+            let confirmationTimeout = allowsHostConfirmation ? message.hostConfirmationTimeoutSeconds : nil
+            guard let (requestID, peer) = registerRequest(fd: fd, lease: lease, identifyPeer: confirmationTimeout != nil) else {
                 finishClient(fd: fd, lease: lease)
                 return
             }
             scheduleRequestTimeout(
                 fd: fd,
                 lease: lease,
-                requestID: requestID
+                requestID: requestID,
+                timeout: confirmationTimeout.map(DispatchTimeInterval.seconds) ?? onRequestTimeout
             )
             Task { @MainActor [weak self] in
                 guard self?.isConnectionActive(
@@ -346,9 +374,9 @@ public final class SocketServer: @unchecked Sendable {
                     lease: lease
                 ) == true else { return }
                 let response = await Self.$requestIsActive.withValue({ [weak self] in
-                    self?.isConnectionActive(fd: fd, lease: lease) == true
+                    self?.isRequestActive(fd: fd, lease: lease, requestID: requestID) == true
                 }) {
-                    await onAsyncRequest(message)
+                    await Self.$requestPeer.withValue(peer) { await onAsyncRequest(message) }
                 }
                 self?.clientQueue.async { [weak self] in
                     self?.completeRequest(
@@ -369,9 +397,10 @@ public final class SocketServer: @unchecked Sendable {
     private func scheduleRequestTimeout(
         fd: Int32,
         lease: ClientLease,
-        requestID: UInt64
+        requestID: UInt64,
+        timeout: DispatchTimeInterval
     ) {
-        clientQueue.asyncAfter(deadline: .now() + onRequestTimeout) { [weak self] in
+        clientQueue.asyncAfter(deadline: .now() + timeout) { [weak self] in
             guard let self,
                   self.claimRequest(
                     fd: fd,
@@ -525,10 +554,17 @@ public final class SocketServer: @unchecked Sendable {
         }
     }
 
+    private func isRequestActive(fd: Int32, lease: ClientLease, requestID: UInt64) -> Bool {
+        stateLock.withLock {
+            isRunning && activeRequests[fd] == ActiveRequest(lease: lease, requestID: requestID)
+        }
+    }
+
     private func registerRequest(
         fd: Int32,
-        lease: ClientLease
-    ) -> UInt64? {
+        lease: ClientLease,
+        identifyPeer: Bool
+    ) -> (UInt64, RequestPeer)? {
         stateLock.withLock {
             guard isRunning,
                   generation == lease.serverGeneration,
@@ -539,7 +575,7 @@ public final class SocketServer: @unchecked Sendable {
                 lease: lease,
                 requestID: requestID
             )
-            return requestID
+            return (requestID, identifyPeer ? RequestPeer.identify(fd) : RequestPeer(pid: nil, startTime: nil))
         }
     }
 
