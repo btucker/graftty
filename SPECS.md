@@ -1386,7 +1386,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-2.9** When the application accepts a client connection, it shall set `SO_RCVTIMEO` to 2 seconds before reading so a silent peer releases its connection worker and fd within a bounded interval. The deadline shall remain per-client so one silent peer does not delay independent connections.
 
-**ATTN-2.10** When a socket handler exceeds its deadline, the application shall close the connection and discard late responses and remaining request lines, allowing five seconds for ordinary requests and 75 seconds for requests that may require Mac host confirmation.
+**ATTN-2.10** When a socket handler exceeds its deadline, the application shall close the connection and discard late responses and remaining request lines, allowing five seconds for ordinary requests, 35 seconds for file transfer data and completion, and 75 seconds for requests that may require Mac host confirmation.
 
 **ATTN-2.11** Each accepted client connection's read loop shall cap total accumulated bytes at `SocketServer.maxPerClientBytes` (1 MB in production) before giving up and closing the fd. Without this, a local writer that keeps the pipe continuously full (`cat /dev/urandom | nc -U graftty.sock`) never trips `SO_RCVTIMEO` (which fires only when data STOPS flowing) — the historical unbounded read loop would grow the per-connection buffer until process memory was exhausted. 1 MB is 1000× the ≤~1 KB typical JSON notify/pane message size, so well-behaved clients never hit it. Tests can shrink the cap to bound per-test runtime.
 
@@ -1426,7 +1426,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-2.29** When the control socket starts, the application shall require a private user-owned parent directory, publish the socket with mode 0600, and accept only peers with its effective user ID.
 
-**ATTN-2.30** When a local socket client changes a host MCP connection, enrolls a runner, creates a remote worktree, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.
+**ATTN-2.30** When a local socket client changes a host MCP connection, opens a remote file for copying, enrolls a runner, creates a remote worktree, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.
 
 ### ATTN-3.x — Error Handling
 
@@ -1809,6 +1809,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **DIVERGE-1.5** When the repository has no `origin` remote or the default branch name cannot be resolved, the indicator shall render no text for any worktree in that repository.
 
 **DIVERGE-1.6** While a worktree is in the stale state, the indicator shall render no text.
+
+**DIVERGE-1.7** While an iPad sidebar row has Git divergence or uncommitted changes, the application shall show the ahead, behind and dirty indicators at the trailing edge of its status line unless the row offers to remove a merged worktree.
 
 ### DIVERGE-2.x — Origin Default Branch Resolution
 
@@ -3294,6 +3296,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-1.45** When the regular-width mobile split layout mounts cold, the application shall settle its committed split geometry within a bounded layout pass budget without detaching the root controller.
 
+**IPAD-1.46** While the iPad sidebar displays worktree rows, the application shall show the host's sidebar background through each row and its insets.
+
 ### IPAD-2.x — Multi-Pane Detail View
 
 **IPAD-2.1** While a worktree is selected and the iPad layout is regular-width, the detail column shall render device-local tabs, splits, and a terminal drawer over the worktree's complete host session inventory.
@@ -4335,6 +4339,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-13.79** When the user chooses an interactive origin clone, setup shall run Git on a host PTY and carry its prompts and the user's input over the authorized paired connection.
 
 **REMOTE-13.80** When runner setup reports skipped configuration, the application shall show the total and each item's full name and reason. While the iPhone setup sheet awaits acknowledgment, the application shall let the user scroll through all skipped items and keep Continue and Cancel reachable at every supported text size.
+
+**REMOTE-13.81** When a user runs graftty host cp with a paired host as either or both endpoints, the CLI shall copy one regular file through the selected connections and publish the destination only after receiving the complete file.
 
 ### REMOTE-14.x — Shared project navigation
 
@@ -5585,6 +5591,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PREVIEW-1.28** When a pane previews files or reloads their contents, the host shall restrict reads to regular files inside the originating worktree and exclude Graftty private state.
 
 **PREVIEW-1.29** When the Mac stores a downloaded preview, it shall quarantine the file and block external launch of active content.
+
+**PREVIEW-1.30** When a tracked pane on a headless runner requests a file preview, the runner shall publish the ordered collection for paired clients to list and read in that worktree and address automatic delivery to its mobile owner.
 
 ### PREVIEW-2.x
 

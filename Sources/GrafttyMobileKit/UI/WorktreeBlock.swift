@@ -114,11 +114,10 @@ struct WorktreeBlock: View {
         } else {
             HStack(spacing: 0) {
                 MobileWorktreeReportTarget(onOpen: onSelect, onReport: onReport) { rowIdentity }
-                if let onRemove, SidebarMergedWorktreeRemoval.isAvailable(
-                    prState: worktree.prBadge?.state, isMainCheckout: worktree.isMainCheckout, state: worktree.state) {
+                if let removeAction {
                     // A 44-point target that takes only the heading's height, so the
                     // row doesn't grow (IOS-13.18); taps above and below still reach it.
-                    Button(action: onRemove) {
+                    Button(action: removeAction) {
                         removeGlyph
                             .frame(width: 44, height: 44, alignment: .trailing)
                             .contentShape(Rectangle())
@@ -130,6 +129,11 @@ struct WorktreeBlock: View {
             }
             .disabled(isOpening)
         }
+    }
+
+    private var removeAction: (() -> Void)? {
+        SidebarMergedWorktreeRemoval.isAvailable(prState: worktree.prBadge?.state,
+            isMainCheckout: worktree.isMainCheckout, state: worktree.state) ? onRemove : nil
     }
 
     @ViewBuilder
@@ -161,10 +165,22 @@ struct WorktreeBlock: View {
 
     @ViewBuilder
     private var statusLine: some View {
-        if status != .none {
+        let rowStatus = status
+        let showsGitStatus = isSidebar && worktree.state.hasOnDiskWorktree
+            && removeAction == nil && worktree.stats?.isEmpty == false
+        if rowStatus != .none || showsGitStatus {
             MobileWorktreeReportTarget(onOpen: onSelect, onReport: onReport) {
-                SidebarStatusLine(status: status, secondary: theme?.sidebarSecondaryText ?? .secondary)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if rowStatus != .none {
+                        SidebarStatusLine(status: rowStatus, secondary: theme?.sidebarSecondaryText ?? .secondary)
+                    }
+                    if showsGitStatus {
+                        DivergenceGutter(stats: worktree.stats, theme: theme).fixedSize()
+                    }
+                }
             }
+            .disabled(isOpening)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 }

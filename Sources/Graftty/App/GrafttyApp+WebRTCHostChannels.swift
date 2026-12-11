@@ -23,7 +23,7 @@ import GrafttyRemoteClient
  extension WorktreeManagementRequest {
     var targetsRelayedResource: Bool {
         switch self {
-        case .projectSetup, .setupProject, .agentSkills, .placement, .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRepositories, .moveProject,
+        case .hostFile, .projectSetup, .setupProject, .agentSkills, .placement, .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRepositories, .moveProject,
              .listRemoteMacConnections, .connectRemoteMac, .renameRemoteMac, .renameByAddress:
             return false
         case .create(let repositoryID, _, _, _, _, _),
@@ -285,6 +285,8 @@ extension GrafttyApp {
                 let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
                 return await PairedProjectSetup.shared.run(setup, repositories: appStateBinding.wrappedValue.repos,
                                                           register: router.registerPairedProject)
+            case .hostFile:
+                return .error(code: "file-copy-forbidden", message: "File copy requires a directly paired host connection.", forceAllowed: false, shortStatus: nil)
             case .agentSkills:
                 return .error(code: "skills-unavailable", message: "Skill staging is unavailable on this host.", forceAllowed: false, shortStatus: nil)
             case .placement:

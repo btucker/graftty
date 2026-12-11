@@ -507,6 +507,104 @@ struct HeadlessHostRuntimeTests {
         #expect(child.paneSlotID != nil)
         #expect(child.paneSlotID.flatMap { tree.paneSessions[$0] } == child.paneSessionID)
     }
+    @Test("@spec PREVIEW-1.30: When a tracked pane on a headless runner requests a file preview, the runner shall publish the ordered collection for paired clients to list and read in that worktree and address automatic delivery to its mobile owner.", arguments: [true, false])
+    func headlessPreviewRoundTrip(mobileOwner: Bool) async throws {
+        let (root, _, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = HostConfiguration(stateDirectory: root.appendingPathComponent("private-state"),
+            runtimeDirectory: root.appendingPathComponent("run"), zmxExecutable: URL(fileURLWithPath: "/bin/true"))
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let session = try await runtime.openWorktree(root.path)
+        let owners = SessionDisplayOwnershipStore()
+        runtime.displayOwnershipStore = owners
+        if mobileOwner {
+            _ = owners.attachClient(sessionName: session, clientID: .init("ssh-phone-\(UUID().uuidString)"), kind: .ios,
+                role: .interactive, visible: true, grid: try DisplayGrid(cols: 80, rows: 24))
+        }
+        let urls = ["diagram.html", "notes.txt"].map { root.appendingPathComponent($0) }
+        for url in urls { try Data(url.lastPathComponent.utf8).write(to: url) }
+        let web = try #require(URL(string: "http://localhost:8080/preview"))
+        let request = NotificationMessage.previewFiles(path: "", targets: urls.map(\.path) + [web.absoluteString], paneSessionName: session)
+        try #require(await runtime.handle(request) == .ok)
+        guard case .openResource(.offers(let offers)) = await runtime.manage(.openResource(worktreeID: root.path, request: .list)) else {
+            Issue.record("Paired client could not list the published files")
+            return
+        }
+        #expect(offers.dropLast().map(\.filename) == urls.map(\.lastPathComponent))
+        #expect(offers.last?.url == web)
+        let group = try #require(offers.first?.previewGroupID)
+        for offer in offers {
+            #expect(offer.previewGroupID == group)
+            #expect(offer.paneSessionName == session)
+            #expect(offer.previewOwnerDeviceID?.value == (mobileOwner ? "phone" : nil))
+            if offer.url == web { continue }
+            let read = RemoteOpenRequest.read(id: offer.id, offset: 0)
+            #expect(await runtime.manage(.openResource(worktreeID: root.path, request: read)) == .openResource(.chunk(Data(offer.filename.utf8))))
+            guard case .error = await runtime.manage(.openResource(worktreeID: "/unknown", request: read)) else {
+                Issue.record("A different worktree could download the file")
+                return
+            }
+        }
+        let privateFile = config.stateDirectory.appendingPathComponent("private.txt")
+        try Data("private".utf8).write(to: privateFile)
+        guard case .error = await runtime.handle(.previewFiles(path: root.path, targets: [privateFile.path], paneSessionName: session)) else {
+            Issue.record("The host published its private state")
+            return
+        }
+        try Data("updated".utf8).write(to: urls[0], options: .atomic)
+        let deadline = ContinuousClock.now + .seconds(8)
+        var revised: [RemoteOpenOffer] = []
+        while ContinuousClock.now < deadline {
+            if case .openResource(.offers(let latest)) = await runtime.manage(.openResource(worktreeID: root.path, request: .list)),
+               latest.first?.contentRevision == 1 {
+                revised = latest
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(revised.map(\.id) == offers.map(\.id))
+        #expect(revised.last?.url == web)
+        let first = try #require(revised.first)
+        let restored = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake())
+        #expect(await restored.manage(.openResource(worktreeID: root.path, request: .read(id: first.id, offset: 0)))
+            == .openResource(.chunk(Data("updated".utf8))))
+        guard case .error = await runtime.handle(.previewFiles(path: root.path, targets: urls.map(\.path), paneSessionName: "unknown")) else {
+            Issue.record("The host accepted an unknown pane")
+            return
+        }
+    }
+
+    @Test("Removing a runner catalog revokes a queued publication even when the same worktree path is registered.")
+    func headlessPreviewCannotRepublishRemovedCatalog() async throws {
+        let (root, _, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = HostConfiguration(stateDirectory: root.appendingPathComponent("private-state"),
+            runtimeDirectory: root.appendingPathComponent("run"), zmxExecutable: URL(fileURLWithPath: "/bin/true"))
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let session = try await runtime.openWorktree(root.path)
+        let pane = try #require(runtime.state.worktree(forPath: root.path)?.focusedPaneSlotID)
+        let file = root.appendingPathComponent("queued.txt")
+        try Data("queued".utf8).write(to: file)
+
+        let (release, continuation) = AsyncStream<Void>.makeStream()
+        defer { continuation.finish() }
+        let prior = Task<ResponseMessage, Never> {
+            for await _ in release { break }
+            return .ok
+        }
+        runtime.previewPublications[pane] = prior
+        let request = Task { await runtime.handle(.previewFiles(path: "", targets: [file.path], paneSessionName: session)) }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while runtime.previewPublications[pane] == prior && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(runtime.previewPublications[pane] != prior)
+        await runtime.previewStore.worktreeRemoved(root.path)
+        continuation.finish()
+        #expect(await request.value == .error(RemoteOpenStore.Failure.superseded.localizedDescription))
+        #expect(await runtime.previewStore.list(worktree: root.path).isEmpty)
+    }
+
     private func fixture() throws -> (URL, HostConfiguration, AppState) {
         let rawRoot = URL(fileURLWithPath: "/tmp", isDirectory: true).appendingPathComponent("gh-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: rawRoot, withIntermediateDirectories: true)

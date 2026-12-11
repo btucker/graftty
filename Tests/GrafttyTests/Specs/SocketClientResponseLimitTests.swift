@@ -1,4 +1,5 @@
 import Foundation
+import struct GrafttyProtocol.RemoteMacConnectionSummary
 import ArgumentParser
 import Testing
 @testable import GrafttyCLI
@@ -32,7 +33,7 @@ struct SocketClientResponseLimitTests {
     @Test("""
     @spec ATTN-3.3: If the host does not respond before the request deadline plus one second, then the CLI shall report the receive timeout duration and exit with code 1.
     """)
-    func readDeadlineMapsToTimeout() {
+    func readDeadlineMapsToTimeout() throws {
         #expect(
             SocketClient.socketTimeoutSeconds
                 == SocketServer.defaultRequestTimeoutSeconds + 1
@@ -106,6 +107,11 @@ struct SocketClientResponseLimitTests {
 
         let interactive = NotificationMessage.sendPane(path: "/tmp/worktree", index: 1, text: "test", pressEnter: false)
         #expect(interactive.hostConfirmationTimeoutSeconds == 75)
+        let host = RemoteMacConnectionSummary.ID(deviceID: .init(value: "runner"),
+            fingerprint: try .init(rawBytes: Data(repeating: 0, count: 32)))
+        let read = NotificationMessage.hostFile(host: host, request: .read(UUID(), offset: 0))
+        #expect(read.hostConfirmationTimeoutSeconds == nil)
+        #expect(read.fileTransferTimeoutSeconds == 35)
         do {
             _ = try SocketClient.decodeResponse(timedOutRead, receiveTimeoutSeconds: 76)
             Issue.record("Expected the approval deadline to expire")
