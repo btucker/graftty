@@ -28,7 +28,7 @@ public enum WorktreeDrawingLocalRenderer {
         expectedRevision: String? = nil,
         pixels: Int = pixels
     ) -> Data? {
-        guard hue.isFinite, Int(exactly: hue.rounded()) != nil,
+        guard (1...1024).contains(pixels), hue.isFinite, Int(exactly: hue.rounded()) != nil,
               let validated = try? WorktreeDrawingSVG.validate(svg) else { return nil }
         if let expectedRevision, WorktreeDrawingSVG.revision(svg: validated, hue: hue) != expectedRevision {
             return nil
@@ -63,7 +63,7 @@ public enum WorktreeDrawingLocalRenderer {
     /// Pure-Swift CoreGraphics + CoreText renderer for Graftty's strict
     /// 16-element SVG subset. Used natively on iOS and tested directly on macOS.
     public static func renderCoreGraphics(svg: String, hue: Double, pixels: Int = pixels) -> Data? {
-        guard let validated = try? WorktreeDrawingSVG.validate(svg),
+        guard (1...1024).contains(pixels), hue.isFinite, let validated = try? WorktreeDrawingSVG.validate(svg),
               let canvas = WorktreeDrawingSVG.canvas(of: validated) else {
             return nil
         }
@@ -887,6 +887,7 @@ private enum SVGPathParser {
         if !sweep && dTheta > 0 { dTheta -= 2 * .pi }
         else if sweep && dTheta < 0 { dTheta += 2 * .pi }
 
+        guard dTheta.isFinite, theta1.isFinite, rx <= 32_768, ry <= 32_768 else { path.addLine(to: p2); return }
         let segments = max(1, Int(ceil(abs(dTheta) / (.pi / 2))))
         let delta = dTheta / CGFloat(segments)
         let alpha = (4.0 / 3.0) * tan(delta / 4.0)

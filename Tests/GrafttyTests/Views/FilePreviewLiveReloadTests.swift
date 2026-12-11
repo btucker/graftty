@@ -36,7 +36,7 @@ struct FilePreviewLiveReloadTests {
             let files = try zip(snapshots, urls).map { try FilePreviewFile($0.0, sourceURL: $0.1) }
             let entry = history.record(files: files, pane: pane, worktreePath: "/w",
                 id: try #require(offers.first?.previewGroupID), createdAt: offers.first?.createdAt)
-            reload.follow(group: entry.id, urls: urls, snapshots: snapshots, worktreePath: "/w", paneSessionName: session)
+            reload.follow(group: entry.id, urls: urls, snapshots: snapshots, sourceScope: try .init(worktree: directory.path), worktreePath: "/w", paneSessionName: session)
             return entry
         }
 
@@ -53,7 +53,7 @@ struct FilePreviewLiveReloadTests {
         /// A pane the request router can resolve, for tests that go through `FilePreviewRequest.handle`.
         func trackedPane() -> (state: AppState, path: String, pane: PaneSlotID, session: String) {
             let pane = PaneSlotID(id: UUID()), session = PaneSessionID(id: UUID())
-            var worktree = WorktreeEntry(path: "/live-reload/\(UUID().uuidString)", branch: "test")
+            var worktree = WorktreeEntry(path: directory.path, branch: "test")
             worktree.splitTree = SplitTree(root: .leaf(pane))
             worktree.paneSessions[pane] = session
             let state = AppState(repos: [RepoEntry(path: "/live-reload", displayName: "Live", worktrees: [worktree])])
@@ -293,6 +293,7 @@ struct FilePreviewLiveReloadTests {
         let url = try fixture.write("v")
         defer { fixture.reload.stopAll() }
         let released = Flag()
+        let sourceScope = try FilePreviewLoader.Scope(worktree: fixture.directory.path)
         func follow() {
             let count = 64 * 1024
             let pointer = UnsafeMutableRawPointer.allocate(byteCount: count, alignment: 1)
@@ -302,7 +303,7 @@ struct FilePreviewLiveReloadTests {
                 released.set()
             })
             fixture.reload.follow(group: UUID(), urls: [url], snapshots: [.init(filename: "plan.html", bytes: bytes)],
-                                  worktreePath: "/w", paneSessionName: "agent")
+                                  sourceScope: sourceScope, worktreePath: "/w", paneSessionName: "agent")
         }
         follow()
         try await fixture.wait { released.value }
@@ -314,7 +315,7 @@ struct FilePreviewLiveReloadTests {
         let url = try fixture.write("v")
         var reload: FilePreviewLiveReload? = FilePreviewLiveReload(store: fixture.store, history: fixture.history,
             windows: fixture.windows, pollInterval: .milliseconds(10))
-        let task = try #require(reload?.follow(group: UUID(), urls: [url], snapshots: [], worktreePath: "/w", paneSessionName: "agent"))
+        let task = try #require(reload?.follow(group: UUID(), urls: [url], snapshots: [], sourceScope: try .init(worktree: url.deletingLastPathComponent().path), worktreePath: "/w", paneSessionName: "agent"))
         reload = nil
         let finished = Flag()
         Task { await task.value; finished.set() }

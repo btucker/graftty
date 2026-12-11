@@ -1499,7 +1499,7 @@ struct SidebarView: View {
         }
         if worktree.state == .stale {
             menu.addItem(ClosureMenuItem(title: "Dismiss") {
-                dismissWorktree(worktree)
+                Task { await dismissWorktree(worktree) }
             })
         }
         // git refuses to remove the main checkout, so hiding the item
@@ -1565,8 +1565,8 @@ struct SidebarView: View {
         return WebURLComposer.url(session: ZmxLauncher.sessionName(for: session), host: host, port: port)
     }
 
-    private func dismissWorktree(_ worktree: WorktreeEntry) {
-        StaleWorktreeDismissal.dismiss(
+    private func dismissWorktree(_ worktree: WorktreeEntry) async {
+        await StaleWorktreeDismissal.dismiss(
             worktreeID: worktree.id,
             appState: $appState,
             destroySurfaces: {

@@ -12,10 +12,13 @@ enum FilePreviewRequest {
         let previews = ImagePreviewStore.shared
         let generation = previews.beginRequest(for: scope.pane)
         defer { previews.finishRequest(generation, for: scope.pane) }
+        let publication = await store.beginPreviewRequest(worktree: scope.worktreePath)
+        defer { Task { await store.endPreviewRequest(publication) } }
         do {
             let urls = targets.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL }
+            let sourceScope = try FilePreviewLoader.Scope(worktree: scope.worktreePath)
             let snapshots = try await Task.detached(priority: .userInitiated) {
-                try FilePreviewLoader.snapshots(urls)
+                try sourceScope.snapshots(urls)
             }.value
             guard previews.isCurrent(generation, for: scope.pane) else {
                 return .error("This preview request was replaced or dismissed.")
@@ -29,11 +32,11 @@ enum FilePreviewRequest {
                 return .error("The mobile pane owner could not be identified. Take Control in Graftty Mobile and retry graftty preview.")
             }
             let published = try await store.publishPreviews(snapshots, worktree: scope.worktreePath,
-                paneSessionName: scope.sessionName, ownerDeviceID: recipient, previewRevision: generation.sequence)
+                paneSessionName: scope.sessionName, ownerDeviceID: recipient, previewRevision: generation.sequence, request: publication)
             // Publishing makes this the pane's latest preview on every client, whatever
             // happens to its delivery below, so the earlier preview stops following here.
             if let group = published.first?.previewGroupID {
-                (liveReload ?? .shared).follow(group: group, urls: urls, snapshots: snapshots,
+                (liveReload ?? .shared).follow(group: group, urls: urls, snapshots: snapshots, sourceScope: sourceScope,
                     worktreePath: scope.worktreePath, paneSessionName: scope.sessionName)
             }
             switch ImagePreviewRouting.destination(ownerKind: ownership?.ownerKind,

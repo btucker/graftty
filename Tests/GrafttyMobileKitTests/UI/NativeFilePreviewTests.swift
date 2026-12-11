@@ -8,8 +8,17 @@ import WebKit
 @testable import GrafttyMobileKit
 
 @MainActor
-@Suite("@spec IOS-12.7: When an offered file has a native Quick Look preview, the application shall show it with Quick Look; otherwise, it shall present the system sharing and Open In interface.")
+@Suite("@spec IOS-12.7: When displaying an offered file, the application shall use the sandboxed document viewer for HTML and Markdown, Quick Look for other supported files, and the system sharing interface for other file types.")
 struct NativeFilePreviewTests {
+    @Test(arguments: ["html", "md", "markdown"])
+    func standaloneRichTextUsesWebView(extension suffix: String) throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + suffix)
+        try Data("Preview".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let controller = NativeFilePreview.makeController(url: url, dataSource: NativeFilePreview.Coordinator(url: url))
+        #expect(controller.view is WKWebView)
+    }
+
     @Test("@spec PREVIEW-2.15: When a mobile preview collection includes a Markdown file, the application shall render it as a selectable document using the host's Ghostty colors and font size, use the configured terminal font families for fenced code, and highlight syntax for recognized language tags.")
     func rendersThemedMarkdown() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".markdown")
@@ -106,8 +115,8 @@ struct NativeFilePreviewTests {
         source.done()
         #expect(dismissed)
     }
-    @Test(arguments: ["html", "csv", "txt"])
-    func supportedFilesUseApplesPreview(extension suffix: String) throws {
+    @Test(arguments: ["csv", "txt"])
+    func supportedPlainFilesUseQuickLook(extension suffix: String) throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + suffix)
         try Data("hello".utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
