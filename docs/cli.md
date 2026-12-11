@@ -57,4 +57,18 @@ The command does not initialize Git. For a directory without Git, use **Add Repo
 
 Agent-authored messages carry an exact canonical `agent` address and a provider-scoped `fallback-agent` address. Reply to the exact address while `graftty team list --json` reports that session as reachable; otherwise send to the fallback address (for example, `/path/to/worktree#codex`) so the reply waits durably for that provider's next agent. Native provider sender labels are display-only and may be truncated.
 
+## Copy a file between hosts
+
+Run `graftty host cp SOURCE DESTINATION` on a Mac running Graftty. Use an exact paired host name or device ID from `graftty remote hosts`. Use the device ID for names containing a slash or colon. Each remote endpoint must be connected and running a version that supports file copy. The Mac asks you to approve opening each remote endpoint.
+
+```sh
+graftty host cp ./report.pdf "Studio Mac:Downloads/"
+graftty host cp runner:build/output.zip .
+graftty host cp runner:build/output.zip "Studio Mac:Downloads/"
+```
+
+A plain path uses the CLI's working directory. A relative remote path starts in the paired host account's home directory. Use `./local:name` for a local filename containing a colon. When both operands name hosts, the Mac streams the file between its two connections.
+
+The command copies one regular file. An existing destination directory receives the source basename. A successful copy atomically replaces an existing regular file. Copies use owner-only permissions, including replacements. If a transfer breaks before the final rename, the previous destination stays intact.
+
 For team messaging, inbox reads, and pinning, see [Agents in Graftty](agents.md). For `graftty remote reconnect`, see [Remote Macs](remote-macs.md).

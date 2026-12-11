@@ -366,7 +366,7 @@ public final class SocketServer: @unchecked Sendable {
                 fd: fd,
                 lease: lease,
                 requestID: requestID,
-                timeout: confirmationTimeout.map(DispatchTimeInterval.seconds) ?? onRequestTimeout
+                timeout: (confirmationTimeout ?? message.fileTransferTimeoutSeconds).map(DispatchTimeInterval.seconds) ?? onRequestTimeout
             )
             Task { @MainActor [weak self] in
                 guard self?.isConnectionActive(
