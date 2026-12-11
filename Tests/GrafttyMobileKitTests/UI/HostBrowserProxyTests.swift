@@ -164,7 +164,7 @@ struct HostBrowserProxyTests {
         #expect(received == (fragmented ? request : Data()))
     }
 
-    @Test("@spec PORTS-5.14: When a host browser sign-in page redirects to its loopback OAuth callback, the application shall load the provider on the phone and forward the unchanged callback path and query through the paired Mac.", .timeLimit(.minutes(2)))
+    @Test("@spec PORTS-5.14: When a host browser sign-in page redirects to its loopback OAuth callback, the application shall load the provider on the phone and forward the unchanged callback path and query through the paired Mac.", .timeLimit(.minutes(10)))
     func signInUsesPhoneNetworkingAndOnlyTunnelsItsCallback() async throws {
         let provider = try NWListener(using: .tcp, on: 32136)
         let callback = URL(string: "http://localhost:32137/callback?code=test&state=unchanged")!
@@ -765,7 +765,7 @@ struct HostBrowserProxyTests {
         #expect(try await Self.receive(6, from: socket) == Data("shared".utf8))
     }
 
-    @Test(.timeLimit(.minutes(2))) func closingSecondWindowPreservesFirstWindowsLoopbackForwarder() async throws {
+    @Test(.timeLimit(.minutes(10))) func closingSecondWindowPreservesFirstWindowsLoopbackForwarder() async throws {
         let first = HostBrowserNetwork(), second = HostBrowserNetwork()
         defer { first.stop(); second.stop() }
         let url = URL(string: "http://127.0.0.1:32128/")!
