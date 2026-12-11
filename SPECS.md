@@ -5586,6 +5586,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.29** When the Mac stores a downloaded preview, it shall quarantine the file and block external launch of active content.
 
+**PREVIEW-1.30** When a tracked pane on a headless runner requests a file preview, the runner shall publish the ordered collection for paired clients to list and read in that worktree and address automatic delivery to its mobile owner.
+
 ### PREVIEW-2.x
 
 **PREVIEW-2.1** When file preview offers arrive on mobile, the application shall select the latest preview for its owning pane and device, recognize legacy image intent, and exclude both from Browser resources.

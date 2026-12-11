@@ -59,6 +59,9 @@ public final class HeadlessHostRuntime {
     public var origin: WorktreeOrigin?
     /// The runner's current Tailcat endpoint, reported to authenticated clients.
     public var tailcatEndpointProvider: (@MainActor @Sendable () -> TailcatEndpoint?)?
+    let previewStore: RemoteOpenStore
+    lazy var previewReload = FilePreviewLiveReload(store: previewStore)
+    var pendingPreviews: [PaneSlotID: UUID] = [:]
     public var displayOwnershipStore: SessionDisplayOwnershipStore?
 
     public init(configuration: HostConfiguration, terminals: (any HostTerminalDriver)? = nil,
@@ -71,6 +74,7 @@ public final class HeadlessHostRuntime {
         placements = try HostPlacementLedger(fileURL: configuration.stateDirectory.appendingPathComponent("placements.json"))
         skillTransfers = RemoteSkillTransferReceiver(directory: configuration.stateDirectory.appendingPathComponent("agent-skills"))
         self.devContainers = devContainers ?? DevContainerPreparer(profileDirectory: configuration.stateDirectory.appendingPathComponent("agent-profiles"))
+        previewStore = RemoteOpenStore(previewDirectory: configuration.stateDirectory.appendingPathComponent("WorktreePreviews"))
         self.configuration = configuration
         self.portScanner = portScanner ?? PortScanner()
         self.agentSetup = agentSetup ?? HostAgentSetup(configuration: configuration)
@@ -486,6 +490,8 @@ public final class HeadlessHostRuntime {
         commitStatsCache.remove(at: path)
         prStatusStore.clear(worktreePath: path)
         state.removeWorktree(atPath: path)
+        previewReload.stop(worktreePath: path)
+        await previewStore.worktreeRemoved(path)
         if let repo = state.repo(forWorktreePath: repo.path) {
             TeamMembershipEvents.fireLeft(repo: repo, leaverBranch: worktree.branch, leaverPath: path,
                 reason: .removed, dispatcher: controlPlatform.teamEventDispatcher)
@@ -515,6 +521,8 @@ public final class HeadlessHostRuntime {
 
     public func shutdown() async throws {
         isShuttingDown = true
+        pendingPreviews.removeAll()
+        previewReload.stopAll()
         await skillTransfers.discardIncomplete()
         deliveryTask?.cancel(); deliveryTask = nil
         maintenance?.stop(); maintenance = nil
