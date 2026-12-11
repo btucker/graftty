@@ -769,9 +769,13 @@ struct NativeImagePreview: UIViewControllerRepresentable {
     let urls: [URL]
     let dismiss: () -> Void
 
+    var didCreate: ((QLPreviewController) -> Void)? = nil
+
     func makeCoordinator() -> Coordinator { Coordinator(urls: urls, dismiss: dismiss) }
     func makeUIViewController(context: Context) -> UINavigationController {
-        Self.makeController(coordinator: context.coordinator)
+        let navigation = Self.makeController(coordinator: context.coordinator)
+        if let preview = navigation.topViewController as? QLPreviewController { didCreate?(preview) }
+        return navigation
     }
     func updateUIViewController(_ controller: UINavigationController, context: Context) {
         Self.apply(urls, to: context.coordinator, in: controller)

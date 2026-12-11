@@ -12,17 +12,123 @@ struct MobilePreviewCollection: View {
     var worktree: String?
     var pins: [ChatPreviewPin] = []
     var focusAgent: ((String) -> Void)?
-    @Environment(\.remoteConnectionCoordinator) private var coordinator
     let dismiss: () -> Void
     @State private var selection = 0
+    @State private var fullScreen = false
 
     static func canPreview(_ url: URL) -> Bool {
         WorktreePreviewItem.webURL(url.absoluteString) != nil || SelectableFilePreview.rendersRichText(url) || QLPreviewController.canPreview(url as NSURL)
     }
 
     var body: some View {
-        if urls.contains(where: { !$0.isFileURL || SelectableFilePreview.rendersRichText($0) }) {
-            let url = urls[min(selection, urls.count - 1)]
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            page(expanded: false)
+                .accessibilityHidden(fullScreen)
+                .fullScreenCover(isPresented: $fullScreen) { page(expanded: true) }
+        } else {
+            page(expanded: false)
+        }
+    }
+
+    private func page(expanded: Bool) -> some View {
+        MobilePreviewPage(urls: urls, snapshot: snapshot, theme: theme, host: host, worktree: worktree,
+                          pins: pins, focusAgent: focusAgent, dismiss: dismiss,
+                          selection: $selection, expanded: expanded,
+                          toggleSize: { fullScreen = !expanded })
+    }
+}
+
+private struct MobilePreviewPage: View {
+    @Environment(\.remoteConnectionCoordinator) private var coordinator
+    let urls: [URL]
+    let snapshot: (any Sendable)?
+    let theme: GhosttyThemeColors
+    let host: Host?
+    let worktree: String?
+    let pins: [ChatPreviewPin]
+    let focusAgent: ((String) -> Void)?
+    let dismiss: () -> Void
+    @Binding var selection: Int
+    let expanded: Bool
+    let toggleSize: () -> Void
+    @State private var quickLook = QuickLookPosition()
+    @State private var error: String?
+    @State private var openingBrowser = false
+
+    private final class QuickLookPosition {
+        weak var controller: QLPreviewController?
+    }
+
+    private var index: Int { min(max(0, selection), urls.count - 1) }
+    private var usesPageView: Bool {
+        urls.contains { !$0.isFileURL || SelectableFilePreview.rendersRichText($0) }
+    }
+    private var selectedURL: URL {
+        let current = quickLook.controller?.currentPreviewItemIndex ?? index
+        return urls[urls.indices.contains(current) ? current : index]
+    }
+
+    var body: some View {
+        content
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if UIDevice.current.userInterfaceIdiom == .pad, !urls.isEmpty {
+                    controls
+                }
+            }
+            .alert("Could not open preview", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("OK") { error = nil }
+            } message: { Text(error ?? "") }
+    }
+
+    private var controls: some View {
+        HStack {
+            Button {
+                if let current = quickLook.controller?.currentPreviewItemIndex, urls.indices.contains(current) {
+                    selection = current
+                }
+                toggleSize()
+            } label: {
+                Label(expanded ? "Exit Full Screen" : "Enter Full Screen",
+                      systemImage: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            Spacer()
+            if urls[index].isFileURL, SelectableFilePreview.rendersHTML(urls[index]) {
+                Button(action: openInBrowser) {
+                    Label("Open in Browser", systemImage: "safari")
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .disabled(openingBrowser)
+            } else if urls[index].isFileURL {
+                PreviewOpenInButton(file: { selectedURL }, snapshot: snapshot) {
+                    error = "No installed app can open this file."
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(height: 44)
+            }
+        }
+        .padding(.horizontal)
+        .background(.bar)
+    }
+
+    private func openInBrowser() {
+        let url = urls[index]
+        openingBrowser = true
+        Task { [snapshot] in
+            defer {
+                withExtendedLifetime(snapshot) {}
+                openingBrowser = false
+            }
+            do { try await PreviewBrowserHandoff.open(url) }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if usesPageView {
+            let url = urls[index]
             NavigationStack {
                 TabView(selection: $selection) {
                     ForEach(urls.indices, id: \.self) { index in
@@ -56,7 +162,13 @@ struct MobilePreviewCollection: View {
             }
             .onChange(of: urls.count) { _, count in selection = min(selection, max(0, count - 1)) }
         } else {
-            NativeImagePreview(urls: urls, dismiss: dismiss)
+            NativeImagePreview(urls: urls, dismiss: dismiss) { controller in
+                quickLook.controller = controller
+                if urls.indices.contains(selection) { controller.currentPreviewItemIndex = selection }
+            }
+            .onChange(of: selection) { _, current in
+                if urls.indices.contains(current) { quickLook.controller?.currentPreviewItemIndex = current }
+            }
         }
     }
 }

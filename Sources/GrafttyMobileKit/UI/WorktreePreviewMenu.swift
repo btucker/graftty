@@ -66,7 +66,14 @@ struct WorktreePreviewMenu: View {
         .sheet(item: $presented, onDismiss: { refresh?.cancel() }) { item in
             MobilePreviewCollection(urls: item.files, snapshot: item, theme: theme, host: host, worktree: worktree, dismiss: { presented = nil })
         }
-        .onChange(of: scope) { _, _ in cancelDownload(); presented = nil }
+        .onChange(of: scope) { _, _ in
+            cancelDownload()
+            if UIDevice.current.userInterfaceIdiom != .pad { presented = nil }
+        }
+        .onChange(of: pollKey) { _, _ in presented = nil }
+        .onChange(of: gate.isUnlocked) { _, unlocked in
+            if !unlocked { presented = nil }
+        }
         .onDisappear { cancelDownload() }
         .alert("Could not open preview", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK") { error = nil }

@@ -45,6 +45,10 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
         return nil
     }
 
+    public nonisolated static func textContentType(_ mime: String, bytes: Data) -> String {
+        String(data: bytes, encoding: .utf8) == nil ? mime : mime + "; charset=utf-8"
+    }
+
     public static func rendersHTML(_ url: URL) -> Bool { mimeType(for: url) == "text/html" }
 
     public static func rendersMarkdown(_ url: URL) -> Bool {
@@ -89,7 +93,7 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
             contentType = "text/html; charset=utf-8"
         } else {
             contents = bytes
-            contentType = String(data: bytes, encoding: .utf8) == nil ? mime : mime + "; charset=utf-8"
+            contentType = textContentType(mime, bytes: bytes)
         }
         let document = isMarkdown ? markdownURL : documentURL
         let response = HTTPURLResponse(url: document, statusCode: 200, httpVersion: nil, headerFields: [
