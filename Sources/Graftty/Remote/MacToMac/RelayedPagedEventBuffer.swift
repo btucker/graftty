@@ -11,7 +11,10 @@ final class RelayedPagedEventBuffer: @unchecked Sendable {
     private static let eventLimit = 256
     private static let batchByteLimit = 256 * 1024
     private let lock = NSLock()
-    private var buffered: [PagedTerminalRelayItem] = []
+    /// Circular ring buffer for O(1) enqueue/dequeue without Array.removeFirst() shifts.
+    private var ring: [PagedTerminalRelayItem?] = []
+    private var ringHead = 0
+    private var ringCount = 0
     private var bufferedBytes = 0
     private var waiter: CheckedContinuation<PagedTerminalRelayItem?, Never>?
     private var capacityWaiter: CheckedContinuation<Void, Never>?
@@ -42,17 +45,19 @@ final class RelayedPagedEventBuffer: @unchecked Sendable {
         let bytes = Self.payloadBytes(item)
         guard bytes <= Self.byteLimit - bufferedBytes else { lock.unlock(); return .overflow }
         if case .event(.output(let data)) = item,
-           let lastBytes = buffered.last.flatMap(Self.outputByteCount),
+           ringCount > 0,
+           let tailIndex = tailIndexLocked,
+           let lastBytes = ring[tailIndex].flatMap(Self.outputByteCount),
            lastBytes <= Self.batchByteLimit - data.count {
-            // Remove the old event before appending, so its Data can grow
-            // without the queue retaining a second copy of every partial batch.
-            if case .event(.output(var batch)) = buffered.removeLast() {
+            // Take the old event out of the slot before appending, so its Data
+            // can grow in place without retaining a second copy of every partial batch.
+            if case .event(.output(var batch)) = takeTailLocked(at: tailIndex) {
                 batch.append(data)
-                buffered.append(.event(.output(batch)))
+                ring[tailIndex] = .event(.output(batch))
             }
         } else {
-            guard buffered.count < Self.eventLimit else { lock.unlock(); return .overflow }
-            buffered.append(item)
+            guard ringCount < Self.eventLimit else { lock.unlock(); return .overflow }
+            pushBackLocked(item)
         }
         bufferedBytes += bytes
         lock.unlock()
@@ -76,7 +81,7 @@ final class RelayedPagedEventBuffer: @unchecked Sendable {
     }
 
     private var hasProducerCapacity: Bool {
-        bufferedBytes <= Self.byteLimit - Self.producerHeadroom && buffered.count < Self.eventLimit
+        bufferedBytes <= Self.byteLimit - Self.producerHeadroom && ringCount < Self.eventLimit
     }
 
     private func takeCapacityWaiter() -> CheckedContinuation<Void, Never>? {
@@ -102,8 +107,8 @@ final class RelayedPagedEventBuffer: @unchecked Sendable {
     func nextItem() async -> PagedTerminalRelayItem? {
         await withCheckedContinuation { continuation in
             lock.lock()
-            if !buffered.isEmpty {
-                let item = buffered.removeFirst()
+            if ringCount > 0 {
+                let item = popFirstLocked()
                 bufferedBytes -= Self.payloadBytes(item)
                 let producer = takeCapacityWaiter()
                 lock.unlock()
@@ -141,7 +146,9 @@ final class RelayedPagedEventBuffer: @unchecked Sendable {
     func cancel() {
         lock.lock()
         finished = true
-        buffered.removeAll()
+        ring.removeAll()
+        ringHead = 0
+        ringCount = 0
         bufferedBytes = 0
         exitStatus = nil
         let waiter = self.waiter
@@ -150,6 +157,45 @@ final class RelayedPagedEventBuffer: @unchecked Sendable {
         lock.unlock()
         producer?.resume()
         waiter?.resume(returning: nil)
+    }
+
+    private var tailIndexLocked: Int? {
+        guard ringCount > 0 else { return nil }
+        return (ringHead + ringCount - 1) % ring.count
+    }
+
+    private func takeTailLocked(at index: Int) -> PagedTerminalRelayItem {
+        let item = ring[index]!
+        ring[index] = nil
+        return item
+    }
+
+    private func pushBackLocked(_ item: PagedTerminalRelayItem) {
+        if ringCount == ring.count {
+            let newCapacity = min(max(16, ring.count * 2), Self.eventLimit)
+            var grown = Array<PagedTerminalRelayItem?>(repeating: nil, count: newCapacity)
+            for offset in 0..<ringCount {
+                grown[offset] = ring[(ringHead + offset) % ring.count]
+            }
+            ring = grown
+            ringHead = 0
+        }
+        ring[(ringHead + ringCount) % ring.count] = item
+        ringCount += 1
+    }
+
+    private func popFirstLocked() -> PagedTerminalRelayItem {
+        let item = ring[ringHead]!
+        ring[ringHead] = nil
+        ringHead += 1
+        if ringHead == ring.count {
+            ringHead = 0
+        }
+        ringCount -= 1
+        if ringCount == 0 {
+            ringHead = 0
+        }
+        return item
     }
 
     private static func outputByteCount(_ item: PagedTerminalRelayItem) -> Int? {

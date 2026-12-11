@@ -148,6 +148,63 @@ struct TailcatHostDialerTests {
         )
         #expect(reported.values.count == 1)
     }
+
+    @Test("""
+    @spec REMOTE-36.22: When TailcatHostDialer sends Wake-on-LAN packets before dialing, it shall bypass cached warm peers and apply progressive per-attempt dial timeouts across Wake-on-LAN retries.
+    """)
+    func wakeDialUsesProgressiveTimeoutsAndBypassesWarmPeers() async throws {
+        let fixture = try DialerFixture()
+        var pinned = fixture.pinnedHost
+        pinned.wakeOnLAN = try WakeOnLANAdvertisement(
+            hostDeviceID: fixture.hostDeviceID,
+            targets: [WakeOnLANTarget(macAddress: "02:00:5e:00:53:01", ipv4Address: "192.168.1.20")],
+            signingKey: fixture.hostKey
+        )
+
+        let observed = DialOptionsLog()
+        _ = try await TailcatHostDialer.dial(
+            makeConnection: { ScriptedDirectLink() },
+            pinnedHost: pinned,
+            allowsWake: true,
+            savedTailcatEndpoint: { _ in fixture.endpoint },
+            dialEndpoint: { _, _ in
+                let count = observed.record(TailcatDialOptions.current)
+                if count < 3 { throw URLError(.timedOut) }
+            },
+            wake: { _ in true },
+            wakeRetryDelay: {}
+        )
+        #expect(observed.values.map(\.bypassWarmPeer) == [true, true, true])
+        #expect(observed.values.map(\.dialTimeout) == [.seconds(5), .seconds(8), .seconds(15)])
+
+        // When no wake is sent, warm peer reuse is preserved with no WoL timeout override.
+        let noWakeObserved = DialOptionsLog()
+        _ = try await TailcatHostDialer.dial(
+            makeConnection: { ScriptedDirectLink() },
+            pinnedHost: pinned,
+            allowsWake: false,
+            savedTailcatEndpoint: { _ in fixture.endpoint },
+            dialEndpoint: { _, _ in
+                _ = noWakeObserved.record(TailcatDialOptions.current)
+            },
+            wake: { _ in true },
+            wakeRetryDelay: {}
+        )
+        #expect(noWakeObserved.values == [.init(dialTimeout: nil, bypassWarmPeer: false)])
+    }
+}
+
+private final class DialOptionsLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [TailcatDialOptions] = []
+    var values: [TailcatDialOptions] { lock.withLock { storage } }
+    @discardableResult
+    func record(_ options: TailcatDialOptions) -> Int {
+        lock.withLock {
+            storage.append(options)
+            return storage.count
+        }
+    }
 }
 
 private struct DialerFixture {

@@ -202,6 +202,29 @@ struct HostServiceTests {
     }
 
     private func roster(_ request: NotificationMessage, fixture: Fixture) async throws -> TeamListDocument {
+        let reply = try await socketRequest(request, fixture: fixture)
+        guard case .teamList(let team, let members) = reply else {
+            throw HostRuntimeError.invalid("Expected a roster, received \(reply)")
+        }
+        return TeamListDocument(team: team, members: members)
+    }
+
+    @Test("@spec REMOTE-30.29: When the worker receives an MCP bridge request on its shared control socket, it shall reject it and reserve MCP forwarding for profile sockets.")
+    func sharedSocketRejectsBridge() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let service = try HostService(configuration: fixture.configuration)
+        _ = try await service.start()
+        do {
+            let key = try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 1, count: 32))
+            let peer = RemoteMacConnectionSummary.ID(deviceID: .init(value: "fixture"), fingerprint: RemoteIdentityFingerprint(of: key))
+            let reply = try await socketRequest(.mcpBridge(.init(parent: peer, request: .close(sessionID: UUID()))), fixture: fixture)
+            guard case .error = reply else { throw HostRuntimeError.invalid("Shared socket dispatched an MCP request") }
+        } catch { await service.stop(); throw error }
+        await service.stop()
+    }
+
+    private func socketRequest(_ request: NotificationMessage, fixture: Fixture) async throws -> ResponseMessage {
         let path = fixture.configuration.socketPath
         return try await Task.detached {
             let fd = socket(AF_UNIX, GrafttyPOSIX.streamSocket, 0)
@@ -223,11 +246,7 @@ struct HostServiceTests {
             let payload = try JSONEncoder().encode(request)
             try SocketIO.writeAll(fd: fd, string: String(decoding: payload, as: UTF8.self) + "\n")
             try #require(GrafttyPOSIX.shutdown(fd, Int32(SHUT_WR)) == 0)
-            let reply = try SocketResponseDecoder.decode(SocketIO.readAll(fd: fd, cap: 1_048_576)).get()
-            guard case .teamList(let team, let members) = reply else {
-                throw HostRuntimeError.invalid("Expected a roster, received \(reply)")
-            }
-            return TeamListDocument(team: team, members: members)
+            return try SocketResponseDecoder.decode(SocketIO.readAll(fd: fd, cap: 1_048_576)).get()
         }.value
     }
 

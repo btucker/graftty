@@ -14,6 +14,85 @@ import MCP
         return (policy, scope, peer)
     }
 
+    @Test("@spec REMOTE-30.27: When a grant specifies allowed tools, the broker shall expose only those tools on each list page and reject calls to all other names before forwarding.", .timeLimit(.minutes(1)), arguments: [true, false])
+    func filtersTools(allowsRead: Bool) async throws {
+        let (policy, scope, peer) = try fixture()
+        var configured = policy
+        configured.grants[0].allowedTools = allowsRead ? ["read"] : []
+        let restricted = try JSONDecoder().decode(MCPProxyPolicy.self, from: JSONEncoder().encode(configured))
+        #expect(throws: MCPProxyError.unauthorized) { try restricted.authorize(scope, peer: peer) }
+        let upstream = MCPFixtureTransport()
+        let broker = MCPProxyBroker(peer: peer, authorizeGrant: { try restricted.authorizeGrant($0, peer: $1) },
+            makeTransport: { _ in MCPProxyEndpoint(transport: upstream) })
+        let id = UUID()
+        #expect(await broker.handle(.open(sessionID: id, scope: scope)) == .opened)
+        let list = Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.utf8)
+        #expect(await broker.handle(.send(sessionID: id, message: list)) == .accepted)
+        _ = try await upstream.nextSent()
+        let denied = Data(#"{"jsonrpc":"2.0","id":"denied","method":"tools/call","params":{"name":"write"}}"#.utf8)
+        #expect(await broker.handle(.send(sessionID: id, message: denied)) == .accepted)
+        guard case .messages(let replies) = await broker.handle(.receive(sessionID: id)) else {
+            Issue.record("Expected a local JSON-RPC denial")
+            return
+        }
+        let denialData = try #require(replies.first)
+        let denial = try #require(try JSONSerialization.jsonObject(with: denialData) as? [String: Any])
+        #expect(denial["id"] as? String == "denied")
+        #expect(denial["error"] is [String: Any])
+        #expect(await upstream.sendCount == 1)
+        if allowsRead {
+            let call = Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read"}}"#.utf8)
+            #expect(await broker.handle(.send(sessionID: id, message: call)) == .accepted)
+            let data = try await upstream.nextSent()
+            let sent = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(sent["id"] as? Int == 2)
+            #expect((sent["params"] as? [String: String])?["name"] == "read")
+        }
+        // Both incoming messages fit individually. The cumulative queue fits after filtering.
+        let padding = String(repeating: "x", count: MCPProxyBroker.maximumMessageBytes / 2)
+        let notice = try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "method": "notifications/message",
+            "params": ["level": "info", "data": padding]])
+        let listReply = try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 1,
+            "result": ["tools": [["name": "read"], ["name": "write", "description": padding]], "nextCursor": "page2"]])
+        await upstream.finish(after: [notice, listReply])
+        try await upstream.waitForDisconnect()
+        guard case .messages(let page) = await broker.handle(.receive(sessionID: id)) else {
+            Issue.record("Expected the pending list response")
+            return
+        }
+        #expect(page.count == 2)
+        #expect(page.first == notice)
+        let pageData = try #require(page.last)
+        let response = try #require(try JSONSerialization.jsonObject(with: pageData) as? [String: Any])
+        let result = try #require(response["result"] as? [String: Any])
+        #expect(result["tools"] as? [[String: String]] == (allowsRead ? [["name": "read"]] : []))
+        #expect(result["nextCursor"] as? String == "page2")
+        await broker.close()
+    }
+
+    @Test func changingToolAccessInvalidatesAnOpenSession() async throws {
+        let (policy, scope, peer) = try fixture()
+        let legacy = try JSONDecoder().decode(MCPProxyPolicy.self, from: JSONEncoder().encode(policy))
+        #expect(legacy.grants[0].allowedTools == nil)
+        #expect(try legacy.authorize(scope, peer: peer) == legacy.servers[scope.serverID])
+        let current = MutableMCPPolicy(legacy)
+        let upstream = MCPFixtureTransport()
+        let broker = MCPProxyBroker(peer: peer, authorizeGrant: { try current.get().authorizeGrant($0, peer: $1) },
+            makeTransport: { _ in MCPProxyEndpoint(transport: upstream) })
+        let id = UUID()
+        #expect(await broker.handle(.open(sessionID: id, scope: scope)) == .opened)
+        current.restrictTools()
+        #expect(await broker.handle(.receive(sessionID: id)) == .error(.unauthorized))
+        await broker.close()
+    }
+
+    @Test("@spec REMOTE-30.28: When launching a stdio MCP upstream, the parent shall exclude dynamic linker variables even when the policy requests them.")
+    func excludesDynamicLinkerVariables() {
+        let keys = ["DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH", "LANG", "TOKEN"]
+        let inherited = Dictionary(uniqueKeysWithValues: keys.map { ($0, "value") })
+        #expect(MCPProxyUpstream.environment(keys: keys, inherited: inherited) == ["LANG": "value", "TOKEN": "value"])
+    }
+
     @Test("@spec REMOTE-30.2: When forwarding a worker MCP request, the parent shall require a current grant bound to the authenticated worker, repository, worktree, assignment generation, server ID, and expiry without accepting worker-supplied upstream commands, URLs, or credential configuration.")
     func scopeAuthorization() throws {
         let (policy, scope, peer) = try fixture()
@@ -50,10 +129,10 @@ import MCP
         await broker.close()
         var budget = MCPMessageBudget()
         let started = ContinuousClock.now
-        try budget.record(Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8), from: .worker, now: started)
-        try budget.record(Data(#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.utf8), from: .worker, now: started.advanced(by: .seconds(119)))
+        try budget.record(["jsonrpc": "2.0", "id": 1, "method": "ping"], from: .worker, now: started)
+        try budget.record(["jsonrpc": "2.0", "id": 2, "method": "ping"], from: .worker, now: started.advanced(by: .seconds(119)))
         #expect(budget.hasExpired(at: started.advanced(by: .seconds(120))))
-        try budget.record(Data(#"{"jsonrpc":"2.0","id":1,"result":{}}"#.utf8), from: .parent)
+        try budget.record(["jsonrpc": "2.0", "id": 1, "result": [:]], from: .parent)
         #expect(!budget.hasExpired(at: started.advanced(by: .seconds(120))))
     }
 
@@ -243,6 +322,7 @@ private final class MutableMCPPolicy: @unchecked Sendable {
     init(_ policy: MCPProxyPolicy) { self.policy = policy }
     func get() -> MCPProxyPolicy { lock.withLock { policy } }
     func revoke() { lock.withLock { policy.grants[0].revoked = true } }
+    func restrictTools() { lock.withLock { policy.grants[0].allowedTools = [] } }
     func changeServer() {
         lock.withLock { policy.servers["fixture"] = .stdio(executable: "/usr/bin/true", arguments: ["changed"], environmentKeys: []) }
     }

@@ -1,5 +1,5 @@
 import Foundation
-import GrafttyHostAgent
+@testable import GrafttyHostAgent
 import GrafttyProtocol
 import NIOConcurrencyHelpers
 import NIOCore
@@ -148,6 +148,50 @@ final class PaneControlChannelHandlerTests: XCTestCase {
             from: Data(responseBuf.readableBytesView)
         )
         XCTAssertEqual(resp, .ok)
+    }
+
+    /// @spec SSH-1.25: When a typed request channel has four unfinished mutations, the host shall close that child on the next request.
+    func testPendingRequestLimit() async throws {
+        let channel = try await Self.channel(with: PaneControlChannelHandler { _ in
+            try? await Task.sleep(for: .seconds(30))
+            return .ok
+        })
+        try await channel.connect(to: SocketAddress(unixDomainSocketPath: "test")).get()
+        for _ in 0..<4 {
+            try await channel.writeInbound(Self.frame(.close(target: "example")))
+        }
+        XCTAssertTrue(channel.isActive)
+        try await channel.writeInbound(Self.frame(.close(target: "example")))
+        XCTAssertFalse(channel.isActive)
+        _ = try? await channel.finish()
+    }
+
+    /// @spec SSH-1.26: While multiplexed RPCs are unfinished, the host shall admit new requests only within the remaining decompressed byte budget and return each reservation when its response completes.
+    func testMultiplexedByteBudget() async throws {
+        let payload = try JSONEncoder().encode(PaneControlRequest.close(target: "example"))
+        func frame() -> ByteBuffer {
+            let envelope = TeamRPCEnvelope(kind: .request, requestID: UUID(), payload: payload)
+            return ByteBuffer(bytes: envelope.encodeBinary())
+        }
+        let gate = NIOLockedValueBox(false)
+        let handler = MultiplexedRequestHandler<PaneControlRequest, PaneControlResponse>(
+            maximumInFlightBytes: frame().readableBytes * 2
+        ) { _ in
+            if gate.withLockedValue({ $0 }) { try? await Task.sleep(for: .seconds(30)) }
+            return .ok
+        }
+        let channel = NIOAsyncTestingChannel()
+        try await channel.pipeline.addHandler(handler).get()
+        try await channel.connect(to: SocketAddress(unixDomainSocketPath: "test")).get()
+        try await channel.writeInbound(frame())
+        _ = try await channel.waitForOutboundWrite(as: ByteBuffer.self)
+        gate.withLockedValue { $0 = true }
+        try await channel.writeInbound(frame())
+        try await channel.writeInbound(frame())
+        XCTAssertTrue(channel.isActive)
+        try await channel.writeInbound(frame())
+        XCTAssertFalse(channel.isActive)
+        _ = try? await channel.finish()
     }
 
     // MARK: - helpers

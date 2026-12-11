@@ -1,10 +1,11 @@
 import CryptoKit
 import Foundation
 @testable import GrafttyHostAgent
-import GrafttyKit
+@testable import GrafttyKit
 import GrafttyProtocol
 import NIOCore
 import NIOEmbedded
+import NIOPosix
 import NIOSSH
 import Testing
 
@@ -125,5 +126,61 @@ struct SSHPendingEnrollmentTests {
         #expect(recorder.asked == 2)
         recorder.cancels.forEach { $0() }
         release.finish()
+    }
+
+    @Test("@spec PERF-1.70: When SSHUserAuthDelegate handles a public-key auth request on a cold TrustedPeerStore cache over a live NIO event loop, the host shall execute the blocking store lookup off the event loop and serve subsequent warm lookups from cache without disk reads.", .timeLimit(.minutes(1)))
+    func coldLookupRunsOffEventLoopAndWarmLookupHitsCache() async throws {
+        let dir = SSHUserAuthTestSupport.tempDir(prefix: "offloop-auth")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let key = Curve25519.Signing.PrivateKey()
+        let peer = SSHUserAuthTestSupport.makePeer(key: key, kind: .mac)
+        try TrustedPeerStore(directory: dir).add(peer)
+
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        defer { Task { try? await group.shutdownGracefully() } }
+        let loop = group.next()
+
+        final class Probe: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _reads = 0
+            private var _onEventLoop: [Bool] = []
+            var reads: Int { lock.withLock { _reads } }
+            var onEventLoop: [Bool] { lock.withLock { _onEventLoop } }
+            func record(inLoop: Bool) {
+                lock.withLock {
+                    _reads += 1
+                    _onEventLoop.append(inLoop)
+                }
+            }
+        }
+
+        let probe = Probe()
+        let store = TrustedPeerStore(directory: dir, readData: { url in
+            probe.record(inLoop: loop.inEventLoop)
+            return try Data(contentsOf: url)
+        })
+        let delegate = SSHUserAuthDelegate(store: store)
+        let publicKey = NIOSSHPrivateKey(ed25519Key: key).publicKey
+
+        func authenticate() async throws -> NIOSSHUserAuthenticationOutcome {
+            let promise = loop.makePromise(of: NIOSSHUserAuthenticationOutcome.self)
+            loop.execute {
+                delegate.requestReceived(
+                    request: .init(username: "graftty", serviceName: "ssh-connection", request: .publicKey(.init(publicKey: publicKey))),
+                    responsePromise: promise
+                )
+            }
+            return try await promise.futureResult.get()
+        }
+
+        // First auth misses cache and must execute disk read off the NIO EventLoop.
+        #expect(SSHUserAuthTestSupport.isSuccess(try await authenticate()))
+        #expect(probe.reads == 1)
+        #expect(probe.onEventLoop == [false])
+
+        // Second auth hits the stat-validated cache with zero disk reads.
+        #expect(SSHUserAuthTestSupport.isSuccess(try await authenticate()))
+        #expect(probe.reads == 1)
     }
 }

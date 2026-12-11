@@ -75,4 +75,31 @@ struct RemoteWorktreeDrawingTests {
         #expect(color.greenComponent < 0.2)
         #expect(color.blueComponent < 0.2)
     }
+
+    @Test("@spec PERF-1.79: When SidebarHostController loads remote SVG worktree drawings, it shall render locally and cache the PNG without redundant re-encoding, and skip already-cached revisions on subsequent refreshes.")
+    func locallyRenderedRemoteSVGDrawingSkipsRedundantFetchAndReencode() async throws {
+        let controller = SidebarHostController(iconCacheDirectory: nil, drawingCacheDirectory: nil)
+        let svg = "<svg viewBox='0 0 96 64'><circle cx='48' cy='32' r='20' fill='primary' stroke='ink' stroke-width='2.5'/></svg>"
+        let hue = 120.0
+        let revision = WorktreeDrawingSVG.revision(svg: try WorktreeDrawingSVG.validate(svg), hue: hue)
+        let row = row(revision: revision)
+
+        var requestCount = 0
+        await controller.loadRemoteDrawings([row]) { request in
+            requestCount += 1
+            #expect(request == .worktreeIcon(worktreeID: row.path, revision: revision, preferSVG: true))
+            return .worktreeDrawing(svg: svg, hue: hue)
+        }
+        #expect(requestCount == 1)
+        let cached = try #require(controller.remoteDrawingData(for: row))
+        #expect(!cached.isEmpty)
+        #expect(!controller.remoteDrawingCache.needsLoad(revision: revision))
+
+        // Subsequent call with already-cached revision does zero fetches.
+        await controller.loadRemoteDrawings([row]) { _ in
+            requestCount += 1
+            return .worktreeDrawing(svg: svg, hue: hue)
+        }
+        #expect(requestCount == 1)
+    }
 }

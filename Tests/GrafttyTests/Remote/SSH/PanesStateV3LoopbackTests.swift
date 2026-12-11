@@ -13,6 +13,17 @@ import Testing
 
 @Suite("PanesStateV3Loopback", .serialized)
 struct PanesStateV3LoopbackTests {
+    @Test("@spec REMOTE-37.9: When a viewer advertises peer IDs absent from host relay data, the broker shall omit them from shared snapshot fetch exclusions.")
+    func unknownRelayIDsDoNotAffectFetch() async {
+        let broker = PanesStateV3Broker { _ in .snapshot([], sidebar: nil) }
+        let unknown = RemoteDeviceID(value: "unknown")
+        let handle = await broker.subscribe(.init(directDeviceIDs: [unknown])) { _ in }
+        #expect(await broker.commonExcludedDeviceIDs.isEmpty)
+        await handle.updateHello(.init(lastRevision: "same", directDeviceIDs: [unknown]))
+        #expect(await broker.commonExcludedDeviceIDs.isEmpty)
+        handle.cancel()
+    }
+
     @Test("@spec REMOTE-37.6: When updated peers connect over SSH, panes-state-v3 shall negotiate with automatic fallback to panes-state-v2z, stream single-worktree deltas, resume unchanged reconnects from HostSnapshotCache with zero worktree bytes, resync on unknown revisions, serve on-demand WorktreeDetail RPCs, and exclude directly-connected peer origins from relayed feeds.", .timeLimit(.minutes(1)))
     func v3EndToEndLoopbackAndFallback() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-v3-\(UUID().uuidString)", isDirectory: true)

@@ -9,9 +9,60 @@ import Foundation
 /// Persists decoded project icons and worktree drawings across app cold launches
 /// so clients avoid re-fetching megabytes of static assets on every start.
 public struct DiskRevisionCache: Sendable {
+    private final class PruneState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var estimatedEntryCount: Int?
+        private var isScanning = false
+        private var writesDuringScan = 0
+        private var scanCount: Int = 0
+
+        var directoryScanCount: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return scanCount
+        }
+
+        func beginScanIfNeeded(maxEntries: Int) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if isScanning {
+                writesDuringScan += 1
+                return false
+            }
+            guard let count = estimatedEntryCount else {
+                isScanning = true
+                writesDuringScan = 0
+                return true
+            }
+            let next = count + 1
+            estimatedEntryCount = next
+            if next > maxEntries {
+                isScanning = true
+                writesDuringScan = 0
+                return true
+            }
+            return false
+        }
+
+        func finishScan(remainingCount: Int?) {
+            lock.lock()
+            defer { lock.unlock() }
+            isScanning = false
+            if let remainingCount {
+                scanCount &+= 1
+                estimatedEntryCount = remainingCount + writesDuringScan
+            }
+            writesDuringScan = 0
+        }
+    }
+
     public let directory: URL
     public let maxEntries: Int
     public let maxEntryBytes: Int
+    private let pruneState = PruneState()
+
+    /// Diagnostic counter for tests verifying amortized directory scans on writes.
+    var directoryScanCount: Int { pruneState.directoryScanCount }
 
     public init(directory: URL, maxEntries: Int = 256, maxEntryBytes: Int = 262_144) {
         self.directory = directory
@@ -43,9 +94,19 @@ public struct DiskRevisionCache: Sendable {
     public func write(_ data: Data, revision: String) {
         guard !data.isEmpty, data.count <= maxEntryBytes, let url = fileURL(for: revision) else { return }
         let fm = FileManager.default
+        if let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int,
+           size > 0, size <= maxEntryBytes {
+            return
+        }
         try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? data.write(to: url, options: .atomic)
-        pruneIfNeeded(fileManager: fm)
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            return
+        }
+        if pruneState.beginScanIfNeeded(maxEntries: maxEntries) {
+            pruneIfNeeded(fileManager: fm)
+        }
     }
 
     private func fileURL(for revision: String) -> URL? {
@@ -60,18 +121,30 @@ public struct DiskRevisionCache: Sendable {
     }
 
     private func pruneIfNeeded(fileManager fm: FileManager) {
+        var recordedCount: Int?
+        defer { pruneState.finishScan(remainingCount: recordedCount) }
         guard let urls = try? fm.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [.contentModificationDateKey],
             options: [.skipsHiddenFiles]
-        ), urls.count > maxEntries else { return }
-        let sorted = urls.sorted { lhs, rhs in
-            let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            return lDate < rDate
+        ) else { return }
+        guard urls.count > maxEntries else {
+            recordedCount = urls.count
+            return
         }
-        for stale in sorted.prefix(urls.count - maxEntries) {
-            try? fm.removeItem(at: stale)
+        let targetCount = maxEntries >= 8 ? max(1, (maxEntries * 7) / 8) : max(0, maxEntries)
+        let dated: [(url: URL, date: Date)] = urls.map { url in
+            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return (url, date)
         }
+        let sorted = dated.sorted { $0.date < $1.date }
+        let removeCount = max(0, urls.count - targetCount)
+        var removed = 0
+        for stale in sorted.prefix(removeCount) {
+            if (try? fm.removeItem(at: stale.url)) != nil {
+                removed += 1
+            }
+        }
+        recordedCount = urls.count - removed
     }
 }

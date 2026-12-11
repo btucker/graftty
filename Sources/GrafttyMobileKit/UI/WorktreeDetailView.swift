@@ -101,10 +101,10 @@ public struct WorktreeDetailView: View {
             worktreePath: baseWorktree.path,
             detailRevision: baseWorktree.sidebar?.detailRevision,
             isReady: LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked),
-            isLive: feed?.state.isLive(host.id) == true
+            isLive: feed?.isLive(host.id) == true
         )) {
             guard LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked),
-                  feed?.state.isLive(host.id) == true else { return }
+                  feed?.isLive(host.id) == true else { return }
             await feed?.ensureDetailLoaded(for: baseWorktree, on: host)
         }
         .task(id: ConfigurationKey(

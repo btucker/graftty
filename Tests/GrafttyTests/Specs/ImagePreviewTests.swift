@@ -179,12 +179,14 @@ struct ImagePreviewTests {
     @Test("@spec IMAGE-1.13: When an image request reaches the application, it shall offer validated bytes with explicit file preview intent and recipient metadata to its iOS pane leader and leave the host tray unchanged, retain previews without an available leader for manual worktree browsing, and reject unmappable recipients and invalid origins before publication.")
     func applicationRoutesMobileWithoutHostTray() async throws {
         let store = RemoteOpenStore()
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
-        defer { try? FileManager.default.removeItem(at: url) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("preview.png")
         let bytes = try #require(NSBitmapImageRep(cgImage: try fixture()).representation(using: .png, properties: [:]))
         try bytes.write(to: url)
         let pane = PaneSlotID(id: UUID()), session = PaneSessionID(id: UUID())
-        var worktree = WorktreeEntry(path: "/image-tests/\(UUID().uuidString)", branch: "test")
+        var worktree = WorktreeEntry(path: directory.path, branch: "test")
         worktree.splitTree = SplitTree(root: .leaf(pane))
         worktree.paneSessions[pane] = session
         let state = AppState(repos: [RepoEntry(path: "/image-tests", displayName: "Image", worktrees: [worktree])])

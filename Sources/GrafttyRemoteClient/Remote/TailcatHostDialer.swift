@@ -29,6 +29,10 @@ public enum TailcatHostDialer {
     public typealias Wake = @Sendable ([WakeOnLANTarget]) async -> Bool
 
     public static let defaultWake: Wake = { await WakeOnLANClient.send($0) }
+    /// Progressive per-attempt Tailcat dial timeouts used after sending
+    /// Wake-on-LAN magic packets so sleeping hosts do not stall for 30 s per
+    /// attempt.
+    public static let defaultWakeDialTimeouts: [Duration] = [.seconds(5), .seconds(8), .seconds(15)]
 
     /// Reads the Tailcat endpoint saved for a host. Nil where Tailcat
     /// Keychain storage is unavailable.
@@ -61,6 +65,7 @@ public enum TailcatHostDialer {
         dialEndpoint: (Link, TailcatEndpoint) async throws -> Void,
         wake: Wake = TailcatHostDialer.defaultWake,
         wakeRetryDelay: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) },
+        wakeDialTimeouts: [Duration] = defaultWakeDialTimeouts,
         connectedAt now: () -> Date = { Date() },
         isolation: isolated (any Actor)? = #isolation,
         checkpoint: () throws -> Void = {}
@@ -74,6 +79,7 @@ public enum TailcatHostDialer {
             dialEndpoint: dialEndpoint,
             wake: wake,
             wakeRetryDelay: wakeRetryDelay,
+            wakeDialTimeouts: wakeDialTimeouts,
             connectedAt: now,
             isolation: isolation,
             checkpoint: checkpoint
@@ -88,6 +94,7 @@ public enum TailcatHostDialer {
         dialEndpoint: (any DirectHostLink, TailcatEndpoint) async throws -> Void,
         wake: Wake = TailcatHostDialer.defaultWake,
         wakeRetryDelay: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) },
+        wakeDialTimeouts: [Duration] = defaultWakeDialTimeouts,
         connectedAt now: () -> Date = { Date() },
         isolation: isolated (any Actor)? = #isolation,
         checkpoint: () throws -> Void = {}
@@ -101,6 +108,7 @@ public enum TailcatHostDialer {
             dialEndpoint: dialEndpoint,
             wake: wake,
             wakeRetryDelay: wakeRetryDelay,
+            wakeDialTimeouts: wakeDialTimeouts,
             connectedAt: now,
             isolation: isolation,
             checkpoint: checkpoint
@@ -116,6 +124,7 @@ public enum TailcatHostDialer {
         dialEndpoint: (Link, TailcatEndpoint) async throws -> Void,
         wake: Wake,
         wakeRetryDelay: @Sendable () async throws -> Void,
+        wakeDialTimeouts: [Duration],
         connectedAt now: () -> Date,
         isolation: isolated (any Actor)?,
         checkpoint: () throws -> Void
@@ -134,9 +143,11 @@ public enum TailcatHostDialer {
             sentWake = await wake(wakeOnLAN.targets)
         }
 
-        let maxAttempts = sentWake ? 3 : 1
+        let attemptTimeouts: [Duration?] = sentWake
+            ? (wakeDialTimeouts.isEmpty ? Self.defaultWakeDialTimeouts : wakeDialTimeouts).map { Optional($0) }
+            : [nil]
         var lastError: (any Error)?
-        for attempt in 0..<maxAttempts {
+        for (attempt, attemptTimeout) in attemptTimeouts.enumerated() {
             try Task.checkCancellation()
             if attempt > 0 {
                 try await wakeRetryDelay()
@@ -145,7 +156,15 @@ public enum TailcatHostDialer {
             }
             let connection = makeConnection()
             do {
-                try await dialEndpoint(connection, endpoint)
+                if sentWake {
+                    try await TailcatDialOptions.$current.withValue(
+                        TailcatDialOptions(dialTimeout: attemptTimeout, bypassWarmPeer: true)
+                    ) {
+                        try await dialEndpoint(connection, endpoint)
+                    }
+                } else {
+                    try await dialEndpoint(connection, endpoint)
+                }
                 try checkpoint()
                 var refreshed = pinnedHost
                 refreshed.lastConnectedAt = now()

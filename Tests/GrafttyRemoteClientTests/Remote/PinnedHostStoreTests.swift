@@ -489,4 +489,54 @@ struct PinnedHostStoreTests {
         #expect(afterRecovery.count == 1, "Expected one host after recovery add")
         #expect(afterRecovery[0].displayName == "After Recovery")
     }
+
+    @Test("@spec PERF-1.69: When PinnedHostStore reads an unchanged store file, the application shall serve lookups from a stat(2)-validated in-memory cache without re-reading disk and shall immediately reload when the file changes externally.")
+    func statValidatedCacheHitsAndInvalidatesOnExternalWrite() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            var count: Int { lock.withLock { value } }
+            func increment() { lock.withLock { value += 1 } }
+        }
+
+        let writerReads = Counter()
+        let writer = PinnedHostStore(directory: dir, readData: { url in
+            writerReads.increment()
+            return try Data(contentsOf: url)
+        })
+        let hostA = makeHost(name: "Host A")
+        try writer.add(hostA)
+        let readsAfterAdd = writerReads.count
+        #expect(try writer.get(id: hostA.id)?.id == hostA.id)
+        #expect(try writer.get(fingerprint: hostA.fingerprint)?.id == hostA.id)
+        #expect(try writer.list().map(\.id) == [hostA.id])
+        #expect(writerReads.count == readsAfterAdd)
+
+        let readerReads = Counter()
+        let reader = PinnedHostStore(directory: dir, readData: { url in
+            readerReads.increment()
+            return try Data(contentsOf: url)
+        })
+        #expect(try reader.get(id: hostA.id)?.id == hostA.id)
+        #expect(readerReads.count == 1)
+        #expect(try reader.get(fingerprint: hostA.fingerprint)?.id == hostA.id)
+        #expect(try reader.list().count == 1)
+        #expect(readerReads.count == 1)
+
+        // External write via a separate handle invalidates reader's stat stamp immediately.
+        let external = PinnedHostStore(directory: dir)
+        let hostB = makeHost(name: "Host B")
+        try external.add(hostB)
+        #expect(try reader.get(id: hostB.id)?.id == hostB.id)
+        #expect(readerReads.count == 2)
+        #expect(try reader.list().count == 2)
+        #expect(readerReads.count == 2)
+
+        try external.remove(id: hostA.id)
+        #expect(try reader.get(id: hostA.id) == nil)
+        #expect(readerReads.count == 3)
+    }
 }

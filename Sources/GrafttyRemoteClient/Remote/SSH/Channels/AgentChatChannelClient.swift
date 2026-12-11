@@ -12,6 +12,10 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     static let unsupported = "Chat is not available from the host that runs this agent. The terminal is still available."
     static let unreachable = "Chat could not reach the host that runs this agent. The terminal is still available."
 
+    // Snapshots and resume replies can contain hundreds of conversation rows.
+    private static let maximumResponseBytes = WireCompression.defaultMaximumOutputBytes
+    private static let maximumUpdateBytes = 8 << 20
+
     private enum ClientError: Error { case closed, rejected, timedOut }
 
     private let parentChannel: Channel
@@ -60,7 +64,9 @@ public final class AgentChatChannelClient: @unchecked Sendable {
             parentChannel: parentChannel,
             parentHandler: parentHandler,
             subsystem: subsystem,
+            maximumBufferSize: Self.maximumResponseBytes + 16,
             compressed: compressed,
+            maxDecompressedBytes: Self.maximumResponseBytes,
             // A failed open must not take the whole link down with it.
             closeParentOnOpenTimeout: false,
             reply: .acknowledged(timeout: subsystemReplyTimeout),
@@ -100,7 +106,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
                 return .unavailable(Self.unreachable)
             }
         }
-        let (stream, continuation) = AsyncStream<AgentChatUpdate>.makeStream()
+        let (stream, continuation) = AsyncStream<AgentChatUpdate>.makeStream(bufferingPolicy: .bufferingOldest(8))
         let accepted = lock.withLock { () -> Bool in
             guard !closed, activeChannel != nil else { return false }
             updates = continuation
@@ -230,7 +236,13 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         let key: String
         switch message {
         case .update(let update):
-            lock.withLock { updates }?.yield(update)
+            guard bytes.count <= Self.maximumUpdateBytes else {
+                close()
+                return
+            }
+            if case .dropped = lock.withLock({ updates })?.yield(update) {
+                close()
+            }
             return
         case .snapshot, .resumed, .unavailable: key = "open"
         case .submitted(let submissionID, _): key = "submit:\(submissionID)"

@@ -5,6 +5,7 @@ import GrafttyKit
 import GrafttyProtocol
 import GrafttyRemoteClient
 import GrafttyTailcat
+import Observation
 
 enum RemoteMacPairingSaveResult: Sendable {
     case paired(PinnedHost)
@@ -34,13 +35,32 @@ final class RemoteMacsModel: ObservableObject {
     @Published private(set) var savedRemoteMacs: [RemoteMac] = []
     let worktreeDetails = WorktreeDetailCache()
     let downstreamConnections = DownstreamHostConnections<RemoteMacIdentity>()
-    @Published private var pairedHosts: [RemoteDeviceID: PinnedHost] = [:]
+    /// Narrow `@Observable` store of paired device kinds so `MainWindow`'s
+    /// remote-host placeholder updates without observing `RemoteMacsModel`.
+    @Observable @MainActor
+    final class PairedHostKindCache {
+        struct Entry: Equatable {
+            let fingerprint: RemoteIdentityFingerprint
+            let kind: RemoteDeviceKind
+        }
+        var byDeviceID: [RemoteDeviceID: Entry] = [:]
+    }
+    let pairedHostKinds = PairedHostKindCache()
+    @Published private var pairedHosts: [RemoteDeviceID: PinnedHost] = [:] {
+        didSet {
+            let next = pairedHosts.mapValues { PairedHostKindCache.Entry(fingerprint: $0.fingerprint, kind: $0.kind) }
+            if pairedHostKinds.byDeviceID != next {
+                pairedHostKinds.byDeviceID = next
+            }
+        }
+    }
     private let maintenancePins: PinnedHostStore
     private let hostSnapshotCache: HostSnapshotCache
     private let clearTailcatEndpoint: @Sendable (RemoteIdentityFingerprint) throws -> Void
     private let wakeableHostIDsProvider: @Sendable () -> Set<RemoteDeviceID>
     @Published private var wakeableHostIDs: Set<RemoteDeviceID> = []
     @Published private var hostSnapshots: [RemoteDeviceID: HostSnapshotCache.Snapshot] = [:]
+    private var loadedHostSnapshotIDs: Set<RemoteDeviceID> = []
     private var hostSnapshotSavedAt: [RemoteDeviceID: Date] = [:]
     private var pinGeneration: UInt64 = 0
     @Published private(set) var worktreePanesByRemote: [RemoteMacIdentity: [WorktreePanes]] = [:]
@@ -49,6 +69,9 @@ final class RemoteMacsModel: ObservableObject {
         [RemoteMacIdentity: [RemoteRepositoryInfo]] = [:]
     @Published private(set) var notificationActivation:
         RemoteNotificationEvent?
+    /// Fired after `notificationActivation` is stored so windows that do not
+    /// subscribe to `objectWillChange` still activate clicked remote notifications.
+    let notificationActivationDidChange = PassthroughSubject<RemoteNotificationEvent, Never>()
 
     private let store: RemoteMacStore
     private let conversationBackup: DelegatedConversationBackup?
@@ -156,6 +179,9 @@ final class RemoteMacsModel: ObservableObject {
         registry.onTailcatEndpointLearned = { [weak self] identity in
             self?.useTailcat(for: identity)
         }
+        registry.onWakeOnLANLearned = { [weak self] _ in
+            Task { await self?.refreshWakeableHostIDs() }
+        }
         registry.onPaneSnapshot = { [weak self] identity, snapshot in
             self?.applyPaneSnapshot(snapshot, from: identity)
         }
@@ -210,13 +236,37 @@ final class RemoteMacsModel: ObservableObject {
         savedRemoteMacs = store.remoteMacs
         await refreshWakeableHostIDs()
         let savedIDs = Set(savedRemoteMacs.map(\.id))
-        for id in hostSnapshots.keys where !savedIDs.contains(id) {
+        let removedSnapshotIDs = hostSnapshots.keys.filter { !savedIDs.contains($0) }
+        loadedHostSnapshotIDs.formIntersection(savedIDs)
+        for id in removedSnapshotIDs {
             hostSnapshots[id] = nil
             hostSnapshotSavedAt[id] = nil
-            hostSnapshotCache.remove(hostID: id)
         }
-        for remoteMac in savedRemoteMacs where hostSnapshots[remoteMac.id] == nil && wakeableHostIDs.contains(remoteMac.id) {
-            hostSnapshots[remoteMac.id] = hostSnapshotCache.load(hostID: remoteMac.id)
+        var seenLoadIDs: Set<RemoteDeviceID> = []
+        let idsToLoad = savedRemoteMacs.map(\.id).filter {
+            hostSnapshots[$0] == nil && wakeableHostIDs.contains($0) && !loadedHostSnapshotIDs.contains($0) && seenLoadIDs.insert($0).inserted
+        }
+        if !removedSnapshotIDs.isEmpty || !idsToLoad.isEmpty {
+            let cache = hostSnapshotCache
+            let loaded = await Task.detached(priority: .utility) {
+                for id in removedSnapshotIDs {
+                    cache.remove(hostID: id)
+                }
+                var results: [RemoteDeviceID: HostSnapshotCache.Snapshot] = [:]
+                for id in idsToLoad {
+                    if let snapshot = cache.load(hostID: id) {
+                        results[id] = snapshot
+                    }
+                }
+                return results
+            }.value
+            let currentSavedIDs = Set(store.remoteMacs.map(\.id))
+            for id in idsToLoad where currentSavedIDs.contains(id) {
+                loadedHostSnapshotIDs.insert(id)
+                if hostSnapshots[id] == nil, let snapshot = loaded[id] {
+                    hostSnapshots[id] = snapshot
+                }
+            }
         }
         for remoteMac in savedRemoteMacs {
             let identity = RemoteMacIdentity(remoteMac)
@@ -233,7 +283,7 @@ final class RemoteMacsModel: ObservableObject {
 
     private func recoverPaneFeed(identity: RemoteMacIdentity, reason: String) {
         paneFeedFailures[identity] = reason
-        refreshRelayRoutes()
+        relayRouter.evictHost(identity)
         guard paneFeedRecoveries[identity] == nil else { return }
         let id = UUID()
         let registry = connectionRegistry
@@ -638,8 +688,11 @@ final class RemoteMacsModel: ObservableObject {
             NSLog("[Graftty] could not delete a removed host's saved Tailcat endpoint: %@", String(describing: error))
         }
         if !sharesDeviceID {
-            hostSnapshotCache.remove(hostID: remote.id)
+            let cache = hostSnapshotCache
+            let removedID = remote.id
+            await Task.detached(priority: .utility) { cache.remove(hostID: removedID) }.value
             hostSnapshots[remote.id] = nil
+            loadedHostSnapshotIDs.remove(remote.id)
             hostSnapshotSavedAt[remote.id] = nil
             connectionRegistry.clearResumeSeed(for: remote.id)
             worktreeDetails.removeEntries(matchingPrefix: "\(remote.id.value)\u{0}")
@@ -657,6 +710,7 @@ final class RemoteMacsModel: ObservableObject {
 
     func activateRemoteNotification(_ event: RemoteNotificationEvent) {
         notificationActivation = event
+        notificationActivationDidChange.send(event)
     }
 
     func consumeRemoteNotificationActivation() {
@@ -668,6 +722,9 @@ final class RemoteMacsModel: ObservableObject {
         sessionName: String,
         preferPaged: Bool = MacPagedTerminalRenderer.isSupported,
         initialGrid: DisplayGrid? = nil,
+        hello: TerminalAttachHello? = nil,
+        visibility: TerminalVisibility? = nil,
+        resume: TerminalResumeCursor? = nil,
         passThroughBinaryPaging: Bool = false
     ) async throws -> any WebSocketClient & Sendable {
         try await connectionRegistry.openTerminalSession(
@@ -675,6 +732,9 @@ final class RemoteMacsModel: ObservableObject {
             sessionName: sessionName,
             preferPaged: preferPaged,
             initialGrid: initialGrid,
+            hello: hello,
+            visibility: visibility,
+            resume: resume,
             passThroughBinaryPaging: passThroughBinaryPaging
         )
     }
@@ -1285,7 +1345,11 @@ final class RemoteMacsModel: ObservableObject {
         Task.detached(priority: .utility) { try? cache.save(hostID: mac.id, projects: projects, rows: rows) }
     }
 
-    func notificationProjectIdentity(for event: RemoteNotificationEvent) async -> (SidebarProject, Data?)? {
+    func notificationProjectIdentity(
+        for event: RemoteNotificationEvent,
+        iconCache: ProjectIconCache? = nil
+    ) async -> (SidebarProject, Data?)? {
+        let iconCache = iconCache ?? SidebarHostController.shared.remoteIconCache
         guard let fallback = event.identityProject else { return nil }
         guard let mac = savedRemoteMacs.first(where: { mac in
             event.originFingerprint == RemoteMacIdentity(mac).fingerprint
@@ -1294,12 +1358,21 @@ final class RemoteMacsModel: ObservableObject {
         var project = snapshot?.projects.first { $0.id == fallback.id } ?? fallback
         for _ in 0..<2 {
             guard let revision = project.iconRevision else { return (project, nil) }
+            let cacheKey = ProjectIconCache.Key(projectID: project.id, owner: project.owner?.deviceID ?? mac.id)
+            if let cached = iconCache.cachedIcon(forKey: cacheKey, revision: revision) {
+                return (project, cached)
+            }
             let response = try? await sendWorktreeManagement(identity: RemoteMacIdentity(mac),
                 request: .projectIcon(repositoryID: project.repositoryID, revision: revision))
             let current = await sidebarSnapshot(for: mac)?.projects.first { $0.id == fallback.id } ?? project
             project = current
             if current.iconRevision != revision { continue }
-            if case .icon(let data) = response { return (current, data.flatMap { PNGThumbnail.projectIcon($0, revision: revision) }) }
+            if case .icon(let data?) = response {
+                let thumbnail = await Task.detached(priority: .utility) {
+                    PNGThumbnail.projectIcon(data, revision: revision)
+                }.value
+                return (current, thumbnail)
+            }
             return (current, nil)
         }
         return (project, nil)
@@ -1647,17 +1720,13 @@ final class RemoteMacsModel: ObservableObject {
         return worktreePanesByRemote[identity]?.first { $0.path == worktree.path } ?? worktree
     }
 
-    private func refreshRelayRoutes() {
-        _ = relayRouter.promotedWorktrees(
-            snapshots: healthyWorktreeSnapshots,
-            remoteMacs: savedRemoteMacs
-        )
-    }
-
     private func relayedTerminalClient(
         alias: String,
         preferPaged: Bool,
         initialGrid: DisplayGrid?,
+        hello: TerminalAttachHello? = nil,
+        visibility: TerminalVisibility? = nil,
+        resume: TerminalResumeCursor? = nil,
         passThroughBinaryPaging: Bool = false
     ) async throws -> any WebSocketClient & Sendable {
         guard let target = relayRouter.resolvePane(alias),
@@ -1672,22 +1741,90 @@ final class RemoteMacsModel: ObservableObject {
             sessionName: target.sessionName,
             preferPaged: preferPaged,
             initialGrid: initialGrid,
+            hello: hello,
+            visibility: visibility,
+            resume: resume,
             passThroughBinaryPaging: passThroughBinaryPaging
         )
     }
 
-    func openRelayedTerminal(alias: String, initialGrid: DisplayGrid? = nil) async throws -> RelayedTerminalByteStream {
-        RelayedTerminalByteStream(client: try await relayedTerminalClient(alias: alias, preferPaged: false, initialGrid: initialGrid))
+    private func openRelayedTerminalClient(
+        alias: String,
+        preferPaged: Bool,
+        initialGrid: DisplayGrid?,
+        visibility: TerminalVisibility?,
+        resume: TerminalResumeCursor?,
+        passThroughBinaryPaging: Bool
+    ) async throws -> (
+        client: any WebSocketClient & Sendable,
+        displayClientID: DisplayClientID,
+        grid: DisplayGrid,
+        visibility: TerminalVisibility
+    ) {
+        let displayClientID = DisplayClientID(UUID().uuidString)
+        let grid = initialGrid ?? .daemonFallback
+        let effectiveVisibility = visibility ?? .visible
+        let hello = TerminalAttachHello(
+            clientID: displayClientID,
+            kind: .mac,
+            role: .interactive,
+            visible: effectiveVisibility == .visible,
+            cols: grid.cols,
+            rows: grid.rows
+        )
+        let client = try await relayedTerminalClient(
+            alias: alias,
+            preferPaged: preferPaged,
+            initialGrid: initialGrid,
+            hello: hello,
+            visibility: effectiveVisibility,
+            resume: resume,
+            passThroughBinaryPaging: passThroughBinaryPaging
+        )
+        return (client, displayClientID, grid, effectiveVisibility)
     }
 
-    func openRelayedPagedTerminal(alias: String, initialGrid: DisplayGrid? = nil) async throws -> RelayedPagedTerminalStream {
-        try RelayedPagedTerminalStream(
-            client: await relayedTerminalClient(
-                alias: alias,
-                preferPaged: true,
-                initialGrid: initialGrid,
-                passThroughBinaryPaging: true
-            )
+    func openRelayedTerminal(
+        alias: String,
+        initialGrid: DisplayGrid? = nil,
+        visibility: TerminalVisibility? = nil,
+        resume: TerminalResumeCursor? = nil
+    ) async throws -> RelayedTerminalByteStream {
+        let opened = try await openRelayedTerminalClient(
+            alias: alias,
+            preferPaged: false,
+            initialGrid: initialGrid,
+            visibility: visibility,
+            resume: resume,
+            passThroughBinaryPaging: false
+        )
+        return RelayedTerminalByteStream(
+            client: opened.client,
+            displayClientID: opened.displayClientID,
+            initialGrid: opened.grid,
+            initialVisibility: opened.visibility
+        )
+    }
+
+    func openRelayedPagedTerminal(
+        alias: String,
+        initialGrid: DisplayGrid? = nil,
+        visibility: TerminalVisibility? = nil,
+        resume: TerminalResumeCursor? = nil
+    ) async throws -> RelayedPagedTerminalStream {
+        let opened = try await openRelayedTerminalClient(
+            alias: alias,
+            preferPaged: true,
+            initialGrid: initialGrid,
+            visibility: visibility,
+            resume: resume,
+            passThroughBinaryPaging: true
+        )
+        return try RelayedPagedTerminalStream(
+            client: opened.client,
+            displayClientID: opened.displayClientID,
+            initialGrid: opened.grid,
+            initialVisibility: opened.visibility
         )
     }
 
@@ -1700,7 +1837,7 @@ final class RemoteMacsModel: ObservableObject {
             repositoriesByRemote[identity] = nil
         }
         resetNotificationSnapshot(for: identity)
-        refreshRelayRoutes()
+        relayRouter.evictHost(identity)
         if removedPanes {
             worktreePanesDidChange.send(worktreePanesByRemote)
         }
@@ -1714,7 +1851,8 @@ final class RemoteMacsModel: ObservableObject {
         if recoveredFeed {
             paneFeedFailures[identity] = nil
         }
-        let ownerLabel = savedRemoteMacs.first { RemoteMacIdentity($0) == identity }?.label ?? identity.id.value
+        let remoteMac = savedRemoteMacs.first { RemoteMacIdentity($0) == identity }
+        let ownerLabel = remoteMac?.label ?? identity.id.value
         let normalized = snapshot.map {
             RemoteWorktreeRelayRouter.normalizingSidebarIdentity($0, ownerID: identity.id, ownerLabel: ownerLabel)
         }
@@ -1726,7 +1864,11 @@ final class RemoteMacsModel: ObservableObject {
             processAttentionTransitions(normalized, from: identity)
         }
         if snapshotChanged || recoveredFeed {
-            refreshRelayRoutes()
+            if let remoteMac {
+                relayRouter.updateRoutes(for: remoteMac, snapshot: normalized)
+            } else {
+                relayRouter.evictHost(identity)
+            }
         }
         if snapshotChanged {
             worktreePanesDidChange.send(worktreePanesByRemote)
@@ -1943,13 +2085,18 @@ final class RemoteMacsModel: ObservableObject {
         rows.removeAll { $0.path == path }
         guard rows.count != before else { return }
         worktreePanesByRemote[identity] = rows
-        refreshRelayRoutes()
+        if paneFeedFailures[identity] == nil,
+           let remoteMac = savedRemoteMacs.first(where: { RemoteMacIdentity($0) == identity }) {
+            relayRouter.updateRoutes(for: remoteMac, snapshot: rows)
+        } else {
+            relayRouter.evictHost(identity)
+        }
         worktreePanesDidChange.send(worktreePanesByRemote)
     }
 
     func pairedKind(for remote: RemoteMac) -> RemoteDeviceKind? {
-        guard let host = pairedHosts[remote.id], host.fingerprint == remote.fingerprint else { return nil }
-        return host.kind
+        guard let entry = pairedHostKinds.byDeviceID[remote.id], entry.fingerprint == remote.fingerprint else { return nil }
+        return entry.kind
     }
 
     func maintenanceHost(for remote: RemoteMac) -> PinnedHost? {

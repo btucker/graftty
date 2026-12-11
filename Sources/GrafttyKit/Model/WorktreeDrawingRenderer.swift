@@ -39,6 +39,7 @@ public enum WorktreeDrawingRenderer {
 
     #if canImport(AppKit)
     public static func png(svg: String, hue: Double, pixels: Int = pixels) -> Data? {
+        guard (1...1024).contains(pixels), hue.isFinite, let svg = try? WorktreeDrawingSVG.validate(svg) else { return nil }
         let filled = coloredSVG(svg, hue: hue)
         // A wide drawing keeps its shape: `pixels` is always the height.
         let width = Int((Double(pixels) * (WorktreeDrawingSVG.canvas(of: svg) ?? .square).aspect).rounded())

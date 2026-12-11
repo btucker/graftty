@@ -93,4 +93,25 @@ struct TerminalOutputCreditGateTests {
             #expect(error is CancellationError)
         }
     }
+
+    @Test func uncontendedFastPathReservesAndRejectsClosedOrCancelled() async throws {
+        let gate = TerminalOutputCreditGate(windowBytes: 100)
+        // Multiple sequential reserves within window succeed on the fast path.
+        for _ in 0..<10 {
+            try await gate.reserve(10)
+        }
+        gate.acknowledge(consumed: 100)
+        try await gate.reserve(50)
+
+        // Pre-cancelled task rejects immediately without consuming credit.
+        let cancelledTask = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await gate.reserve(10)
+        }
+        await #expect(throws: CancellationError.self) { try await cancelledTask.value }
+
+        // Closed gate rejects immediately even when credit fits.
+        gate.close()
+        await #expect(throws: CancellationError.self) { try await gate.reserve(1) }
+    }
 }

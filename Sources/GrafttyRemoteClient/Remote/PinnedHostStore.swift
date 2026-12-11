@@ -1,5 +1,10 @@
 import Foundation
 import GrafttyProtocol
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 // MARK: - PinnedHost
 
@@ -100,6 +105,55 @@ public final class PinnedHostStore: @unchecked Sendable {
         var hosts: [PinnedHost]
     }
 
+    private struct FileStamp: Equatable {
+        let dev: UInt64
+        let ino: UInt64
+        let size: Int64
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let ctimeSec: Int
+        let ctimeNsec: Int
+    }
+
+    private enum FileState: Equatable {
+        case missing
+        case present(FileStamp)
+    }
+
+    private struct CachedSnapshot {
+        let state: FileState
+        let byID: [RemoteDeviceID: PinnedHost]
+        let byFingerprint: [RemoteIdentityFingerprint: PinnedHost]
+        let sortedHosts: [PinnedHost]
+
+        init(state: FileState, hosts: [PinnedHost]) {
+            self.state = state
+            var byID: [RemoteDeviceID: PinnedHost] = [:]
+            var byFingerprint: [RemoteIdentityFingerprint: PinnedHost] = [:]
+            byID.reserveCapacity(hosts.count)
+            byFingerprint.reserveCapacity(hosts.count)
+            for host in hosts {
+                if byID[host.id] == nil { byID[host.id] = host }
+                let fp = host.fingerprint
+                if byFingerprint[fp] == nil { byFingerprint[fp] = host }
+            }
+            self.byID = byID
+            self.byFingerprint = byFingerprint
+            self.sortedHosts = hosts.sorted { lhs, rhs in
+                switch (lhs.lastConnectedAt, rhs.lastConnectedAt) {
+                case (.some(let l), .some(let r)):
+                    return l > r
+                case (.some, .none):
+                    return true
+                case (.none, .some):
+                    return false
+                case (.none, .none):
+                    return lhs.pinnedAt > rhs.pinnedAt
+                }
+            }
+        }
+    }
+
     // MARK: Properties
 
     private let file: JSONFileStore<Envelope>
@@ -107,6 +161,7 @@ public final class PinnedHostStore: @unchecked Sendable {
     // transactions so a refresh cannot overwrite a newer pairing.
     private static let sharedLock = NSLock()
     private let lock = PinnedHostStore.sharedLock
+    private var cached: CachedSnapshot?
 
     // MARK: Init
 
@@ -209,16 +264,14 @@ public final class PinnedHostStore: @unchecked Sendable {
     public func get(id: RemoteDeviceID) throws -> PinnedHost? {
         lock.lock()
         defer { lock.unlock() }
-        let envelope = try _load()
-        return envelope.hosts.first(where: { $0.id == id })
+        return try _loadSnapshotLocked().byID[id]
     }
 
     /// Returns the host with the given fingerprint, or `nil` if not found.
     public func get(fingerprint: RemoteIdentityFingerprint) throws -> PinnedHost? {
         lock.lock()
         defer { lock.unlock() }
-        let envelope = try _load()
-        return envelope.hosts.first(where: { $0.fingerprint == fingerprint })
+        return try _loadSnapshotLocked().byFingerprint[fingerprint]
     }
 
     /// Returns all hosts, sorted by `lastConnectedAt` descending (most recently
@@ -226,19 +279,7 @@ public final class PinnedHostStore: @unchecked Sendable {
     public func list() throws -> [PinnedHost] {
         lock.lock()
         defer { lock.unlock() }
-        let envelope = try _load()
-        return envelope.hosts.sorted { lhs, rhs in
-            switch (lhs.lastConnectedAt, rhs.lastConnectedAt) {
-            case (.some(let l), .some(let r)):
-                return l > r
-            case (.some, .none):
-                return true
-            case (.none, .some):
-                return false
-            case (.none, .none):
-                return lhs.pinnedAt > rhs.pinnedAt
-            }
-        }
+        return try _loadSnapshotLocked().sortedHosts
     }
 
     // MARK: Default directory
@@ -252,6 +293,49 @@ public final class PinnedHostStore: @unchecked Sendable {
 
     // MARK: Private helpers (call only while holding `lock`)
 
+    private static func fileState(at url: URL) -> FileState? {
+        var st = stat()
+        if stat(url.path, &st) == 0 {
+            #if canImport(Darwin)
+            let mtime = st.st_mtimespec
+            let ctime = st.st_ctimespec
+            #else
+            let mtime = st.st_mtim
+            let ctime = st.st_ctim
+            #endif
+            return .present(FileStamp(
+                dev: UInt64(truncatingIfNeeded: st.st_dev),
+                ino: UInt64(st.st_ino),
+                size: Int64(st.st_size),
+                mtimeSec: mtime.tv_sec,
+                mtimeNsec: mtime.tv_nsec,
+                ctimeSec: ctime.tv_sec,
+                ctimeNsec: ctime.tv_nsec
+            ))
+        }
+        let err = errno
+        if err == ENOENT || err == ENOTDIR {
+            return .missing
+        }
+        return nil
+    }
+
+    private func _loadSnapshotLocked() throws -> CachedSnapshot {
+        let stateBefore = Self.fileState(at: file.fileURL)
+        if let cached, let stateBefore, cached.state == stateBefore {
+            return cached
+        }
+        let envelope = try _load()
+        let stateAfter = Self.fileState(at: file.fileURL)
+        let snapshot = CachedSnapshot(state: stateAfter ?? .missing, hosts: envelope.hosts)
+        if let stateAfter, stateBefore == stateAfter {
+            cached = snapshot
+        } else {
+            cached = nil
+        }
+        return snapshot
+    }
+
     /// Missing files and foreign protocol versions yield an empty envelope.
     /// Malformed contents are first moved aside; read and backup failures
     /// propagate before any mutation can replace the persisted pins.
@@ -264,6 +348,13 @@ public final class PinnedHostStore: @unchecked Sendable {
     }
 
     private func _save(_ envelope: Envelope) throws {
-        try file.save(envelope)
+        let encoded = try file.encode(envelope)
+        cached = nil
+        try file.write(encoded)
+        // Decode the encoded ISO8601 payload in memory so cached Dates match disk round-trips.
+        let persisted = try file.decode(encoded)
+        if let stateAfter = Self.fileState(at: file.fileURL) {
+            cached = CachedSnapshot(state: stateAfter, hosts: persisted.hosts)
+        }
     }
 }

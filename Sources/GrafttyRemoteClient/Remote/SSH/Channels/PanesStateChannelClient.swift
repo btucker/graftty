@@ -25,6 +25,7 @@ public final class PanesStateChannelClient: @unchecked Sendable {
     public typealias OnClosed = @Sendable (String) async -> Void
 
     private static let encodedPing: Data = (try? JSONEncoder.shared.encode(PanesStateMessage.ping)) ?? Data(#"{"type":"ping"}"#.utf8)
+    private static let maximumFrameBytes = 8 << 20
     /// Bound on consecutive mismatched `.delta` frames tolerated while awaiting
     /// a resync `.snapshot` so in-flight deltas never kill a healthy channel,
     /// while a broken server that never sends `.snapshot` still fails cleanly.
@@ -145,7 +146,9 @@ public final class PanesStateChannelClient: @unchecked Sendable {
             parentChannel: parentChannel,
             parentHandler: parentHandler,
             subsystem: subsystemName,
+            maximumBufferSize: Self.maximumFrameBytes + 16,
             compressed: self.compressed,
+            maxDecompressedBytes: Self.maximumFrameBytes,
             childOpenTimeout: childOpenTimeout,
             closeParentOnOpenTimeout: false,
             reply: requestReply
@@ -161,12 +164,9 @@ public final class PanesStateChannelClient: @unchecked Sendable {
         self.onResources = onResources
         self.onClosed = onClosed
         self.onSidebarSnapshot = onSidebarSnapshot
-        var inCont: AsyncStream<Data>.Continuation!
-        self.inboundStream = AsyncStream { c in inCont = c }
-        self.inboundContinuation = inCont
-        var ctrlCont: AsyncStream<PanesStateMessage>.Continuation!
-        self.controlStream = AsyncStream { c in ctrlCont = c }
-        self.controlContinuation = ctrlCont
+        (inboundStream, inboundContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(8))
+        // Each queued hello carries the latest direct IDs and the sticky resync state.
+        (controlStream, controlContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
 
     private var activeChildChannel: Channel? {
@@ -276,7 +276,7 @@ public final class PanesStateChannelClient: @unchecked Sendable {
             do {
                 guard let channel else { throw ClientError.channelClosed }
                 try await channel.open(
-                    onFrame: { [inboundContinuation] in inboundContinuation.yield($0) },
+                    onFrame: { [weak self] in self?.receiveFrame($0) },
                     onError: { [weak self] _ in self?.failFeed() },
                     onClose: { [self] in handleChildClose() }
                 )
@@ -406,6 +406,13 @@ public final class PanesStateChannelClient: @unchecked Sendable {
         }
     }
 
+    private func receiveFrame(_ bytes: Data) {
+        if case .dropped = inboundContinuation.yield(bytes) {
+            // A missing delta invalidates every later revision on this feed.
+            failFeed()
+        }
+    }
+
     private func openV3Pipelined() async throws {
         let waiter: SSHSubsystemReplyWaiter? = requestReply ? SSHSubsystemReplyWaiter() : nil
         // Reject repeat open() outside the do/catch so an already-open v3
@@ -416,7 +423,6 @@ public final class PanesStateChannelClient: @unchecked Sendable {
             v3AckWaiter = waiter
         }
         do {
-            let inbound = inboundContinuation
             let child = try await openChildChannel(
                 parentChannel: parentChannel,
                 parentHandler: parentHandler,
@@ -426,10 +432,11 @@ public final class PanesStateChannelClient: @unchecked Sendable {
                 child.eventLoop.makeCompletedFuture {
                     try installSubsystemPipeline(
                         on: child,
-                        maximumBufferSize: nil,
+                        maximumBufferSize: Self.maximumFrameBytes + 16,
                         compressed: true,
+                        maxDecompressedBytes: Self.maximumFrameBytes,
                         relay: FrameRelay(
-                            onFrame: { inbound.yield($0) },
+                            onFrame: { [weak self] in self?.receiveFrame($0) },
                             onError: { [weak self] _ in self?.failFeed() }
                         ),
                         ack: waiter.map {

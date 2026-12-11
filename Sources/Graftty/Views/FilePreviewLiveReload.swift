@@ -62,7 +62,7 @@ final class FilePreviewLiveReload {
     /// this call, so a follow does not pin the published bytes in memory.
     @discardableResult
     func follow(group: UUID, urls: [URL], snapshots: [FilePreviewLoader.Snapshot],
-                worktreePath: String, paneSessionName: String) -> Task<Void, Never> {
+                sourceScope: FilePreviewLoader.Scope, worktreePath: String, paneSessionName: String) -> Task<Void, Never> {
         let pane = Pane(worktreePath: worktreePath, sessionName: paneSessionName)
         stop(pane)
         if order.count >= Self.maximumFollowed, let oldest = order.first { stop(oldest) }
@@ -79,7 +79,7 @@ final class FilePreviewLiveReload {
                 let latest: [FilePreviewLoader.Snapshot]?
                 do {
                     latest = try await Task.detached(priority: .utility) {
-                        try Self.untornSnapshots(of: urls, observed: current)
+                        try Self.untornSnapshots(of: urls, observed: current, load: sourceScope.snapshots)
                     }.value
                 } catch {
                     // An unreadable file keeps the last good content. Its next signature
@@ -93,7 +93,11 @@ final class FilePreviewLiveReload {
                 let latestContent = await Task.detached(priority: .utility) { Self.digest(of: latest) }.value
                 guard !Task.isCancelled else { return }
                 if latestContent != content {
-                    do { try await self.apply(latest, urls: urls, group: group, worktreePath: worktreePath) } catch { continue }
+                    do { try await self.apply(latest, urls: urls, group: group, worktreePath: worktreePath) }
+                    catch RemoteOpenStore.Failure.expired {
+                        if !Task.isCancelled { self.stop(pane) }
+                        return
+                    } catch { continue }
                     content = latestContent
                 }
                 signature = current
