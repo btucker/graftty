@@ -136,15 +136,10 @@ jobs:
   native-deps:
     needs: classify
     if: ${{ !cancelled() && needs.classify.outputs.appcast-base == '' }}
-    # Builds libghostty and zmx once per input key (scripts/deps key) on the
-    # self-hosted Mac, whose cache persists between runs, and hands them to
-    # the hosted Mac and iOS jobs. Pull requests from forks cannot use the
-    # self-hosted runner and build cold on a hosted one.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) && 'macos-26' || fromJSON('["self-hosted","macOS","ARM64"]') }}
+    # Upload from the hosted runner: mini-m1 can pass both native gates but
+    # stall before sending the first artifact chunk.
+    runs-on: macos-26
     timeout-minutes: 120
-    env:
-      # Send one 8 MiB chunk at a time over the self-hosted Mac's uplink.
-      ACTIONS_ARTIFACT_UPLOAD_CONCURRENCY: '1'
     steps:
       - uses: actions/checkout@v4
 
@@ -152,21 +147,48 @@ jobs:
         timeout-minutes: 2
         run: scripts/test-deps.sh
 
-      - name: Build or reuse libghostty and zmx
+      - name: Identify native archive inputs
+        id: native-inputs
+        run: |
+          # Git tree IDs cover filenames, modes and patch order as well as contents.
+          key=$( {
+            xcodebuild -version
+            git ls-tree HEAD -- .github/workflows/ci.yml deps scripts/deps scripts/build-tailcat-framework \
+              scripts/zmx scripts/test_zmx_compatibility.py Prototypes/Tailcat/UPSTREAM_COMMIT \
+              Sources/GhosttyKit Sources/GhosttyTerminal appcast.xml
+          } | shasum -a 256 | cut -d ' ' -f 1)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Cache verified native archive
+        id: native-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/native-deps.tar
+          key: native-archive-v1-${{ runner.arch }}-${{ steps.native-inputs.outputs.key }}
+
+      - name: Set up Go for Tailcat
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: deps/go/VERSION
+          cache: false
+
+      - name: Build native dependencies
+        if: steps.native-cache.outputs.cache-hit != 'true'
         run: scripts/deps prepare all --platforms macos,ios
 
       - name: Run the Ghostty gate for new inputs
-        # Once per key: the marker is written only after the gate passes.
+        if: steps.native-cache.outputs.cache-hit != 'true'
         timeout-minutes: 45
-        run: scripts/deps test ghostty --once
+        run: scripts/deps test ghostty
 
       - name: Run the zmx compatibility checks for new inputs
-        # Upstream tests, the 0.5 floor, and the latest release's zmx; once
-        # per zmx key, like the Ghostty gate.
+        if: steps.native-cache.outputs.cache-hit != 'true'
         timeout-minutes: 30
-        run: scripts/zmx/verify.sh --once
+        run: scripts/zmx/verify.sh
 
       - name: Package .deps
+        if: steps.native-cache.outputs.cache-hit != 'true'
         # Dereference the cache links; artifacts drop file modes, tar keeps them.
         run: tar -chf "$RUNNER_TEMP/native-deps.tar" -C .deps .
 
