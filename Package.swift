@@ -438,6 +438,7 @@ let package = Package(
                 "GrafttyPushReceiver",
                 "GrafttyCommandUI",
                 .product(name: "NIO", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
                 "GhosttyTerminal",
             ],
             swiftSettings: strictWarnings
