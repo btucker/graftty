@@ -1810,6 +1810,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIVERGE-1.6** While a worktree is in the stale state, the indicator shall render no text.
 
+**DIVERGE-1.7** While an iPad sidebar row has Git divergence or uncommitted changes, the application shall show the ahead, behind and dirty indicators at the trailing edge of its status line unless the row offers to remove a merged worktree.
+
 ### DIVERGE-2.x — Origin Default Branch Resolution
 
 **DIVERGE-2.1** The application shall resolve each repository's default branch name by running `git symbolic-ref --short refs/remotes/origin/HEAD` and stripping the `origin/` prefix from the result.

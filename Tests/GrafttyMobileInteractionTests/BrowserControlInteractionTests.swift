@@ -655,7 +655,31 @@ final class TerminalReadabilityInteractionTests: XCTestCase {
 }
 
 @MainActor
-final class WorktreeSidebarColorTests: XCTestCase {
+final class WorktreeSidebarInteractionTests: XCTestCase {
+    /// @spec DIVERGE-1.7: While an iPad sidebar row has Git divergence or uncommitted changes, the application shall show the ahead, behind and dirty indicators at the trailing edge of its status line unless the row offers to remove a merged worktree.
+    func testGitStatusOnWorktreeRows() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--worktree-delete-fixture"]
+        app.launch()
+        defer { app.terminate() }
+
+        let feature = app.cells.containing(.button, identifier: "feature-wt").firstMatch
+        XCTAssertTrue(feature.waitForExistence(timeout: 10))
+        let counts = feature.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "↑3+ ↓2")).firstMatch
+        let gutter = try XCTUnwrap(counts.exists ? counts.frame : nil, "Expected Git status even without an activity message")
+        let heading = feature.buttons["feature-wt"].frame
+        XCTAssertGreaterThanOrEqual(gutter.minY, heading.maxY - 1)
+        XCTAssertGreaterThan(gutter.minX, heading.midX)
+        XCTAssertEqual(gutter.maxX, heading.maxX, accuracy: 2)
+        let merged = app.cells.containing(.button, identifier: "Remove worktree merged-wt").firstMatch
+        XCTAssertTrue(merged.exists)
+        XCTAssertFalse(merged.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "↑9")).firstMatch.exists)
+    }
+
     /// @spec IPAD-1.46: While the iPad sidebar displays worktree rows, the application shall show the host's sidebar background through each row and its insets.
     func testWorktreeCellShowsSidebarTheme() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
