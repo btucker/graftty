@@ -7,6 +7,22 @@ import GrafttyProtocol
 
 @MainActor
 struct AgentChatRenderingTests {
+    @Test func nativeEditorPastesImageBytesAndFallsBackForText() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let view = AgentChatPasteTextView.Editor()
+        var received: [NSItemProvider] = []
+        view.pasteImages = { received = $0 }
+        pasteboard.setData(Data([1, 2, 3]), forType: .png)
+        #expect(view.readSelection(from: pasteboard))
+        #expect(received.count == 1)
+        #expect(view.string.isEmpty)
+        pasteboard.clearContents()
+        pasteboard.setString("plain text", forType: .string)
+        #expect(view.readSelection(from: pasteboard))
+        #expect(view.string == "plain text")
+    }
+
     @Test("@spec AGENT-6.200: When a viewer opens agent Chat, the application shall render the conversation with the viewer's Ghostty background and foreground and use its readable ANSI blue for links.")
     func conversationFitsWideAndNarrowPanes() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-agent-chat-renders")
@@ -21,7 +37,9 @@ struct AgentChatRenderingTests {
             for theme in themes {
                 let model = AgentChatModel()
                 let (updates, continuation) = AsyncStream<AgentChatUpdate>.makeStream()
-                let snapshot = Self.snapshot
+                var fixture = Self.snapshot
+                fixture.supportsImages = true
+                let snapshot = fixture
                 let connection = AgentChatConnection(open: { .attached(snapshot, updates) },
                     submit: { _ in .accepted }, answer: { _, _, _ in true })
                 let view = AgentChatView(model: model, tabID: "preview", agentName: "Codex",
@@ -45,7 +63,7 @@ struct AgentChatRenderingTests {
                 // Exercise both supported scroller styles without changing the user's preferences.
                 for scroll in scrollViews { scroll.scrollerStyle = theme.isDark ? .legacy : .overlay }
                 host.layoutSubtreeIfNeeded()
-                let editor = try #require(views.compactMap { $0 as? NSTextView }.first { $0.isEditable }?.enclosingScrollView)
+                let editor = try #require(views.compactMap { $0 as? AgentChatPasteTextView.Editor }.first?.enclosingScrollView)
                 let editorFrame = editor.convert(editor.bounds, to: host)
                 let column = min(width - 40, 760)
                 // The single-row composer places the `/` and Send controls inline beside the editor.

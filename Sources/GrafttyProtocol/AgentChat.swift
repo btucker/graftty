@@ -133,6 +133,9 @@ public struct AgentChatQueuedMessage: Codable, Sendable, Equatable, Identifiable
     public let submissionID: String
     public var text: String
     public let createdAt: Date
+    /// Host-owned paths for a queued native image input. Never accepted from a peer.
+    package var stagedImagePaths: [String] = []
+    private enum CodingKeys: String, CodingKey { case submissionID, text, createdAt }
 
     public init(submissionID: String, text: String, createdAt: Date) {
         self.submissionID = submissionID
@@ -157,6 +160,7 @@ public struct AgentChatSnapshot: Codable, Sendable, Equatable {
     public var terminalDraft: String?
     /// Nil when the host or viewer does not support the shared queue.
     public var queuedMessages: [AgentChatQueuedMessage]?
+    public var supportsImages: Bool?
     /// Ephemeral host session token distinguishing recreated backend instances
     /// that share the same `AgentChatBinding`. Older peers omit it.
     public var sessionToken: String?
@@ -192,8 +196,10 @@ public struct AgentChatFeatures: OptionSet, Sendable, Hashable {
 
     public static let midTurnSteering = AgentChatFeatures(rawValue: 1 << 1)
 
+    public static let images = AgentChatFeatures(rawValue: 1 << 2)
+
     private static let named: [(String, AgentChatFeatures)] = [
-        ("terminalDraft", .terminalDraft), ("midTurnSteering", .midTurnSteering),
+        ("terminalDraft", .terminalDraft), ("midTurnSteering", .midTurnSteering), ("images", .images),
     ]
 
     /// The features a viewer listed. Names this build does not know are ignored.
@@ -342,16 +348,25 @@ public struct AgentChatSubmission: Codable, Sendable, Equatable {
     public let expectedDraft: String?
     /// Nil preserves the idle-only behavior of older viewers.
     public let mode: AgentChatSubmissionMode?
+    public let images: [Data]?
+    /// Set by the host only after staging validated bytes.
+    package var stagedImagePaths: [String] = []
+    private enum CodingKeys: String, CodingKey { case binding, submissionID, text, expectedDraft, mode, images }
+
+    package static func imageReferences(_ paths: [String]) -> String {
+        "Read the attached images:\n" + paths.joined(separator: "\n")
+    }
 
     public init(
         binding: AgentChatBinding, submissionID: String, text: String, expectedDraft: String? = nil,
-        mode: AgentChatSubmissionMode? = nil
+        mode: AgentChatSubmissionMode? = nil, images: [Data]? = nil
     ) {
         self.binding = binding
         self.submissionID = submissionID
         self.text = text
         self.expectedDraft = expectedDraft
         self.mode = mode
+        self.images = images?.isEmpty == false ? images : nil
     }
 }
 
@@ -363,17 +378,19 @@ public struct AgentChatResumeCursor: Codable, Sendable, Equatable {
     public let sessionToken: String?
     /// Local-only capability carried across delta-resumed remote channels.
     public let supportsSteering: Bool?
+    public let supportsImages: Bool?
 
     public init(
         binding: AgentChatBinding,
         sinceSequence: Int,
         sessionToken: String? = nil,
-        supportsSteering: Bool? = nil
+        supportsSteering: Bool? = nil, supportsImages: Bool? = nil
     ) {
         self.binding = binding
         self.sinceSequence = sinceSequence
         self.sessionToken = sessionToken
         self.supportsSteering = supportsSteering
+        self.supportsImages = supportsImages
     }
 }
 
@@ -399,8 +416,14 @@ public enum AgentChatClientMessage: Codable, Sendable, Equatable {
     case editQueued(binding: AgentChatBinding, submissionID: String, text: String)
     case interrupt(binding: AgentChatBinding)
 
-    /// Bounds one encoded viewer message. A draft is the only large field.
-    public static let maximumEncodedBytes = 1 << 20
+    /// Includes base64-encoded prompt images and JSON escaping within the paired transport limit.
+    public static let maximumEncodedBytes = 8 << 20
+    public static let maximumTextFrameBytes = 1 << 20
+
+    public var encodedByteLimit: Int {
+        if case .submit(let submission) = self, submission.images?.isEmpty == false { return Self.maximumEncodedBytes }
+        return Self.maximumTextFrameBytes
+    }
 }
 
 /// What the host sends on the agent chat channel.

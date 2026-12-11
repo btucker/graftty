@@ -255,7 +255,31 @@ public actor AgentChatHost {
             return .rejected(current == submission.binding ? .unavailable : .staleBinding)
         }
         guard submission.mode == nil || features.contains(.midTurnSteering) else { return .rejected(.unavailable) }
-        let result = await session.submit(submission, features: features)
+        var prepared: AgentChatSubmission
+        if let images = submission.images, !images.isEmpty {
+            guard features.contains(.images), WorktreePromptImageSet.validationError(images) == nil else {
+                return .rejected(.unavailable)
+            }
+            do {
+                let paths = try await Self.offActor {
+                    let staging = HostFileStaging()
+                    return try images.enumerated().map { index, image in
+                        try staging.stage(image, named: "image-\(index + 1).png", id: UUID()).path
+                    }
+                }
+                guard self.session(for: submission.binding, current: current) === session else { return .rejected(.staleBinding) }
+                let references = AgentChatSubmission.imageReferences(paths)
+                prepared = AgentChatSubmission(binding: submission.binding, submissionID: submission.submissionID,
+                    text: submission.text.isEmpty ? references : submission.text + "\n\n" + references,
+                    expectedDraft: submission.expectedDraft, mode: submission.mode)
+                prepared.stagedImagePaths = paths
+            } catch {
+                return .rejected(.unavailable)
+            }
+        } else {
+            prepared = submission
+        }
+        let result = await session.submit(prepared, features: features)
         // An older viewer cannot decode `draftChanged`; to it the terminal is busy.
         if result == .rejected(.draftChanged), !features.contains(.terminalDraft) { return .rejected(.busy) }
         return result

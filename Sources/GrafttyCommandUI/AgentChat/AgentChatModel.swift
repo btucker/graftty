@@ -22,6 +22,14 @@ public final class AgentChatModel {
     public private(set) var isSending = false
     public private(set) var isInterrupting = false
     private var editingQueue = false
+    var draftImages: [Data] = [] {
+        didSet {
+            if let pendingSend, !draftImages.starts(with: pendingSend.images) {
+                self.pendingSend?.retainsSentImages = false
+            }
+        }
+    }
+    var isPreparingImages = false
     public var draft = "" {
         didSet {
             if !isFollowingTerminal, !draft.utf8.elementsEqual(oldValue.utf8) {
@@ -45,6 +53,8 @@ public final class AgentChatModel {
     private struct PendingSend {
         let binding: AgentChatBinding
         let submissionID: String
+        let images: [Data]
+        var retainsSentImages = true
         var draftWasEdited = false
         var confirmed = false
     }
@@ -118,7 +128,8 @@ public final class AgentChatModel {
 
     private var hasSendableDraft: Bool {
         guard let snapshot, snapshot.endedReason == nil, !isSending else { return false }
-        return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard !isPreparingImages, draftImages.isEmpty || snapshot.supportsImages == true else { return false }
+        return !draftImages.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public var canSend: Bool {
@@ -129,7 +140,7 @@ public final class AgentChatModel {
     public var supportsSteering: Bool { snapshot?.queuedMessages != nil }
     public var queuedMessages: [AgentChatQueuedMessage] { snapshot?.queuedMessages ?? [] }
     var canEditQueued: Bool { !isSending && !editingQueue }
-    var canRecallQueued: Bool { draft.isEmpty && canEditQueued }
+    var canRecallQueued: Bool { draft.isEmpty && draftImages.isEmpty && canEditQueued }
 
     /// Attaches and follows the conversation until the view goes away or the
     /// conversation ends. Re-entering Chat after switching to Terminal sends
@@ -142,7 +153,7 @@ public final class AgentChatModel {
                 binding: priorSnapshot.binding,
                 sinceSequence: priorSnapshot.sequence,
                 sessionToken: token,
-                supportsSteering: priorSnapshot.queuedMessages != nil
+                supportsSteering: priorSnapshot.queuedMessages != nil, supportsImages: priorSnapshot.supportsImages
             )
         } else {
             nil
@@ -248,9 +259,9 @@ public final class AgentChatModel {
         replaceDraft("")
         let submission = AgentChatSubmission(
             binding: binding, submissionID: UUID().uuidString, text: text,
-            expectedDraft: mirroredBase, mode: supportsSteering ? mode ?? .steer : nil
+            expectedDraft: mirroredBase, mode: supportsSteering ? mode ?? .steer : nil, images: draftImages
         )
-        pendingSend = PendingSend(binding: binding, submissionID: submission.submissionID)
+        pendingSend = PendingSend(binding: binding, submissionID: submission.submissionID, images: draftImages)
         let result = await connection.submit(submission)
         isSending = false
         guard let pendingSend, pendingSend.submissionID == submission.submissionID else { return }
@@ -342,7 +353,7 @@ public final class AgentChatModel {
             awaitingTerminalClear = false
             if mirrored.isEmpty { mirroredBase = "" }
         }
-        guard draft == (mirroredBase ?? "") else { return }
+        guard draftImages.isEmpty, draft == (mirroredBase ?? "") else { return }
         mirroredBase = mirrored
         guard draft != mirrored else { return }
         replaceDraft(mirrored)
@@ -398,7 +409,10 @@ public final class AgentChatModel {
         if !send.draftWasEdited {
             replaceDraft("")
         }
-        if draft.isEmpty { isDraftExpanded = false }
+        if send.retainsSentImages, !send.images.isEmpty {
+            draftImages.removeFirst(send.images.count)
+        }
+        if draft.isEmpty && draftImages.isEmpty { isDraftExpanded = false }
         notice = remainingNotice
         // Queuing can leave the terminal draft in place. Keep the known base
         // until the mirror confirms that an actual send has emptied the box.

@@ -72,6 +72,7 @@ struct AgentChatBroadcaster {
         let stream = makeSubscriberStream(features: features, onTermination: onTermination)
         var snapshot = transcript.snapshot
         snapshot.sessionToken = sessionToken
+        snapshot.supportsImages = !isEnded && features.contains(.images) ? true : nil
         if snapshot.items.count > Self.snapshotItemLimit {
             snapshot.items.removeFirst(snapshot.items.count - Self.snapshotItemLimit)
         }
@@ -171,10 +172,12 @@ struct AgentChatBroadcaster {
         steeredSubmissionIDs.remove(submissionID)
     }
 
-    mutating func enqueue(submissionID: String, text: String) {
+    mutating func enqueue(submissionID: String, text: String, stagedImagePaths: [String] = []) {
         guard !isEnded, rememberedResult(for: submissionID) == nil else { return }
         remember(.accepted, for: submissionID)
-        queuedMessages.append(.init(submissionID: submissionID, text: text, createdAt: Date()))
+        var message = AgentChatQueuedMessage(submissionID: submissionID, text: text, createdAt: Date())
+        message.stagedImagePaths = stagedImagePaths
+        queuedMessages.append(message)
         emit(.queuedMessages(queuedMessages))
     }
 

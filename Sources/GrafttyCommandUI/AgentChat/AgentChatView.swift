@@ -244,7 +244,7 @@ private struct AgentChatComposerView: View {
     let isPaneFocused: Bool
     let snapshot: AgentChatSnapshot
     let liveLabel: String?
-    @FocusState private var composerFocused: Bool
+    @State private var composerFocused = false
     @State private var highlighted = 0
     /// The draft for which the user dismissed the menu with Escape.
     @State private var dismissedDraft: String?
@@ -256,7 +256,13 @@ private struct AgentChatComposerView: View {
     var body: some View {
         VStack(spacing: 0) {
             composerStatus(snapshot)
-            if model.isDraftExpanded { draftCard } else { composer }
+            if snapshot.supportsImages == true || !model.draftImages.isEmpty {
+                WorktreePromptImages(images: $model.draftImages, isLoading: $model.isPreparingImages, showsPasteButton: false) {
+                    draftEditor
+                }
+            } else {
+                draftEditor
+            }
         }
         .onChange(
             of: FocusTrigger(tabID: tabID, isPaneFocused: isPaneFocused),
@@ -264,7 +270,7 @@ private struct AgentChatComposerView: View {
         ) { _, trigger in
             guard trigger.isPaneFocused,
                   !model.isBrowsingCommands, model.snapshot?.endedReason == nil else { return }
-            // Defer so the TextEditor inserted by the snapshot swap is mounted before focus moves.
+            // Defer until the native editor is mounted before moving focus.
             Task { composerFocused = true }
         }
         .onChange(of: model.isDraftExpanded) { _, _ in
@@ -272,6 +278,10 @@ private struct AgentChatComposerView: View {
             // screen, so the keyboard stays up.
             Task { composerFocused = true }
         }
+    }
+
+    @ViewBuilder private var draftEditor: some View {
+        if model.isDraftExpanded { draftCard } else { composer }
     }
 
     /// The command the typed slash would choose, and how many others match.
@@ -418,17 +428,6 @@ private struct AgentChatComposerView: View {
     }
 
     @ViewBuilder private var sendActions: some View {
-        if model.supportsSteering, model.snapshot?.turnState != .idle {
-            Button {
-                Task { await model.queue() }
-            } label: {
-                Text("Queue").padding(.horizontal, 6).frame(minHeight: Self.controlSize)
-            }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-            .disabled(!model.canQueue)
-            .help("Queue (⌥↵)")
-        }
         if model.supportsSteering, model.isTurnActive {
             Button(action: send) {
                 Label("Send now", systemImage: "return")
@@ -478,19 +477,16 @@ private struct AgentChatComposerView: View {
     #endif
 
     private var editor: some View {
-        TextEditor(text: $model.draft)
-            .font(.body)
-            .scrollContentBackground(.hidden)
-            .focused($composerFocused)
-            .accessibilityLabel("Message")
-            .onKeyPress(phases: .down) { press in handle(press, matches: matches) }
-            .overlay(alignment: .topLeading) {
-                if model.draft.isEmpty {
-                    Text("Message \(agentName)").foregroundStyle(.secondary)
-                        .padding(Self.editorInsets)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                }
+        AgentChatPasteTextView(text: $model.draft, focus: $composerFocused, foreground: theme.foreground) { key, modifiers in
+            handle(key, modifiers: modifiers, matches: matches)
+        }
+        .overlay(alignment: .topLeading) {
+            if model.draft.isEmpty {
+                Text("Message \(agentName)").foregroundStyle(.secondary)
+                    .padding(Self.editorInsets)
+                    .allowsHitTesting(false).accessibilityHidden(true)
             }
+        }
     }
 
     private var sendButton: some View {
@@ -603,43 +599,43 @@ private struct AgentChatComposerView: View {
 
     /// Hardware keys only. On the software keyboard Return adds a line and
     /// the Send button submits.
-    private func handle(_ press: KeyPress, matches: [AgentChatCommand]) -> KeyPress.Result {
-        if press.key == .return, press.modifiers.contains(.option), !press.modifiers.contains(.shift) {
-            guard model.supportsSteering else { return .ignored }
+    private func handle(_ key: KeyEquivalent, modifiers: EventModifiers, matches: [AgentChatCommand]) -> Bool {
+        if key == .return, modifiers.contains(.option), !modifiers.contains(.shift) {
+            guard model.supportsSteering else { return false }
             Task { await model.queue() }
-            return .handled
+            return true
         }
         if !matches.isEmpty {
-            switch press.key {
+            switch key {
             case .downArrow:
                 highlighted = min(highlighted + 1, matches.count - 1)
-                return .handled
+                return true
             case .upArrow:
                 highlighted = max(highlighted - 1, 0)
-                return .handled
-            case .return where !press.modifiers.contains(.shift):
+                return true
+            case .return where !modifiers.contains(.shift):
                 choose(matches[min(highlighted, matches.count - 1)])
-                return .handled
+                return true
             case .escape:
                 dismissedDraft = model.draft
-                return .handled
+                return true
             default:
-                return .ignored
+                return false
             }
         }
-        switch press.key {
-        case .return where !press.modifiers.contains(.shift):
+        switch key {
+        case .return where !modifiers.contains(.shift):
             send()
-            return .handled
+            return true
         case .upArrow where !model.isBrowsingCommands && model.canRecallQueued:
-            guard let last = model.queuedMessages.last else { return .ignored }
+            guard let last = model.queuedMessages.last else { return false }
             recall(last.id)
-            return .handled
-        case .escape where !model.isBrowsingCommands && model.draft.isEmpty && model.isTurnActive && model.supportsSteering:
+            return true
+        case .escape where !model.isBrowsingCommands && model.draft.isEmpty && model.draftImages.isEmpty && model.isTurnActive && model.supportsSteering:
             Task { await model.interrupt() }
-            return .handled
+            return true
         default:
-            return .ignored
+            return false
         }
     }
 

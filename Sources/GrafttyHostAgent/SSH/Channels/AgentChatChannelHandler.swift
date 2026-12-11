@@ -37,9 +37,14 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
         }
         let bytes = Data(unwrapInboundIn(data).readableBytesView)
         guard bytes.count <= AgentChatClientMessage.maximumEncodedBytes,
-              let message = try? JSONDecoder.shared.decode(AgentChatClientMessage.self, from: bytes) else {
+              let message = try? JSONDecoder.shared.decode(AgentChatClientMessage.self, from: bytes),
+              bytes.count <= message.encodedByteLimit else {
             close(context)
             return
+        }
+        if case .submit(let submission) = message, let images = submission.images {
+            guard features.contains(.images), WorktreeAgentConfiguration.promptImageSizeError(images) == nil,
+                  submission.text.utf8.count <= AgentChatClientMessage.maximumTextFrameBytes else { close(context); return }
         }
         let channel = context.channel
         switch message {

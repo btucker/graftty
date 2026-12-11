@@ -29,6 +29,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     private var closed = false
     private var pending: [String: SSHReplyWaiter<AgentChatServerMessage>] = [:]
     private var supportsSteering = false
+    private var supportsImages = false
     private var updates: AsyncStream<AgentChatUpdate>.Continuation?
 
     public convenience init(parentChannel: Channel, parentHandler: NIOSSHHandler, timeout: Duration = .seconds(30)) {
@@ -121,17 +122,23 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         let reply = try? await request("open", .open(
             worktreePath: worktreePath,
             agentID: agentID,
-            features: AgentChatFeatures([.terminalDraft, .midTurnSteering]).names,
+            features: AgentChatFeatures([.terminalDraft, .midTurnSteering, .images]).names,
             sinceSequence: resume?.sinceSequence,
             binding: resume?.binding,
             sessionToken: resume?.sessionToken
         ))
         switch reply {
         case .snapshot(let snapshot):
-            lock.withLock { supportsSteering = snapshot.queuedMessages != nil }
+            lock.withLock {
+                supportsSteering = snapshot.queuedMessages != nil
+                supportsImages = snapshot.supportsImages == true
+            }
             return .attached(snapshot, stream)
         case .resumed(let binding, let sequence, let missed, let token):
-            lock.withLock { supportsSteering = resume?.supportsSteering == true }
+            lock.withLock {
+                supportsSteering = resume?.supportsSteering == true
+                supportsImages = resume?.supportsImages == true
+            }
             return .resumed(binding, sequence: sequence, missed, stream, sessionToken: token)
         case .unavailable(let reason):
             close()
@@ -171,6 +178,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     }
 
     public func submit(_ submission: AgentChatSubmission) async -> AgentChatSubmissionResult {
+        if submission.images != nil, !lock.withLock({ supportsImages }) { return .rejected(.unavailable) }
         if submission.mode != nil, !lock.withLock({ supportsSteering }) { return .rejected(.unavailable) }
         // Once the frame is written the host may act on it, whatever happens
         // to its reply.
@@ -237,7 +245,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         onWritten: @escaping @Sendable () -> Void = {}
     ) async throws -> AgentChatServerMessage {
         let body = try JSONEncoder.shared.encode(message)
-        guard body.count <= AgentChatClientMessage.maximumEncodedBytes,
+        guard body.count <= message.encodedByteLimit,
               let child = lock.withLock({ activeChannel?.channel }) else {
             throw ClientError.closed
         }

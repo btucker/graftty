@@ -131,12 +131,29 @@ struct AgentChatChannelClientTests {
             return
         }
         #expect(snapshot == host.snapshot)
-        #expect(host.received == [.open(worktreePath: "/repo/wt", agentID: "codex-1", features: ["terminalDraft", "midTurnSteering"])])
+        #expect(host.received == [.open(worktreePath: "/repo/wt", agentID: "codex-1", features: ["terminalDraft", "midTurnSteering", "images"])])
 
         let update = AgentChatUpdate(sequence: 1, event: .turnState(.active))
         host.push(update)
         var iterator = updates.makeAsyncIterator()
         #expect(await iterator.next() == update)
+        await link.close()
+    }
+
+    @Test(arguments: [false, true])
+    func imageSubmissionsRequireHostSupport(negotiated: Bool) async throws {
+        let host = Host()
+        if negotiated { host.snapshot.supportsImages = true }
+        let (link, connection) = try await connect(host)
+        guard case .attached(_, let updates) = await connection.open() else {
+            Issue.record("Expected an open channel")
+            return
+        }
+        defer { withExtendedLifetime(updates) {} }
+        let sent = AgentChatSubmission(binding: Self.binding, submissionID: "paste", text: "",
+                                       images: [Data(repeating: 1, count: 800_000)])
+        #expect(await connection.submit(sent) == (negotiated ? .accepted : .rejected(.unavailable)))
+        #expect(host.received.contains(.submit(sent)) == negotiated)
         await link.close()
     }
 

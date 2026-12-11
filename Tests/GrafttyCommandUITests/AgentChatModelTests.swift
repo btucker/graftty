@@ -62,6 +62,43 @@ struct AgentChatModelTests {
         #expect(model.presentation(worktreePath: "/other") !== initial)
     }
 
+    @Test("@spec AGENT-6.271: When a viewer pastes images in the chat composer, the application shall keep them in the draft until submission, allow an image-only message, and retain the images if the host rejects the message.")
+    func pastedImagesArePartOfTheSubmittedDraft() async {
+        let host = idleHost()
+        host.snapshot.supportsImages = true
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        let image = Data([1, 2, 3])
+        model.draftImages = [image]
+        #expect(model.canSend)
+        #expect(host.submissions.isEmpty)
+        host.result = .rejected(.busy)
+        await model.send()
+        #expect(host.submissions.first?.images == [image])
+        #expect(model.draftImages == [image])
+        host.result = .accepted
+        await model.send()
+        #expect(model.draftImages.isEmpty)
+    }
+
+    @Test func aLateConfirmationPreservesARepastedImage() async throws {
+        let host = idleHost()
+        host.snapshot.supportsImages = true
+        host.result = .uncertain
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        let image = Data([1])
+        model.draftImages = [image]
+        await model.send()
+        model.draftImages.removeAll()
+        model.draftImages = [image]
+        let submission = try #require(host.submissions.first)
+        host.push.yield(.init(sequence: 1, event: .item(.init(id: "echo", turnID: nil,
+            kind: .user, text: "[image]", submissionID: submission.submissionID, isComplete: true))))
+        while model.snapshot?.sequence != 1 { await Task.yield() }
+        #expect(model.draftImages == [image])
+    }
+
     private func idleHost(commands: [AgentChatCommand] = []) -> Host {
         Host(AgentChatSnapshot(binding: binding, commands: commands))
     }
@@ -312,7 +349,7 @@ struct AgentChatModelTests {
         #expect(model.draft.utf8.elementsEqual(edited.utf8))
     }
 
-    @Test("@spec AGENT-6.253: While a Chat turn is active, AgentChatModel shall keep sending enabled, clear the draft optimistically on Send now or Queue, restore it on rejection, pull the last queued message into an empty draft on edit, and mark echoed mid-turn steers for inline display.")
+    @Test("@spec AGENT-6.253: While a Chat turn is active, AgentChatModel shall keep sending enabled, clear the draft optimistically on Send now or Queue, restore it on rejection, pull the last queued message into an empty draft on edit, and show echoed mid-turn messages in the conversation as user messages.")
     func workingComposerClearsImmediatelyAndRestoresARejectedDraft() async {
         let queued = ["first", "last"].map {
             AgentChatQueuedMessage(submissionID: $0, text: "Queued " + $0, createdAt: Date())
@@ -346,7 +383,7 @@ struct AgentChatModelTests {
                                  isComplete: true, isSteer: true)
         host.push.yield(.init(sequence: 1, event: .item(echo)))
         while model.snapshot?.sequence != 1 { await Task.yield() }
-        #expect(model.snapshot?.items.last?.isSteer == true)
+        #expect(model.snapshot?.items.last?.kind == .user)
     }
 
     @Test func aStaleAnswerLeavesNoActionBehind() async {

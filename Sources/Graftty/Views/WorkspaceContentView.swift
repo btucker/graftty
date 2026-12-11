@@ -422,7 +422,7 @@ struct WorkspaceContentView: View {
             return ChatWorkspaceAgent(id: candidate.id, name: candidate.name, assignment: "\(candidate.id)/\(candidate.providerSessionID ?? "")",
                 active: completion == nil && (isBusy(pane) == true || needsInput(pane)), updated: completion?.date ?? candidate.nowUpdatedAt,
                 model: chatModels.model(for: pane), completion: completion?.result,
-                connection: chatService.connection(worktreePath: worktree.path, agentID: candidate.id, features: [.terminalDraft, .midTurnSteering]))
+                connection: chatService.connection(worktreePath: worktree.path, agentID: candidate.id, features: [.terminalDraft, .midTurnSteering, .images]))
         }
         return AnyView(MacAgentChatWorkspace(worktreeKey: worktree.path, worktreePath: worktree.path, agents: participants, initial: agent.id,
             theme: theme, focused: layout.focusedSession == slot, showTerminal: { id in

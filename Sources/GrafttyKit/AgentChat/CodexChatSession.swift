@@ -130,7 +130,7 @@ actor CodexChatSession: AgentChatBackend {
 
     private func enqueue(_ submission: AgentChatSubmission) -> AgentChatSubmissionResult {
         guard !feed.isEnded else { return .rejected(.ended) }
-        feed.enqueue(submissionID: submission.submissionID, text: submission.text)
+        feed.enqueue(submissionID: submission.submissionID, text: submission.text, stagedImagePaths: submission.stagedImagePaths)
         return .accepted
     }
 
@@ -146,7 +146,7 @@ actor CodexChatSession: AgentChatBackend {
                 return promoting ? .rejected(.busy) : enqueue(submission)
             }
             let id = submission.submissionID
-            let input = CodexChatDecoder.input(text: submission.text, skills: skills)
+            let input = self.input(for: submission)
             pendingSteers.append((id, activeTurnID, submission.text, CodexChatDecoder.userMessageText(input)))
             feed.markSteered(id)
             let params: [String: Any] = [
@@ -176,12 +176,29 @@ actor CodexChatSession: AgentChatBackend {
         return await startTurn(submission)
     }
 
+    private func input(for submission: AgentChatSubmission) -> [[String: Any]] {
+        let paths = submission.stagedImagePaths
+        guard !paths.isEmpty else { return CodexChatDecoder.input(text: submission.text, skills: skills) }
+        let references = AgentChatSubmission.imageReferences(paths)
+        let caption: String
+        if submission.text == references {
+            caption = ""
+        } else if submission.text.hasSuffix("\n\n" + references) {
+            caption = String(submission.text.dropLast(references.count + 2))
+        } else {
+            // A viewer edited the queued text and removed the attachment references.
+            return CodexChatDecoder.input(text: submission.text, skills: skills)
+        }
+        let text = caption.isEmpty ? [] : CodexChatDecoder.input(text: caption, skills: skills)
+        return text + paths.map { ["type": "localImage", "path": $0] }
+    }
+
     private func startTurn(_ submission: AgentChatSubmission) async -> AgentChatSubmissionResult {
         let startingSequence = feed.snapshot.sequence
         let params: [String: Any] = [
             "threadId": threadID,
             "clientUserMessageId": submission.submissionID,
-            "input": CodexChatDecoder.input(text: submission.text, skills: skills),
+            "input": input(for: submission),
         ]
         var wasSent = false
         do {
@@ -244,10 +261,11 @@ actor CodexChatSession: AgentChatBackend {
     }
 
     private func deliverQueued(_ message: AgentChatQueuedMessage, steer: Bool) async -> AgentChatSubmissionResult {
-        let submission = AgentChatSubmission(
+        var submission = AgentChatSubmission(
             binding: feed.snapshot.binding, submissionID: message.id, text: message.text,
             mode: steer ? .steer : nil
         )
+        submission.stagedImagePaths = message.stagedImagePaths
         let result = await send(submission, promoting: steer)
         feed.releaseQueued(message.id, result: result)
         if result == .accepted || result == .uncertain || steer { scheduleDrain() }

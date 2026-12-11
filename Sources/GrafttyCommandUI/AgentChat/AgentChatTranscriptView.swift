@@ -65,7 +65,7 @@ private struct AgentChatMessageRow: View {
     var body: some View {
         switch item.kind {
         case .user:
-            AgentChatUserMessage(id: item.id, text: AgentChatPresentation.userText(item.text), isSteered: item.isSteer == true)
+            AgentChatUserMessage(id: item.id, text: AgentChatPresentation.userText(item.text))
         case .agent:
             if item.isComplete {
                 VStack(alignment: .leading, spacing: 6) {
@@ -89,16 +89,11 @@ private struct AgentChatMessageRow: View {
 struct AgentChatUserMessage: View {
     let id: String
     let text: String
-    var isSteered = false
     @State private var expanded = false
     @State private var collapsedHeight: CGFloat?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if isSteered {
-                Label("Sent while working", systemImage: "arrow.turn.down.right")
-                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            }
             Text(text)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
@@ -134,11 +129,8 @@ struct AgentChatUserMessage: View {
         .padding(.horizontal, 14).padding(.vertical, 11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(alignment: .leading) {
-            if isSteered { Capsule().fill(.orange.opacity(0.65)).frame(width: 2).padding(.vertical, 6) }
-        }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(isSteered ? "Message sent while working" : "Your message")
+        .accessibilityLabel("Your message")
     }
 }
 

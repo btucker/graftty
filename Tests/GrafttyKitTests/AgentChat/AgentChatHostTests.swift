@@ -13,6 +13,10 @@ struct AgentChatHostTests {
     }
 
 
+    private static func pixelPNG() throws -> Data {
+        try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVd8AAAAASUVORK5CYII="))
+    }
+
     private typealias Servers = AgentChatServiceTests.Servers
 
     private func host(_ servers: Servers) -> AgentChatHost {
@@ -53,6 +57,55 @@ struct AgentChatHostTests {
         #expect(promoted.queuedMessages?.isEmpty == true)
     }
 
+
+    @Test("@spec AGENT-6.272: When a viewer sends pasted images, the chat host shall deliver the images on the agent's machine and reject an unsupported or invalid attachment before starting a turn.")
+    func deliversPastedImageToTheProvider() async throws {
+        let servers = Servers()
+        let host = host(servers)
+        let tab = endpoint()
+        let (snapshot, _) = try await host.open(tab, features: .images)
+        #expect(snapshot.supportsImages == true)
+        let png = try Self.pixelPNG()
+        func message(_ data: Data) -> AgentChatSubmission {
+            .init(binding: tab.binding, submissionID: UUID().uuidString, text: "Look here", images: [data])
+        }
+        #expect(await host.submit(message(png), current: tab.binding) == .rejected(.unavailable))
+        #expect(await host.submit(message(Data([1])), current: tab.binding, features: .images) == .rejected(.unavailable))
+        #expect(await host.submit(message(png), current: tab.binding, features: .images) == .accepted)
+        let turns = try #require(servers.all.first).sent("turn/start")
+        #expect(turns.count == 1)
+        let params = try #require(turns.first?["params"] as? [String: Any])
+        let input = try #require(params["input"] as? [[String: Any]])
+        let text = try #require(input.first?["text"] as? String)
+        #expect(text == "Look here")
+        let image = try #require(input.last)
+        #expect(image["type"] as? String == "localImage")
+        let path = try #require(image["path"] as? String)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == png)
+    }
+
+    @Test func queuedImagesReachCodexOnPromotion() async throws {
+        let servers = Servers()
+        let host = host(servers)
+        let tab = endpoint()
+        let features: AgentChatFeatures = [.images, .midTurnSteering]
+        let (_, updates) = try await host.open(tab, features: features)
+        let server = try #require(servers.all.first)
+        server.push(#"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"t1"}}}"#)
+        var iterator = updates.makeAsyncIterator()
+        while let event = await iterator.next(), event.event != .turnState(.active) {}
+        let png = try Self.pixelPNG()
+        let message = AgentChatSubmission(binding: tab.binding, submissionID: "q", text: "", mode: .queue, images: [png])
+        #expect(await host.submit(message, current: tab.binding, features: features) == .accepted)
+        #expect(server.sent("turn/steer").isEmpty)
+        #expect(await host.promoteQueued(binding: tab.binding, submissionID: "q", current: tab.binding, features: features))
+        let params = try #require(server.sent("turn/steer").first?["params"] as? [String: Any])
+        let input = try #require(params["input"] as? [[String: Any]])
+        #expect(input.count == 1)
+        #expect(input.first?["type"] as? String == "localImage")
+        let path = try #require(input.first?["path"] as? String)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == png)
+    }
 
     @Test func twoViewersOfOneTabShareOneConnection() async throws {
         let servers = Servers()
