@@ -1,6 +1,5 @@
 #if canImport(UIKit)
 import Foundation
-import GrafttyRemoteClient
 import Network
 import Observation
 import SafariServices
@@ -9,6 +8,7 @@ import Testing
 import UIKit
 import WebKit
 @testable import GrafttyMobileKit
+@testable import GrafttyRemoteClient
 
 @MainActor
 @Suite(.serialized)
