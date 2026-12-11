@@ -80,7 +80,7 @@ struct AgentChatUserMessage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if isSteered {
-                Label("Steered", systemImage: "arrow.turn.down.right")
+                Label("Sent while working", systemImage: "arrow.turn.down.right")
                     .font(.caption.weight(.medium)).foregroundStyle(.secondary)
             }
             Text(text)
@@ -116,7 +116,7 @@ struct AgentChatUserMessage: View {
             if isSteered { Capsule().fill(.orange.opacity(0.65)).frame(width: 2).padding(.vertical, 6) }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(isSteered ? "Steered message" : "Your message")
+        .accessibilityLabel(isSteered ? "Message sent while working" : "Your message")
     }
 
     /// These labels measure the same width without participating in layout.

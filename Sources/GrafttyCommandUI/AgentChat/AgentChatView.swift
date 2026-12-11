@@ -337,7 +337,7 @@ public struct AgentChatView: View {
                         HStack(spacing: 8) {
                             Text(message.text).lineLimit(1)
                             Spacer(minLength: 0)
-                            Button("Steer now") { Task { await model.promoteQueued(message.id) } }
+                            Button("Send now") { Task { await model.promoteQueued(message.id) } }
                             Button {
                                 recall(message.id)
                             } label: {
@@ -382,7 +382,7 @@ public struct AgentChatView: View {
         }
         if model.supportsSteering, model.isTurnActive {
             Button(action: send) {
-                Label("Steer", systemImage: "return")
+                Label("Send now", systemImage: "return")
                     .padding(.horizontal, 8)
                     .frame(minHeight: Self.controlSize)
                     .background(.orange.opacity(0.23), in: Capsule())
@@ -390,6 +390,7 @@ public struct AgentChatView: View {
             .font(.caption.weight(.semibold))
             .disabled(!model.canSend)
             .opacity(model.canSend ? 1 : 0.45)
+            .help("Send now (↵)")
         } else if !model.supportsSteering || model.snapshot?.turnState == .idle {
             sendButton
         }
