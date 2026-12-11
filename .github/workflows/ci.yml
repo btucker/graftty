@@ -142,6 +142,9 @@ jobs:
     # self-hosted runner and build cold on a hosted one.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) && 'macos-26' || fromJSON('["self-hosted","macOS","ARM64"]') }}
     timeout-minutes: 120
+    env:
+      # Send one 8 MiB chunk at a time over the self-hosted Mac's uplink.
+      ACTIONS_ARTIFACT_UPLOAD_CONCURRENCY: '1'
     steps:
       - uses: actions/checkout@v4
 
@@ -167,11 +170,22 @@ jobs:
         # Dereference the cache links; artifacts drop file modes, tar keeps them.
         run: tar -chf "$RUNNER_TEMP/native-deps.tar" -C .deps .
 
-      - uses: actions/upload-artifact@v4
-        with:
+      - name: Upload native dependencies
+        id: upload
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with: &native_deps_upload
           name: native-deps
           path: ${{ runner.temp }}/native-deps.tar
           retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+
+      # Retry the same tarball if the transfer stalls after the native gates pass.
+      - name: Retry native dependency upload
+        if: steps.upload.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with: *native_deps_upload
 
   macos-build-and-test:
     # Hosted Xcode 27 avoids the single-capacity self-hosted runner queue.
