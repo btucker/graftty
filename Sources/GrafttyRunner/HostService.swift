@@ -21,6 +21,7 @@ final class HostService {
     private let runtime: HeadlessHostRuntime
     private let socket: SocketServer
     private let ssh: DirectSSHHostServer
+    private let sshConnections: SSHConnectionRegistry
     private let trustedPeers: TrustedPeerStore
     private let mcpBridge: MCPWorkerBridge
     private var admin: HostAdministrationServer?
@@ -28,6 +29,7 @@ final class HostService {
     private var signalSources: [DispatchSourceSignal] = []
     private let interruptionSource: (any HostInterruptionSource)?
     private let interruptionPollInterval: Duration
+    private var trustMonitor: Task<Void, Never>?
     private var interruptionTask: Task<Void, Never>?
     private var interruptionObservedAt: Date?
     private var interruptionError: String?
@@ -94,6 +96,7 @@ final class HostService {
         let identityStore = HostIdentityStore(directory: configuration.identityDirectory)
         let trusted = TrustedPeerStore(directory: configuration.identityDirectory)
         trustedPeers = trusted
+        sshConnections = SSHConnectionRegistry(monitoredStore: trusted)
         mcpBridge = MCPWorkerBridge(authorize: { identity in
             guard let peer = try? trusted.get(id: identity.deviceID) else { return false }
             return peer.fingerprint == identity.fingerprint && (peer.kind == .mac || peer.kind == .linux)
@@ -130,6 +133,8 @@ final class HostService {
                 engine.attachmentRegistry = attachment
                 try await engine.start()
                 return engine
+            }, validateWarmTarget: { target in
+                _ = try await runtime.resolve(target)
             }, panesStateSubscribe: subscribeLegacy, panesStateV2Subscribe: subscribeLegacy,
             panesStateV2CompressedSubscribe: subscribeCompressed,
             panesStateV3Subscribe: subscribeV3,
@@ -137,7 +142,7 @@ final class HostService {
             projectSetupMutator: { await runtime.handleProjectSetup($0, sessions: $1) },
             authenticatedPlacementMutator: { await runtime.place($0, owner: $1) },
             authenticatedSkillMutator: { await runtime.receiveSkills($0, owner: $1) },
-            displayOwnershipStore: ownership)
+            displayOwnershipStore: ownership, sshConnectionRegistry: sshConnections)
         let mcpBridge = self.mcpBridge
         runtime.mcpProfiles = MCPProfileService(
             directory: URL(fileURLWithPath: configuration.socketPath).deletingLastPathComponent().appendingPathComponent("mcp"),
@@ -243,6 +248,13 @@ final class HostService {
                 await self?.connected(device, label: label, session: session)
             }, onDisconnect: { [weak self] device, id in await self?.disconnected(device, id: id) })
             await ssh.setInviteEnrollment(Self.inviteEnrollment(book: inviteBook, configuration: configuration))
+            // The trust CLI updates the same file from a different process.
+            trustMonitor = Task { [sshConnections] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    await sshConnections.closeUnauthorizedTransports()
+                }
+            }
             let port = try await ssh.start(host: configuration.bindAddress, port: configuration.sshPort)
             startTailcat()
             // Publishing this socket makes status.running a readiness signal.
@@ -364,6 +376,9 @@ final class HostService {
         tailcatTask?.cancel()
         await tailcatTask?.value
         tailcatTask = nil
+        trustMonitor?.cancel()
+        await trustMonitor?.value
+        trustMonitor = nil
         await ssh.close()
         admin?.stop(); socket.stop()
         try? await runtime.shutdown()

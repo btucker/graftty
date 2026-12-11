@@ -9,6 +9,14 @@ import Testing
 @MainActor
 @Suite("TerminalManager pane metadata")
 struct TerminalManagerMetadataTests {
+    @Test("@spec REMOTE-13.81: When a remote terminal requests a local session name, the Mac shall require a registered pane session before preparing its launch.")
+    func remoteLaunchRequiresRegisteredPane() async {
+        let manager = TerminalManager(socketPath: "/tmp/graftty-session-validation.sock")
+        await #expect(throws: HostRuntimeError.self) {
+            try await manager.remoteSpawnConfiguration(forSessionName: "unregistered")
+        }
+    }
+
     @Test("@spec TERM-11.25: When a new pane inherits startup dimensions from an existing pane, the application shall use that pane's attached display owner's grid, falling back to its host viewport when it has no owner.")
     func newSessionInheritsControllingClientGrid() throws {
         let manager = TerminalManager(socketPath: "/tmp/graftty-startup-grid.sock")

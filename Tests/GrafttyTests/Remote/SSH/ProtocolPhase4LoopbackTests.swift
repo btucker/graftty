@@ -9,6 +9,24 @@ import Testing
 
 @Suite("ProtocolPhase4Loopback", .serialized)
 struct ProtocolPhase4LoopbackTests {
+    @Test("@spec REMOTE-36.24: When a host revokes a peer, it shall evict warm streams registered while closing that peer's transport.")
+    func revocationEvictsStreamsParkedDuringClose() async {
+        let registry = SSHConnectionRegistry()
+        let device = RemoteDeviceID.generate()
+        let key = TerminalWarmSessionStore.Key(deviceID: device, sessionName: "fixture")
+        let stream = ScriptablePagedStream()
+        let hub = TerminalStreamHub(stream: stream)
+        await registry.register(deviceID: device) {
+            await TerminalWarmSessionStore.shared.registerParked(key: key, hub: hub)
+        }
+        await registry.revoke(deviceID: device)
+        for _ in 0..<100 where !stream.didClose {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(stream.didClose)
+        await TerminalWarmSessionStore.shared.evict(deviceID: device)
+    }
+
     private func makeFixtureKeys() throws -> (
         hostKey: Curve25519.Signing.PrivateKey,
         hostFP: RemoteIdentityFingerprint,
@@ -160,6 +178,15 @@ struct ProtocolPhase4LoopbackTests {
     @spec REMOTE-36.11: When a client sends `pause` and later sends `resume(incarnation, mutationEpoch, lastSeq)` either on the same channel or across a brief reconnect via `TerminalAttachRequest`, the host shall replay only the missed PTY bytes when `(incarnation, mutationEpoch)` matches within the delta buffer without re-sending a full checkpoint.
     """, .timeLimit(.minutes(1)))
     func pauseResumeInChannelAndAcrossReconnectReplaysOnlyDelta() async throws {
+        try await exerciseWarmResume(targetStillRegistered: true)
+    }
+
+    @Test("@spec REMOTE-36.25: When a peer resumes a parked terminal, the host shall require the pane or outward relay alias to remain registered.", .timeLimit(.minutes(1)))
+    func removedPaneCannotResumeParkedStream() async throws {
+        try await exerciseWarmResume(targetStillRegistered: false)
+    }
+
+    private func exerciseWarmResume(targetStillRegistered: Bool) async throws {
         await TerminalWarmSessionStore.shared.evictAll()
         let fx = try makeFixtureKeys()
 
@@ -170,6 +197,9 @@ struct ProtocolPhase4LoopbackTests {
             trustedPeerStore: fx.store,
             streamFactory: { _, _ in DummyByteStream() },
             pagedFactory: { _, _ in stream },
+            validateWarmTarget: { target in
+                guard targetStillRegistered else { throw HostRuntimeError.notFound(target) }
+            },
             panesStateSubscribe: { _ in .init {} },
             paneControlMutator: { _ in .ok },
             displayOwnershipStore: .init()
@@ -261,6 +291,14 @@ struct ProtocolPhase4LoopbackTests {
             stream.yield(.output(missedWhileBackgrounded))
             try await Task.sleep(for: .milliseconds(40))
 
+            if !targetStillRegistered {
+                await #expect(throws: (any Error).self) {
+                    _ = try await client.openTerminalSession(sessionName: "s-resume", preferPaged: true, hello: hello,
+                        resume: TerminalResumeCursor(incarnation: incarnation, mutationEpoch: mutationEpoch, lastSeq: seqBeforeDisconnect))
+                }
+                await cleanup()
+                return
+            }
             let second = try await client.openTerminalSession(
                 sessionName: "s-resume",
                 preferPaged: true,
@@ -307,6 +345,9 @@ struct ProtocolPhase4LoopbackTests {
             trustedPeerStore: fx.store,
             streamFactory: { _, _ in DummyByteStream() },
             pagedFactory: { _, _ in stream },
+            validateWarmTarget: { target in
+                guard target == "s-bg-race" else { throw HostRuntimeError.notFound(target) }
+            },
             panesStateSubscribe: { _ in .init {} },
             paneControlMutator: { _ in .ok },
             displayOwnershipStore: .init()
@@ -779,6 +820,8 @@ private final class ScriptablePagedStream: PagedTerminalStream, @unchecked Senda
     private var _historyRequests: [PagedTerminalHistoryRequest] = []
     private var _checkpointRequests = 0
 
+    private var closed = false
+    var didClose: Bool { lock.withLock { closed } }
     var receivedHistoryRequests: [PagedTerminalHistoryRequest] { lock.withLock { _historyRequests } }
     var checkpointRequestCount: Int { lock.withLock { _checkpointRequests } }
 
@@ -795,5 +838,5 @@ private final class ScriptablePagedStream: PagedTerminalStream, @unchecked Senda
     func requestCheckpoint() async throws {
         lock.withLock { _checkpointRequests += 1 }
     }
-    func close() async { cont.finish() }
+    func close() async { lock.withLock { closed = true }; cont.finish() }
 }

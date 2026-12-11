@@ -266,7 +266,7 @@ extension GrafttyApp {
             var services: AppServices { appServices() }
             if request.targetsRelayedResource {
                 return await services.remoteMacsModel
-                    .sendRelayedWorktreeManagement(request)
+                    .sendPairedClientWorktreeManagement(request)
                     ?? .error(
                         code: "not-found",
                         message: "unknown or disconnected relayed resource",
@@ -300,7 +300,8 @@ extension GrafttyApp {
                 do {
                     switch request {
                     case .list:
-                        return .openResource(.offers(await RemoteOpenStore.shared.list(worktree: worktreeID)))
+                        guard let deviceID = PairedHostRequest.identity?.deviceID else { throw RemoteOpenStore.Failure.expired }
+                        return .openResource(.offers(await RemoteOpenStore.shared.list(worktree: worktreeID, deviceID: deviceID)))
                     case .authenticate(let url):
                         guard let authentication = WorktreeAuthenticationURL(url: url) else {
                             return .error(code: "invalid-authentication", message: "This link has no supported local sign-in callback.", forceAllowed: false, shortStatus: nil)
@@ -343,7 +344,8 @@ extension GrafttyApp {
                             return .openResource(.url(url))
                         }
                     case let .read(id, offset):
-                        return .openResource(.chunk(try await RemoteOpenStore.shared.read(id: id, worktree: worktreeID, offset: offset)))
+                        guard let deviceID = PairedHostRequest.identity?.deviceID else { throw RemoteOpenStore.Failure.expired }
+                        return .openResource(.chunk(try await RemoteOpenStore.shared.read(id: id, worktree: worktreeID, offset: offset, deviceID: deviceID)))
                     }
                 } catch {
                     return .error(code: "file-preview", message: error.localizedDescription, forceAllowed: false, shortStatus: nil)
@@ -795,7 +797,7 @@ extension GrafttyApp {
         let authorizeCallback: ChromeTabBroker.AuthorizeOfferCallback = { path, target, peerID, offerID, rawURL in
             let device = RemoteDeviceID(value: peerID)
             let revision = BrowserTunnelApprovalStore.shared.revision(for: device)
-            let offers = await RemoteOpenStore.shared.list(worktree: path)
+            let offers = await RemoteOpenStore.shared.list(worktree: path, deviceID: device)
             guard let offer = offers.first(where: { $0.id == offerID }),
                   offer.paneSessionName == target, offer.browserOwnerDeviceID == device,
                   let url = offer.url, url.absoluteString == rawURL, let createdAt = offer.createdAt,
@@ -934,6 +936,14 @@ extension GrafttyApp {
             onEnrolled: { Task { @MainActor in pairingRequests.noteEnrolled() } }
         )
 
+        let validateWarmTarget: WarmSessionTargetValidator = { [terminalManager, remoteMacsModel = services.remoteMacsModel] sessionName in
+            if sessionName.hasPrefix("relay-pane-") {
+                _ = try await remoteMacsModel.pairedRelayTerminalTarget(alias: sessionName)
+            } else if await terminalManager.worktreePath(forSessionName: sessionName) == nil {
+                throw HostRuntimeError.notFound(sessionName)
+            }
+        }
+
         let makeStreamServer: @Sendable () async -> DirectSSHHostServer = {
             let server = DirectSSHHostServer(
                 hostKey: hostKey,
@@ -941,6 +951,7 @@ extension GrafttyApp {
                 activeRemotePeers: activeRemotePeers,
                 streamFactory: streamFactory,
                 pagedFactory: pagedFactory,
+                validateWarmTarget: validateWarmTarget,
                 panesStateSubscribe: panesStateSubscribe,
                 panesStateV2Subscribe: panesStateV2Subscribe,
                 panesStateV3Subscribe: panesStateV3Subscribe,

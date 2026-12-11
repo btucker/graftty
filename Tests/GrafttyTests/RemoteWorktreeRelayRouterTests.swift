@@ -79,6 +79,22 @@ struct RemoteWorktreeRelayRouterTests {
         #expect(router.resolvePane(session)?.sessionName == "agent-session")
     }
 
+    @Test("An onward router drops pending routes as soon as the snapshot identifies their target as downstream")
+    func pendingRouteBecomesDownstream() throws {
+        let remote = try makeRemoteMac()
+        let identity = RemoteMacIdentity(remote)
+        let router = RemoteWorktreeRelayRouter(directRoutesOnly: true)
+        let created = router.registerCreatedWorktree(identity: identity, path: "route", paneSessionName: "pane")
+        let row = worktree(path: "route", repositoryID: "project", layout: nil,
+            origin: .init(deviceID: .generate(), deviceLabel: "Downstream", relayDepth: 1))
+        router.updateRoutes(for: remote, snapshot: [row])
+        #expect(router.resolveWorktree(created.worktreeID) == nil)
+        #expect(router.resolvePane(created.paneID) == nil)
+        #expect(router.promotedWorktrees(snapshots: [identity: [row]], remoteMacs: [remote]).isEmpty)
+        #expect(router.resolveWorktree(created.worktreeID) == nil)
+        #expect(router.resolvePane(created.paneID) == nil)
+    }
+
     @Test("Listing onward repositories preserves local downstream project routes")
     func onwardRepositoryListPreservesDownstreamRoute() throws {
         let remote = try makeRemoteMac()
@@ -92,7 +108,7 @@ struct RemoteWorktreeRelayRouterTests {
         #expect(before.downstreamOwnerID == owner.deviceID)
     }
 
-    @Test("@spec PERF-1.73: When RemoteWorktreeRelayRouter promotes snapshots across repeated projections or single-host updates, the application shall memoize SHA-256 relay aliases and reuse cached promoted rows for unchanged hosts, evicting a host's caches when it disconnects.")
+    @Test("@spec PERF-1.73: When RemoteWorktreeRelayRouter promotes snapshots across repeated projections or single-host updates, the application shall memoize HMAC-SHA256 relay aliases and reuse cached promoted rows for unchanged hosts, evicting a host's caches when it disconnects.")
     func memoizesAliasesAndCachesPromotedRowsPerHost() throws {
         let hostA = RemoteMac(
             id: RemoteDeviceID(value: "host-a"),
@@ -815,8 +831,7 @@ struct RemoteWorktreeRelayRouterTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = RemoteMacStore(storeURL: dir.appendingPathComponent("remote-macs.json"))
         try store.add(remote)
-        let router = RemoteWorktreeRelayRouter()
-        let model = RemoteMacsModel(store: store, connectionRegistry: registry, relayRouter: router)
+        let model = RemoteMacsModel(store: store, connectionRegistry: registry)
         await model.loadSavedRemotes()
         let row = worktree(
             path: "/repo/wt",
@@ -824,7 +839,8 @@ struct RemoteWorktreeRelayRouterTests {
             layout: .leaf(sessionName: "downstream-pane", title: "sh", attentionText: nil, isBusy: false, attentionSource: nil),
             origin: nil
         )
-        let promoted = router.promotedWorktrees(snapshots: [identity: [row]], remoteMacs: [remote])
+        registry.onPaneSnapshot(identity, [row])
+        let promoted = model.promotedWorktreesForRelay()
         let alias = try #require(promoted.first?.layout?.leaves.first?.sessionName)
 
         let grid = try DisplayGrid(cols: 120, rows: 40)

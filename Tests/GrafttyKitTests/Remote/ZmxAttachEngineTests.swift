@@ -11,6 +11,14 @@ import GrafttyTestSupport
 /// `TerminalByteStream` conformance the SSH path now relies on.
 @Suite("ZmxAttachEngine")
 struct ZmxAttachEngineTests {
+    @Test("@spec REMOTE-13.82: When opening an SSH terminal, the host shall require a nonempty single-component session name without whitespace, NUL, a leading dash or a dot-directory name.")
+    func sessionNameValidation() {
+        for name in ["", ".", "..", "a/b", "a\0b", "-option", "a b", "a\nb", "a\u{a0}b"] {
+            #expect(!ZmxAttachEngine.isValidSessionName(name))
+        }
+        #expect(ZmxAttachEngine.isValidSessionName("project-pane.2"))
+    }
+
 
     @Test("@spec ZMX-9.11: When a terminal attachment starts a new zmx session with a known controlling-client size, the application shall apply that size before executing zmx so the session's first terminal-size read sees the client's rows and columns.", .timeLimit(.minutes(1)))
     func initialSizeIsAppliedBeforeZmxExecutes() throws {

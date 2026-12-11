@@ -7,13 +7,16 @@ import Foundation
 import GrafttyKit
 import GrafttyProtocol
 import GrafttyTunnel
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOSSH
 
 /// Callbacks shared by SSH sessions on WebRTC and TCP.
 struct SSHHostSessionConfiguration: Sendable {
+    var acceptsParkedSessions = NIOLockedValueBox(true)
     let streamFactory: @Sendable (String, DisplayGrid?) async throws -> TerminalByteStream
     let pagedFactory: PagedTerminalStreamFactory?
+    var validateWarmTarget: WarmSessionTargetValidator? = nil
     let panesStateSubscribe: PanesStateChannelHandler.Subscribe
     let panesStateV2Subscribe: PanesStateChannelHandler.Subscribe
     let panesStateV2CompressedSubscribe: PanesStateChannelHandler.Subscribe
@@ -48,7 +51,13 @@ struct SSHHostSessionConfiguration: Sendable {
         onEnrollmentPending: InviteEnrollmentPending? = nil,
         onAuthenticatedPeer: @escaping @Sendable (TrustedPeer) -> Void
     ) -> NIOSSHHandler {
-        SSHServerSetup.makeHandler(
+        let currentPeer: @Sendable () -> TrustedPeer? = {
+            guard let peer = peerBox.peer,
+                  SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore) else { return nil }
+            return peer
+        }
+        let managementAllowed: @Sendable () -> Bool = { currentPeer()?.capabilities.worktreeManagement == .allowed }
+        return SSHServerSetup.makeHandler(
             hostKey: hostKey,
             trustedPeerStore: trustedPeerStore,
             expectedDeviceID: expectedDeviceID,
@@ -77,7 +86,8 @@ struct SSHHostSessionConfiguration: Sendable {
                     }
                     return SSHTCPBridge.connect(host: destination.targetHost, port: destination.targetPort, channel: child)
                 }
-                guard case .session = type else {
+                guard case .session = type, let peer = peerBox.peer,
+                      SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore, allowReplicationOnly: gitControl != nil) else {
                     return child.eventLoop.makeFailedFuture(SSHHostSessionError.unsupportedChannelType)
                 }
                 return child.eventLoop.makeCompletedFuture {
@@ -85,56 +95,59 @@ struct SSHHostSessionConfiguration: Sendable {
                     try child.pipeline.syncOperations.addHandler(SubsystemDispatcher(
                         streamFactory: streamFactory,
                         pagedFactory: pagedFactory,
+                        validateWarmTarget: validateWarmTarget,
                         panesStateSubscribe: panesStateSubscribe,
                         panesStateV2Subscribe: panesStateV2Subscribe,
                         panesStateV2CompressedSubscribe: panesStateV2CompressedSubscribe,
                         panesStateV3Subscribe: panesStateV3Subscribe,
-                        paneControlMutator: paneControlMutator,
+                        paneControlMutator: { request in
+                            guard currentPeer() != nil else { return .error(code: "forbidden", message: "Terminal control permission changed.") }
+                            return await paneControlMutator(request)
+                        },
                         worktreeManagementMutator: { request in
-                            if case .agentSkills(let transfer) = request {
-                                guard !Task.isCancelled, let peer = peerBox.peer,
-                                      peer.capabilities.worktreeManagement == .allowed,
-                                      peer.kind == .mac || peer.kind == .linux,
-                                      SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore) else {
+                            guard !Task.isCancelled, let peer = currentPeer(), peer.capabilities.worktreeManagement == .allowed else {
+                                switch request {
+                                case .placement:
+                                    return .error(code: "placement-forbidden", message: "Placement requires current pairing and worktree-management permission.", forceAllowed: false, shortStatus: nil)
+                                case .agentSkills:
                                     return .error(code: "skills-forbidden", message: "Skill transfer requires current pairing and worktree-management permission.", forceAllowed: false, shortStatus: nil)
+                                case .setupProject, .projectSetup:
+                                    return .error(code: "setup-forbidden", message: "Project setup requires current worktree-management permission.", forceAllowed: false, shortStatus: nil)
+                                default:
+                                    return .error(code: "forbidden", message: "Worktree management requires current permission.", forceAllowed: false, shortStatus: nil)
+                                }
+                            }
+                            switch request {
+                            case .connectRemoteMac, .renameRemoteMac:
+                                guard peer.kind == .mac || peer.kind == .linux else {
+                                    return .error(code: "forbidden", message: "Managing host connections requires a paired computer.", forceAllowed: false, shortStatus: nil)
+                                }
+                            case .agentSkills(let transfer):
+                                guard peer.kind == .mac || peer.kind == .linux else {
+                                    return .error(code: "skills-forbidden", message: "Skill transfer requires a paired computer.", forceAllowed: false, shortStatus: nil)
                                 }
                                 guard let authenticatedSkillMutator else {
                                     return .error(code: "skills-unavailable", message: "This host does not support skill transfer.", forceAllowed: false, shortStatus: nil)
                                 }
                                 return await authenticatedSkillMutator(transfer, .init(deviceID: peer.id, fingerprint: peer.fingerprint))
-                            }
-                            if case .projectSetup(let action) = request {
-                                guard !Task.isCancelled, let peer = peerBox.peer, peer.capabilities.worktreeManagement == .allowed,
-                                      peer.capabilities.terminalControl == .allowed,
-                                      SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore) else {
-                                    return .error(code: "setup-forbidden", message: "Project transfer and interactive setup require current terminal and worktree-management permissions.", forceAllowed: false, shortStatus: nil)
-                                }
+                            case .projectSetup(let action):
                                 guard let projectSetupMutator else {
                                     return .error(code: "setup-unavailable", message: "Update Graftty on the host to use project transfer or interactive setup.", forceAllowed: false, shortStatus: nil)
                                 }
                                 return await projectSetupMutator(action, projectSessions)
+                            default: break
                             }
-                            if case .setupProject = request {
-                                guard let peer = peerBox.peer, peer.capabilities.worktreeManagement == .allowed,
-                                      SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore) else {
-                                    return .error(code: "setup-forbidden", message: "Project setup requires current worktree-management permission.", forceAllowed: false, shortStatus: nil)
+                            let identity = RemoteMacConnectionSummary.ID(deviceID: peer.id, fingerprint: peer.fingerprint)
+                            return await PairedHostRequest.$identity.withValue(identity) {
+                                await RunnerClaudeSetup.$client.withValue(peer.fingerprint) {
+                                    await peerBox.manage(request, using: worktreeManagementMutator, placement: authenticatedPlacementMutator,
+                                        isCurrent: { SSHUserAuthDelegate.hasCurrentAuthorization($0, in: trustedPeerStore) })
                                 }
-                            }
-                            if case .placement = request {
-                                guard !Task.isCancelled, let peer = peerBox.peer,
-                                      peer.capabilities.worktreeManagement == .allowed,
-                                      SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore) else {
-                                    return .error(code: "placement-forbidden", message: "Placement requires current pairing and worktree-management permission.", forceAllowed: false, shortStatus: nil)
-                                }
-                            }
-                            return await RunnerClaudeSetup.$client.withValue(peerBox.peer?.fingerprint) {
-                                await peerBox.manage(request, using: worktreeManagementMutator, placement: authenticatedPlacementMutator,
-                                    isCurrent: { SSHUserAuthDelegate.hasCurrentAuthorization($0, in: trustedPeerStore) })
                             }
                         },
                         chromeTabMutator: chromeTabMutator.map { mutator -> ChromeTabChannelHandler.Mutator in
                             { @Sendable request, deviceID, viewerID in
-                                guard peerBox.deviceID == deviceID, peerBox.worktreeManagementAllowed else {
+                                guard peerBox.deviceID == deviceID, managementAllowed() else {
                                     await chromeTabOnDisconnect(viewerID)
                                     return .init(error: "Chrome control permission was revoked.")
                                 }
@@ -149,7 +162,7 @@ struct SSHHostSessionConfiguration: Sendable {
                                     return
                                 }
                                 await register(viewerID) { frame in
-                                    guard peerBox.worktreeManagementAllowed else {
+                                    guard managementAllowed() else {
                                         await chromeTabOnDisconnect(viewerID)
                                         return
                                     }
@@ -162,7 +175,7 @@ struct SSHHostSessionConfiguration: Sendable {
                                 let connection = await opener(deviceID, worktreePath, agentID, features)
                                 // Pairing can be revoked while the channel stays open.
                                 let allowed: @Sendable () -> Bool = {
-                                    peerBox.deviceID == deviceID && peerBox.terminalControlAllowed
+                                    peerBox.deviceID == deviceID && currentPeer() != nil
                                 }
                                 return AgentChatConnection(
                                     openResuming: connection.openResuming,
@@ -174,18 +187,18 @@ struct SSHHostSessionConfiguration: Sendable {
                         ownershipStore: ownershipStore,
                         ownershipBroadcaster: ownershipBroadcaster,
                         deviceIDProvider: { peerBox.deviceID },
-                        worktreeManagementAllowed: { peerBox.worktreeManagementAllowed },
-                        terminalControlAllowed: { peerBox.terminalControlAllowed },
+                        worktreeManagementAllowed: managementAllowed,
+                        terminalControlAllowed: { acceptsParkedSessions.withLockedValue { $0 } && currentPeer() != nil },
                         replicationAllowed: { peerBox.gitControlIdentity(in: trustedPeerStore) != nil },
                         displayKindProvider: { peerBox.displayKind },
                         mcpControlHandler: mcpControl.map { callbacks -> TeamChannelHandler.Handler in
                             { deviceID, bytes in
-                                guard let identity = peerBox.mcpControlIdentity(in: trustedPeerStore), identity.deviceID == deviceID else { return Data() }
+                                guard let identity = peerBox.computerManagementIdentity(in: trustedPeerStore), identity.deviceID == deviceID else { return Data() }
                                 return await callbacks.handler(identity, bytes)
                             }
                         },
                         mcpControlOnConnect: { deviceID, session in
-                            guard let callbacks = mcpControl, let identity = peerBox.mcpControlIdentity(in: trustedPeerStore), identity.deviceID == deviceID else {
+                            guard let callbacks = mcpControl, let identity = peerBox.computerManagementIdentity(in: trustedPeerStore), identity.deviceID == deviceID else {
                                 await session.close(); return
                             }
                             await callbacks.onConnect(identity, session)
@@ -210,8 +223,21 @@ struct SSHHostSessionConfiguration: Sendable {
                             guard let callbacks = gitControl, let peer = peerBox.peer, peer.id == deviceID else { return }
                             await callbacks.onDisconnect(.init(deviceID: peer.id, fingerprint: peer.fingerprint), sessionID)
                         },
-                        teamHandler: teamHandler,
-                        teamOnConnect: teamOnConnect,
+                        teamHandler: teamHandler.map { handler -> TeamChannelHandler.Handler in
+                            { deviceID, bytes in
+                                guard let identity = peerBox.computerManagementIdentity(in: trustedPeerStore), identity.deviceID == deviceID else {
+                                    return (try? JSONEncoder().encode(RemoteTeamResponse.error("Team permission changed."))) ?? Data()
+                                }
+                                return await PairedHostRequest.$identity.withValue(identity) { await handler(deviceID, bytes) }
+                            }
+                        },
+                        teamOnConnect: { deviceID, session in
+                            guard peerBox.computerManagementIdentity(in: trustedPeerStore)?.deviceID == deviceID else {
+                                await session.close()
+                                return
+                            }
+                            await teamOnConnect(deviceID, session)
+                        },
                         teamOnDisconnect: teamOnDisconnect,
                         teamAllowed: { peerBox.teamAllowed }
                     ))
@@ -249,15 +275,13 @@ final class AuthenticatedPeerBox: @unchecked Sendable {
         }
     }
 
-    var terminalControlAllowed: Bool { peer?.capabilities.terminalControl == .allowed }
-
     func gitControlIdentity(in store: TrustedPeerStore) -> RemoteMacConnectionSummary.ID? {
         guard let peer, peer.capabilities.replication == .allowed, peer.kind == .mac || peer.kind == .linux,
               SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: store, allowReplicationOnly: true) else { return nil }
         return .init(deviceID: peer.id, fingerprint: peer.fingerprint)
     }
 
-    func mcpControlIdentity(in store: TrustedPeerStore) -> RemoteMacConnectionSummary.ID? {
+    func computerManagementIdentity(in store: TrustedPeerStore) -> RemoteMacConnectionSummary.ID? {
         guard let peer, peer.capabilities.worktreeManagement == .allowed,
               peer.kind == .mac || peer.kind == .linux,
               SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: store) else { return nil }
@@ -265,13 +289,7 @@ final class AuthenticatedPeerBox: @unchecked Sendable {
     }
 
     var teamAllowed: Bool {
-        lock.withLock { _peer?.kind == .mac || _peer?.kind.rawValue == "linux" }
-    }
-
-    var worktreeManagementAllowed: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return _peer?.capabilities.worktreeManagement == .allowed
+        lock.withLock { _peer?.kind == .mac || _peer?.kind == .linux }
     }
 
     /// Port and sign-in taps grant narrow approval after resolving a live worktree listener.
