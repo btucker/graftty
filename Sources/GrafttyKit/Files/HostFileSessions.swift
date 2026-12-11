@@ -19,8 +19,8 @@ public actor HostFileSessions {
         let temporaryName = ".graftty-copy-" + UUID().uuidString
         let handle: FileHandle
         private let original: TeamFileSignature?
-        private let finalMode: mode_t
-        private var committed = false
+        private let stage: FileHandle
+        private static let publishLock = NSLock()
 
         init(path: String, filename: String) throws {
             guard !filename.isEmpty, ![".", ".."].contains(filename),
@@ -47,33 +47,63 @@ public actor HostFileSessions {
                 }
                 guard faccessat(dir, name, W_OK, 0) == 0 else { throw LocalIPC.posixError() }
                 original = TeamFileSignature(info)
-                finalMode = info.st_mode & 0o777
             } else {
                 guard errno == ENOENT else { throw LocalIPC.posixError() }
                 original = nil
-                finalMode = 0o600
             }
-            let fd = openat(dir, temporaryName, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
-            guard fd >= 0 else { throw LocalIPC.posixError() }
-            handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            guard mkdirat(dir, temporaryName, 0o700) == 0 else { throw LocalIPC.posixError() }
+            do {
+                let stageFD = openat(dir, temporaryName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                guard stageFD >= 0 else { throw LocalIPC.posixError() }
+                stage = FileHandle(fileDescriptor: stageFD, closeOnDealloc: true)
+                var stageInfo = stat()
+                guard fstat(stageFD, &stageInfo) == 0, stageInfo.st_uid == geteuid(),
+                      stageInfo.st_mode & 0o077 == 0 else { throw HostFileError("Cannot create a private staging directory.") }
+                #if canImport(Darwin)
+                // An inherited macOS ACL can grant access beyond the POSIX mode bits.
+                guard let emptyACL = acl_init(0) else { throw LocalIPC.posixError() }
+                defer { acl_free(UnsafeMutableRawPointer(emptyACL)) }
+                guard acl_set_fd_np(stageFD, emptyACL, ACL_TYPE_EXTENDED) == 0 || errno == ENOTSUP else {
+                    throw LocalIPC.posixError()
+                }
+                #endif
+                let fd = openat(stageFD, "contents", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
+                guard fd >= 0 else { throw LocalIPC.posixError() }
+                handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            } catch {
+                _ = unlinkat(dir, temporaryName, AT_REMOVEDIR)
+                throw error
+            }
         }
 
         func commit() throws {
-            let dir = directory.fileDescriptor
-            var current = stat()
-            let exists = fstatat(dir, name, &current, AT_SYMLINK_NOFOLLOW) == 0
-            guard exists || errno == ENOENT else { throw LocalIPC.posixError() }
-            guard (exists ? TeamFileSignature(current) : nil) == original else {
-                throw HostFileError("Destination changed during the copy.")
-            }
-            guard fchmod(handle.fileDescriptor, finalMode) == 0 else { throw LocalIPC.posixError() }
             try handle.close()
-            guard renameat(dir, temporaryName, dir, name) == 0 else { throw LocalIPC.posixError() }
-            committed = true
+            let dir = directory.fileDescriptor, stageFD = stage.fileDescriptor
+            try Self.publishLock.withLock {
+                if let original {
+                    var current = stat()
+                    guard fstatat(dir, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
+                          TeamFileSignature(current) == original else {
+                        throw HostFileError("Destination changed during the copy.")
+                    }
+                    guard renameat(stageFD, "contents", dir, name) == 0 else { throw LocalIPC.posixError() }
+                    return
+                }
+                #if canImport(Darwin)
+                let result = renameatx_np(stageFD, "contents", dir, name, UInt32(RENAME_EXCL))
+                #else
+                let result = linkat(stageFD, "contents", dir, name, 0)
+                #endif
+                if result != 0 {
+                    if errno == EEXIST { throw HostFileError("Destination changed during the copy.") }
+                    throw LocalIPC.posixError()
+                }
+            }
         }
 
         deinit {
-            if !committed { _ = unlinkat(directory.fileDescriptor, temporaryName, 0) }
+            _ = unlinkat(stage.fileDescriptor, "contents", 0)
+            _ = unlinkat(directory.fileDescriptor, temporaryName, AT_REMOVEDIR)
         }
     }
 
@@ -133,6 +163,9 @@ public actor HostFileSessions {
             guard fstat(fd, &info) == 0 else { throw LocalIPC.posixError() }
             guard (info.st_mode & S_IFMT) == S_IFREG else { throw HostFileError("Source must be a regular file.") }
             let size = Int64(info.st_size)
+            if size == 0, let probe = try handle.read(upToCount: 1), !probe.isEmpty {
+                throw HostFileError("The source does not report its size. Save it to a regular file first.")
+            }
             return .source(store(.source(handle), size: size), size: size)
         case let .openDestination(value, filename, size):
             guard sessions.count < 16, size >= 0 else { throw HostFileError("Invalid size or too many open file transfers.") }

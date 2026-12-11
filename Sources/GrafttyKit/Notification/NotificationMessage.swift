@@ -161,6 +161,14 @@ public extension NotificationMessage {
         }
     }
 
+    /// Allow a chunk to cross the paired connection and its SSH reply to return.
+    var fileTransferTimeoutSeconds: Int? {
+        switch self {
+        case .hostFile(_, .read), .hostFile(_, .append), .hostFile(_, .commit), .hostFile(_, .close): 35
+        default: nil
+        }
+    }
+
     var providerSleepActivity: ProviderSleepActivity? {
         switch self {
         case .teamHook(let request): return request.providerSleepActivity

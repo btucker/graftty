@@ -66,6 +66,46 @@ struct HostCopyCLITests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == ["result"])
     }
 
+    @Test func cancelledSourceOpenClosesWithoutOpeningDestination() async throws {
+        let id = UUID()
+        let operation = Task {
+            var closed = false
+            do {
+                try await HostCopy.copy(source: "source", destination: "dest", read: { request in
+                    if case .openSource = request {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                        return .source(id, size: 1)
+                    }
+                    #expect(request == .close(id))
+                    closed = true
+                    return .ok
+                }, write: { _ in
+                    Issue.record("Cancelled copy contacted the destination")
+                    throw HostFileError("Unexpected destination request")
+                })
+                Issue.record("Expected cancellation")
+            } catch is CancellationError {}
+            #expect(closed)
+        }
+        try await operation.value
+    }
+
+    @Test func replacingSharedFileUsesPrivatePermissions() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("shared").path
+        try Data().write(to: URL(fileURLWithPath: path))
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
+        let files = HostFileSessions(baseDirectory: root.path)
+        guard case let .destination(id) = try await files.handle(.openDestination(path: path, filename: "src", size: 0)) else {
+            throw HostFileError("No destination handle")
+        }
+        #expect(try await files.handle(.commit(id)) == .ok)
+        let mode = try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber
+        #expect(mode?.intValue == 0o600)
+    }
+
     @Test func interruptedCopyPreservesDestinationAndRemovesStagedBytes() async throws {
         let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)

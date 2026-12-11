@@ -13,7 +13,8 @@ struct HostCopy: AsyncParsableCommand {
         commandName: "cp", abstract: "Copy a file over a paired Graftty connection",
         discussion: """
         Use [HOST:]PATH for each operand. HOST is an exact name or device ID from
-        graftty remote hosts. Quote names with spaces. Remote paths start at the
+        graftty remote hosts. Quote spaces. Use the device ID for names containing
+        a slash or colon. Remote paths start at the
         host's home directory unless absolute. Use ./ for local names containing
         a colon. An existing directory receives the source basename. An existing
         regular file is replaced when the copy completes.
@@ -81,8 +82,10 @@ struct HostCopy: AsyncParsableCommand {
 
     static func copy(source: String, destination: String, read: Send, write: Send) async throws {
         let unexpected = HostFileError("Invalid file transfer reply.")
+        try Task.checkCancellation()
         guard case let .source(input, size) = try await read(.openSource(path: source)), size >= 0 else { throw unexpected }
         do {
+            try Task.checkCancellation()
             let filename = (source as NSString).lastPathComponent
             guard case let .destination(output) = try await write(.openDestination(path: destination, filename: filename, size: size)) else {
                 throw unexpected
@@ -92,8 +95,9 @@ struct HostCopy: AsyncParsableCommand {
                 while offset < size {
                     try Task.checkCancellation()
                     guard case let .bytes(bytes) = try await read(.read(input, offset: offset)),
-                          !bytes.isEmpty, bytes.count <= HostFileRequest.chunkSize, Int64(bytes.count) <= size - offset,
-                          try await write(.append(output, offset: offset, bytes: bytes)) == .ok else { throw unexpected }
+                          !bytes.isEmpty, bytes.count <= HostFileRequest.chunkSize, Int64(bytes.count) <= size - offset else { throw unexpected }
+                    try Task.checkCancellation()
+                    guard try await write(.append(output, offset: offset, bytes: bytes)) == .ok else { throw unexpected }
                     offset += Int64(bytes.count)
                 }
                 try Task.checkCancellation()
