@@ -6,7 +6,7 @@ import GrafttyKit
 @MainActor
 final class ImagePreviewStore: ObservableObject {
     static let shared = ImagePreviewStore()
-    static let maximumPreviews = 8
+    static let maximumPreviews = FilePreviewLiveReload.maximumFollowed
 
     struct Preview: Identifiable {
         let id: UUID
