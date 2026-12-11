@@ -417,13 +417,15 @@ struct WorkspaceContentView: View {
     private func chatContent(_ slot: PaneSlotID) -> AnyView? {
         guard showsChat(slot), let chatService, let agent = agent(slot) else { return nil }
         let participants = worktree.agents.compactMap { candidate -> ChatWorkspaceAgent? in
-            guard AgentChatHost.offers(candidate), let pane = candidate.presentationSlotID else { return nil }
+            let completion = candidate.completion
+            guard AgentChatHost.offers(candidate) || completion.map({ Date().timeIntervalSince($0.date) <= 900 }) == true, let pane = candidate.presentationSlotID else { return nil }
             return ChatWorkspaceAgent(id: candidate.id, name: candidate.name, assignment: "\(candidate.id)/\(candidate.providerSessionID ?? "")",
-                active: isBusy(pane) == true || needsInput(pane), updated: candidate.nowUpdatedAt,
+                active: completion == nil && (isBusy(pane) == true || needsInput(pane)), updated: completion?.date ?? candidate.nowUpdatedAt,
+                model: chatModels.model(for: pane), completion: completion?.result,
                 connection: chatService.connection(worktreePath: worktree.path, agentID: candidate.id, features: [.terminalDraft, .midTurnSteering]))
         }
         return AnyView(MacAgentChatWorkspace(worktreeKey: worktree.path, worktreePath: worktree.path, agents: participants, initial: agent.id,
-            model: chatModels.model(for: slot), theme: theme, focused: layout.focusedSession == slot, showTerminal: { id in
+            theme: theme, focused: layout.focusedSession == slot, showTerminal: { id in
                 if let pane = worktree.agents.first(where: { $0.id == id })?.presentationSlotID { setView(pane, chat: false) }
             }).id(worktree.path))
     }

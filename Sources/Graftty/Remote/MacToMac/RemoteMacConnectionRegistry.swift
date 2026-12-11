@@ -463,6 +463,9 @@ final class RemoteMacConnectionRegistry {
             guard let connection = await self?.entries[identity]?.connection as? DirectSSHHostConnection else {
                 throw ConnectionError.notConnected(identity)
             }
+            guard BrowserDestination(host: host, port: port)?.isLoopback == true else {
+                throw RemoteWorktreePortTarget.Failure.notLoopback
+            }
             try await connection.openBrowserTunnel(socket, host: host, port: port, handshakeReply: reply)
         }
     }

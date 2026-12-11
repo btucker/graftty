@@ -108,11 +108,11 @@ struct SingleSessionView: View {
     private let embeddedShowsChat: Bool
     private let onEmbeddedShowTerminal: (String) -> Void
     /// The iPad workspace's model for this tab, which outlives a tab change.
-    private let embeddedChatModel: AgentChatModel?
+    private let embeddedChatModels: AgentChatModelStore<String>?
     /// The iPhone's choice for this tab, mirrored from `MobileChatViewChoice`.
     @State private var compactShowsChat = false
     /// Kept while Terminal shows, so the draft is here on the way back.
-    @State private var chatModel = AgentChatModel()
+    @State private var chatModels = AgentChatModelStore<String>()
     /// Fired from the terminal's UIKit touch observer before focus/input is
     /// attempted, allowing the split tree to select this leaf first.
     let onPaneInteraction: (() -> Void)?
@@ -252,7 +252,7 @@ struct SingleSessionView: View {
         embeddedPaneBanner: AnyView? = nil,
         embeddedShowsChat: Bool = false,
         onEmbeddedShowTerminal: @escaping (String) -> Void = { _ in },
-        embeddedChatModel: AgentChatModel? = nil,
+        embeddedChatModels: AgentChatModelStore<String>? = nil,
         isTerminalSheet: Bool = false,
         onPaneInteraction: (() -> Void)? = nil,
         onBackToWorktrees: (() -> Void)? = nil,
@@ -280,7 +280,7 @@ struct SingleSessionView: View {
         self.embeddedPaneBanner = embeddedPaneBanner
         self.embeddedShowsChat = embeddedShowsChat
         self.onEmbeddedShowTerminal = onEmbeddedShowTerminal
-        self.embeddedChatModel = embeddedChatModel
+        self.embeddedChatModels = embeddedChatModels
         self._compactShowsChat = State(initialValue: step.worktreePath.map {
             MobileChatViewChoice.showsChat(hostID: step.host.id, worktreePath: $0, sessionName: step.sessionName)
         } ?? false)
@@ -549,7 +549,7 @@ struct SingleSessionView: View {
                 .padding(.top, compactContentTopInset)
             } else if showsChat, let agent = chatAgent, let path = step.worktreePath {
                 // The terminal session stays attached underneath; only this view changes.
-                MobileAgentChatView(host: step.host, worktreePath: path, agent: agent, model: embeddedChatModel ?? chatModel,
+                MobileAgentChatView(host: step.host, worktreePath: path, agent: agent, models: embeddedChatModels ?? chatModels,
                     theme: terminalTheme, agents: paneWorktree?.agents ?? [], isPaneFocused: isPaneFocused,
                     ownedSession: client?.isOwner == true ? step.sessionName : nil,
                     showTerminal: { id in

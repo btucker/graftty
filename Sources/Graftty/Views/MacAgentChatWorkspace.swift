@@ -8,7 +8,6 @@ struct MacAgentChatWorkspace: View {
     let worktreePath: String
     let agents: [ChatWorkspaceAgent]
     let initial: String
-    let model: AgentChatModel
     let theme: GhosttyTheme
     let focused: Bool
     let showTerminal: (String) -> Void
@@ -32,7 +31,7 @@ struct MacAgentChatWorkspace: View {
     private var entry: FilePreviewHistory.Entry? { entries.first { $0.id == selected?.id } }
 
     var body: some View {
-        AgentChatWorkspace(agents: agents, initial: initial, model: model, theme: theme.core, isPaneFocused: focused,
+        AgentChatWorkspace(agents: agents, initial: initial, theme: theme.core, isPaneFocused: focused,
                            hasPreview: !choices.isEmpty, previewTitle: selected?.title ?? "Preview", revealPreview: windows.revealPreview[worktreeKey], worktreePath: worktreePath, loadChanges: {
                                guard case .changes(let files) = try await request(.changes) else { return [:] }
                                return files
@@ -46,26 +45,27 @@ struct MacAgentChatWorkspace: View {
                 if let entry { MacChatPreview(entry: entry, theme: theme, pins: pins, focus: focus).id(entry.id) }
                 else if let error { Text(error) } else { ProgressView() }
             }
-            .task(id: collection.map { "\($0.id)/\($0.contentRevision)" }) {
-                guard let collection, entry == nil || entry!.preview.contentRevision < collection.contentRevision else { return }
-                error = nil
-                do {
-                    let files = try await FilePreviewCollectionLoader.load(collection, pairedBrowser: pairedBrowser, remote: remoteRequest != nil, request: request)
-                    try Task.checkCancellation()
-                    if let entry, entry.id == collection.id {
-                        if entry.preview.contentRevision < collection.contentRevision {
-                            windows.applyRevision(previewID: entry.id, worktreePath: worktreeKey, files: files, contentRevision: collection.contentRevision)
-                        }
-                    } else {
-                        history.record(files: files, pane: PaneSlotID(), worktreePath: worktreeKey, id: collection.id,
-                                       createdAt: collection.createdAt, contentRevision: collection.contentRevision)
+        }
+        .task(id: collection.map { "\($0.id)/\($0.contentRevision)" }) {
+            guard let collection, (entry?.preview.contentRevision ?? -1) < collection.contentRevision else { return }
+            error = nil
+            do {
+                let files = try await FilePreviewCollectionLoader.load(collection, pairedBrowser: pairedBrowser, remote: remoteRequest != nil, request: request)
+                try Task.checkCancellation()
+                if let entry, entry.id == collection.id {
+                    if entry.preview.contentRevision < collection.contentRevision {
+                        windows.applyRevision(previewID: entry.id, worktreePath: worktreeKey, files: files, contentRevision: collection.contentRevision)
                     }
-                } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
-            }
+                } else {
+                    history.record(files: files, pane: PaneSlotID(), worktreePath: worktreeKey, id: collection.id,
+                                   createdAt: collection.createdAt, contentRevision: collection.contentRevision)
+                }
+            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
         .onAppear { windows.registerChat(subscriber, for: worktreeKey) }
         .onDisappear { windows.unregisterChat(subscriber, for: worktreeKey) }
         .onChange(of: windows.chatSelections[worktreeKey]) { _, id in choice = id }
+        .onChange(of: windows.revealPreview[worktreeKey]) { _, _ in choice = windows.chatSelections[worktreeKey] }
         .task(id: worktreeKey) {
             await windows.offerPolls.watch(worktreeKey) { try ResourceOfferPolls.offers(in: await request(.list)) }
         }

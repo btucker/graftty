@@ -19,11 +19,16 @@ struct AgentChatTranscriptView: View {
         let rows = presentation.rows
         let currentStep = rows.last?.currentStep(in: snapshot)
         LazyVStack(alignment: .leading, spacing: 6) {
-            ForEach(rows) { row in
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 if row.isActivity {
                     AgentChatActivityRow(row: row, disclosureForeground: disclosureForeground,
                                          currentStep: row.id == rows.last?.id ? currentStep : nil)
                         .equatable()
+                    if let item = row.items.last, item.isComplete,
+                       index + 1 == rows.count ? snapshot.turnState == .idle || snapshot.endedReason != nil : rows[index + 1].turn != row.turn {
+                        Button("Go deeper") { why = FiveWhysContext(reply: item, passage: nil, items: snapshot.items) }
+                            .font(.caption).buttonStyle(.borderless)
+                    }
                 } else if let item = row.items.first {
                     AgentChatMessageRow(item: item, markdown: markdown) { passage in
                         why = FiveWhysContext(reply: item, passage: passage, items: snapshot.items)

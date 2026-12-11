@@ -147,7 +147,11 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
                 if (node.getAttribute('data-agent-id') !== pin.id && !(path && pin.paths.includes(path))) continue;
                 const badge = document.createElement('button');
                 badge.type = 'button';
-                badge.textContent = pin.name;
+                const dot = document.createElement('span');
+                dot.textContent = '● ';
+                dot.style.color = pin.status === 'Asking' ? '#e69119' : pin.status === 'Working' ? '#3989ef' : '#888';
+                badge.append(dot, document.createTextNode(pin.name));
+                badge.setAttribute('aria-label', pin.name + ', ' + pin.status);
                 badge.addEventListener('click', e => {
                     if (e.isTrusted) webkit.messageHandlers.focusChatAgent.postMessage(pin.id);
                     e.preventDefault(); e.stopPropagation();
@@ -157,7 +161,7 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
             }
         }
         """
-        let values: [[String: Any]] = handler.pins.map { ["id": $0.agentID, "name": $0.name, "paths": $0.paths] }
+        let values: [[String: Any]] = handler.pins.map { ["id": $0.agentID, "name": $0.name, "paths": $0.paths, "status": $0.status] }
         callAsyncJavaScript(script, arguments: ["pins": values], in: nil, in: .defaultClient, completionHandler: nil)
     }
 

@@ -15,6 +15,7 @@ final class FilePreviewWindows: ObservableObject {
     fileprivate let windowAnimationBehavior: NSWindow.AnimationBehavior
     @Published private(set) var theme: GhosttyTheme = .fallback
     private var catalogRequests: [String: (RemoteOpenRequest) async throws -> RemoteOpenResponse] = [:]
+    private var pairedBrowsers: [String: PairedPreviewBrowser] = [:]
     private var controllers: [String: FilePreviewWindowController] = [:]
     private struct HiddenPreview {
         let entry: FilePreviewHistory.Entry
@@ -131,7 +132,9 @@ final class FilePreviewWindows: ObservableObject {
                 self?.controllers.removeValue(forKey: path)
             }
         }
-        if let pairedBrowser { controller.model.pairedBrowser = pairedBrowser }
+        pairedBrowsers = pairedBrowsers.filter { retainedPaths.contains($0.key) }
+        if let route = pairedBrowser ?? entry.preview.files.compactMap(\.pairedBrowser).first { pairedBrowsers[entry.worktreePath] = route }
+        controller.model.pairedBrowser = pairedBrowsers[entry.worktreePath]
         controller.model.catalogRequest = catalogRequests[entry.worktreePath]
         controller.model.configureInline(pane: inlinePane, resolveWorktree: resolveInlineWorktree) { [weak self] selected, target, path in
             self?.showInline(selected, pane: target, worktreePath: path)

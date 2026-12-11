@@ -68,11 +68,13 @@ struct RemoteWorkspaceContentView: View {
     private func chatContent(_ session: String) -> AnyView? {
         guard showsChat(session), let agent = chatAgent(session) else { return nil }
         let participants = (worktree.agents ?? []).compactMap { candidate -> ChatWorkspaceAgent? in
-            guard candidate.chatAvailable == true, !candidate.isCompleted, let connection = chatConnection(candidate.id) else { return nil }
-            return ChatWorkspaceAgent(info: candidate, connection: connection)
+            guard candidate.chatAvailable == true || candidate.finishedAt.map({ Date().timeIntervalSince($0) <= 900 }) == true,
+                  let pane = candidate.presentationSessionName else { return nil }
+            return ChatWorkspaceAgent(info: candidate, model: chatModels.model(for: pane),
+                                      connection: chatConnection(candidate.id) ?? .unavailable("The host connection is unavailable."))
         }
         return AnyView(MacAgentChatWorkspace(worktreeKey: "remote-preview:\(identity):\(worktree.path)", worktreePath: worktree.path, agents: participants,
-            initial: agent.id, model: chatModels.model(for: session), theme: terminalManager.theme, focused: layout.focusedSession == session,
+            initial: agent.id, theme: terminalManager.theme, focused: layout.focusedSession == session,
             showTerminal: { id in
                 if let target = worktree.agents?.first(where: { $0.id == id })?.presentationSessionName { setView(target, chat: false) }
             }, remoteRequest: previewRequest))

@@ -13,6 +13,7 @@ public final class AgentChatModel {
             }
         }
     }
+    private(set) var fileActivity = ChatAgentFileActivity([])
     var reconnectGeneration = 0
     public private(set) var lastActivity: Date?
     public private(set) var unavailable: String?
@@ -74,7 +75,35 @@ public final class AgentChatModel {
         return result
     }
 
+    @ObservationIgnored private var feedTask: Task<Void, Never>?
+    @ObservationIgnored private var feedKey: String?
+    @ObservationIgnored private var viewers = Set<UUID>()
+
     public init() {}
+
+    /// Watchers in multiple visible panes share one provider attachment and one draft.
+    func watch(_ connection: AgentChatConnection, assignment: String) async {
+        guard !Task.isCancelled else { return }
+        let key = "\(assignment)/\(reconnectGeneration)"
+        if feedKey != key {
+            feedTask?.cancel()
+            viewers.removeAll()
+            feedKey = key
+            feedTask = Task { await run(connection) }
+        }
+        let id = UUID()
+        viewers.insert(id)
+        defer {
+            if viewers.remove(id) != nil, viewers.isEmpty {
+                feedTask?.cancel()
+                feedTask = nil
+                feedKey = nil
+            }
+        }
+        let (lifetime, continuation) = AsyncStream<Void>.makeStream()
+        defer { continuation.finish() }
+        for await _ in lifetime {}
+    }
 
     /// AGENT-6.233: the user edited the composer and the terminal's draft
     /// has since moved away from the text the edit started from.
@@ -136,6 +165,7 @@ public final class AgentChatModel {
             var transcript = AgentChatTranscript(snapshot: initial)
             markdown.reset()
             presented = nil
+            fileActivity = ChatAgentFileActivity(initial.items)
             snapshot = initial
             resumeSnapshot = initial
             if let pendingSend, pendingSend.binding != initial.binding {
@@ -163,6 +193,7 @@ public final class AgentChatModel {
             transcript.advanceSequence(to: resumedSequence)
             markdown.reset()
             presented = nil
+            fileActivity = ChatAgentFileActivity(transcript.snapshot.items)
             snapshot = transcript.snapshot
             resumeSnapshot = transcript.snapshot
             followTerminalDraft()
@@ -177,6 +208,16 @@ public final class AgentChatModel {
         for await update in updates {
             if Task.isCancelled { return }
             if transcript.apply(update) {
+                let filesChanged: Bool
+                switch update.event {
+                case .item(let item):
+                    filesChanged = item.kind == .fileChange || item.kind == .tool || item.kind == .user ||
+                        item.turnID != snapshot?.items.last?.turnID
+                case .textDelta(_, let turn, let kind, _):
+                    filesChanged = kind == .fileChange || kind == .tool || turn != snapshot?.items.last?.turnID
+                default: filesChanged = false
+                }
+                if filesChanged { fileActivity = ChatAgentFileActivity(transcript.snapshot.items) }
                 markdown.observe(update.event)
                 presented = presented?.updating(update, snapshot: transcript.snapshot)
                 snapshot = transcript.snapshot

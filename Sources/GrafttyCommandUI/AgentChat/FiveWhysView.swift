@@ -11,13 +11,13 @@ struct FiveWhysContext: Identifiable, Sendable {
     let evidence: [AgentChatItem]
 
     init?(reply: AgentChatItem, passage: String?, items: [AgentChatItem]) {
-        guard reply.kind == .agent, reply.isComplete else { return nil }
+        guard reply.kind != .user, reply.kind != .notice, reply.isComplete else { return nil }
         self.passage = passage ?? reply.text
         let candidates: ArraySlice<AgentChatItem>
         if let turn = reply.turnID {
             candidates = items.filter { $0.turnID == turn }[...]
         } else if let end = items.firstIndex(where: { $0.id == reply.id }) {
-            let before = items[..<end]
+            let before = items[...end]
             candidates = before.suffix(from: before.lastIndex(where: { $0.kind == .user }).map { $0 + 1 } ?? 0)
         } else { candidates = [] }
         evidence = candidates.filter { [.command, .fileChange, .reasoning, .tool].contains($0.kind) }

@@ -71,6 +71,10 @@ final class RemotePreviewHistory {
     func record(offer: RemoteOpenOffer, scope: TerminalBrowserRequest.Scope, files: [URL], byteCount: Int) -> Entry {
         let entry = Entry(offer: offer, scope: scope, files: files, byteCount: byteCount)
         let group = offer.previewGroupID ?? offer.id
+        if let latest = revisions(in: scope, group: group).last,
+           (latest.offer.contentRevision ?? 0) > (offer.contentRevision ?? 0) {
+            return latest
+        }
         let html = files.contains { $0.isFileURL && ["html", "htm"].contains($0.pathExtension.lowercased()) }
         entries.removeAll {
             $0.scope == scope && (!html || ($0.offer.previewGroupID ?? $0.offer.id) != group

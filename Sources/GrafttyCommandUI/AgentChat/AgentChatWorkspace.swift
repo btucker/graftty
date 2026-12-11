@@ -12,12 +12,17 @@ public struct ChatWorkspaceAgent: Identifiable {
     let active: Bool
     let updated: Date?
     let connection: AgentChatConnection
-    public init(info: AgentSessionInfo, connection: AgentChatConnection) {
+    let model: AgentChatModel
+    let completion: String?
+    public init(info: AgentSessionInfo, model: AgentChatModel, connection: AgentChatConnection) {
         self.init(id: info.id, name: info.name, assignment: "\(info.id)/\(info.assignmentID ?? "")", active: false,
-                  updated: info.nowUpdatedAt.map(Date.init(timeIntervalSinceReferenceDate:)) ?? info.finishedAt,
+                  updated: info.finishedAt ?? info.nowUpdatedAt.map(Date.init(timeIntervalSinceReferenceDate:)),
+                  model: model, completion: info.isCompleted ? (info.result ?? "Assignment finished.") : nil,
                   connection: connection)
     }
-    public init(id: String, name: String, assignment: String, active: Bool, updated: Date?, connection: AgentChatConnection) {
+    public init(id: String, name: String, assignment: String, active: Bool, updated: Date?, model: AgentChatModel, completion: String? = nil, connection: AgentChatConnection) {
+        self.model = model
+        self.completion = completion
         self.id = id
         self.name = name
         self.assignment = assignment
@@ -53,17 +58,33 @@ enum ChatAgentPresence {
     }
 }
 
+struct ChatAgentFileActivity {
+    let currentPaths: [String]
+    let edits: [String]
+    let patches: [String: String]
+
+    init(_ items: [AgentChatItem]) {
+        let current = items.last?.turnID
+        let recent = items.suffix(from: items.lastIndex(where: { $0.kind == .user }) ?? 0)
+        currentPaths = ChatAgentPresence.paths(in: current.map { turn in items.filter { $0.turnID == turn } } ?? Array(recent))
+        edits = ChatAgentPresence.paths(in: items.filter { $0.kind == .fileChange })
+        patches = items.reduce(into: [:]) { result, item in
+            if let diffs = item.fileDiffs { result.merge(diffs) { _, newer in newer } }
+        }
+    }
+}
+
 public struct ChatPreviewPin: Hashable, Sendable {
     public let agentID: String
     public let name: String
     public let paths: [String]
+    let status: String
 }
 
 /// The preview stays mounted as focus moves among the worktree's conversation feeds.
 public struct AgentChatWorkspace<Preview: View>: View {
     let agents: [ChatWorkspaceAgent]
     let initial: String
-    let primary: AgentChatModel
     let theme: GhosttyThemeColors
     let isPaneFocused: Bool
     let hasPreview: Bool
@@ -74,7 +95,6 @@ public struct AgentChatWorkspace<Preview: View>: View {
     let previewTitle: String
     let showTerminal: (String) -> Void
     let preview: ([ChatPreviewPin], @escaping (String) -> Void) -> Preview
-    @State private var peers = AgentChatModelStore<String>()
     @State private var focused: String?
     @State private var tab = "Preview"
     @State private var showSheet = false
@@ -82,7 +102,7 @@ public struct AgentChatWorkspace<Preview: View>: View {
     @State private var dragStart: Double?
     @AppStorage("agentChat.splitPreviewCollapsed") private var collapsed = false
 
-    public init(agents: [ChatWorkspaceAgent], initial: String, model: AgentChatModel, theme: GhosttyThemeColors,
+    public init(agents: [ChatWorkspaceAgent], initial: String, theme: GhosttyThemeColors,
                 isPaneFocused: Bool, hasPreview: Bool, previewTitle: String, revealPreview: UUID? = nil, worktreePath: String, loadChanges: @escaping () async throws -> [String: String], showTerminal: @escaping (String) -> Void,
                 @ViewBuilder preview: @escaping ([ChatPreviewPin], @escaping (String) -> Void) -> Preview) {
         self.revealPreview = revealPreview
@@ -90,7 +110,6 @@ public struct AgentChatWorkspace<Preview: View>: View {
         self.loadChanges = loadChanges
         self.agents = agents
         self.initial = initial
-        primary = model
         self.theme = theme
         self.isPaneFocused = isPaneFocused
         self.hasPreview = hasPreview
@@ -99,19 +118,14 @@ public struct AgentChatWorkspace<Preview: View>: View {
         self.preview = preview
     }
 
-    private func model(_ agent: ChatWorkspaceAgent) -> AgentChatModel {
-        agent.id == initial ? primary : peers.model(for: agent.id)
-    }
     private var agent: ChatWorkspaceAgent? {
         agents.first { $0.id == (focused ?? initial) } ?? agents.first { $0.id == initial }
     }
     private var pins: [ChatPreviewPin] {
         agents.map { agent in
-            let items = model(agent).snapshot?.items ?? []
-            let current = items.last?.turnID
-            let recent = items.suffix(from: items.lastIndex(where: { $0.kind == .user }) ?? 0)
-            let evidence = current.map { turn in items.filter { $0.turnID == turn } } ?? Array(recent)
-            return .init(agentID: agent.id, name: agent.name, paths: ChatAgentPresence.paths(in: evidence).map(relativePath))
+            let status: String = switch statusDot(agent) { case .asking: "Asking"; case .working: "Working"; case nil: "Idle" }
+            return ChatPreviewPin(agentID: agent.id, name: agent.name, paths: agent.model.fileActivity.currentPaths.map(relativePath),
+                                  status: status)
         }
     }
     private func relativePath(_ path: String) -> String {
@@ -122,7 +136,7 @@ public struct AgentChatWorkspace<Preview: View>: View {
 
     private var editedPaths: [String] {
         let changed = agents.flatMap { agent in
-            ChatAgentPresence.paths(in: (model(agent).snapshot?.items ?? []).filter { $0.kind == .fileChange }).map(relativePath)
+            agent.model.fileActivity.edits.map(relativePath)
         }
         return Set(changed).union(gitFiles.keys).sorted()
     }
@@ -165,10 +179,16 @@ public struct AgentChatWorkspace<Preview: View>: View {
                                     .lineLimit(1).padding(6).background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
                             }.buttonStyle(.plain).font(.caption)
                         }
-                        AgentChatView(model: model(agent), tabID: agent.assignment, agentName: agent.name,
-                                      connection: agent.connection, theme: theme, worktreePath: worktreePath, isPaneFocused: isPaneFocused,
-                                      managesFeed: false, aboveComposer: { AnyView(offstageRequests(agent)) },
-                                      showTerminal: { showTerminal(agent.id) })
+                        if let result = agent.completion {
+                            ScrollView { Text(result).textSelection(.enabled).padding() }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            offstageRequests(agent)
+                        } else {
+                            AgentChatView(model: agent.model, tabID: agent.assignment, agentName: agent.name,
+                                          connection: agent.connection, theme: theme, worktreePath: worktreePath, isPaneFocused: isPaneFocused,
+                                          managesFeed: false, aboveComposer: { AnyView(offstageRequests(agent)) },
+                                          showTerminal: { showTerminal(agent.id) })
+                        }
                     }.frame(width: dock ? geometry.size.width * fraction : nil)
                     if dock {
                         Rectangle().fill(.secondary.opacity(0.2)).frame(width: 6)
@@ -192,9 +212,9 @@ public struct AgentChatWorkspace<Preview: View>: View {
             }
         }
         .background {
-            ForEach(agents) { agent in
+            ForEach(agents.filter { $0.completion == nil }) { agent in
                 Color.clear.frame(width: 0, height: 0)
-                    .task(id: "\(agent.assignment)/\(model(agent).reconnectGeneration)") { await model(agent).run(agent.connection) }
+                    .task(id: "\(agent.assignment)/\(agent.model.reconnectGeneration)") { await agent.model.watch(agent.connection, assignment: agent.assignment) }
             }
         }
         .task(id: worktreePath) {
@@ -204,7 +224,6 @@ public struct AgentChatWorkspace<Preview: View>: View {
             }
         }
         .onChange(of: initial) { _, _ in focused = nil }
-        .onChange(of: agents.map(\.id)) { _, ids in peers.prune(keeping: Set(ids)) }
         .foregroundStyle(theme.foreground).background(theme.background)
     }
 
@@ -217,9 +236,9 @@ public struct AgentChatWorkspace<Preview: View>: View {
     private var recentChips: some View {
         TimelineView(.periodic(from: .now, by: 60)) { time in
             let recent = agents.filter {
-                let snapshot = model($0).snapshot
+                let snapshot = $0.completion == nil ? $0.model.snapshot : nil
                 return ChatAgentPresence.isRecent(active: $0.active || snapshot?.turnState == .active || snapshot?.turnState == .waitingOnRequest,
-                                                  updated: max($0.updated ?? .distantPast, model($0).lastActivity ?? .distantPast), now: time.date)
+                                                  updated: max($0.updated ?? .distantPast, $0.model.lastActivity ?? .distantPast), now: time.date)
             }
             if recent.count >= 2 {
                 ScrollView(.horizontal) { HStack { ForEach(recent) { pin($0) } } }.scrollIndicators(.hidden)
@@ -227,28 +246,37 @@ public struct AgentChatWorkspace<Preview: View>: View {
         }
     }
 
+    private func statusDot(_ agent: ChatWorkspaceAgent) -> AgentTileDot? {
+        guard agent.completion == nil else { return nil }
+        let state = agent.model.snapshot?.turnState
+        if state == .waitingOnRequest { return .asking }
+        return state == .active || agent.active ? .working : nil
+    }
+
     private func pin(_ agent: ChatWorkspaceAgent) -> some View {
-        let state = model(agent).snapshot?.turnState
         return Button { focus(agent.id) } label: {
             HStack(spacing: 4) {
-                Circle().fill(state == .waitingOnRequest ? .orange : state == .active || agent.active ? .blue : Color.secondary)
-                    .frame(width: 7, height: 7)
+                if let dot = statusDot(agent) { AgentStatusDot(dot: dot) }
+                else { Circle().fill(.secondary).frame(width: 7, height: 7) }
                 Text(agent.name).lineLimit(1)
             }
         }.buttonStyle(.borderless).font(.caption)
     }
 
-    private func offstageRequests(_ focused: ChatWorkspaceAgent) -> some View {
-        ForEach(agents.filter { $0.id != focused.id }) { owner in
-            ForEach(model(owner).snapshot?.requests ?? []) { request in
+    @ViewBuilder private func offstageRequests(_ focused: ChatWorkspaceAgent) -> some View {
+        if agents.count > 1, focused.completion == nil {
+            Text("To \(focused.name)").font(.caption).foregroundStyle(.secondary)
+        }
+        ForEach(agents.filter { $0.id != focused.id && $0.completion == nil }) { owner in
+            ForEach(owner.model.snapshot?.requests ?? []) { request in
                 HStack {
-                    if let notice = model(owner).notice { Text(notice).foregroundStyle(.secondary) }
+                    if let notice = owner.model.notice { Text(notice).foregroundStyle(.secondary) }
                     Text(owner.name).bold()
                     Text(request.summary).lineLimit(2)
                     Spacer()
                     ForEach(AgentChatView.approvalDecisions(for: request), id: \.rawValue) { decision in
                         Button(decision == .accept ? "Approve" : decision == .acceptForSession ? "Approve for session" : "Decline") {
-                            Task { await model(owner).answer(request, decision) }
+                            Task { await owner.model.answer(request, decision) }
                         }
                     }
                     if !request.canAnswerInChat { Button("Answer in Terminal") { showTerminal(owner.id) } }
@@ -259,9 +287,7 @@ public struct AgentChatWorkspace<Preview: View>: View {
 
     private func recordedDiff(_ path: String) -> String? {
         for agent in agents {
-            for item in (model(agent).snapshot?.items ?? []).reversed() {
-                if let value = item.fileDiffs?.first(where: { relativePath($0.key) == path })?.value { return value }
-            }
+            if let value = agent.model.fileActivity.patches.first(where: { relativePath($0.key) == path })?.value { return value }
         }
         return nil
     }
@@ -289,7 +315,7 @@ public struct AgentChatWorkspace<Preview: View>: View {
                             if let diff {
                                 ForEach(ChatDiffLine.lines(diff)) { line in
                                     Button {
-                                        if let agent { model(agent).draft += "\n> \(path)\(line.number.map { ":\($0)" } ?? "")\n> \(line.text)\n" }
+                                        if let agent { agent.model.draft += "\n> \(path)\(line.number.map { ":\($0)" } ?? "")\n> \(line.text)\n" }
                                     } label: {
                                         HStack(alignment: .top) {
                                             Text(line.number.map(String.init) ?? "").foregroundStyle(.secondary)

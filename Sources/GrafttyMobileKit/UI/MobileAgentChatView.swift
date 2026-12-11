@@ -7,7 +7,7 @@ struct MobileAgentChatView: View {
     let host: Host
     let worktreePath: String
     let agent: AgentSessionInfo
-    let model: AgentChatModel
+    let models: AgentChatModelStore<String>
     let theme: GhosttyThemeColors
     var agents: [AgentSessionInfo] = []
     var isPaneFocused: Bool = true
@@ -24,6 +24,7 @@ struct MobileAgentChatView: View {
     @State private var revision = 0
     @State private var fileIndex = 0
     @State private var useChrome = false
+    @State private var authorizedChromeURL: URL?
 
     private var ready: Bool { LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) }
     private var key: String { ResourceOfferPolls.key(hostID: host.id, worktree: worktreePath) }
@@ -33,16 +34,16 @@ struct MobileAgentChatView: View {
     }
     private var collection: WorktreePreviewCollection? { collections.first { $0.id == selected } ?? collections.first }
     private var participants: [ChatWorkspaceAgent] {
-        var available = agents.filter { $0.chatAvailable == true && !$0.isCompleted }
+        var available = agents.filter { $0.chatAvailable == true || $0.finishedAt.map { Date().timeIntervalSince($0) <= 900 } == true }
         if !available.contains(where: { $0.id == agent.id }) { available.append(agent) }
         return available.map {
-            ChatWorkspaceAgent(info: $0, connection: coordinator?.agentChatConnection(worktreePath: worktreePath, agentID: $0.id, on: host)
+            ChatWorkspaceAgent(info: $0, model: models.model(for: $0.presentationSessionName ?? $0.id), connection: coordinator?.agentChatConnection(worktreePath: worktreePath, agentID: $0.id, on: host)
                                ?? .unavailable("The host connection is unavailable."))
         }
     }
 
     var body: some View {
-        AgentChatWorkspace(agents: participants, initial: agent.id, model: model, theme: theme, isPaneFocused: isPaneFocused,
+        AgentChatWorkspace(agents: participants, initial: agent.id, theme: theme, isPaneFocused: isPaneFocused,
                            hasPreview: !collections.isEmpty, previewTitle: collection?.title ?? "Preview", revealPreview: ports.last?.id, worktreePath: worktreePath, loadChanges: {
                                guard ready, let coordinator, case .openResource(.changes(let files)) = try await coordinator.sendWorktreeManagement(
                                 .openResource(worktreeID: worktreePath, request: .changes), to: host, wake: .never) else { return [:] }
@@ -54,7 +55,7 @@ struct MobileAgentChatView: View {
                         ForEach(collections) { Text($0.menuTitle).tag(Optional($0.id)) }
                     }
                 }
-                if let displayed, let coordinator, ready, displayed.offer.previewGroupID ?? displayed.offer.id == collection?.id {
+                if let displayed, let coordinator, ready, (displayed.offer.previewGroupID ?? displayed.offer.id) == collection?.id {
                     let versions = coordinator.previewHistory.revisions(of: displayed)
                     if versions.count > 1 {
                         Button(browsing ? "Return to live preview" : "Revision history") {
@@ -69,29 +70,29 @@ struct MobileAgentChatView: View {
                     } else { document(displayed, pins: pins, focus: focus) }
                 } else if let error { Text(error) } else { ProgressView() }
             }
-            .task(id: "\(key)/\(collection?.id.uuidString ?? "")/\(collection?.contentRevision ?? 0)/\(ready)") {
-                guard ready, let coordinator, let collection, let offer = collection.offers.first else { displayed = nil; return }
-                let scope = TerminalBrowserRequest.Scope(hostID: host.id, worktree: worktreePath, sessionName: offer.paneSessionName ?? "", ownerDeviceID: nil)
-                if let cached = coordinator.previewHistory.revisions(in: scope, group: collection.id).last, cached.offer == offer {
-                    displayed = cached
-                    return
-                }
-                error = nil
-                do {
-                    let files = try await FilePreviewDownload.download(collection.offers) { item, offset in
-                        let response = try await coordinator.sendWorktreeManagement(.openResource(worktreeID: worktreePath,
-                            request: .read(id: item.id, offset: offset)), to: host, wake: .never)
-                        guard case .openResource(.chunk(let data)) = response else { throw FilePreviewDownload.Failure.invalidChunk }
-                        return data
-                    }
-                    guard !Task.isCancelled else { files.forEach(FilePreviewDownload.remove); return }
-                    if ownedSession == offer.paneSessionName, offer.previewOwnerDeviceID == coordinator.localDeviceID {
-                        for item in collection.offers { coordinator.completePreviewAutoOpen(item.id) }
-                    }
-                    displayed = coordinator.previewHistory.record(offer: offer, scope: scope, files: files,
-                        byteCount: collection.offers.reduce(0) { $0 + $1.byteCount })
-                } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        }
+        .task(id: "\(key)/\(collection?.id.uuidString ?? "")/\(collection?.contentRevision ?? 0)/\(ready)") {
+            guard ready, let coordinator, let collection, let offer = collection.offers.first else { displayed = nil; return }
+            let scope = TerminalBrowserRequest.Scope(hostID: host.id, worktree: worktreePath, sessionName: offer.paneSessionName ?? "", ownerDeviceID: nil)
+            if let cached = coordinator.previewHistory.revisions(in: scope, group: collection.id).last, cached.offer == offer {
+                displayed = cached
+                return
             }
+            error = nil
+            do {
+                let files = try await FilePreviewDownload.download(collection.offers) { item, offset in
+                    let response = try await coordinator.sendWorktreeManagement(.openResource(worktreeID: worktreePath,
+                        request: .read(id: item.id, offset: offset)), to: host, wake: .never)
+                    guard case .openResource(.chunk(let data)) = response else { throw FilePreviewDownload.Failure.invalidChunk }
+                    return data
+                }
+                guard !Task.isCancelled else { files.forEach(FilePreviewDownload.remove); return }
+                if ownedSession == offer.paneSessionName, offer.previewOwnerDeviceID == coordinator.localDeviceID {
+                    for item in collection.offers { coordinator.completePreviewAutoOpen(item.id) }
+                }
+                displayed = coordinator.previewHistory.record(offer: offer, scope: scope, files: files,
+                    byteCount: collection.offers.reduce(0) { $0 + $1.byteCount })
+            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
         .task(id: "\(key)/\(ready)") {
             guard let coordinator, ready else { return }
@@ -123,10 +124,25 @@ struct MobileAgentChatView: View {
             } else if let coordinator {
                 if let session = ownedSession, entry.offer.paneSessionName == session {
                     Toggle("Use host Chrome", isOn: $useChrome).font(.caption)
-                    if useChrome {
+                        .onChange(of: useChrome) { _, enabled in if !enabled { authorizedChromeURL = nil } }
+                    if useChrome, authorizedChromeURL == url {
                         ChromeTabViewer(target: session, connectionProvider: { await coordinator.connection(for: host) },
                                         initialLaunch: ChromeTabInitialLaunch(id: collection?.offers.indices.contains(index) == true ? collection!.offers[index].id : entry.offer.id, url: url.absoluteString),
                                         paneReady: ready && isPaneFocused).id(url)
+                    } else if useChrome {
+                        Group {
+                            if let error { Text(error) } else { ProgressView("Opening host Chrome…") }
+                        }.task(id: url) {
+                            error = nil
+                            authorizedChromeURL = nil
+                            do {
+                                try await WorktreePortClient.authorizePreview(url, in: worktreePath) { request in
+                                    try await coordinator.sendWorktreeManagement(request, to: host, wake: .never)
+                                }
+                                try Task.checkCancellation()
+                                authorizedChromeURL = url
+                            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+                        }
                     } else { HostBrowserView(url: url, host: host, coordinator: coordinator, previewWorktree: worktreePath).id(url) }
                 } else { HostBrowserView(url: url, host: host, coordinator: coordinator, previewWorktree: worktreePath).id(url) }
             }

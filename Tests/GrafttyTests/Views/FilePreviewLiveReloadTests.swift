@@ -76,7 +76,7 @@ struct FilePreviewLiveReloadTests {
         let fixture = try Fixture()
         let url = try fixture.write("first")
         let entry = try await fixture.request([url])
-        try fixture.write("second")
+        _ = try fixture.write("second")
         try await fixture.wait { fixture.history.entries.first?.preview.contentRevision == 1 }
         let original = try #require(fixture.history.entries.first?.priorRevisions.first)
         #expect(original.id == entry.id)

@@ -40,6 +40,8 @@ struct AgentChatWorkspaceTests {
     func passage() throws {
         let why = try #require(FiveWhysContext(reply: reply, passage: "changes", items: [file, reply]))
         #expect(why.passage == "changes")
+        let toolOnly = try #require(FiveWhysContext(reply: file, passage: nil, items: [file]))
+        #expect(toolOnly.evidence == [file])
         var partial = reply
         partial.isComplete = false
         #expect(FiveWhysContext(reply: partial, passage: nil, items: []) == nil)

@@ -44,6 +44,28 @@ struct WorktreePortClientTests {
             }
         }
     }
+    @Test func previewAuthorizesThePublishedListener() async throws {
+        let published = URL(string: "http://localhost:3000/dashboard")!
+        var requests: [WorktreeManagementRequest] = []
+        try await WorktreePortClient.authorizePreview(published, in: "/project") { request in
+            requests.append(request)
+            return .openResource(.url(URL(string: "http://127.0.0.1:3000")!))
+        }
+        #expect(requests == [.openResource(worktreeID: "/project", request: .port(3000))])
+        for response in [WorktreeManagementResponse.openResource(.url(URL(string: "http://localhost:9000")!)),
+                         .error(code: "disabled", message: "Disabled", forceAllowed: false, shortStatus: nil)] {
+            await #expect(throws: WorktreePortClient.Failure.self) {
+                try await WorktreePortClient.authorizePreview(published, in: "/project") { _ in response }
+            }
+        }
+        await #expect(throws: WorktreePortClient.Failure.self) {
+            try await WorktreePortClient.authorizePreview(published, in: "relay-worktree-other") { _ in
+                Issue.record("A relayed host cannot approve this port")
+                return .ok
+            }
+        }
+    }
+
     @Test func authenticationPreservesTheURLAndRejectsMismatchedHosts() async throws {
         let url = URL(string: "https://example.com/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A43210%2Fcallback&state=unchanged")!
         var sent: WorktreeManagementRequest?
