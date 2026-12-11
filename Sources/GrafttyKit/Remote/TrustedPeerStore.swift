@@ -106,7 +106,7 @@ public final class TrustedPeerStore: @unchecked Sendable {
     // MARK: Init
 
     public convenience init(directory: URL) {
-        self.init(directory: directory, readData: { try Data(contentsOf: $0) })
+        self.init(directory: directory, readData: { try PrivateFile.read(from: $0) })
     }
 
     init(directory: URL, readData: @escaping @Sendable (URL) throws -> Data) {
@@ -114,6 +114,7 @@ public final class TrustedPeerStore: @unchecked Sendable {
             fileURL: directory.appendingPathComponent(Self.fileName),
             dates: .iso8601,
             outputFormatting: [.prettyPrinted, .sortedKeys],
+            ownsDirectory: true,
             readData: readData
         )
     }

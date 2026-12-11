@@ -1548,7 +1548,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERSIST-5.12** If a corrupt file cannot be moved aside, then the application shall preserve it and surface the failure before allowing a replacement write.
 
-**PERSIST-5.13** When host identity stores use their default locations, the application shall store the host key and device ID in the same state directory on every supported platform.
+**PERSIST-5.13** When host identity stores use their default locations, the application shall look for the file-backed host key and device ID in the same state directory, including during Keychain migration.
 
 **PERSIST-5.14** If corrupt pinned-host data cannot be moved aside during a connection metadata refresh, then the client shall surface the recovery error and preserve the original file.
 
@@ -1565,6 +1565,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERSIST-5.20** When a JSONFileStore publishes a file, the application shall synchronize its contents and then fsync the containing directory once before returning success, propagating synchronization failures.
 
 **PERSIST-5.21** When a JSONFileStore writes with a custom POSIX mode, the application shall apply that mode before publication and preserve it at the destination.
+
+**PERSIST-5.22** When a store writes with default permissions, the application shall create missing directories at 0700 and stage and publish the file at 0600.
+
+**PERSIST-5.23** When migrating a legacy SSH identity to Keychain, the application shall preserve the original key and delete its plaintext file only after reading back the same key.
+
+**PERSIST-5.24** When persisting an SSH identity in the default location, the application shall use the device-only after-first-unlock Keychain on iOS and an owner-only identity file on macOS and Linux.
+
+**PERSIST-5.25** When a new iOS installation has no legacy identity, the application shall generate a fresh SSH identity before pairing with a new device ID.
 
 ## PWD — Manual Pane Routing
 

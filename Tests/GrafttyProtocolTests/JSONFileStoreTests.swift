@@ -61,6 +61,41 @@ struct JSONFileStoreTests {
         #expect(!FileManager.default.fileExists(atPath: other.deletingLastPathComponent().path))
     }
 
+    @Test("@spec PERSIST-5.22: When a store writes with default permissions, the application shall create missing directories at 0700 and stage and publish the file at 0600.")
+    func defaultPermissions() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let outer = root.appendingPathComponent("Remote")
+        let inner = outer.appendingPathComponent("snapshots")
+        let url = inner.appendingPathComponent(String(repeating: "a", count: 255))
+        let store = JSONFileStore<Record>(fileURL: url)
+        func mode(_ url: URL) throws -> Int? {
+            try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+        }
+        var staged = false
+        try store.write(Data(), beforeReplacing: { temporary in
+            staged = true
+            let stagedMode = try mode(temporary)
+            #expect(stagedMode == 0o600)
+        })
+        #expect(staged)
+        #expect(try mode(url) == 0o600)
+        #expect(try mode(inner) == 0o700)
+        #expect(try mode(outer) == 0o700)
+    }
+
+    @Test("An owned state directory with an inherited setgid bit can publish privately")
+    func privateSetgidDirectory() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o2755], ofItemAtPath: dir.path)
+        let store = JSONFileStore<Record>(fileURL: dir.appendingPathComponent("state.json"), ownsDirectory: true)
+        try store.save(record)
+        #expect(try store.load() == record)
+        #expect(try fm.attributesOfItem(atPath: dir.path)[.posixPermissions] as? Int == 0o700)
+    }
+
     @Test("@spec PERSIST-5.3: When a JSONFileStore moves a corrupt file aside, the application shall rename it beside the original as either `<name>.corrupt.<milliseconds>` or `<name>.corrupt-<seconds>`, per the store's configured backup naming, leaving no file at the original path.")
     func corruptBackupNaming() throws {
         let dir = try makeTempDir()

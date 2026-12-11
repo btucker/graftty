@@ -29,8 +29,7 @@ public struct AgentArchiveStore: Sendable {
             try validate(reference)
             return reference
         }
-        try data.write(to: url(reference), options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url(reference).path)
+        try PrivateFile.write(data, to: url(reference), createsDirectory: false)
         return reference
     }
 
