@@ -6,6 +6,23 @@
         <description>Updates for Graftty.</description>
         <language>en</language>
         <item>
+            <title>Version 0.9.6</title>
+            <sparkle:version>100.98.00</sparkle:version>
+            <sparkle:shortVersionString>0.9.6</sparkle:shortVersionString>
+            <pubDate>Fri, 11 Dec 2026 23:29:26 +0000</pubDate>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[<h2 dir="auto">What's Changed</h2>
+<ul dir="auto">
+<li>appcast: v0.9.5 by @github-actions[bot] in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="6935675444" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/1046" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/1046/hovercard" href="https://github.com/btucker/graftty/pull/1046">#1046</a></li>
+<li>Add full-screen and Open In controls to iPad previews by <a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/btucker/hovercard" data-octo-click="hovercard-link-click" data-octo-dimensions="link_type:self" href="https://github.com/btucker">@btucker</a> in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="6947256514" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/1047" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/1047/hovercard" href="https://github.com/btucker/graftty/pull/1047">#1047</a></li>
+<li>Fix iPad worktree row colors and restore Git status by <a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/btucker/hovercard" data-octo-click="hovercard-link-click" data-octo-dimensions="link_type:self" href="https://github.com/btucker">@btucker</a> in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="6947356902" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/1051" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/1051/hovercard" href="https://github.com/btucker/graftty/pull/1051">#1051</a></li>
+<li>Add graftty host cp for paired file transfers by <a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/btucker/hovercard" data-octo-click="hovercard-link-click" data-octo-dimensions="link_type:self" href="https://github.com/btucker">@btucker</a> in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="6951734082" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/1056" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/1056/hovercard" href="https://github.com/btucker/graftty/pull/1056">#1056</a></li>
+<li>Fix file previews from headless Linux runners by <a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/btucker/hovercard" data-octo-click="hovercard-link-click" data-octo-dimensions="link_type:self" href="https://github.com/btucker">@btucker</a> in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="6950235441" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/1055" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/1055/hovercard" href="https://github.com/btucker/graftty/pull/1055">#1055</a></li>
+</ul>
+<p dir="auto"><strong>Full Changelog</strong>: <a class="commit-link" href="https://github.com/btucker/graftty/compare/v0.9.5...v0.9.6"><tt>v0.9.5...v0.9.6</tt></a></p>]]></description>
+            <enclosure url="https://github.com/btucker/graftty/releases/download/v0.9.6/Graftty-0.9.6.zip" length="60641249" type="application/octet-stream" sparkle:edSignature="znlMrfelLC/WJXWRoMNNBPtNb/MochnfDyseNqIpOeYTH5CVBZJ5sc36zAtyFVY+vFjom16Dnmvgzlo/YEphBg=="/>
+        </item>
+        <item>
             <title>Version 0.9.5</title>
             <sparkle:version>100.97.00</sparkle:version>
             <sparkle:shortVersionString>0.9.5</sparkle:shortVersionString>
