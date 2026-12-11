@@ -166,6 +166,18 @@ jobs:
           path: ${{ runner.temp }}/native-deps.tar
           key: native-archive-v1-${{ runner.arch }}-${{ steps.native-inputs.outputs.key }}
 
+      - name: Fetch the previous release's zmx
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release list --repo btucker/graftty --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
+          test -n "$tag"
+          echo "Checking compatibility with Graftty $tag"
+          gh release download "$tag" --repo btucker/graftty --pattern 'Graftty-*.zip' --output "$RUNNER_TEMP/previous-graftty.zip"
+          unzip -p "$RUNNER_TEMP/previous-graftty.zip" 'Graftty.app/Contents/Helpers/zmx' > "$RUNNER_TEMP/previous-zmx"
+          chmod +x "$RUNNER_TEMP/previous-zmx"
+
       - name: Set up Go for Tailcat
         if: steps.native-cache.outputs.cache-hit != 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -185,7 +197,7 @@ jobs:
       - name: Run the zmx compatibility checks for new inputs
         if: steps.native-cache.outputs.cache-hit != 'true'
         timeout-minutes: 30
-        run: scripts/zmx/verify.sh
+        run: scripts/zmx/verify.sh --previous "$RUNNER_TEMP/previous-zmx"
 
       - name: Package .deps
         if: steps.native-cache.outputs.cache-hit != 'true'
