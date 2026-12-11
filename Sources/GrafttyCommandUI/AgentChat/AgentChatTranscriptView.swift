@@ -10,19 +10,22 @@ import UIKit
 /// yields its width to the device, including larger accessibility text.
 struct AgentChatTranscriptView: View {
     let snapshot: AgentChatSnapshot
+    let presentation: AgentChatPresentation.Transcript
+    let markdown: AgentChatMarkdown.Cache
     let disclosureForeground: Color
 
     var body: some View {
-        let rows = AgentChatPresentation.rows(snapshot.items)
+        let rows = presentation.rows
         let currentStep = rows.last?.currentStep(in: snapshot)
-        LazyVStack(alignment: .leading, spacing: 20) {
+        LazyVStack(alignment: .leading, spacing: 6) {
             ForEach(rows) { row in
                 if row.isActivity {
                     AgentChatActivityRow(row: row, disclosureForeground: disclosureForeground,
                                          currentStep: row.id == rows.last?.id ? currentStep : nil)
                         .equatable()
                 } else if let item = row.items.first {
-                    AgentChatMessageRow(item: item)
+                    AgentChatMessageRow(item: item, markdown: markdown)
+                        .padding(.top, item.kind == .user && item.id != rows.first?.id ? 6 : 0)
                 }
             }
             if snapshot.queuedMessages == nil, snapshot.turnState == .active,
@@ -47,16 +50,17 @@ struct AgentChatTranscriptView: View {
 
 private struct AgentChatMessageRow: View {
     let item: AgentChatItem
+    let markdown: AgentChatMarkdown.Cache
 
     var body: some View {
         switch item.kind {
         case .user:
-            AgentChatUserMessage(id: item.id, text: item.text, isSteered: item.isSteer == true)
+            AgentChatUserMessage(id: item.id, text: AgentChatPresentation.userText(item.text), isSteered: item.isSteer == true)
         case .agent:
             if item.isComplete {
-                AgentChatMarkdownView(source: item.text).equatable()
+                AgentChatMarkdownView(blocks: markdown.blocks(for: item))
             } else {
-                AgentChatStreamingMarkdownView(source: item.text)
+                AgentChatStreamingMarkdownView(item: item, markdown: markdown)
             }
         case .notice:
             Label(item.text, systemImage: "info.circle")
@@ -75,7 +79,9 @@ struct AgentChatUserMessage: View {
     var isSteered = false
     @State private var expanded = false
     @State private var fullHeight: CGFloat = 0
-    @State private var collapsedHeight: CGFloat = 0
+    @State private var lineHeight: CGFloat = 0
+
+    private var collapsedHeight: CGFloat { 9 * lineHeight + 8 * 4 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -84,14 +90,18 @@ struct AgentChatUserMessage: View {
                     .font(.caption.weight(.medium)).foregroundStyle(.secondary)
             }
             Text(text)
-                .lineLimit(expanded ? nil : 9)
+                .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { fullHeight = $0 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxHeight: expanded || lineHeight == 0 ? nil : collapsedHeight, alignment: .topLeading)
+                .clipped()
                 .background {
-                    measuredText(lines: nil) { fullHeight = $0 }
-                    measuredText(lines: 9) { collapsedHeight = $0 }
+                    // Measure one glyph at the actual environment font and Dynamic Type size.
+                    Text("M").fixedSize().hidden().accessibilityHidden(true)
+                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { lineHeight = $0 }
                 }
-            if fullHeight > collapsedHeight + 1 {
+            if lineHeight > 0 && fullHeight > collapsedHeight + 1 {
                 Button {
                     expanded.toggle()
                 } label: {
@@ -119,13 +129,7 @@ struct AgentChatUserMessage: View {
         .accessibilityLabel(isSteered ? "Message sent while working" : "Your message")
     }
 
-    /// These labels measure the same width without participating in layout.
-    /// A character threshold cannot tell whether a prompt wraps on a phone.
-    private func measuredText(lines: Int?, height: @escaping (CGFloat) -> Void) -> some View {
-        Text(text).lineLimit(lines).fixedSize(horizontal: false, vertical: true)
-            .hidden().accessibilityHidden(true).allowsHitTesting(false)
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: height)
-    }
+
 }
 
 struct AgentChatActivityRow: View, Equatable {
@@ -141,7 +145,7 @@ struct AgentChatActivityRow: View, Equatable {
     }
 
     #if os(macOS)
-    private static let disclosureMinHeight: CGFloat = 32
+    private static let disclosureMinHeight: CGFloat = 26
     #else
     private static let disclosureMinHeight: CGFloat = 44
     #endif
@@ -155,7 +159,7 @@ struct AgentChatActivityRow: View, Equatable {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
                         .rotationEffect(.degrees(expanded ? 90 : 0))
-                    Text(currentStep == nil ? row.summary : "Working")
+                    Text(currentStep.map { step in row.steps.first { $0.id == step.id }?.text ?? "Working…" } ?? row.summary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
@@ -166,13 +170,9 @@ struct AgentChatActivityRow: View, Equatable {
             .buttonStyle(.plain)
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("agent.chat.activity.\(row.id)")
-            if !expanded, let currentStep {
-                Text(currentStep.text).font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(1).padding(.leading, 18)
-            }
             if expanded {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(row.items) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(row.steps) { item in
                         AgentChatActivityItem(item: item)
                     }
                 }
@@ -189,6 +189,12 @@ private struct AgentChatActivityItem: View {
     let item: AgentChatItem
     @State private var showOutput = false
 
+    private var output: String? {
+        if let detail = item.detail, !detail.isEmpty { return detail }
+        // The compact row retains a way to read its full text.
+        return item.text.count > 80 || item.text.contains("\n") || item.kind == .reasoning || item.kind == .agent ? item.text : nil
+    }
+
     private var symbol: String {
         switch item.kind {
         case .command: "terminal"
@@ -200,64 +206,66 @@ private struct AgentChatActivityItem: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label {
-                if item.kind == .reasoning {
-                    if item.isComplete {
-                        AgentChatMarkdownView(source: item.text).equatable()
-                            .font(.callout).foregroundStyle(.secondary)
-                    } else {
-                        AgentChatStreamingMarkdownView(source: item.text)
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
-                } else if item.kind == .command {
-                    Text(item.text)
-                        .font(.system(.callout, design: .monospaced))
-                        .foregroundStyle(.primary)
-                        .textSelection(.enabled)
-                } else if item.kind == .fileChange {
-                    Text(item.text)
-                        .font(.system(.callout, design: .monospaced))
-                        .foregroundStyle(.primary.opacity(0.85))
-                        .textSelection(.enabled)
-                } else {
-                    Text(item.text)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                }
-            } icon: {
+            HStack(spacing: 6) {
                 Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 16)
-            }
-            if let detail = item.detail, !detail.isEmpty {
-                HStack(spacing: 12) {
+                Text(item.text)
+                    .font(item.kind == .command ? .system(.callout, design: .monospaced) : .callout)
+                    .lineLimit(1).truncationMode(.middle)
+                    .textSelection(.enabled)
+                if output != nil {
                     Button(showOutput ? "Hide output" : "Show output") { showOutput.toggle() }
                         .buttonStyle(.plain).font(.caption.weight(.medium)).foregroundStyle(.tint)
                         .accessibilityIdentifier("agent.chat.output.\(item.id).expand")
-                    if showOutput {
-                        AgentChatCopyButton(text: detail)
-                    }
                 }
-                .padding(.leading, 24)
-                if showOutput {
-                    ScrollView(.horizontal) {
-                        Text(detail).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                            .padding(10)
-                    }
-                    .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .padding(.leading, 24)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Command output")
-                }
+            }
+            if showOutput, let output {
+                AgentChatOutputView(text: output).padding(.leading, 22)
             }
         }
     }
 }
 
-struct AgentChatMarkdownView: View, Equatable {
-    let source: String
+struct AgentChatOutputView: View {
+    let text: String
+    @State private var fullOutput = false
 
     var body: some View {
-        let blocks = AgentChatMarkdown.blocks(source)
+        VStack(alignment: .leading, spacing: 4) {
+            ScrollView(.horizontal) {
+                Text(text.components(separatedBy: "\n").suffix(8).joined(separator: "\n"))
+                    .font(.system(.caption, design: .monospaced)).textSelection(.enabled).padding(8)
+            }
+            .frame(maxHeight: 160)
+            .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+            HStack {
+                AgentChatCopyButton(text: text)
+                Button("Full output") { fullOutput = true }.font(.caption)
+            }
+        }
+        .sheet(isPresented: $fullOutput) {
+            VStack(alignment: .leading) {
+                HStack {
+                    Text("Full output").font(.headline)
+                    Spacer()
+                    AgentChatCopyButton(text: text)
+                    Button("Done") { fullOutput = false }
+                }
+                ScrollView([.vertical, .horizontal]) {
+                    Text(text).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                }
+            }
+            .padding()
+            #if os(macOS)
+            .frame(minWidth: 420, minHeight: 300)
+            #endif
+        }
+    }
+}
+
+struct AgentChatMarkdownView: View {
+    let blocks: [AgentChatMarkdown.Block]
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(blocks.indices, id: \.self) { index in
                 block(blocks[index])
@@ -345,24 +353,26 @@ private struct AgentChatCodeBlock: View {
 /// Coalesces Markdown parsing to ~10 Hz while tokens stream so long replies
 /// render formatted Markdown without O(N²) main-thread reparses on every delta.
 private struct AgentChatStreamingMarkdownView: View {
-    let source: String
-    @State private var rendered: String
+    let item: AgentChatItem
+    let markdown: AgentChatMarkdown.Cache
+    @State private var rendered: AgentChatItem
     @State private var lastRender = ContinuousClock.now
 
-    init(source: String) {
-        self.source = source
-        _rendered = State(initialValue: source)
+    init(item: AgentChatItem, markdown: AgentChatMarkdown.Cache) {
+        self.item = item
+        self.markdown = markdown
+        _rendered = State(initialValue: item)
     }
 
     var body: some View {
-        AgentChatMarkdownView(source: rendered).equatable()
-            .task(id: source) {
+        AgentChatMarkdownView(blocks: markdown.blocks(for: rendered))
+            .task(id: item.text) {
                 let elapsed = lastRender.duration(to: .now)
                 if elapsed < .milliseconds(100) {
                     try? await Task.sleep(for: .milliseconds(100) - elapsed)
                 }
                 guard !Task.isCancelled else { return }
-                rendered = source
+                rendered = item
                 lastRender = .now
             }
     }

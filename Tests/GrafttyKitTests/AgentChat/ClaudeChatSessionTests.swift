@@ -95,6 +95,24 @@ struct ClaudeChatSessionTests {
         AgentChatSubmission(binding: binding, submissionID: id, text: text, expectedDraft: expected)
     }
 
+    #if canImport(Darwin)
+    @Test("@spec AGENT-6.261: While ClaudeChatSession follows a live transcript file on macOS, the session shall react to file-write events via DispatchSource rather than waiting for a 1-second poll interval, while preserving rotation recovery and fallback polling.")
+    func reactsToTranscriptWritesBeforeTheFallbackTimer() async throws {
+        let target = ClaudeChatTarget(sessionID: "session-1", transcriptURL: transcript,
+            sessionsDirectory: transcript.deletingLastPathComponent(), paneSessionName: "pane", pid: 501)
+        let session = ClaudeChatSession(binding: binding, target: target, pane: FakePane([""]).io,
+            registry: registry, tickInterval: .seconds(60), readStatus: { status(.idle) }, isAlive: { _ in true })
+        try await session.start()
+        try append(readRow)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while await session.snapshot.items.count == 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await session.snapshot.items.count == 3)
+        await session.stop(reason: "Test finished")
+    }
+    #endif
+
     @Test("@spec AGENT-6.228: When Chat opens on a Claude tab, the application shall show the transcript history and then each row Claude appends.")
     func historyAndAppendedRowsAppear() async throws {
         let session = try await started(pane: FakePane([try screen("empty-placeholder")]), statuses: Replay([status(.idle)]))

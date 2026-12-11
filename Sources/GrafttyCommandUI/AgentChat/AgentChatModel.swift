@@ -53,6 +53,19 @@ public final class AgentChatModel {
     private var resumeSnapshot: AgentChatSnapshot?
     private var isFollowingTerminal = false
 
+    @ObservationIgnored private var presented: AgentChatPresentation.Transcript?
+    let markdown = AgentChatMarkdown.Cache()
+
+    func presentation(worktreePath: String?) -> AgentChatPresentation.Transcript? {
+        guard let snapshot else { return nil }
+        if let presented, presented.worktreePath == worktreePath, presented.sequence == snapshot.sequence {
+            return presented
+        }
+        let result = AgentChatPresentation.Transcript(snapshot, worktreePath: worktreePath)
+        presented = result
+        return result
+    }
+
     public init() {}
 
     /// AGENT-6.233: the user edited the composer and the terminal's draft
@@ -113,6 +126,7 @@ public final class AgentChatModel {
         case .attached(let initial, let updates):
             unavailable = nil
             var transcript = AgentChatTranscript(snapshot: initial)
+            presented = nil
             snapshot = initial
             resumeSnapshot = initial
             if let pendingSend, pendingSend.binding != initial.binding {
@@ -138,6 +152,7 @@ public final class AgentChatModel {
                 if transcript.apply(update) { observeConfirmation(in: update.event) }
             }
             transcript.advanceSequence(to: resumedSequence)
+            presented = nil
             snapshot = transcript.snapshot
             resumeSnapshot = transcript.snapshot
             followTerminalDraft()
@@ -152,6 +167,7 @@ public final class AgentChatModel {
         for await update in updates {
             if Task.isCancelled { return }
             if transcript.apply(update) {
+                presented = presented?.updating(update, snapshot: transcript.snapshot)
                 snapshot = transcript.snapshot
                 resumeSnapshot = transcript.snapshot
                 if case .terminalDraft = update.event { followTerminalDraft() }

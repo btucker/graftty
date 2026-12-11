@@ -52,6 +52,16 @@ struct AgentChatModelTests {
         return (model, task)
     }
 
+    @Test("@spec AGENT-6.259: While the user types in the Agent Chat composer, draft edits shall update composer state without re-evaluating transcript presentation row computation or Markdown block parsing.")
+    func draftEditsReuseThePresentedTranscript() async throws {
+        let (model, task) = await attached(idleHost())
+        defer { task.cancel() }
+        let initial = try #require(model.presentation(worktreePath: "/repo"))
+        model.draft = "continued"
+        #expect(model.presentation(worktreePath: "/repo") === initial)
+        #expect(model.presentation(worktreePath: "/other") !== initial)
+    }
+
     private func idleHost(commands: [AgentChatCommand] = []) -> Host {
         Host(AgentChatSnapshot(binding: binding, commands: commands))
     }

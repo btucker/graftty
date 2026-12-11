@@ -59,9 +59,18 @@ actor ClaudeChatSession: AgentChatBackend {
     private var missedReads = 0
     private var tickTask: Task<Void, Never>?
 
+    #if canImport(Darwin)
+    private var watches: [URL: ClaudeChatFileWatch] = [:]
+    private var fileEvents: AsyncStream<Void>.Continuation?
+    private var watchTask: Task<Void, Never>?
+    static let recoveryInterval: Duration = .seconds(5)
+    #else
+    static let recoveryInterval: Duration = .seconds(1)
+    #endif
+
     init(
         binding: AgentChatBinding, target: ClaudeChatTarget, pane: ClaudePaneIO,
-        registry: ClaudeChatPermissionRegistry, tickInterval: Duration? = .seconds(1),
+        registry: ClaudeChatPermissionRegistry, tickInterval: Duration? = ClaudeChatSession.recoveryInterval,
         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
         readStatus: (@Sendable () -> ClaudeSessionStatus?)? = nil,
         isAlive: @escaping @Sendable (Int32) -> Bool = { TeamPresenceMonitor.kernelIsAlive($0) }
@@ -83,6 +92,19 @@ actor ClaudeChatSession: AgentChatBackend {
         guard let current = currentStatus(), current.sessionID == target.sessionID else {
             throw ClaudeChatError.notRunning
         }
+        #if canImport(Darwin)
+        if tickInterval != nil {
+            let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            fileEvents = continuation
+            refreshWatches()
+            watchTask = Task { [weak self] in
+                for await _ in events {
+                    guard let self, !Task.isCancelled else { return }
+                    await self.fileChanged()
+                }
+            }
+        }
+        #endif
         try readTranscript()
         await apply(current)
         guard let tickInterval else { return }
@@ -90,7 +112,7 @@ actor ClaudeChatSession: AgentChatBackend {
         tickTask = Task { [weak self] in
             while !Task.isCancelled {
                 await sleep(tickInterval)
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 await self.tick()
             }
         }
@@ -110,12 +132,36 @@ actor ClaudeChatSession: AgentChatBackend {
 
     /// One pass: new transcript rows, the session status, requests, and the
     /// mirrored draft.
+    #if canImport(Darwin)
+    private func refreshWatches() {
+        guard let fileEvents else { return }
+        for url in [target.transcriptURL, target.sessionsDirectory.appendingPathComponent("\(target.pid).json")] {
+            if watches[url]?.follows(url) != true {
+                watches[url] = ClaudeChatFileWatch(url: url) { fileEvents.yield(()) }
+            }
+        }
+    }
+
+    private func fileChanged() async {
+        refreshWatches()
+        await refresh(countMissingStatus: false)
+    }
+    #endif
+
     func tick() async {
+        #if canImport(Darwin)
+        refreshWatches()
+        #endif
+        await refresh(countMissingStatus: true)
+        await mirror()
+    }
+
+    private func refresh(countMissingStatus: Bool) async {
         guard !feed.isEnded else { return }
         try? readTranscript()
         guard let current = currentStatus() else {
             // Claude rewrites its session file in place, so one read can fail.
-            missedReads += 1
+            if countMissingStatus { missedReads += 1 }
             if missedReads >= Self.missedReadLimit || !isAlive(target.pid) {
                 await stop(reason: AgentChatBackendReason.agentExited)
             }
@@ -127,7 +173,6 @@ actor ClaudeChatSession: AgentChatBackend {
         }
         await apply(current)
         await drainQueue()
-        await mirror()
     }
 
     func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
@@ -254,6 +299,13 @@ actor ClaudeChatSession: AgentChatBackend {
     func stop(reason: String) async {
         tickTask?.cancel()
         tickTask = nil
+        #if canImport(Darwin)
+        fileEvents?.finish()
+        fileEvents = nil
+        watchTask?.cancel()
+        watchTask = nil
+        watches.removeAll()
+        #endif
         feed.finish(reason: reason)
     }
 

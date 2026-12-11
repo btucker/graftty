@@ -9,10 +9,63 @@ struct AgentChatPresentationTests {
         AgentChatItem(id: id, turnID: turn, kind: kind, text: id, isComplete: complete)
     }
 
+    @Test("@spec AGENT-6.255: When Antigravity Chat decodes steps without explicit turn IDs, or when consecutive activity items share a nil turn ID, the application shall group consecutive work steps between user prompts into a single collapsible activity row rather than rendering one disclosure row per step.")
+    func groupsWorkAcrossBriefNarrationUntilTheNextPrompt() {
+        let items = [item("prompt", .user, turn: nil), item("read", .tool, turn: nil),
+                     item("Checking the tests.", .agent, turn: nil), item("test", .command, turn: nil),
+                     item("Done.", .agent, turn: nil), item("next", .user, turn: nil), item("edit", .fileChange, turn: nil)]
+        let rows = AgentChatPresentation.rows(items)
+        #expect(rows.map(\.id) == ["prompt", "read", "Done.", "next", "edit"])
+        #expect(rows.flatMap(\.items) == items)
+    }
+
+    @Test("@spec AGENT-6.256: When Agent Chat formats file paths and tool calls in activity summaries and details, the application shall strip file:// prefixes, shorten worktree paths to worktree-relative paths, deduplicate repeated reads of the same file with a count, and fold routine Graftty context housekeeping into the group.")
+    func groupsRepeatedReadsAndShortensTheirTargets() throws {
+        let read = "Read: file:///repo/Sources/My%20File.swift"
+        let items = [item(read, .tool), item("graftty context show --json", .command),
+                     item("Read: /repo/Sources/My File.swift", .tool)]
+        let row = try #require(AgentChatPresentation.rows(items, worktreePath: "/repo").first)
+        #expect(row.summary == "Read Sources/My File.swift ×2")
+        #expect(row.steps.map(\.text) == ["Read Sources/My File.swift ×2", "graftty context show --json"])
+    }
+
+    @Test("@spec AGENT-6.257: When Agent Chat renders a user prompt containing Graftty's injected managed-agent lifecycle suffix, the application shall strip the boilerplate suffix from the displayed message while preserving the user's own prompt text.")
+    func stripsOnlyAnAppendedLifecycleFooter() {
+        let prompt = "Explain this line:\nManaged agent in a paragraph."
+        let footer = "Managed agent codex-abc, assignment FEE178AF-C92D-424A-B4E9-7ACD2821B3E4. You are the primary agent for this worktree. Keep this session open for ongoing work, including when another agent created this worktree. Completing a task or opening a PR does not finish this session. Do not finish this agent automatically; finish only if the user explicitly asks to end it. Report progress through Graftty Attention and send a result to your creating agent when needed."
+        #expect(AgentChatPresentation.userText(prompt + "\n\n" + footer) == prompt)
+        #expect(AgentChatPresentation.userText(footer + "\n\nExplain this footer.") == footer + "\n\nExplain this footer.")
+        #expect(AgentChatPresentation.userText(prompt) == prompt)
+    }
+
+    @Test("@spec AGENT-6.260: When Agent Chat renders completed and streaming Markdown replies, the application shall reuse cached parsed blocks for unchanged completed items and parse only the active streaming tail rather than reparsing the entire transcript on every delta.")
+    func markdownCacheParsesOnlyTheUnsettledParagraph() {
+        var parsed: [String] = []
+        let cache = AgentChatMarkdown.Cache { source in
+            parsed.append(source)
+            return AgentChatMarkdown.blocks(source)
+        }
+        var reply = item("reply", .agent, complete: false)
+        reply.text = "First paragraph.\n\nSecond"
+        _ = cache.blocks(for: reply)
+        parsed.removeAll()
+        reply.text += " paragraph."
+        let blocks = cache.blocks(for: reply)
+        #expect(parsed == ["Second paragraph."])
+        #expect(blocks.map { String($0.text.characters) } == ["First paragraph.", "Second paragraph."])
+        reply.isComplete = true
+        _ = cache.blocks(for: reply)
+        parsed.removeAll()
+        _ = cache.blocks(for: reply)
+        #expect(parsed.isEmpty)
+        reply.text = "Other paragraph.\n\nSecond paragraph."
+        #expect(String(cache.blocks(for: reply)[0].text.characters) == "Other paragraph.")
+    }
+
     @Test("@spec AGENT-6.196: When agent Chat displays consecutive reasoning, command, tool, or file-change items from the same turn, the application shall group them into expandable work details without reordering messages, hiding notices, or combining distinct turns.")
     func activityKeepsConversationOrderAndTurnBoundaries() {
         let items = [item("u", .user), item("r", .reasoning), item("c", .command),
-                     item("a", .agent), item("f", .fileChange), item("n", .notice),
+                     AgentChatItem(id: "a", turnID: "turn", kind: .agent, text: "Result\n\nNext steps", isComplete: true), item("f", .fileChange), item("n", .notice),
                      item("t", .tool), item("other", .tool, turn: "other"), item("u2", .user)]
         let rows = AgentChatPresentation.rows(items)
         #expect(rows.map(\.id) == ["u", "r", "a", "f", "n", "t", "other", "u2"])
@@ -39,14 +92,14 @@ struct AgentChatPresentationTests {
         #expect(row.currentStep(in: snapshot) == nil)
     }
 
-    @Test func activityIdentitySurvivesStreamingAndMissingTurnsStaySeparate() {
+    @Test func activityIdentitySurvivesStreaming() {
         let first = item("command", .command, complete: false)
         let initial = AgentChatPresentation.rows([first])
         let updated = AgentChatPresentation.rows([item("command", .command), item("tool", .tool)])
         #expect(initial.first?.id == updated.first?.id)
         #expect(initial.first?.items.first?.isComplete == false)
         #expect(updated.first?.items.first?.isComplete == true)
-        #expect(AgentChatPresentation.rows([item("1", .tool, turn: nil), item("2", .tool, turn: nil)]).count == 2)
+        #expect(AgentChatPresentation.rows([item("1", .tool, turn: nil), item("2", .tool, turn: nil)]).count == 1)
     }
 
     @Test("@spec AGENT-6.197: When agent Chat renders a completed Markdown reply, the application shall preserve paragraphs, headings, list markers, tables, quotations, fenced code, and inline links as readable blocks.")

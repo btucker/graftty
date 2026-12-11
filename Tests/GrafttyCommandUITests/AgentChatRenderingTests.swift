@@ -162,6 +162,24 @@ struct AgentChatRenderingTests {
         }
     }
 
+    @Test("@spec AGENT-6.258: When the user expands command or tool output inside Agent Chat, the application shall cap the inline output height and provide copy and full-output inspection controls so long output does not expand the transcript unboundedly.")
+    func longOutputShowsTheTailAndKeepsFullInspectionControls() async throws {
+        let output = (1...200).map { "Output line \($0)" }.joined(separator: "\n")
+        let view = AgentChatOutputView(text: output)
+        let host = NSHostingView(rootView: view.frame(width: 350).fixedSize(horizontal: false, vertical: true)
+            .environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(host.fittingSize.height <= 200)
+        #expect(accessibilityContainsText("Output line 200", in: host))
+        #expect(accessibilityContainsText("Full output", in: host))
+        #expect(accessibilityContainsText("Copy", in: host))
+    }
+
     @Test("@spec AGENT-6.198: When the user expands work details and command output in agent Chat, the application shall reveal the retained activity and output while keeping the conversation within the pane width.")
     func workDetailsRevealCommandOutput() async throws {
         let row = AgentChatPresentation.rows(Self.snapshot.items)[1]

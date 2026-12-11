@@ -224,22 +224,8 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var sessionInstructions: String {
-        let identity = "Managed agent \(id), assignment \(assignmentID.uuidString)."
-        if isPrimary == true {
-            return """
-            \(identity) You are the primary agent for this worktree. Keep this session open for ongoing work, including when another agent created this worktree. Completing a task or opening a PR does not finish this session. Do not finish this agent automatically; finish only if the user explicitly asks to end it. Report progress through Graftty Attention and send a result to your creating agent when needed.
-            """
-        }
-        if !isBoundedAssignment {
-            return """
-            \(identity) You are an ongoing agent in this worktree. Keep this session open for ongoing work. Completing a task, ending a turn, or posting an Attention recap does not finish this session. Close it only when the user explicitly asks. Report progress through Graftty Attention and send a result to your creating agent when needed.
-            """
-        }
-        return """
-        \(identity) You are an additional agent in this worktree. When this assignment is complete, report the result using:
-        graftty agent finish \(id) --assignment \(assignmentID.uuidString) --result-stdin
-        Supply the result on stdin. This explicitly finishes the assignment and asks your parent to clean up this terminal. Do not run it merely because a turn ends or you need input. Continue to use the graftty Attention skill for ordinary turn recaps. Harness-native subagents remain available for work inside this session.
-        """
+        let role: ManagedAgentPrompt = isPrimary == true ? .primary : (isBoundedAssignment ? .bounded : .ongoing)
+        return role.footer(id: id, assignmentID: assignmentID.uuidString)
     }
 
     @discardableResult

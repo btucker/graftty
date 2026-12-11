@@ -19,7 +19,7 @@ struct MobileAgentChatView: View {
             model: model, tabID: "\(agent.id)/\(agent.assignmentID ?? "")", agentName: agent.name,
             connection: coordinator?.agentChatConnection(worktreePath: worktreePath, agentID: agent.id, on: host)
                 ?? .unavailable("The host connection is unavailable."),
-            theme: theme, isPaneFocused: isPaneFocused, showTerminal: showTerminal
+            theme: theme, worktreePath: worktreePath, isPaneFocused: isPaneFocused, showTerminal: showTerminal
         )
     }
 }

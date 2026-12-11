@@ -422,7 +422,7 @@ struct WorkspaceContentView: View {
             connection: chatService.connection(
                 worktreePath: worktree.path, agentID: agent.id, features: [.terminalDraft, .midTurnSteering]
             ),
-            theme: theme.core, isPaneFocused: layout.focusedSession == slot,
+            theme: theme.core, worktreePath: worktree.path, isPaneFocused: layout.focusedSession == slot,
             showTerminal: { setView(slot, chat: false) }
         ))
     }

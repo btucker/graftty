@@ -5,29 +5,21 @@ import GrafttyProtocol
 /// the provider is waiting on, and this viewer's draft, in the terminal theme.
 public struct AgentChatView: View {
     @Bindable private var model: AgentChatModel
+    private let worktreePath: String?
     private let tabID: String
     private let theme: GhosttyThemeColors
     private let agentName: String
     private let connection: AgentChatConnection
     private let isPaneFocused: Bool
     private let showTerminal: () -> Void
-    @FocusState private var composerFocused: Bool
-    @State private var highlighted = 0
-    /// The draft for which the user dismissed the menu with Escape.
-    @State private var dismissedDraft: String?
     /// Counts the viewer's requests to attach again after a failure.
     @State private var attempt = 0
 
-    private struct FocusTrigger: Equatable {
-        let tabID: String
-        let loaded: Bool
-        let isPaneFocused: Bool
-    }
-
     public init(
         model: AgentChatModel, tabID: String, agentName: String, connection: AgentChatConnection,
-        theme: GhosttyThemeColors, isPaneFocused: Bool = true, showTerminal: @escaping () -> Void
+        theme: GhosttyThemeColors, worktreePath: String? = nil, isPaneFocused: Bool = true, showTerminal: @escaping () -> Void
     ) {
+        self.worktreePath = worktreePath
         self.model = model
         self.tabID = tabID
         self.agentName = agentName
@@ -41,9 +33,9 @@ public struct AgentChatView: View {
         VStack(spacing: 0) {
             if let reason = model.unavailable {
                 unavailable(reason)
-            } else if let snapshot = model.snapshot {
+            } else if let snapshot = model.snapshot, let presentation = model.presentation(worktreePath: worktreePath) {
                 let expanded = model.isDraftExpanded && snapshot.endedReason == nil
-                if expanded { lastReply(snapshot) } else { transcript(snapshot) }
+                if expanded { lastReply(snapshot) } else { transcript(snapshot, presentation) }
                 ForEach(snapshot.requests) { request in requestCard(request) }
                 if snapshot.requests.isEmpty, snapshot.turnState == .waitingOnRequest, snapshot.endedReason == nil {
                     // Asked before Chat attached, so only the terminal has it.
@@ -54,8 +46,8 @@ public struct AgentChatView: View {
                 if let ended = snapshot.endedReason {
                     Text(ended).font(.callout).foregroundStyle(.secondary).padding(12)
                 } else {
-                    composerStatus(snapshot)
-                    if expanded { draftCard } else { composer }
+                    AgentChatComposerView(model: model, tabID: tabID, agentName: agentName,
+                                          theme: theme, isPaneFocused: isPaneFocused, snapshot: snapshot)
                 }
             } else {
                 ProgressView("Loading conversation…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -68,20 +60,7 @@ public struct AgentChatView: View {
         .task(id: "\(tabID)/\(attempt)") {
             await model.run(connection)
         }
-        .onChange(
-            of: FocusTrigger(tabID: tabID, loaded: model.snapshot != nil, isPaneFocused: isPaneFocused),
-            initial: true
-        ) { _, trigger in
-            guard trigger.isPaneFocused, trigger.loaded,
-                  !model.isBrowsingCommands, model.snapshot?.endedReason == nil else { return }
-            // Defer so the TextEditor inserted by the snapshot swap is mounted before focus moves.
-            Task { composerFocused = true }
-        }
-        .onChange(of: model.isDraftExpanded) { _, _ in
-            // Expanding swaps in another editor. Focus it once it is on
-            // screen, so the keyboard stays up.
-            Task { composerFocused = true }
-        }
+
     }
 
     private func unavailable(_ reason: String) -> some View {
@@ -96,14 +75,14 @@ public struct AgentChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    @ViewBuilder private func transcript(_ snapshot: AgentChatSnapshot) -> some View {
+    @ViewBuilder private func transcript(_ snapshot: AgentChatSnapshot, _ presentation: AgentChatPresentation.Transcript) -> some View {
         if #available(macOS 15, iOS 18, *) {
-            AgentChatModernScrollView(snapshot: snapshot, theme: theme)
+            AgentChatModernScrollView(snapshot: snapshot, presentation: presentation, markdown: model.markdown, theme: theme)
                 .id(tabID)
         } else {
             ScrollView {
                 AgentChatTranscriptView(
-                    snapshot: snapshot,
+                    snapshot: snapshot, presentation: presentation, markdown: model.markdown,
                     disclosureForeground: theme.chatDisclosureForeground
                 )
             }
@@ -223,6 +202,70 @@ public struct AgentChatView: View {
 
     private func answer(_ request: AgentChatPendingRequest, _ decision: AgentChatDecision) {
         Task { await model.answer(request, decision) }
+    }
+
+    /// The agent's latest reply, kept in view above an expanded draft.
+    @ViewBuilder private func lastReply(_ snapshot: AgentChatSnapshot) -> some View {
+        if let reply = snapshot.items.last(where: { $0.kind == .agent }) {
+            Button { model.isDraftExpanded = false } label: {
+                HStack(spacing: 6) {
+                    Text(agentName).font(.caption.weight(.semibold))
+                    Text(reply.text.replacingOccurrences(of: "\n", with: " ")).font(.caption).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up").font(.caption2)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Show conversation")
+        }
+    }
+
+    #if os(macOS)
+    private static let approvalButtonMinHeight: CGFloat = 30
+    #else
+    private static let approvalButtonMinHeight: CGFloat = 44
+    #endif
+}
+
+private struct AgentChatComposerView: View {
+    @Bindable var model: AgentChatModel
+    let tabID: String
+    let agentName: String
+    let theme: GhosttyThemeColors
+    let isPaneFocused: Bool
+    let snapshot: AgentChatSnapshot
+    @FocusState private var composerFocused: Bool
+    @State private var highlighted = 0
+    /// The draft for which the user dismissed the menu with Escape.
+    @State private var dismissedDraft: String?
+    private struct FocusTrigger: Equatable {
+        let tabID: String
+        let loaded: Bool
+        let isPaneFocused: Bool
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            composerStatus(snapshot)
+            if model.isDraftExpanded { draftCard } else { composer }
+        }
+        .onChange(
+            of: FocusTrigger(tabID: tabID, loaded: true, isPaneFocused: isPaneFocused),
+            initial: true
+        ) { _, trigger in
+            guard trigger.isPaneFocused, trigger.loaded,
+                  !model.isBrowsingCommands, model.snapshot?.endedReason == nil else { return }
+            // Defer so the TextEditor inserted by the snapshot swap is mounted before focus moves.
+            Task { composerFocused = true }
+        }
+        .onChange(of: model.isDraftExpanded) { _, _ in
+            // Expanding swaps in another editor. Focus it once it is on
+            // screen, so the keyboard stays up.
+            Task { composerFocused = true }
+        }
     }
 
     /// The command the typed slash would choose, and how many others match.
@@ -413,7 +456,6 @@ public struct AgentChatView: View {
 
     #if os(macOS)
     private static let controlSize: CGFloat = 32
-    private static let approvalButtonMinHeight: CGFloat = 30
     private static let composerCornerRadius: CGFloat = 16
     private static let composerHorizontalPadding: CGFloat = 20
     private static let composerBottomPadding: CGFloat = 14
@@ -421,7 +463,6 @@ public struct AgentChatView: View {
     private static let editorMargin: CGFloat = 7
     #else
     private static let controlSize: CGFloat = 44
-    private static let approvalButtonMinHeight: CGFloat = 44
     private static let composerCornerRadius: CGFloat = 22
     private static let composerHorizontalPadding: CGFloat = 12
     private static let composerBottomPadding: CGFloat = 10
@@ -517,25 +558,6 @@ public struct AgentChatView: View {
         }
         .frame(height: 300)
         .accessibilityLabel("Commands")
-    }
-
-    /// The agent's latest reply, kept in view above an expanded draft.
-    @ViewBuilder private func lastReply(_ snapshot: AgentChatSnapshot) -> some View {
-        if let reply = snapshot.items.last(where: { $0.kind == .agent }) {
-            Button { model.isDraftExpanded = false } label: {
-                HStack(spacing: 6) {
-                    Text(agentName).font(.caption.weight(.semibold))
-                    Text(reply.text.replacingOccurrences(of: "\n", with: " ")).font(.caption).lineLimit(1)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.up").font(.caption2)
-                }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Show conversation")
-        }
     }
 
     /// The draft at full height, for a message of many lines.
@@ -635,6 +657,8 @@ public struct AgentChatView: View {
 @available(macOS 15, iOS 18, *)
 private struct AgentChatModernScrollView: View {
     let snapshot: AgentChatSnapshot
+    let presentation: AgentChatPresentation.Transcript
+    let markdown: AgentChatMarkdown.Cache
     let theme: GhosttyThemeColors
     @State private var scrollPosition = ScrollPosition(edge: .bottom)
     @State private var isScrolledUp = false
@@ -648,7 +672,7 @@ private struct AgentChatModernScrollView: View {
     var body: some View {
         ScrollView {
             AgentChatTranscriptView(
-                snapshot: snapshot,
+                snapshot: snapshot, presentation: presentation, markdown: markdown,
                 disclosureForeground: theme.chatDisclosureForeground
             )
         }

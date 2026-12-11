@@ -5,18 +5,81 @@ import SwiftUI
 /// Presentation groups keep provider items intact and use their first ID so
 /// expanding a group survives later streamed items arriving in that group.
 enum AgentChatPresentation {
+    final class Transcript {
+        let rows: [Row]
+        let worktreePath: String?
+        let sequence: Int
+
+        init(_ snapshot: AgentChatSnapshot, worktreePath: String?) {
+            rows = AgentChatPresentation.rows(snapshot.items, worktreePath: worktreePath)
+            self.worktreePath = worktreePath
+            sequence = snapshot.sequence
+        }
+
+        private init(rows: [Row], sequence: Int, worktreePath: String?) {
+            self.rows = rows
+            self.sequence = sequence
+            self.worktreePath = worktreePath
+        }
+
+        func updating(_ update: AgentChatUpdate, snapshot: AgentChatSnapshot) -> Transcript? {
+            var updated = rows
+            switch update.event {
+            case .textDelta(let id, _, _, _):
+                // Streamed replies keep their own row until another activity arrives.
+                guard let last = snapshot.items.last, last.id == id, last.kind == .agent,
+                      rows.last?.id == id, !updated.isEmpty else { return nil }
+                updated[updated.count - 1] = Row(items: [last], isActivity: false)
+            case .item:
+                return nil
+            default:
+                break
+            }
+            return Transcript(rows: updated, sequence: snapshot.sequence, worktreePath: worktreePath)
+        }
+    }
+
     struct Row: Identifiable, Equatable {
         var id: String { items[0].id }
         var items: [AgentChatItem]
         let isActivity: Bool
         /// Precomputed factual summary so historical collapsed rows skip string
         /// work while later replies stream.
-        var summary: String
+        let summary: String
+        let steps: [AgentChatItem]
 
-        init(items: [AgentChatItem], isActivity: Bool) {
+        init(items: [AgentChatItem], isActivity: Bool, worktreePath: String? = nil) {
             self.items = items
             self.isActivity = isActivity
-            self.summary = isActivity ? Self.makeSummary(for: items) : ""
+            steps = isActivity ? Self.displaySteps(items, worktreePath: worktreePath) : []
+            summary = isActivity ? Self.makeSummary(for: steps) : ""
+        }
+
+        /// Keep the protocol items intact. Repeated reads with output stay individually inspectable.
+        private static func displaySteps(_ items: [AgentChatItem], worktreePath: String?) -> [AgentChatItem] {
+            var result: [AgentChatItem] = []
+            var reads: [String: (index: Int, count: Int)] = [:]
+            for var item in items {
+                if item.kind == .tool, item.text.hasPrefix("Read: ") {
+                    let path = AgentChatPresentation.displayPath(String(item.text.dropFirst(6)), root: worktreePath)
+                    item.text = "Read " + path
+                    if item.isComplete, item.detail == nil {
+                        if var read = reads[path] {
+                            read.count += 1
+                            result[read.index].text = item.text + " ×" + String(read.count)
+                            reads[path] = read
+                            continue
+                        }
+                        reads[path] = (result.count, 1)
+                    }
+                } else if item.kind == .fileChange {
+                    item.text = item.text.components(separatedBy: "\n").map {
+                        AgentChatPresentation.displayPath($0, root: worktreePath)
+                    }.joined(separator: "\n")
+                }
+                result.append(item)
+            }
+            return result
         }
 
         /// A cancelled turn can leave incomplete items in history. Only the most
@@ -35,6 +98,7 @@ enum AgentChatPresentation {
             var sawGenericFileChange = false
             var commands: [String] = []
             var tools: [String] = []
+            var reads: [String] = []
             for item in items {
                 switch item.kind {
                 case .fileChange:
@@ -53,9 +117,20 @@ enum AgentChatPresentation {
                     }
                     if !foundNamedFile { sawGenericFileChange = true }
                 case .command:
-                    commands.append(firstNonEmptyLine(item.text))
+                    let command = firstNonEmptyLine(item.text)
+                    let words = command.split(whereSeparator: \.isWhitespace)
+                    if words.prefix(3) == ["graftty", "context", "show"] ||
+                        words.prefix(3) == ["graftty", "context", "update"] { continue }
+                    commands.append(command)
                 case .tool:
-                    tools.append(firstNonEmptyLine(item.text))
+                    if item.text.hasPrefix("Read ") {
+                        let name = String(item.text.dropFirst(5))
+                        if (name.components(separatedBy: " ×")[0] as NSString).lastPathComponent != "SKILL.md" {
+                            reads.append(name)
+                        }
+                    } else {
+                        tools.append(firstNonEmptyLine(item.text))
+                    }
                 case .reasoning, .user, .agent, .notice:
                     break
                 }
@@ -67,6 +142,11 @@ enum AgentChatPresentation {
                 parts.append("edited \(fileNames.count) files")
             } else if !fileNames.isEmpty || sawGenericFileChange {
                 parts.append("edited files")
+            }
+            if reads.count == 1 {
+                parts.append("read \(reads[0])")
+            } else if reads.count > 1 {
+                parts.append("read \(reads.count) files")
             }
             if commands.count == 1 {
                 if parts.isEmpty, tools.isEmpty, !commands[0].isEmpty {
@@ -125,26 +205,59 @@ enum AgentChatPresentation {
         return nil
     }
 
-    static func rows(_ items: [AgentChatItem]) -> [Row] {
+    static func userText(_ text: String) -> String {
+        ManagedAgentPrompt.userText(text)
+    }
+
+    static func displayPath(_ raw: String, root: String?) -> String {
+        let path = raw.hasPrefix("file://") ? URL(string: raw)?.path ?? raw : raw
+        if let root {
+            let prefix = root.hasSuffix("/") ? root : root + "/"
+            if path.hasPrefix(prefix) { return String(path.dropFirst(prefix.count)) }
+        }
+        // The transcript can come from another host with a different home directory.
+        let components = path.split(separator: "/", omittingEmptySubsequences: true)
+        if (path.hasPrefix("/Users/") || path.hasPrefix("/home/")), components.count >= 2 {
+            return "~/" + components.dropFirst(2).joined(separator: "/")
+        }
+        return path
+    }
+
+    static func rows(_ items: [AgentChatItem], worktreePath: String? = nil) -> [Row] {
         var rows: [Row] = []
-        for item in items {
-            let activity: Bool
-            switch item.kind {
-            case .reasoning, .command, .tool, .fileChange: activity = true
-            case .user, .agent, .notice: activity = false
+        var group: [AgentChatItem] = []
+        func flush() {
+            if !group.isEmpty {
+                rows.append(Row(items: group, isActivity: true, worktreePath: worktreePath))
+                group.removeAll(keepingCapacity: true)
             }
-            if activity, let index = rows.indices.last, rows[index].isActivity,
-               let turn = item.turnID, rows[index].items.last?.turnID == turn {
-                rows[index].items.append(item)
+        }
+        for (index, item) in items.enumerated() {
+            if group.last?.turnID != item.turnID { flush() }
+            // A user or notice always ends the group, including on providers with no turn IDs.
+            // Fold a brief interjection only once further work establishes that it was narration.
+            let next = items.index(after: index)
+            let narration = item.kind == .agent && item.isComplete && !group.isEmpty &&
+                item.text.utf8.count <= 180 && !item.text.contains("\n") &&
+                next < items.endIndex && items[next].turnID == item.turnID && isWork(items[next])
+            if isWork(item) || narration {
+                group.append(item)
             } else {
-                rows.append(Row(items: [item], isActivity: activity))
+                flush()
+                rows.append(Row(items: [item], isActivity: false))
             }
         }
-        for index in rows.indices where rows[index].isActivity {
-            rows[index].summary = Row.makeSummary(for: rows[index].items)
-        }
+        flush()
         return rows
     }
+
+    private static func isWork(_ item: AgentChatItem) -> Bool {
+        switch item.kind {
+        case .command, .tool, .fileChange, .reasoning: true
+        case .agent, .user, .notice: false
+        }
+    }
+
 }
 
 /// Foundation parses Markdown; the view gives its block presentation intents
