@@ -6946,6 +6946,30 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.68** When the headless host refreshes a non-shallow repository, it shall reuse the combined remote-branch ref snapshot and commit-derived stats cache across unchanged tips instead of probing each worktree's upstream ref or recounting unchanged commits.
 
+**PERF-1.69** When PinnedHostStore reads an unchanged store file, the application shall serve lookups from a stat(2)-validated in-memory cache without re-reading disk and shall immediately reload when the file changes externally.
+
+**PERF-1.70** When SSHUserAuthDelegate handles a public-key auth request on a cold TrustedPeerStore cache over a live NIO event loop, the host shall execute the blocking store lookup off the event loop and serve subsequent warm lookups from cache without disk reads.
+
+**PERF-1.71** While a host is already live in MultiHostFeedState, when a single-host delta updates rows with unchanged identities and relay depths, the application shall update deliveries in-place without a full multi-host rebuild and short-circuit identical frames.
+
+**PERF-1.72** While a paired host remains live in MultiHostFeed, subsequent panes-state deltas from that host shall not invalidate observers of liveHostIDs, and state-change callbacks shall debounce rapid deltas.
+
+**PERF-1.73** When RemoteWorktreeRelayRouter promotes snapshots across repeated projections or single-host updates, the application shall memoize SHA-256 relay aliases and reuse cached promoted rows for unchanged hosts, evicting a host's caches when it disconnects.
+
+**PERF-1.74** When ProjectIconCache processes a fetched icon, the application shall verify its SHA-256 revision and encode its thumbnail off @MainActor and report needsLoad as false once resolved.
+
+**PERF-1.75** When WorktreeDrawingCache caches a remote PNG, the application shall decode and re-encode it off @MainActor, and when caching a locally rendered SVG PNG, it shall store the bytes directly without redundant ImageIO re-encoding.
+
+**PERF-1.76** When DiskRevisionCache writes entries within its capacity, the application shall avoid scanning the cache directory on every write while still evicting the oldest entries once capacity is exceeded.
+
+**PERF-1.77** When RemoteMacsModel.notificationProjectIdentity resolves a notification whose project icon revision is already cached in ProjectIconCache, the application shall return the cached thumbnail without sending a remote icon RPC.
+
+**PERF-1.78** When RemoteMacConnectionRegistry loads a missing HostSnapshotCache resume seed, it shall read off @MainActor and cache the negative hit until a seed is cleared or recorded.
+
+**PERF-1.79** When SidebarHostController loads remote SVG worktree drawings, it shall render locally and cache the PNG without redundant re-encoding, and skip already-cached revisions on subsequent refreshes.
+
+**PERF-1.80** When TrustedPeerStore reads an unchanged store file, the application shall serve lookups from a stat(2)-validated in-memory cache without re-reading disk and shall immediately reload when the file changes externally.
+
 ## PORTS — PORTS
 
 ### PORTS-1.x

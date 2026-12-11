@@ -12,7 +12,11 @@ enum ProjectNotificationIdentity {
         notification.identityImage = image(for: worktree, in: repo)
         guard worktree.iconIdentity(in: repo) == .project else { return }
         let store = SidebarHostController.shared
-        if repo.iconOverride == nil, !store.hasResolvedIcon(for: repo) {
+        let needsAsyncIcon: Bool = switch repo.iconOverride {
+        case .initials: false
+        case .image, nil: !store.hasResolvedIcon(for: repo)
+        }
+        if needsAsyncIcon {
             notification.identityProject = store.project(for: repo, owner: store.owner)
             notification.identityProjectPath = repo.path
         }
@@ -21,13 +25,18 @@ enum ProjectNotificationIdentity {
     static func resolved(_ notification: AgentStopNotificationContent,
                          currentRepo: (() -> RepoEntry?)? = nil) async -> AgentStopNotificationContent {
         var result = notification
-        if let repo = currentRepo?(),
+        let initialRepo = currentRepo?()
+        if let repo = initialRepo,
            let worktree = repo.worktrees.first(where: { $0.path == notification.userInfo["worktree_path"] }) {
             apply(to: &result, worktree: worktree, repo: repo)
         }
         guard let path = result.identityProjectPath, let project = result.identityProject else { return result }
+        let overrideImageData: Data? = if case .image(let data) = initialRepo?.iconOverride { data } else { nil }
         let data = await Task.detached(priority: .utility) {
-            ProjectIconDiscovery.discover(at: URL(fileURLWithPath: path))
+            if let overrideImageData {
+                return ProjectIconDiscovery.thumbnail(overrideImageData)
+            }
+            return ProjectIconDiscovery.discover(at: URL(fileURLWithPath: path))
         }.value
         if let repo = currentRepo?(),
            let worktree = repo.worktrees.first(where: { $0.path == notification.userInfo["worktree_path"] }) {

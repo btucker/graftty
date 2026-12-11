@@ -308,6 +308,8 @@ final class RemoteWorktreeViewerController: ObservableObject {
         var selectedRemoteWorktreePath: String?
         var selectedRemotePaneSessionName: String?
         var openingRemoteWorktrees: Set<WorktreeKey> = []
+        var selectedRemoteMac: RemoteMac?
+        var selectedWorktreeSnapshot: WorktreePanes?
     }
 
     private var state = ViewState()
@@ -399,11 +401,14 @@ final class RemoteWorktreeViewerController: ObservableObject {
         for removed in removedIdentities {
             destroyRemoteSurfaces(identity: removed)
         }
-        guard let identity = selectedRemoteIdentity,
-              !savedIdentities.contains(identity) else { return }
-        pendingRemoteFocusTarget = nil
-        paneMutations.invalidateFocus()
-        apply(RemoteMacSidebarSelectionState())
+        guard let identity = selectedRemoteIdentity else { return }
+        guard let updated = savedHosts.first(where: { RemoteMacIdentity($0) == identity }) else {
+            pendingRemoteFocusTarget = nil
+            paneMutations.invalidateFocus()
+            apply(RemoteMacSidebarSelectionState())
+            return
+        }
+        publish(\.selectedRemoteMac, updated)
     }
 
     static func presentAlert(_ message: String) {
@@ -424,18 +429,9 @@ final class RemoteWorktreeViewerController: ObservableObject {
     private var pendingRemoteFocusTarget: WorktreeKey?
     private let paneMutations: RemotePaneMutationQueue<RemoteMacIdentity>
 
-    var selectedRemoteMac: RemoteMac? {
-        guard let selectedRemoteIdentity else { return nil }
-        return model.savedRemoteMacs.first {
-            RemoteMacIdentity($0) == selectedRemoteIdentity
-        }
-    }
+    var selectedRemoteMac: RemoteMac? { state.selectedRemoteMac }
 
-    var selectedWorktreeSnapshot: WorktreePanes? {
-        guard let identity = selectedRemoteIdentity,
-              let path = selectedRemoteWorktreePath else { return nil }
-        return Self.receivedWorktree(path, in: model.worktreePanesByRemote[identity])
-    }
+    var selectedWorktreeSnapshot: WorktreePanes? { state.selectedWorktreeSnapshot }
 
     /// Paths and session names are scoped to the peer that delivered the row.
     /// A depth-one row carries that peer's aliases for its downstream host.
@@ -697,11 +693,26 @@ final class RemoteWorktreeViewerController: ObservableObject {
 
     /// The local half of the selection belongs to `AppState`; only the
     /// remote half is applied here.
-    private func apply(_ selection: RemoteMacSidebarSelectionState) {
+    private func apply(
+        _ selection: RemoteMacSidebarSelectionState,
+        worktreePanesByRemote: [RemoteMacIdentity: [WorktreePanes]]? = nil
+    ) {
         selectedRemoteIdentity = selection.selectedRemoteIdentity
         selectedRemoteWorktreePath = selection.selectedRemoteWorktreePath
         if let registered = workspaceCommands?.key, !isSelected(registered) { workspaceCommands = nil }
         selectedRemotePaneSessionName = selection.selectedRemotePaneSessionName
+        let remoteMac = selection.selectedRemoteIdentity.flatMap { identity in
+            model.savedRemoteMacs.first { RemoteMacIdentity($0) == identity }
+        }
+        publish(\.selectedRemoteMac, remoteMac)
+        let panes = worktreePanesByRemote ?? model.worktreePanesByRemote
+        let snapshot: WorktreePanes? = if let identity = selection.selectedRemoteIdentity,
+                                          let path = selection.selectedRemoteWorktreePath {
+            Self.receivedWorktree(path, in: panes[identity])
+        } else {
+            nil
+        }
+        publish(\.selectedWorktreeSnapshot, snapshot)
     }
 
     // MARK: - Moved from MainWindow
@@ -754,7 +765,7 @@ final class RemoteWorktreeViewerController: ObservableObject {
                 .agents?.contains(where: { $0.isCompleted && $0.presentationSessionName == previousPaneSessionName }) == true {
             selection.selectedRemotePaneSessionName = previousPaneSessionName
         }
-        apply(selection)
+        apply(selection, worktreePanesByRemote: worktreePanesByRemote)
 
         if selection.selectedRemoteWorktreePath == nil {
             pendingRemoteFocusTarget = nil

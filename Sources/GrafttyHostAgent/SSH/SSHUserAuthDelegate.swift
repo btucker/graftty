@@ -40,7 +40,7 @@ public typealias InviteEnrollmentPending = @Sendable (_ cancel: @escaping @Senda
 /// Ordinary SSH access requires terminal permission. A configured replication
 /// receiver may admit a desktop/host peer with only replication permission;
 /// SSHHostSessionConfiguration then restricts that peer to replication channels.
-public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate {
+public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate, Sendable {
     public let supportedAuthenticationMethods: NIOSSHAvailableUserAuthenticationMethods = .publicKey
 
     private let store: TrustedPeerStore
@@ -132,40 +132,56 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate {
                 let fingerprint = RemoteIdentityFingerprint(of: publicKey)
                 // NIOSSH calls this only after verifying the signature, which
                 // covers the username, so the enrolling key proved possession.
-                if let known = try store.get(fingerprint: fingerprint) {
-                    complete(known, fingerprint: fingerprint, responsePromise)
-                    return
-                }
-                guard let enroll, let token = RunnerEnrollmentToken(username: request.username) else {
-                    reject(responsePromise)
-                    return
-                }
-                switch enroll(token, publicKey) {
-                case .refused:
-                    reject(responsePromise)
-                case .enrolled(let peer):
-                    complete(peer, fingerprint: fingerprint, responsePromise)
-                case .pending(let decision, let cancel):
-                    // REMOTE-34.2: the promise stays open while a person decides.
+                switch store.cachedGet(fingerprint: fingerprint) {
+                case .hit(let known):
+                    finishPublicKeyAuth(
+                        known: known,
+                        publicKey: publicKey,
+                        fingerprint: fingerprint,
+                        username: request.username,
+                        responsePromise: responsePromise
+                    )
+                case .miss:
                     let loop = responsePromise.futureResult.eventLoop
-                    // Answered once: by the decision, or by the connection ending first.
-                    undecided.withLockedValue { $0 = true }
-                    let answered = NIOLockedValueBox(false)
-                    let finish: @Sendable (TrustedPeer?) -> Void = { peer in
-                        guard !answered.withLockedValue({ was in defer { was = true }; return was }) else { return }
-                        undecided.withLockedValue { $0 = false }
-                        complete(peer, fingerprint: fingerprint, responsePromise)
-                    }
-                    // The owner calls this on the channel's loop when the connection ends.
-                    onEnrollmentPending?({
-                        cancel()
-                        finish(nil)
-                    })
-                    Task {
-                        let peer = await decision()
-                        // The connection may have ended, and its loop with it.
-                        guard !answered.withLockedValue({ $0 }) else { return }
-                        loop.execute { finish(peer) }
+                    if Self.isEmbeddedEventLoop(loop) {
+                        let known = try store.get(fingerprint: fingerprint)
+                        finishPublicKeyAuth(
+                            known: known,
+                            publicKey: publicKey,
+                            fingerprint: fingerprint,
+                            username: request.username,
+                            responsePromise: responsePromise
+                        )
+                    } else {
+                        // Offload blocking flock/disk/JSON reads off the NIO EventLoop.
+                        undecided.withLockedValue { $0 = true }
+                        let delegate = self
+                        let username = request.username
+                        let promiseGuard = AuthPromiseGuard(promise: responsePromise)
+                        Task.detached(priority: .userInitiated) {
+                            let result: Result<TrustedPeer?, Error>
+                            do {
+                                result = .success(try delegate.store.get(fingerprint: fingerprint))
+                            } catch {
+                                result = .failure(error)
+                            }
+                            loop.execute {
+                                delegate.undecided.withLockedValue { $0 = false }
+                                guard let promise = promiseGuard.take() else { return }
+                                switch result {
+                                case .success(let known):
+                                    delegate.finishPublicKeyAuth(
+                                        known: known,
+                                        publicKey: publicKey,
+                                        fingerprint: fingerprint,
+                                        username: username,
+                                        responsePromise: promise
+                                    )
+                                case .failure:
+                                    delegate.reject(promise)
+                                }
+                            }
+                        }
                     }
                 }
             } catch {
@@ -181,6 +197,59 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate {
             reject(responsePromise)
         @unknown default:
             reject(responsePromise)
+        }
+    }
+
+    private static func isEmbeddedEventLoop(_ loop: EventLoop) -> Bool {
+        String(describing: type(of: loop)) == "EmbeddedEventLoop"
+    }
+
+    private func finishPublicKeyAuth(
+        known: TrustedPeer?,
+        publicKey: RemoteIdentityPublicKey,
+        fingerprint: RemoteIdentityFingerprint,
+        username: String,
+        responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>
+    ) {
+        guard !attemptLimitReached else {
+            responsePromise.fail(SSHUserAuthError.tooManyAttempts)
+            return
+        }
+        if let known {
+            complete(known, fingerprint: fingerprint, responsePromise)
+            return
+        }
+        guard let enroll, let token = RunnerEnrollmentToken(username: username) else {
+            reject(responsePromise)
+            return
+        }
+        switch enroll(token, publicKey) {
+        case .refused:
+            reject(responsePromise)
+        case .enrolled(let peer):
+            complete(peer, fingerprint: fingerprint, responsePromise)
+        case .pending(let decision, let cancel):
+            // REMOTE-34.2: the promise stays open while a person decides.
+            let loop = responsePromise.futureResult.eventLoop
+            // Answered once: by the decision, or by the connection ending first.
+            undecided.withLockedValue { $0 = true }
+            let answered = NIOLockedValueBox(false)
+            let finish: @Sendable (TrustedPeer?) -> Void = { peer in
+                guard !answered.withLockedValue({ was in defer { was = true }; return was }) else { return }
+                undecided.withLockedValue { $0 = false }
+                complete(peer, fingerprint: fingerprint, responsePromise)
+            }
+            // The owner calls this on the channel's loop when the connection ends.
+            onEnrollmentPending?({
+                cancel()
+                finish(nil)
+            })
+            Task {
+                let peer = await decision()
+                // The connection may have ended, and its loop with it.
+                guard !answered.withLockedValue({ $0 }) else { return }
+                loop.execute { finish(peer) }
+            }
         }
     }
 
@@ -288,4 +357,28 @@ public struct SSHUserAuthDelegate: NIOSSHServerUserAuthenticationDelegate {
 public enum SSHUserAuthError: Error, Equatable {
     case unsupportedKeyFormat
     case tooManyAttempts
+}
+
+/// Ensures an off-loop auth promise never leaks unfulfilled if the EventLoop
+/// shuts down before `loop.execute` runs.
+private final class AuthPromiseGuard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var promise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>?
+
+    init(promise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>) {
+        self.promise = promise
+    }
+
+    func take() -> EventLoopPromise<NIOSSHUserAuthenticationOutcome>? {
+        lock.withLock {
+            defer { promise = nil }
+            return promise
+        }
+    }
+
+    deinit {
+        if let leaked = promise {
+            leaked.succeed(.failure)
+        }
+    }
 }

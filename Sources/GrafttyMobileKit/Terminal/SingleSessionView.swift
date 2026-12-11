@@ -595,8 +595,8 @@ struct SingleSessionView: View {
             }
             .clipped()
         }
-        .task(id: "\(step.host.id.uuidString)\u{0}\(paneWorktree?.path ?? "")\u{0}\(paneWorktree?.sidebar?.detailRevision ?? "")\u{0}\(multiHostFeed?.state.isLive(step.host.id) == true)") {
-            guard let row = paneWorktree, multiHostFeed?.state.isLive(step.host.id) == true else { return }
+        .task(id: "\(step.host.id.uuidString)\u{0}\(paneWorktree?.path ?? "")\u{0}\(paneWorktree?.sidebar?.detailRevision ?? "")\u{0}\(multiHostFeed?.isLive(step.host.id) == true)") {
+            guard let row = paneWorktree, multiHostFeed?.isLive(step.host.id) == true else { return }
             await multiHostFeed?.ensureDetailLoaded(for: row, on: step.host)
         }
         // IOS-6.9: explicit bottom padding lifts the terminal above
@@ -856,8 +856,8 @@ struct SingleSessionView: View {
             onNewAgent: { session in close(); selectCreatedAgent(session, generation: generation) },
             onOpenTerminal: { close(); openCompactTerminal(in: workspace) },
             onClose: close)
-            .task(id: "\(step.host.id.uuidString)\u{0}\(workspace.path)\u{0}\(workspace.sidebar?.detailRevision ?? "")\u{0}\(multiHostFeed?.state.isLive(step.host.id) == true)") {
-                guard multiHostFeed?.state.isLive(step.host.id) == true else { return }
+            .task(id: "\(step.host.id.uuidString)\u{0}\(workspace.path)\u{0}\(workspace.sidebar?.detailRevision ?? "")\u{0}\(multiHostFeed?.isLive(step.host.id) == true)") {
+                guard multiHostFeed?.isLive(step.host.id) == true else { return }
                 await multiHostFeed?.ensureDetailLoaded(for: workspace, on: step.host)
             }
     }

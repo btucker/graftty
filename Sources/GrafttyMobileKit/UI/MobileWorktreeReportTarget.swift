@@ -43,8 +43,8 @@ struct MobileWorktreeReportContent: View {
             onOpenPort: host != nil && remoteConnectionProvider != nil ? openPort : nil)
             .frame(idealWidth: 380, idealHeight: 440)
             .frame(maxHeight: 600)
-            .task(id: "\(host?.id.uuidString ?? "")\u{0}\(context.worktree.path)\u{0}\(context.worktree.sidebar?.detailRevision ?? "")\u{0}\(host.map { feed?.state.isLive($0.id) == true } ?? false)") {
-                guard let host, feed?.state.isLive(host.id) == true else { return }
+            .task(id: "\(host?.id.uuidString ?? "")\u{0}\(context.worktree.path)\u{0}\(context.worktree.sidebar?.detailRevision ?? "")\u{0}\(host.map { feed?.isLive($0.id) == true } ?? false)") {
+                guard let host, feed?.isLive(host.id) == true else { return }
                 await feed?.ensureDetailLoaded(for: context.worktree, on: host)
             }
             .overlay { if openingPort { ProgressView("Opening port…").padding().background(.regularMaterial, in: Capsule()) } }

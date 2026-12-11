@@ -128,4 +128,37 @@ struct ProjectIconCacheTests {
             #expect(cache.icon(for: item) == nil)
         }
     }
+
+    @Test("@spec PERF-1.74: When ProjectIconCache processes a fetched icon, the application shall verify its SHA-256 revision and encode its thumbnail off @MainActor and report needsLoad as false once resolved.")
+    func iconProcessingRunsOffMainActorAndPreFiltersCachedRevisions() async throws {
+        let data = try png(gray: 75)
+        let revision = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let project = SidebarProject(
+            id: "/repo", repositoryID: "/repo", name: "Repo",
+            owner: WorktreeOrigin(deviceID: RemoteDeviceID(value: "host"), deviceLabel: "host", relayDepth: 0),
+            iconRevision: revision
+        )
+
+        final class Probe: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _ranOnMain: [Bool] = []
+            var ranOnMain: [Bool] { lock.withLock { _ranOnMain } }
+            func record(_ onMain: Bool) { lock.withLock { _ranOnMain.append(onMain) } }
+        }
+
+        let probe = Probe()
+        let cache = ProjectIconCache(diskCacheDirectory: nil) { raw, rev in
+            probe.record(Thread.isMainThread)
+            return PNGThumbnail.projectIcon(raw, revision: rev)
+        }
+        cache.reconcile([project])
+        #expect(cache.needsLoad(for: project))
+        #expect(cache.cachedIcon(forKey: .init(project), revision: revision) == nil)
+
+        await cache.load(for: project) { data }
+        #expect(probe.ranOnMain == [false])
+        #expect(!cache.needsLoad(for: project))
+        #expect(cache.cachedIcon(forKey: .init(project), revision: revision) != nil)
+        #expect(cache.cachedIcon(forKey: .init(project), revision: "different-revision") == nil)
+    }
 }
