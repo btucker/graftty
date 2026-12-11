@@ -82,8 +82,8 @@ struct WorktreePreviewCatalog {
         try validate(snapshots)
         let group = UUID()
         let offers = snapshots.map {
-            RemoteOpenOffer(id: UUID(), filename: $0.filename, byteCount: $0.bytes.count,
-                paneSessionName: paneSessionName, previewKind: "file",
+            RemoteOpenOffer(id: UUID(), filename: $0.filename, byteCount: $0.bytes.count, url: $0.webURL,
+                paneSessionName: paneSessionName, previewKind: $0.webURL == nil ? "file" : "web",
                 previewGroupID: group, createdAt: now)
         }
         let record = Record(worktree: worktree, offers: offers)

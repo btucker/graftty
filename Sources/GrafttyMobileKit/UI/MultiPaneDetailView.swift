@@ -195,7 +195,7 @@ struct MultiPaneDetailView: View {
                                 ? AnyView(inputRequestBanner) : nil,
                             showsChat: showsChat(sessionName),
                             chatModel: showsChat(sessionName) ? chatModels.model(for: sessionName) : nil,
-                            onShowTerminal: { setShowsChat(false, for: sessionName) }
+                            onShowTerminal: { setShowsChat(false, for: $0) }
                         )
                         .id(sessionName)
                         }
@@ -447,7 +447,7 @@ private struct MultiPaneLeafView: View {
     var paneBanner: AnyView? = nil
     var showsChat = false
     var chatModel: AgentChatModel? = nil
-    var onShowTerminal: () -> Void = {}
+    var onShowTerminal: (String) -> Void = { _ in }
 
     @State private var unusedNavigationPath = NavigationPath()
 

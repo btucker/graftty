@@ -13,6 +13,7 @@ struct AgentChatTranscriptView: View {
     let presentation: AgentChatPresentation.Transcript
     let markdown: AgentChatMarkdown.Cache
     let disclosureForeground: Color
+    @State private var why: FiveWhysContext?
 
     var body: some View {
         let rows = presentation.rows
@@ -24,7 +25,9 @@ struct AgentChatTranscriptView: View {
                                          currentStep: row.id == rows.last?.id ? currentStep : nil)
                         .equatable()
                 } else if let item = row.items.first {
-                    AgentChatMessageRow(item: item, markdown: markdown)
+                    AgentChatMessageRow(item: item, markdown: markdown) { passage in
+                        why = FiveWhysContext(reply: item, passage: passage, items: snapshot.items)
+                    }
                         .padding(.top, item.kind == .user && item.id != rows.first?.id ? 6 : 0)
                 }
             }
@@ -37,6 +40,7 @@ struct AgentChatTranscriptView: View {
                 .accessibilityElement(children: .combine)
             }
         }
+        .sheet(item: $why) { FiveWhysView(context: $0) }
         #if os(macOS)
         .font(.system(size: 15))
         #else
@@ -51,6 +55,7 @@ struct AgentChatTranscriptView: View {
 private struct AgentChatMessageRow: View {
     let item: AgentChatItem
     let markdown: AgentChatMarkdown.Cache
+    let explain: (String?) -> Void
 
     var body: some View {
         switch item.kind {
@@ -58,7 +63,10 @@ private struct AgentChatMessageRow: View {
             AgentChatUserMessage(id: item.id, text: AgentChatPresentation.userText(item.text), isSteered: item.isSteer == true)
         case .agent:
             if item.isComplete {
-                AgentChatMarkdownView(blocks: markdown.blocks(for: item))
+                VStack(alignment: .leading, spacing: 6) {
+                    AgentChatMarkdownView(blocks: markdown.blocks(for: item)).environment(\.chatExplainPassage, explain)
+                    Button("Go deeper") { explain(nil) }.font(.caption).buttonStyle(.borderless)
+                }
             } else {
                 AgentChatStreamingMarkdownView(item: item, markdown: markdown)
             }
@@ -265,13 +273,31 @@ struct AgentChatOutputView: View {
     }
 }
 
+private struct ExplainPassageKey: EnvironmentKey {
+    static let defaultValue: ((String?) -> Void)? = nil
+}
+private extension EnvironmentValues {
+    var chatExplainPassage: ((String?) -> Void)? {
+        get { self[ExplainPassageKey.self] }
+        set { self[ExplainPassageKey.self] = newValue }
+    }
+}
+
 struct AgentChatMarkdownView: View {
+    @Environment(\.chatExplainPassage) private var explain
     let blocks: [AgentChatMarkdown.Block]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(blocks.indices, id: \.self) { index in
-                block(blocks[index])
+                let passage = blocks[index]
+                if let explain {
+                    let text = passage.tableRows.isEmpty ? String(passage.text.characters)
+                        : passage.tableRows.map { $0.map { String($0.characters) }.joined(separator: " | ") }.joined(separator: "\n")
+                    block(passage)
+                        .onTapGesture { explain(text) }
+                        .accessibilityAction(named: "Explain passage") { explain(text) }
+                } else { block(passage) }
             }
         }
         .lineSpacing(4)

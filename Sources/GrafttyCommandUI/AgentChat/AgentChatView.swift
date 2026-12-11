@@ -11,15 +11,20 @@ public struct AgentChatView: View {
     private let agentName: String
     private let connection: AgentChatConnection
     private let isPaneFocused: Bool
+    private let managesFeed: Bool
+    private let aboveComposer: () -> AnyView
     private let showTerminal: () -> Void
     /// Counts the viewer's requests to attach again after a failure.
     @State private var attempt = 0
 
     public init(
         model: AgentChatModel, tabID: String, agentName: String, connection: AgentChatConnection,
-        theme: GhosttyThemeColors, worktreePath: String? = nil, isPaneFocused: Bool = true, showTerminal: @escaping () -> Void
+        theme: GhosttyThemeColors, worktreePath: String? = nil, isPaneFocused: Bool = true, managesFeed: Bool = true,
+        aboveComposer: @escaping () -> AnyView = { AnyView(EmptyView()) }, showTerminal: @escaping () -> Void
     ) {
         self.worktreePath = worktreePath
+        self.managesFeed = managesFeed
+        self.aboveComposer = aboveComposer
         self.model = model
         self.tabID = tabID
         self.agentName = agentName
@@ -36,6 +41,7 @@ public struct AgentChatView: View {
             } else if let snapshot = model.snapshot, let presentation = model.presentation(worktreePath: worktreePath) {
                 let expanded = model.isDraftExpanded && snapshot.endedReason == nil
                 if expanded { lastReply(snapshot) } else { transcript(snapshot, presentation) }
+                aboveComposer()
                 ForEach(snapshot.requests) { request in requestCard(request) }
                 if snapshot.requests.isEmpty, snapshot.turnState == .waitingOnRequest, snapshot.endedReason == nil {
                     // Asked before Chat attached, so only the terminal has it.
@@ -59,7 +65,7 @@ public struct AgentChatView: View {
         .background(theme.background)
         .environment(\.colorScheme, theme.isDark ? .dark : .light)
         .task(id: "\(tabID)/\(attempt)") {
-            await model.run(connection)
+            if managesFeed { await model.run(connection) }
         }
     }
 
@@ -67,7 +73,7 @@ public struct AgentChatView: View {
         VStack(spacing: 12) {
             Text(reason).multilineTextAlignment(.center).foregroundStyle(.secondary)
             HStack {
-                Button("Try Again") { attempt += 1 }
+                Button("Try Again") { if managesFeed { attempt += 1 } else { model.reconnectGeneration += 1 } }
                 Button("Show Terminal", action: showTerminal)
             }
         }

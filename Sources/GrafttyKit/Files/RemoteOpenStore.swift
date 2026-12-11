@@ -49,7 +49,7 @@ public actor RemoteOpenStore {
             || ($0.worktree == worktree && $0.offer.paneSessionName == paneSessionName && $0.previewRevision != nil) }
         guard let ownerDeviceID else { return published }
         let deliveries = published.map { offer in
-            RemoteOpenOffer(id: offer.id, filename: offer.filename, byteCount: offer.byteCount,
+            RemoteOpenOffer(id: offer.id, filename: offer.filename, byteCount: offer.byteCount, url: offer.url,
                 paneSessionName: offer.paneSessionName, previewKind: offer.previewKind,
                 previewOwnerDeviceID: ownerDeviceID, previewGroupID: offer.previewGroupID, createdAt: offer.createdAt)
         }

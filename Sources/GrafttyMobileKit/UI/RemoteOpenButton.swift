@@ -25,6 +25,7 @@ struct RemoteOpenButton: View {
     /// Compact agent routes keep the worktree library and the latest pane
     /// preview in one control, rather than two matching document glyphs.
     var showsPreviewLibrary = false
+    var chatOwnsPreview = false
     /// IPAD-1.31: when set, the pane draws no capsule and hands its browser
     /// action to the iPad toolbar's single group instead.
     var exportControls: ((PaneResourceControls?) -> Void)? = nil
@@ -336,7 +337,7 @@ struct RemoteOpenButton: View {
                             })
         } else if let url = preview.url, preview.imageRequest != nil {
             MobilePreviewCollection(urls: preview.files.isEmpty ? [url] : preview.files, snapshot: preview.retainedFiles,
-                                    theme: theme,
+                                    theme: theme, host: host, worktree: worktree,
                                     dismiss: { if self.preview?.id == preview.id { showingPreview = false } })
         } else if let url = preview.url, url.isFileURL {
             NativeFilePreview(url: url, collectionTheme: theme)
@@ -451,7 +452,7 @@ struct RemoteOpenButton: View {
         let canPresent = preview == nil && chromePresentation.canPresent && !isDownloading
             && error == nil && canPresentAuthentication()
         // A retained snapshot is for manual reopening, never a new arrival.
-        guard let offer = remoteImageOffer,
+        guard !chatOwnsPreview, let offer = remoteImageOffer,
               coordinator.reservePreviewAutoOpen(offer, isReady: imageReady, canPresent: canPresent) else { return }
         open(offer, automatically: true)
     }
@@ -553,7 +554,7 @@ struct RemoteOpenButton: View {
         }
         cancelOperation()
         let currentOperation = operationID
-        if let url = offer.url {
+        if !offer.isNativePreview, let url = offer.url {
             guard RemoteOpenPresentation.belongsToPane(offer, sessionName: sessionName, ownerDeviceID: ownerDeviceID) else {
                 coordinator.deferAuthenticationOffer(offer.id)
                 if !automatically { error = "Open this link from its originating pane after taking control." }
@@ -705,6 +706,8 @@ private struct MountedResourceContent<Content: View>: View {
 struct NativeFilePreview: UIViewControllerRepresentable {
     let url: URL
     var collectionTheme: GhosttyThemeColors? = nil
+    var pins: [ChatPreviewPin] = []
+    var focusAgent: ((String) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         let coordinator = Coordinator(url: url)
@@ -741,6 +744,7 @@ struct NativeFilePreview: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
+        (uiViewController.view as? SelectableFilePreview)?.setAgentPins(pins, focus: focusAgent)
         guard let collectionTheme, context.coordinator.collectionTheme != collectionTheme,
               SelectableFilePreview.rendersMarkdown(url),
               let web = uiViewController.view as? SelectableFilePreview else { return }

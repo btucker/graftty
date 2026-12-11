@@ -102,6 +102,12 @@ public struct CLIRunner: CLIExecutor {
         return env
     }
 
+    func captureLimited(command: String, args: [String], at directory: String, limit: Int) async throws -> String {
+        let result = try await execute(command: command, args: args, at: directory, timeout: .seconds(5), captureLimit: limit)
+        guard result.exitCode == 0 else { throw CLIError.nonZeroExit(command: command, exitCode: result.exitCode, stderr: result.stderr) }
+        return result.stdout
+    }
+
     func captureStreaming(command: String, args: [String], at directory: String,
                           limit: Int, onOutput: @escaping @Sendable (Data) -> Void) async throws -> CLIOutput {
         try await execute(command: command, args: args, at: directory, timeout: nil,

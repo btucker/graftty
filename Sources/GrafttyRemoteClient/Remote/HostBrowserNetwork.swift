@@ -1,20 +1,20 @@
-#if canImport(UIKit)
+#if canImport(WebKit) && canImport(Network)
 import Foundation
 import GrafttyProtocol
-import GrafttyRemoteClient
 import Network
 import WebKit
 
 @MainActor
-final class HostBrowserNetwork {
-    typealias Connector = @Sendable (NWConnection, String, Int, Data) async throws -> Void
+package final class HostBrowserNetwork {
+    package init() {}
+    package typealias Connector = @Sendable (NWConnection, String, Int, Data) async throws -> Void
 
-    struct LoopbackEndpoint: Hashable {
+    package struct LoopbackEndpoint: Hashable {
         let host: String
-        let port: UInt16
+        package let port: UInt16
         let destinationHost: String
 
-        init?(url: URL, destinationHost: String? = nil) {
+        package init?(url: URL, destinationHost: String? = nil) {
             guard let value = url.host, let host = WorktreeAuthenticationURL.canonicalLoopbackHost(value),
                   let port = UInt16(exactly: url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)),
                   port > 0 else { return nil }
@@ -45,12 +45,12 @@ final class HostBrowserNetwork {
     private var forwarderLeases: [HostBrowserListeners.Lease] = []
 
     /// Fixed loopback leases for native Safari. Public pages use the phone's network.
-    func startLocalPage(url: URL, hostID: UUID, callbackHost: String? = nil,
+    package func startLocalPage(url: URL, hostID: UUID, callbackHost: String? = nil,
                         connect: @escaping Connector) async throws {
         _ = try await startForwarders(url: url, hostID: hostID, callbackHost: callbackHost, connect: connect)
     }
 
-    func start(url: URL, dataStoreIdentifier: UUID, callbackHost: String? = nil, proxyHost: String? = nil,
+    package func start(url: URL, dataStoreIdentifier: UUID, callbackHost: String? = nil, proxyHost: String? = nil,
                connect: @escaping Connector) async throws -> WKWebViewConfiguration {
         let operation = try await startForwarders(url: url, hostID: dataStoreIdentifier, callbackHost: callbackHost, connect: connect)
         if callbackHost != nil {
@@ -107,7 +107,7 @@ final class HostBrowserNetwork {
         }
     }
 
-    func stop() {
+    package func stop() {
         operation = nil
         forwarderLeases.forEach { $0.release() }
         forwarderLeases = []
@@ -122,6 +122,30 @@ final class HostBrowserNetwork {
 
     private struct InvalidAuthentication: LocalizedError {
         var errorDescription: String? { "This sign-in callback is invalid." }
+    }
+}
+
+@MainActor
+package enum HostBrowserProxyConfiguration {
+    package static func make(
+        proxy: BrowserProxy,
+        port: UInt16,
+        dataStoreIdentifier: UUID,
+        proxyHost: String? = nil
+    ) -> WKWebViewConfiguration {
+        let configuration = WKWebViewConfiguration()
+        // This is GrafttyMobile's own per-host browser state. It never imports
+        // cookies or other storage from a browser on the Mac.
+        let store = WKWebsiteDataStore(forIdentifier: dataStoreIdentifier)
+        var settings = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!))
+        settings.applyCredential(username: proxy.username, password: proxy.password)
+        settings.allowFailover = false
+        // Unmatched requests use the phone's network.
+        settings.matchDomains = ["localhost", "127.0.0.1", "::1"] + (proxyHost.map { [$0] } ?? [])
+        settings.excludedDomains = []
+        store.proxyConfigurations = [settings]
+        configuration.websiteDataStore = store
+        return configuration
     }
 }
 

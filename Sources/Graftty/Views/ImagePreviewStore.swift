@@ -14,7 +14,7 @@ final class ImagePreviewStore: ObservableObject {
         let createdInstant = ContinuousClock.now
         let files: [FilePreviewFile]
         let contentRevision: Int
-        var filename: String { files.first?.url.lastPathComponent ?? "Preview" }
+        var filename: String { files.first?.title ?? "Preview" }
         var sourceURL: URL? { files.first?.sourceURL }
 
         init(files: [FilePreviewFile], id: UUID = UUID(), createdAt: Date? = Date(), contentRevision: Int = 0) {

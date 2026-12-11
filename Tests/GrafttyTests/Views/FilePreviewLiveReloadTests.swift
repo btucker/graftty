@@ -71,6 +71,18 @@ struct FilePreviewLiveReloadTests {
         }
     }
 
+    @Test("@spec AGENT-6.268: When live preview HTML changes, the application shall retain recent snapshots and offer a Time Machine scrubber for browsing their contents.")
+    func retainsHTMLRevision() async throws {
+        let fixture = try Fixture()
+        let url = try fixture.write("first")
+        let entry = try await fixture.request([url])
+        try fixture.write("second")
+        try await fixture.wait { fixture.history.entries.first?.preview.contentRevision == 1 }
+        let original = try #require(fixture.history.entries.first?.priorRevisions.first)
+        #expect(original.id == entry.id)
+        #expect(try String(contentsOf: original.files[0].url, encoding: .utf8) == "first")
+    }
+
     /// Set from a `Data` deallocator or a detached task, and read while polling on the main actor.
     private final class Flag: @unchecked Sendable {
         private let lock = NSLock()

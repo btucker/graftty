@@ -1,5 +1,6 @@
 import Foundation
 import GrafttyKit
+import GrafttyProtocol
 
 @MainActor
 enum FilePreviewRequest {
@@ -15,7 +16,7 @@ enum FilePreviewRequest {
         let publication = await store.beginPreviewRequest(worktree: scope.worktreePath)
         defer { Task { await store.endPreviewRequest(publication) } }
         do {
-            let urls = targets.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL }
+            let urls = targets.map { WorktreePreviewItem.webURL($0) ?? URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL }
             let sourceScope = try FilePreviewLoader.Scope(worktree: scope.worktreePath)
             let snapshots = try await Task.detached(priority: .userInitiated) {
                 try sourceScope.snapshots(urls)

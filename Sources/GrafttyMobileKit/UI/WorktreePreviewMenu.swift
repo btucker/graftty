@@ -26,7 +26,7 @@ struct WorktreePreviewMenu: View {
     @State private var error: String?
     @State private var refresh: Task<Void, Never>?
 
-    private var collections: [WorktreePreviewCollection] { RemoteOpenOffer.previewCollections(in: offers) }
+    private var collections: [WorktreePreviewCollection] { RemoteOpenOffer.previewCollections(in: offers + (coordinator?.previewHistory.ports(host: host.id, path: worktree) ?? [])) }
     private var ready: Bool { LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) }
     private var scope: String { "\(host.id):\(worktree):\(ready)" }
     private var pollKey: String { ResourceOfferPolls.key(hostID: host.id, worktree: worktree) }
@@ -64,7 +64,7 @@ struct WorktreePreviewMenu: View {
             refreshPresented()
         }
         .sheet(item: $presented, onDismiss: { refresh?.cancel() }) { item in
-            MobilePreviewCollection(urls: item.files, snapshot: item, theme: theme, dismiss: { presented = nil })
+            MobilePreviewCollection(urls: item.files, snapshot: item, theme: theme, host: host, worktree: worktree, dismiss: { presented = nil })
         }
         .onChange(of: scope) { _, _ in cancelDownload(); presented = nil }
         .onDisappear { cancelDownload() }

@@ -106,7 +106,7 @@ struct SingleSessionView: View {
     private let embeddedPaneBanner: AnyView?
     /// The iPad workspace's Chat or Terminal choice for this tab.
     private let embeddedShowsChat: Bool
-    private let onEmbeddedShowTerminal: () -> Void
+    private let onEmbeddedShowTerminal: (String) -> Void
     /// The iPad workspace's model for this tab, which outlives a tab change.
     private let embeddedChatModel: AgentChatModel?
     /// The iPhone's choice for this tab, mirrored from `MobileChatViewChoice`.
@@ -251,7 +251,7 @@ struct SingleSessionView: View {
         embeddedPaneHeader: AnyView? = nil,
         embeddedPaneBanner: AnyView? = nil,
         embeddedShowsChat: Bool = false,
-        onEmbeddedShowTerminal: @escaping () -> Void = {},
+        onEmbeddedShowTerminal: @escaping (String) -> Void = { _ in },
         embeddedChatModel: AgentChatModel? = nil,
         isTerminalSheet: Bool = false,
         onPaneInteraction: (() -> Void)? = nil,
@@ -550,8 +550,15 @@ struct SingleSessionView: View {
             } else if showsChat, let agent = chatAgent, let path = step.worktreePath {
                 // The terminal session stays attached underneath; only this view changes.
                 MobileAgentChatView(host: step.host, worktreePath: path, agent: agent, model: embeddedChatModel ?? chatModel,
-                    theme: terminalTheme, isPaneFocused: isPaneFocused,
-                    showTerminal: { if isEmbeddedPane { onEmbeddedShowTerminal() } else { setCompactShowsChat(false) } })
+                    theme: terminalTheme, agents: paneWorktree?.agents ?? [], isPaneFocused: isPaneFocused,
+                    ownedSession: client?.isOwner == true ? step.sessionName : nil,
+                    showTerminal: { id in
+                        if let target = paneWorktree?.agents?.first(where: { $0.id == id })?.sessionName, target != step.sessionName,
+                           !isEmbeddedPane {
+                            MobileChatViewChoice.setShowsChat(false, hostID: step.host.id, worktreePath: path, sessionName: target)
+                            selectWorkspaceSession(target)
+                        } else if isEmbeddedPane { onEmbeddedShowTerminal(paneWorktree?.agents?.first(where: { $0.id == id })?.sessionName ?? step.sessionName) } else { setCompactShowsChat(false) }
+                    })
                     .padding(.top, compactContentTopInset)
                     // The terminal reports its own touches. Chat selects its pane here.
                     .simultaneousGesture(TapGesture().onEnded { _ in onPaneInteraction?() })
@@ -1445,6 +1452,7 @@ struct SingleSessionView: View {
                 theme: terminalTheme,
                 showsWorktreeContext: !isEmbeddedPane,
                 showsPreviewLibrary: compactWorkspace != nil,
+                chatOwnsPreview: showsChat,
                 exportControls: isEmbeddedPane ? paneControlsSink.map { sink in { sink(step.sessionName, $0) } } : nil,
                 isPaneOwner: { client?.isOwner == true },
                 canPresentAuthentication: { true },

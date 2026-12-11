@@ -6,7 +6,15 @@ import GrafttyProtocol
 /// Terminal, so the draft is still here when the viewer switches back.
 @MainActor @Observable
 public final class AgentChatModel {
-    public private(set) var snapshot: AgentChatSnapshot?
+    public private(set) var snapshot: AgentChatSnapshot? {
+        didSet {
+            if let oldValue, let snapshot, oldValue.binding == snapshot.binding, snapshot.sequence > oldValue.sequence {
+                lastActivity = Date()
+            }
+        }
+    }
+    var reconnectGeneration = 0
+    public private(set) var lastActivity: Date?
     public private(set) var unavailable: String?
     /// Why the last send or answer did not go through.
     public private(set) var notice: String?

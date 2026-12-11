@@ -16,7 +16,7 @@ struct FilePreviewSourceSignature: Equatable, Sendable {
 
     init?(url: URL) {
         var info = stat()
-        guard stat(url.path, &info) == 0 else { return nil }
+        guard url.isFileURL, stat(url.path, &info) == 0 else { return nil }
         device = Int64(info.st_dev)
         inode = UInt64(info.st_ino)
         size = Int64(info.st_size)
@@ -65,6 +65,7 @@ final class FilePreviewLiveReload {
                 sourceScope: FilePreviewLoader.Scope, worktreePath: String, paneSessionName: String) -> Task<Void, Never> {
         let pane = Pane(worktreePath: worktreePath, sessionName: paneSessionName)
         stop(pane)
+        guard urls.contains(where: \.isFileURL) else { return Task {} }
         if order.count >= Self.maximumFollowed, let oldest = order.first { stop(oldest) }
         order.append(pane)
         let published = Task.detached(priority: .utility) { Self.digest(of: snapshots) }
