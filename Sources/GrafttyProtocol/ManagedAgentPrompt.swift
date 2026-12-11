@@ -32,7 +32,16 @@ public enum ManagedAgentPrompt: CaseIterable {
         guard UUID(uuidString: assignment) != nil else { return text }
         let id = String(identity[..<separator.lowerBound])
         let suffix = text[text.index(marker.lowerBound, offsetBy: 2)...]
-        guard allCases.contains(where: { suffix == $0.footer(id: id, assignmentID: assignment) }) else { return text }
-        return String(text[..<marker.lowerBound])
+        for role in allCases {
+            let footer = role.footer(id: id, assignmentID: assignment)
+            guard suffix.hasPrefix(footer) else { continue }
+            let remainder = suffix.dropFirst(footer.count)
+            // Codex flattens trailing image parts to one marker per line.
+            if remainder.isEmpty || (remainder.hasPrefix("\n") &&
+                remainder.dropFirst().components(separatedBy: "\n").allSatisfy { $0 == "[image]" }) {
+                return String(text[..<marker.lowerBound]) + remainder
+            }
+        }
+        return text
     }
 }

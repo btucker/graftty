@@ -78,10 +78,7 @@ struct AgentChatUserMessage: View {
     let text: String
     var isSteered = false
     @State private var expanded = false
-    @State private var fullHeight: CGFloat = 0
-    @State private var lineHeight: CGFloat = 0
-
-    private var collapsedHeight: CGFloat { 9 * lineHeight + 8 * 4 }
+    @State private var collapsedHeight: CGFloat?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -92,16 +89,18 @@ struct AgentChatUserMessage: View {
             Text(text)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { fullHeight = $0 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(maxHeight: expanded || lineHeight == 0 ? nil : collapsedHeight, alignment: .topLeading)
-                .clipped()
-                .background {
-                    // Measure one glyph at the actual environment font and Dynamic Type size.
-                    Text("M").fixedSize().hidden().accessibilityHidden(true)
-                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { lineHeight = $0 }
+                .onPreferenceChange(Text.LayoutKey.self) { layouts in
+                    guard let layout = layouts.first?.layout, layout.count > 9 else {
+                        collapsedHeight = nil
+                        return
+                    }
+                    let ninth = layout[8]
+                    collapsedHeight = ceil(ninth.origin.y + ninth.typographicBounds.descent)
                 }
-            if lineHeight > 0 && fullHeight > collapsedHeight + 1 {
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxHeight: expanded ? nil : collapsedHeight, alignment: .topLeading)
+                .clipped()
+            if collapsedHeight != nil {
                 Button {
                     expanded.toggle()
                 } label: {
@@ -128,8 +127,6 @@ struct AgentChatUserMessage: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(isSteered ? "Message sent while working" : "Your message")
     }
-
-
 }
 
 struct AgentChatActivityRow: View, Equatable {
@@ -173,7 +170,9 @@ struct AgentChatActivityRow: View, Equatable {
             if expanded {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(row.steps) { item in
-                        AgentChatActivityItem(item: item)
+                        AgentChatActivityItem(item: item) {
+                            row.items.first { $0.id == item.id }?.text ?? item.text
+                        }
                     }
                 }
                 .padding(.leading, 14)
@@ -187,13 +186,10 @@ struct AgentChatActivityRow: View, Equatable {
 
 private struct AgentChatActivityItem: View {
     let item: AgentChatItem
+    let original: () -> String
     @State private var showOutput = false
 
-    private var output: String? {
-        if let detail = item.detail, !detail.isEmpty { return detail }
-        // The compact row retains a way to read its full text.
-        return item.text.count > 80 || item.text.contains("\n") || item.kind == .reasoning || item.kind == .agent ? item.text : nil
-    }
+    @State private var showStep = false
 
     private var symbol: String {
         switch item.kind {
@@ -208,17 +204,24 @@ private struct AgentChatActivityItem: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 16)
-                Text(item.text)
-                    .font(item.kind == .command ? .system(.callout, design: .monospaced) : .callout)
-                    .lineLimit(1).truncationMode(.middle)
-                    .textSelection(.enabled)
-                if output != nil {
+                Button { showStep.toggle() } label: {
+                    Text(item.text)
+                        .font(item.kind == .command ? .system(.callout, design: .monospaced) : .callout)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Show step details")
+                .popover(isPresented: $showStep) {
+                    ScrollView { Text(original()).textSelection(.enabled).padding() }
+                        .frame(idealWidth: 360, idealHeight: 180)
+                }
+                if item.detail?.isEmpty == false {
                     Button(showOutput ? "Hide output" : "Show output") { showOutput.toggle() }
                         .buttonStyle(.plain).font(.caption.weight(.medium)).foregroundStyle(.tint)
                         .accessibilityIdentifier("agent.chat.output.\(item.id).expand")
                 }
             }
-            if showOutput, let output {
+            if showOutput, let output = item.detail {
                 AgentChatOutputView(text: output).padding(.leading, 22)
             }
         }
@@ -355,24 +358,18 @@ private struct AgentChatCodeBlock: View {
 private struct AgentChatStreamingMarkdownView: View {
     let item: AgentChatItem
     let markdown: AgentChatMarkdown.Cache
-    @State private var rendered: AgentChatItem
+    @State private var rendered: [AgentChatMarkdown.Block]?
     @State private var lastRender = ContinuousClock.now
 
-    init(item: AgentChatItem, markdown: AgentChatMarkdown.Cache) {
-        self.item = item
-        self.markdown = markdown
-        _rendered = State(initialValue: item)
-    }
-
     var body: some View {
-        AgentChatMarkdownView(blocks: markdown.blocks(for: rendered))
+        AgentChatMarkdownView(blocks: rendered ?? markdown.blocks(for: item))
             .task(id: item.text) {
                 let elapsed = lastRender.duration(to: .now)
                 if elapsed < .milliseconds(100) {
                     try? await Task.sleep(for: .milliseconds(100) - elapsed)
                 }
                 guard !Task.isCancelled else { return }
-                rendered = item
+                rendered = markdown.blocks(for: item)
                 lastRender = .now
             }
     }

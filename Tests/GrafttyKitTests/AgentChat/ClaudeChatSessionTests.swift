@@ -111,6 +111,44 @@ struct ClaudeChatSessionTests {
         #expect(await session.snapshot.items.count == 3)
         await session.stop(reason: "Test finished")
     }
+    @Test func followsReplacedTranscriptAndAtomicStatusFile() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let state = directory.appendingPathComponent("501.json")
+        func writeStatus(_ value: String) throws {
+            let json = #"{"pid":501,"sessionId":"session-1","status":"\#(value)"}"#
+            try Data(json.utf8).write(to: state, options: .atomic)
+        }
+        try writeStatus("idle")
+        let target = ClaudeChatTarget(sessionID: "session-1", transcriptURL: transcript,
+            sessionsDirectory: directory, paneSessionName: "pane", pid: 501)
+        let session = ClaudeChatSession(binding: binding, target: target, pane: FakePane([""]).io,
+            registry: registry, tickInterval: .seconds(60), isAlive: { _ in true })
+        try await session.start()
+        try writeStatus("busy")
+        let replacement = readRow.replacingOccurrences(of: "/repo/a.swift", with: String(repeating: "a", count: 450))
+        try Data((replacement + "\n").utf8).write(to: transcript, options: .atomic)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            let snapshot = await session.snapshot
+            if snapshot.turnState == .active && snapshot.items.count == 3 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await session.snapshot.turnState == .active)
+        #expect(await session.snapshot.items.last?.text == "Read: " + String(repeating: "a", count: 450))
+        try writeStatus("idle")
+        try append(userRow.replacingOccurrences(of: "u-1", with: "u-2"))
+        let secondDeadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < secondDeadline {
+            let snapshot = await session.snapshot
+            if snapshot.turnState == .idle && snapshot.items.count == 4 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await session.snapshot.turnState == .idle)
+        #expect(await session.snapshot.items.count == 4)
+        await session.stop(reason: "Test finished")
+    }
     #endif
 
     @Test("@spec AGENT-6.228: When Chat opens on a Claude tab, the application shall show the transcript history and then each row Claude appends.")

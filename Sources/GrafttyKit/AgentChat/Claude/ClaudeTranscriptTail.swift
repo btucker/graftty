@@ -1,9 +1,14 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// Follows a growing transcript by byte offset. Only complete lines are
 /// returned; a partial last line waits for the rest of its bytes.
 final class ClaudeTranscriptTail {
-    private var inode: ino_t?
+    private var fileID: (dev_t, ino_t)?
     let url: URL
     /// The byte after the last complete line returned.
     private(set) var offset: UInt64
@@ -18,8 +23,9 @@ final class ClaudeTranscriptTail {
         defer { try? handle.close() }
         var info = stat()
         if fstat(handle.fileDescriptor, &info) == 0 {
-            if let inode, inode != info.st_ino { offset = 0 }
-            inode = info.st_ino
+            let current = (info.st_dev, info.st_ino)
+            if let fileID, fileID != current { offset = 0 }
+            fileID = current
         }
         let size = try handle.seekToEnd()
         // A file rewritten shorter is a new file: read it from the start.

@@ -47,7 +47,8 @@ public struct AgentChatView: View {
                     Text(ended).font(.callout).foregroundStyle(.secondary).padding(12)
                 } else {
                     AgentChatComposerView(model: model, tabID: tabID, agentName: agentName,
-                                          theme: theme, isPaneFocused: isPaneFocused, snapshot: snapshot)
+                                          theme: theme, isPaneFocused: isPaneFocused, snapshot: snapshot,
+                                          liveLabel: presentation.rows.last?.liveLabel(in: snapshot))
                 }
             } else {
                 ProgressView("Loading conversation…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -60,7 +61,6 @@ public struct AgentChatView: View {
         .task(id: "\(tabID)/\(attempt)") {
             await model.run(connection)
         }
-
     }
 
     private func unavailable(_ reason: String) -> some View {
@@ -237,13 +237,13 @@ private struct AgentChatComposerView: View {
     let theme: GhosttyThemeColors
     let isPaneFocused: Bool
     let snapshot: AgentChatSnapshot
+    let liveLabel: String?
     @FocusState private var composerFocused: Bool
     @State private var highlighted = 0
     /// The draft for which the user dismissed the menu with Escape.
     @State private var dismissedDraft: String?
     private struct FocusTrigger: Equatable {
         let tabID: String
-        let loaded: Bool
         let isPaneFocused: Bool
     }
 
@@ -253,10 +253,10 @@ private struct AgentChatComposerView: View {
             if model.isDraftExpanded { draftCard } else { composer }
         }
         .onChange(
-            of: FocusTrigger(tabID: tabID, loaded: true, isPaneFocused: isPaneFocused),
+            of: FocusTrigger(tabID: tabID, isPaneFocused: isPaneFocused),
             initial: true
         ) { _, trigger in
-            guard trigger.isPaneFocused, trigger.loaded,
+            guard trigger.isPaneFocused,
                   !model.isBrowsingCommands, model.snapshot?.endedReason == nil else { return }
             // Defer so the TextEditor inserted by the snapshot swap is mounted before focus moves.
             Task { composerFocused = true }
@@ -350,7 +350,7 @@ private struct AgentChatComposerView: View {
                 if model.isTurnActive {
                     HStack(spacing: 7) {
                         ProgressView().controlSize(.small).accessibilityHidden(true)
-                        Text(AgentChatPresentation.liveStep(in: snapshot) ?? "Working…")
+                        Text(liveLabel ?? "Working…")
                             .lineLimit(1)
                             .foregroundStyle(.secondary)
                         Spacer()

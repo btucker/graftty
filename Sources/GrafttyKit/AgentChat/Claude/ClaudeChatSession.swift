@@ -89,31 +89,44 @@ actor ClaudeChatSession: AgentChatBackend {
     var snapshot: AgentChatSnapshot { feed.snapshot }
 
     func start() async throws {
+        #if canImport(Darwin)
+        var pendingEvents: AsyncStream<Void>?
+        if tickInterval != nil {
+            let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            pendingEvents = events
+            fileEvents = continuation
+            refreshWatches()
+        }
+        #endif
         guard let current = currentStatus(), current.sessionID == target.sessionID else {
             throw ClaudeChatError.notRunning
         }
+        try readTranscript()
+        await apply(current)
+        guard !feed.isEnded else { throw ClaudeChatError.notRunning }
         #if canImport(Darwin)
-        if tickInterval != nil {
-            let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-            fileEvents = continuation
-            refreshWatches()
+        if let events = pendingEvents {
             watchTask = Task { [weak self] in
                 for await _ in events {
                     guard let self, !Task.isCancelled else { return }
-                    await self.fileChanged()
+                    await self.refresh(.file)
                 }
             }
         }
         #endif
-        try readTranscript()
-        await apply(current)
         guard let tickInterval else { return }
         let sleep = sleep
         tickTask = Task { [weak self] in
+            var recovery = ContinuousClock.now + tickInterval
             while !Task.isCancelled {
-                await sleep(tickInterval)
+                await sleep(min(tickInterval, .seconds(1)))
                 guard let self, !Task.isCancelled else { return }
-                await self.tick()
+                if ContinuousClock.now >= recovery {
+                    recovery = ContinuousClock.now + tickInterval
+                    await self.tick()
+                } else {
+                    await self.refreshViewerIfNeeded()
+                }
             }
         }
     }
@@ -142,26 +155,54 @@ actor ClaudeChatSession: AgentChatBackend {
         }
     }
 
-    private func fileChanged() async {
-        refreshWatches()
-        await refresh(countMissingStatus: false)
-    }
     #endif
 
-    func tick() async {
-        #if canImport(Darwin)
-        refreshWatches()
-        #endif
-        await refresh(countMissingStatus: true)
-        await mirror()
+    private struct Refresh: OptionSet {
+        let rawValue: UInt8
+        static let file = Self(rawValue: 1)
+        static let recovery = Self(rawValue: 2)
+        static let viewer = Self(rawValue: 4)
+    }
+    private var refreshing = false
+    private var pendingRefresh: Refresh = []
+
+    private func refreshViewerIfNeeded() async {
+        if (feed.hasDraftSubscribers && status == .idle) || status == .waiting {
+            await refresh(.viewer)
+        }
     }
 
-    private func refresh(countMissingStatus: Bool) async {
-        guard !feed.isEnded else { return }
-        try? readTranscript()
+    func tick() async { await refresh([.file, .recovery, .viewer]) }
+
+    /// Registry and pane reads suspend the actor. Coalesce new requests and finish
+    /// one refresh before publishing the next status.
+    private func refresh(_ request: Refresh) async {
+        pendingRefresh.formUnion(request)
+        guard !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
+        while !pendingRefresh.isEmpty && !feed.isEnded {
+            let work = pendingRefresh
+            pendingRefresh = []
+            if work.contains(.file) {
+                #if canImport(Darwin)
+                refreshWatches()
+                #endif
+                try? readTranscript()
+                await refreshStatus(countMissing: work.contains(.recovery))
+            } else if status == .waiting {
+                // The permission hook can register after Claude writes its waiting status.
+                await apply(ClaudeSessionStatus(pid: target.pid, sessionID: target.sessionID, status: .waiting))
+            }
+            if work.contains(.viewer) { await mirror() }
+        }
+    }
+
+    private func refreshStatus(countMissing: Bool) async {
         guard let current = currentStatus() else {
             // Claude rewrites its session file in place, so one read can fail.
-            if countMissingStatus { missedReads += 1 }
+            status = .unknown
+            if countMissing { missedReads += 1 }
             if missedReads >= Self.missedReadLimit || !isAlive(target.pid) {
                 await stop(reason: AgentChatBackendReason.agentExited)
             }
@@ -464,7 +505,7 @@ actor ClaudeChatSession: AgentChatBackend {
 
     /// AGENT-6.231
     private func mirror() async {
-        guard feed.hasDraftSubscribers, status == .idle, !isSubmitting else { return }
+        guard !feed.isEnded, feed.hasDraftSubscribers, status == .idle, !isSubmitting else { return }
         guard let vt = try? await pane.readScreen() else { return }
         guard !feed.isEnded, status == .idle, !isSubmitting else { return }
         let value = Self.mirrored(ClaudeInputBoxParser.parse(vt: vt))

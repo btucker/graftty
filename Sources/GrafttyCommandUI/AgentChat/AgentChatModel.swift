@@ -126,6 +126,7 @@ public final class AgentChatModel {
         case .attached(let initial, let updates):
             unavailable = nil
             var transcript = AgentChatTranscript(snapshot: initial)
+            markdown.reset()
             presented = nil
             snapshot = initial
             resumeSnapshot = initial
@@ -152,6 +153,7 @@ public final class AgentChatModel {
                 if transcript.apply(update) { observeConfirmation(in: update.event) }
             }
             transcript.advanceSequence(to: resumedSequence)
+            markdown.reset()
             presented = nil
             snapshot = transcript.snapshot
             resumeSnapshot = transcript.snapshot
@@ -167,6 +169,7 @@ public final class AgentChatModel {
         for await update in updates {
             if Task.isCancelled { return }
             if transcript.apply(update) {
+                markdown.observe(update.event)
                 presented = presented?.updating(update, snapshot: transcript.snapshot)
                 snapshot = transcript.snapshot
                 resumeSnapshot = transcript.snapshot

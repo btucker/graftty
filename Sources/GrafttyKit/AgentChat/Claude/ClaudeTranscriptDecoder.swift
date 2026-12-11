@@ -136,6 +136,7 @@ struct ClaudeTranscriptDecoder {
             let detail = ["file_path", "path", "pattern", "url", "query", "description", "command"]
                 .lazy.compactMap { input[$0] as? String }.first { !$0.isEmpty }
             guard let detail else { return (.tool, name) }
+            if name == "Read" { return (.tool, "Read: " + detail) }
             let short = detail.count > 120 ? detail.prefix(119) + "…" : Substring(detail)
             return (.tool, "\(name): \(short)")
         }

@@ -17,6 +17,7 @@ struct AgentChatPresentationTests {
         let rows = AgentChatPresentation.rows(items)
         #expect(rows.map(\.id) == ["prompt", "read", "Done.", "next", "edit"])
         #expect(rows.flatMap(\.items) == items)
+        #expect(rows.map(\.turn) == ["prompt", "prompt", "prompt", "next", "next"])
     }
 
     @Test("@spec AGENT-6.256: When Agent Chat formats file paths and tool calls in activity summaries and details, the application shall strip file:// prefixes, shorten worktree paths to worktree-relative paths, deduplicate repeated reads of the same file with a count, and fold routine Graftty context housekeeping into the group.")
@@ -29,6 +30,46 @@ struct AgentChatPresentationTests {
         #expect(row.steps.map(\.text) == ["Read Sources/My File.swift ×2", "graftty context show --json"])
     }
 
+    @Test func embeddedCommandPathsKeepTheirRawTextForInspection() throws {
+        let command = item("cat file:///repo/Sources/A.swift /repo/B.swift https://example.org/path", .command)
+        let row = try #require(AgentChatPresentation.rows([command], worktreePath: "/repo").first)
+        #expect(row.steps.first?.text == "cat Sources/A.swift B.swift https://example.org/path")
+        #expect(row.items.first?.text == command.text)
+    }
+
+    @Test func groupedReadsKeepOutputsAndDistinguishRemoteHomes() throws {
+        let files = ["/Users/host/.agents/guide", "/Users/host/.agents/guide", "/Users/guest/.agents/guide"]
+        let items = files.enumerated().map { index, path in
+            AgentChatItem(id: String(index), turnID: nil, kind: .tool, text: "Read: " + path,
+                          detail: "chunk \(index)", isComplete: true)
+        }
+        let row = try #require(AgentChatPresentation.rows(items, worktreePath: "/Users/host/project").first)
+        #expect(row.summary == "Read 2 files")
+        #expect(row.steps.map(\.text) == ["Read ~/.agents/guide ×2", "Read /Users/guest/.agents/guide"])
+        #expect(row.steps[0].detail == "chunk 0\n\nchunk 1")
+    }
+
+    @Test func incrementalProjectionMatchesRegroupingForLongTurns() throws {
+        let binding = AgentChatBinding(agentID: "a", assignmentID: "b", conversationID: "c")
+        let initial = AgentChatSnapshot(binding: binding)
+        var transcript = AgentChatTranscript(snapshot: initial)
+        var presentation = AgentChatPresentation.Transcript(initial, worktreePath: "/repo")
+        var events: [AgentChatEvent] = [.item(item("prompt", .user, turn: nil))]
+        for step in 0..<20 {
+            if step == 5 { events.append(.item(item("Reading the rest.", .agent, turn: nil))) }
+            events.append(.item(item("read-\(step)", .tool, turn: nil)))
+        }
+        events += [.textDelta(itemID: "reply", turnID: nil, kind: .agent, delta: "Done"),
+                   .textDelta(itemID: "reply", turnID: nil, kind: .agent, delta: ".")]
+        for (index, event) in events.enumerated() {
+            let update = AgentChatUpdate(sequence: index + 1, event: event)
+            transcript.apply(update)
+            presentation = try #require(presentation.updating(update, snapshot: transcript.snapshot))
+            #expect(presentation.rows == AgentChatPresentation.rows(transcript.snapshot.items, worktreePath: "/repo"))
+        }
+        #expect(presentation.rows.count == 3)
+    }
+
     @Test("@spec AGENT-6.257: When Agent Chat renders a user prompt containing Graftty's injected managed-agent lifecycle suffix, the application shall strip the boilerplate suffix from the displayed message while preserving the user's own prompt text.")
     func stripsOnlyAnAppendedLifecycleFooter() {
         let prompt = "Explain this line:\nManaged agent in a paragraph."
@@ -36,6 +77,12 @@ struct AgentChatPresentationTests {
         #expect(AgentChatPresentation.userText(prompt + "\n\n" + footer) == prompt)
         #expect(AgentChatPresentation.userText(footer + "\n\nExplain this footer.") == footer + "\n\nExplain this footer.")
         #expect(AgentChatPresentation.userText(prompt) == prompt)
+        for role in ManagedAgentPrompt.allCases {
+            let footer = role.footer(id: "agent", assignmentID: UUID().uuidString)
+            #expect(AgentChatPresentation.userText(prompt + "\n\n" + footer + "\n[image]") == prompt + "\n[image]")
+            let quoted = prompt + "\n\n" + footer + "\nPlease explain."
+            #expect(AgentChatPresentation.userText(quoted) == quoted)
+        }
     }
 
     @Test("@spec AGENT-6.260: When Agent Chat renders completed and streaming Markdown replies, the application shall reuse cached parsed blocks for unchanged completed items and parse only the active streaming tail rather than reparsing the entire transcript on every delta.")
@@ -46,7 +93,7 @@ struct AgentChatPresentationTests {
             return AgentChatMarkdown.blocks(source)
         }
         var reply = item("reply", .agent, complete: false)
-        reply.text = "First paragraph.\n\nSecond"
+        reply.text = "[First paragraph.](https://example.org)\n\nSecond"
         _ = cache.blocks(for: reply)
         parsed.removeAll()
         reply.text += " paragraph."
