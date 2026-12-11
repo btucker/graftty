@@ -260,6 +260,19 @@ final class RecentPaneInteractionTests: XCTestCase {
     }
 }
 
+private func rgb(in image: UIImage, x: CGFloat, y: CGFloat) throws -> (r: UInt8, g: UInt8, b: UInt8) {
+    let rect = CGRect(x: x * image.scale, y: y * image.scale, width: 1, height: 1)
+    let sample = try XCTUnwrap(image.cgImage?.cropping(to: rect))
+    var pixel = [UInt8](repeating: 0, count: 4)
+    try pixel.withUnsafeMutableBytes { buffer in
+        let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+            bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+        context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+    }
+    return (pixel[0], pixel[1], pixel[2])
+}
+
 final class ScrollbackInteractionTests: XCTestCase {
     /// @spec CONTEXT-36.1: While the iPhone scrollback rail or its message previews are visible, the application shall use the terminal's light or dark appearance for their backgrounds, text and message marks.
     func testRailAndPreviewsFollowTerminalAppearance() throws {
@@ -291,19 +304,6 @@ final class ScrollbackInteractionTests: XCTestCase {
             let card = try rgb(in: preview.image, x: frame.maxX - 60, y: markY)
             XCTAssertEqual(card.r < 128, dark, "Message card background")
         }
-    }
-
-    private func rgb(in image: UIImage, x: CGFloat, y: CGFloat) throws -> (r: UInt8, g: UInt8, b: UInt8) {
-        let rect = CGRect(x: x * image.scale, y: y * image.scale, width: 1, height: 1)
-        let sample = try XCTUnwrap(image.cgImage?.cropping(to: rect))
-        var pixel = [UInt8](repeating: 0, count: 4)
-        try pixel.withUnsafeMutableBytes { buffer in
-            let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
-                bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
-            context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        }
-        return (pixel[0], pixel[1], pixel[2])
     }
 
     func testLeaderScrollbackGestures() throws { try exerciseScrollback(follower: false) }
@@ -706,6 +706,63 @@ final class TerminalReadabilityInteractionTests: XCTestCase {
         attachment.name = "readability-" + name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+}
+
+@MainActor
+final class WorktreeSidebarInteractionTests: XCTestCase {
+    /// @spec DIVERGE-1.7: While an iPad sidebar row has Git divergence or uncommitted changes, the application shall show the ahead, behind and dirty indicators at the trailing edge of its status line unless the row offers to remove a merged worktree.
+    func testGitStatusOnWorktreeRows() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--worktree-delete-fixture"]
+        app.launch()
+        defer { app.terminate() }
+
+        let feature = app.cells.containing(.button, identifier: "feature-wt").firstMatch
+        XCTAssertTrue(feature.waitForExistence(timeout: 10))
+        let counts = feature.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "↑3+ ↓2")).firstMatch
+        let gutter = try XCTUnwrap(counts.exists ? counts.frame : nil, "Expected Git status even without an activity message")
+        let heading = feature.buttons["feature-wt"].frame
+        XCTAssertGreaterThanOrEqual(gutter.minY, heading.maxY - 1)
+        XCTAssertGreaterThan(gutter.minX, heading.midX)
+        XCTAssertEqual(gutter.maxX, heading.maxX, accuracy: 2)
+        let merged = app.cells.containing(.button, identifier: "Remove worktree merged-wt").firstMatch
+        XCTAssertTrue(merged.exists)
+        XCTAssertFalse(merged.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "↑9")).firstMatch.exists)
+    }
+
+    /// @spec IPAD-1.46: While the iPad sidebar displays worktree rows, the application shall show the host's sidebar background through each row and its insets.
+    func testWorktreeCellShowsSidebarTheme() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        XCUIDevice.shared.orientation = .portrait
+
+        let app = XCUIApplication()
+        app.launchArguments = ["--worktree-delete-fixture"]
+        app.launch()
+        defer { app.terminate() }
+
+        let cell = app.cells.containing(.button, identifier: "feature-wt").firstMatch
+        XCTAssertTrue(cell.waitForExistence(timeout: 10), app.debugDescription)
+        let newWorktree = app.buttons["New worktree in graftty"]
+        XCTAssertTrue(newWorktree.exists)
+        let screenshot = app.screenshot()
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = "Themed worktree sidebar"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        // The fixture's blue sidebar distinguishes the theme from either system appearance.
+        let reference = try rgb(in: screenshot.image, x: cell.frame.maxX - 20, y: newWorktree.frame.midY)
+        XCTAssertGreaterThan(Int(reference.b) - Int(reference.r), 50)
+        for x in [cell.frame.minX + 2, cell.frame.maxX - 20] {
+            let color = try rgb(in: screenshot.image, x: x, y: cell.frame.midY)
+            XCTAssertEqual(color.r, reference.r, accuracy: 2)
+            XCTAssertEqual(color.g, reference.g, accuracy: 2)
+            XCTAssertEqual(color.b, reference.b, accuracy: 2)
+        }
     }
 }
 

@@ -690,10 +690,12 @@ private final class WorktreeDeleteFixtureModel {
             WorktreePanes(path: "/repo/merged-wt", displayName: "merged-wt", repoDisplayName: "graftty", repositoryID: "/repo",
                 displayBranch: "merged-wt", state: .running, isMainCheckout: false,
                 prBadge: .init(number: 42, state: .merged, checks: .success, url: URL(string: "https://example.com/pull/42")!),
-                stats: nil, attentionText: nil, layout: nil,
+                stats: .init(ahead: 9, behind: 0, hasUncommittedChanges: false, baseRef: "main"),
+                attentionText: nil, layout: nil,
                 sidebar: .init(id: "studio:repo:merged", projectID: project.id, isPinned: false)),
             WorktreePanes(path: "/repo/feature-wt", displayName: "feature-wt", repoDisplayName: "graftty", repositoryID: "/repo",
-                displayBranch: "feature-wt", state: .running, isMainCheckout: false, prBadge: nil, stats: nil,
+                displayBranch: "feature-wt", state: .running, isMainCheckout: false, prBadge: nil,
+                stats: .init(ahead: 3, behind: 2, hasUncommittedChanges: true, baseRef: "main"),
                 attentionText: nil, layout: nil,
                 sidebar: .init(id: "studio:repo:feature", projectID: project.id, isPinned: false)),
             WorktreePanes(path: "/repo/stale-wt", displayName: "stale-wt", repoDisplayName: "graftty", repositoryID: "/repo",
@@ -721,16 +723,21 @@ private final class WorktreeDeleteFixtureModel {
 @MainActor
 private struct WorktreeDeleteFixture: View {
     @State private var model = WorktreeDeleteFixtureModel()
+    private let theme = GhosttyThemeColors(backgroundRGB: .init(r: 0.1, g: 0.2, b: 0.4),
+                                          foregroundRGB: .init(r: 1, g: 1, b: 1))
 
     var body: some View {
         Group {
             if UIDevice.current.userInterfaceIdiom == .pad {
-                NavigationSplitView(columnVisibility: .constant(.all)) {
-                    WorktreeListContent(feed: model.feed, isSidebar: true, onSelect: { _, _ in }, onSelectPane: { _, _, _ in },
+                RegularSplitView(columnVisibility: .constant(.all), minSidebarWidth: 285,
+                                 idealSidebarWidth: 360, maxSidebarWidth: 676, isDarkTheme: theme.isDark) {
+                    WorktreeListContent(feed: model.feed, isSidebar: true, theme: theme, onSelect: { _, _ in }, onSelectPane: { _, _, _ in },
                         navigation: model.navigation)
+                        .themedSidebarSurface(theme)
                 } detail: {
                     Text("Detail")
                 }
+                .preferredColorScheme(.dark)
             } else {
                 NavigationStack {
                     WorktreeListContent(feed: model.feed, isSidebar: false, onSelect: { _, _ in }, onSelectPane: { _, _, _ in },
