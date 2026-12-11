@@ -426,6 +426,60 @@ final class ScrollbackInteractionTests: XCTestCase {
 }
 
 final class BrowserControlInteractionTests: XCTestCase {
+    /// @spec PREVIEW-2.17: While an iPad preview is open, the application shall offer controls to expand the selected file to full screen, return to the sheet, and open the file in the default browser for HTML or a compatible app for other file types.
+    func testIPadPreviewControls() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = XCUIApplication()
+        for html in [true, false] {
+            app.launchArguments = ["--image-controls-fixture"] + (html ? ["--preview-html", "--preview-collection"] : [])
+            app.launch()
+            let expand = app.buttons["Enter Full Screen"]
+            XCTAssertTrue(expand.waitForExistence(timeout: 15), app.debugDescription)
+            if html {
+                XCTAssertTrue(app.buttons["Open In…"].isHittable)
+                app.webViews.firstMatch.swipeLeft()
+            }
+            let openButtons = app.buttons.matching(identifier: html ? "Open in Browser" : "Open In…")
+            let open = openButtons.firstMatch
+            XCTAssertTrue(open.waitForExistence(timeout: 5) && open.isHittable, app.debugDescription)
+            let sheetWidth = app.navigationBars.firstMatch.frame.width
+            expand.tap()
+            let collapse = app.buttons["Exit Full Screen"]
+            XCTAssertTrue(collapse.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertGreaterThan(app.navigationBars.firstMatch.frame.width, sheetWidth)
+            if html {
+                let visibleReport = NSPredicate { _, _ in
+                    app.staticTexts.matching(identifier: "Preview report").allElementsBoundByIndex.contains(where: \.isHittable)
+                }
+                expectation(for: visibleReport, evaluatedWith: app)
+                waitForExpectations(timeout: 10)
+                let attachment = XCTAttachment(screenshot: app.screenshot())
+                attachment.name = "iPad full-screen HTML preview"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+            XCTAssertTrue(openButtons.allElementsBoundByIndex.contains(where: \.isHittable))
+            collapse.tap()
+            XCTAssertTrue(collapse.waitForNonExistence(timeout: 5), app.debugDescription)
+            XCTAssertEqual(app.navigationBars.firstMatch.frame.width, sheetWidth, accuracy: 1)
+            if html {
+                let text = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' in this passage'")).firstMatch.label
+                open.tap()
+                let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+                XCTAssertTrue(safari.staticTexts[text].waitForExistence(timeout: 15), safari.debugDescription)
+                app.activate()
+                app.buttons["Done"].tap()
+                XCTAssertTrue(expand.waitForNonExistence(timeout: 5))
+            } else {
+                open.tap()
+                let picker = app.descendants(matching: .any)["ActivityListView"]
+                let unavailable = app.alerts["Could not open preview"]
+                XCTAssertTrue(picker.waitForExistence(timeout: 5) || unavailable.exists, app.debugDescription)
+            }
+            app.terminate()
+        }
+    }
+
     /// @spec PREVIEW-2.14: When a mobile preview displays HTML, the application shall allow the user to select a word in the rendered document and copy it.
     func testCopyWordInHTMLPreview() {
         let app = XCUIApplication()

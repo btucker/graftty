@@ -358,13 +358,14 @@ private struct ImageControlsFixture: View {
         directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
         connectionsAllowedInitially: false)
     @State private var host = Host(label: "Fixture Mac", baseURL: URL(string: "https://host.invalid")!)
-    @State private var offer: RemoteOpenOffer?
+    @State private var offers: [RemoteOpenOffer] = []
     @State private var selectionWord = "sample" + UUID().uuidString.prefix(8).lowercased()
     @State private var pastedSelection = false
     private let device = RemoteDeviceID(value: "fixture-phone")
     private var bytes: Data {
         if previewsHTML {
-            return Data("<!doctype html><meta name='viewport' content='width=device-width'><style>p { -webkit-user-select: none }</style><p>\(selectionWord) in this passage</p>".utf8)
+            let title = ProcessInfo.processInfo.arguments.contains("--preview-collection") ? "<h1>Preview report</h1>" : ""
+            return Data("<!doctype html><meta name='viewport' content='width=device-width'><style>p { -webkit-user-select: none }</style>\(title)<p>\(selectionWord) in this passage</p>".utf8)
         }
         return UIGraphicsImageRenderer(size: CGSize(width: 160, height: 120)).pngData { context in
             UIColor.red.setFill()
@@ -409,8 +410,11 @@ private struct ImageControlsFixture: View {
             .overlay(alignment: .topTrailing) {
                 RemoteOpenButton(host: host, worktree: "/fixture", coordinator: coordinator, sessionName: "pane",
                     ownerDeviceID: device, isActive: true, managementTransport: { request, _ in
-                        if case .openResource(_, .read) = request { return .openResource(.chunk(bytes)) }
-                        return .openResource(.offers(offer.map { [$0] } ?? []))
+                        if case .openResource(_, .read(let id, _)) = request {
+                            let data = offers.first(where: { $0.id == id })?.filename == "notes.md" ? Data("# Notes".utf8) : bytes
+                            return .openResource(.chunk(data))
+                        }
+                        return .openResource(.offers(offers))
                     }, browserConnectionReady: true, isPaneFocused: true, hasOwnershipSnapshot: true,
                     isPaneOwner: { true }, canPresentAuthentication: { true }, terminalRequest: .constant(nil))
                     .modifier(TerminalFloatingControlPlacement()).padding(.trailing, 12)
@@ -421,9 +425,14 @@ private struct ImageControlsFixture: View {
             .accessibilityIdentifier("Image pane")
             .preferredColorScheme(wide ? .dark : .light)
             .onAppear {
-                guard offer == nil else { return }
-                offer = RemoteOpenOffer(id: UUID(), filename: previewsHTML ? "report.html" : "image.png", byteCount: bytes.count,
-                    paneSessionName: "pane", previewKind: previewsHTML ? "file" : "image", previewOwnerDeviceID: device)
+                guard offers.isEmpty else { return }
+                let group = UUID()
+                if ProcessInfo.processInfo.arguments.contains("--preview-collection") {
+                    offers.append(RemoteOpenOffer(id: UUID(), filename: "notes.md", byteCount: "# Notes".utf8.count,
+                        paneSessionName: "pane", previewKind: "file", previewOwnerDeviceID: device, previewGroupID: group))
+                }
+                offers.append(RemoteOpenOffer(id: UUID(), filename: previewsHTML ? "report.html" : "image.png", byteCount: bytes.count,
+                    paneSessionName: "pane", previewKind: previewsHTML ? "file" : "image", previewOwnerDeviceID: device, previewGroupID: group))
             }
     }
 }
