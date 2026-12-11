@@ -5,28 +5,48 @@ import GrafttyProtocol
 /// Bytes are snapshotted so edits on the host cannot corrupt an in-flight preview;
 /// a followed preview takes new bytes only through an explicit revision.
 public actor RemoteOpenStore {
-    public static let shared = RemoteOpenStore(previewDirectory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("Graftty/WorktreePreviews", isDirectory: true))
+    public static let shared: RemoteOpenStore = {
+        // A deletion test running in the app must never prune the user's previews.
+        if NSClassFromString("XCTestCase") != nil { return RemoteOpenStore() }
+        return RemoteOpenStore(previewDirectory: AppState.defaultDirectory.appendingPathComponent("WorktreePreviews", isDirectory: true))
+    }()
     private struct Entry {
         let offer: RemoteOpenOffer
         let worktree: String
         let bytes: Data
         let expires: Date
         let previewRevision: UInt64?
+        var catalogDelivery = false
     }
     private var entries: [Entry] = []
+    private var pendingRemovals = Set<String>()
+    private var pendingPreviewRequests: [UUID: String] = [:]
+
+    public func beginPreviewRequest(worktree: String) -> UUID {
+        let token = UUID()
+        pendingPreviewRequests[token] = worktree
+        return token
+    }
+
+    public func endPreviewRequest(_ token: UUID) { pendingPreviewRequests.removeValue(forKey: token) }
+
     private var catalog: WorktreePreviewCatalog
     public init(previewDirectory: URL? = nil) { catalog = WorktreePreviewCatalog(directory: previewDirectory) }
 
     public func publishPreviews(_ snapshots: [FilePreviewLoader.Snapshot], worktree: String,
                                 paneSessionName: String, ownerDeviceID: RemoteDeviceID?,
-                                previewRevision: UInt64 = 0, now: Date = Date()) throws -> [RemoteOpenOffer] {
+                                previewRevision: UInt64 = 0, request: UUID? = nil, now: Date = Date()) throws -> [RemoteOpenOffer] {
+        if let request, pendingPreviewRequests.removeValue(forKey: request) != worktree { throw Failure.superseded }
+        try finishRemovalIfNeeded(worktree)
         purge(now: now)
         guard !entries.contains(where: { $0.worktree == worktree && $0.offer.paneSessionName == paneSessionName
             && ($0.previewRevision ?? 0) > previewRevision }) else { throw Failure.superseded }
         // Stored offers have no automatic recipient. Only the live, expiring
         // delivery overlay below can ask a device to open a preview.
         let published = try catalog.publish(snapshots, worktree: worktree, paneSessionName: paneSessionName, now: now)
-        entries.removeAll { $0.worktree == worktree && $0.offer.paneSessionName == paneSessionName && $0.previewRevision != nil }
+        let retained = catalog.offerIDs
+        entries.removeAll { ($0.catalogDelivery && !retained.contains($0.offer.id))
+            || ($0.worktree == worktree && $0.offer.paneSessionName == paneSessionName && $0.previewRevision != nil) }
         guard let ownerDeviceID else { return published }
         let deliveries = published.map { offer in
             RemoteOpenOffer(id: offer.id, filename: offer.filename, byteCount: offer.byteCount,
@@ -35,7 +55,7 @@ public actor RemoteOpenStore {
         }
         for offer in deliveries {
             entries.append(Entry(offer: offer, worktree: worktree, bytes: Data(),
-                expires: now.addingTimeInterval(900), previewRevision: previewRevision))
+                expires: now.addingTimeInterval(900), previewRevision: previewRevision, catalogDelivery: true))
         }
         return deliveries
     }
@@ -43,12 +63,13 @@ public actor RemoteOpenStore {
     /// Updates a stored collection whose source files changed. A pending delivery
     /// keeps its recipient and expiry, and tracks the new bytes.
     public func revisePreview(group: UUID, snapshots: [FilePreviewLoader.Snapshot], worktree: String) throws -> [RemoteOpenOffer] {
+        try finishRemovalIfNeeded(worktree)
         let revised = try catalog.revise(group: group, snapshots: snapshots, worktree: worktree)
         let offers = Dictionary(uniqueKeysWithValues: revised.map { ($0.id, $0) })
         entries = entries.map { entry in
             guard entry.worktree == worktree, let offer = offers[entry.offer.id] else { return entry }
             return Entry(offer: entry.offer.revised(byteCount: offer.byteCount, contentRevision: offer.contentRevision ?? 0),
-                         worktree: worktree, bytes: entry.bytes, expires: entry.expires, previewRevision: entry.previewRevision)
+                         worktree: worktree, bytes: entry.bytes, expires: entry.expires, previewRevision: entry.previewRevision, catalogDelivery: entry.catalogDelivery)
         }
         return revised
     }
@@ -158,6 +179,24 @@ public actor RemoteOpenStore {
         return offer
     }
 
+    public func removeWorktree(_ worktree: String) throws {
+        entries.removeAll { $0.worktree == worktree }
+        pendingPreviewRequests = pendingPreviewRequests.filter { $0.value != worktree }
+        pendingRemovals.insert(worktree)
+        try finishRemovalIfNeeded(worktree)
+    }
+
+    public func worktreeRemoved(_ worktree: String) {
+        do { try removeWorktree(worktree) }
+        catch { NSLog("[Graftty] Preview cleanup is pending: %@", error.localizedDescription) }
+    }
+
+    private func finishRemovalIfNeeded(_ worktree: String) throws {
+        guard pendingRemovals.contains(worktree) else { return }
+        try catalog.remove(worktree: worktree)
+        pendingRemovals.remove(worktree)
+    }
+
     public func withdraw(id: UUID, worktree: String) {
         guard let entry = entries.first(where: { $0.offer.id == id && $0.worktree == worktree }) else { return }
         if let group = entry.offer.previewGroupID {
@@ -167,10 +206,11 @@ public actor RemoteOpenStore {
 
     public func list(worktree: String, now: Date = Date()) -> [RemoteOpenOffer] {
         purge(now: now)
-        let stored = (try? catalog.list(worktree: worktree)) ?? []
-        let delivery = entries.filter { $0.worktree == worktree }.map(\.offer)
-        let overrides = Dictionary(uniqueKeysWithValues: delivery.map { ($0.id, $0) })
+        do { try finishRemovalIfNeeded(worktree) } catch { return [] }
+        let stored = (try? catalog.list(worktree: worktree, now: now)) ?? []
         let storedIDs = Set(stored.map(\.id))
+        let delivery = entries.filter { $0.worktree == worktree && (!$0.catalogDelivery || storedIDs.contains($0.offer.id)) }.map(\.offer)
+        let overrides = Dictionary(uniqueKeysWithValues: delivery.map { ($0.id, $0) })
         return delivery.filter { !storedIDs.contains($0.id) } + stored.map { overrides[$0.id] ?? $0 }
     }
 
@@ -182,15 +222,16 @@ public actor RemoteOpenStore {
     public func read(id: UUID, worktree: String, offset: Int, deviceID: RemoteDeviceID, now: Date = Date()) throws -> Data {
         purge(now: now)
         let delivery = entries.first { $0.offer.id == id && $0.worktree == worktree }
-        let offer = try delivery?.offer ?? catalog.list(worktree: worktree).first { $0.id == id }
+        let offer = try delivery?.offer ?? catalog.list(worktree: worktree, now: now).first { $0.id == id }
         guard let offer, isVisible(offer, to: deviceID) else { throw Failure.expired }
         return try read(id: id, worktree: worktree, offset: offset, now: now)
     }
 
     public func read(id: UUID, worktree: String, offset: Int, now: Date = Date()) throws -> Data {
         purge(now: now)
-        if let bytes = try catalog.read(id: id, worktree: worktree, offset: offset) { return bytes }
-        guard let entry = entries.first(where: { $0.offer.id == id && $0.worktree == worktree }) else {
+        try finishRemovalIfNeeded(worktree)
+        if let bytes = try catalog.read(id: id, worktree: worktree, offset: offset, now: now) { return bytes }
+        guard let entry = entries.first(where: { !$0.catalogDelivery && $0.offer.id == id && $0.worktree == worktree }) else {
             throw Failure.expired
         }
         guard offset >= 0, offset <= entry.bytes.count else { throw Failure.invalidOffset }

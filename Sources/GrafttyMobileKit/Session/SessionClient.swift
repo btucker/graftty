@@ -1245,7 +1245,14 @@ public final class SessionClient {
     public func sendPaste(_ text: String) {
         guard !text.isEmpty else { return }
         var payload = Data("\u{1B}[200~".utf8)
-        payload.append(Data(text.utf8))
+        let content = text.replacingOccurrences(of: "\u{1B}[200~", with: "")
+            .replacingOccurrences(of: "\u{1B}[201~", with: "")
+        for scalar in content.unicodeScalars {
+            switch scalar.value {
+            case 9, 10, 13, 32...126, 160...: payload.append(contentsOf: scalar.utf8)
+            default: continue
+            }
+        }
         payload.append(Data("\u{1B}[201~".utf8))
         sendInput(payload)
     }

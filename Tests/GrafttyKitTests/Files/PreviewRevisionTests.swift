@@ -56,10 +56,9 @@ struct PreviewRevisionTests {
         let published = try await store.publishPreviews([.init(filename: "plan.html", bytes: Data("aaaa".utf8))],
             worktree: "/a", paneSessionName: "agent", ownerDeviceID: nil)
         let offer = try #require(published.first)
-        // A directory blocks the index's atomic replacement, as a full disk would.
-        let index = root.appendingPathComponent("index.json")
-        try FileManager.default.removeItem(at: index)
-        try FileManager.default.createDirectory(at: index.appendingPathComponent("blocked"), withIntermediateDirectories: true)
+        // Block the new revision's payload. Its index and old bytes stay valid.
+        let nextFile = root.appendingPathComponent(offer.id.uuidString + ".1")
+        try FileManager.default.createDirectory(at: nextFile.appendingPathComponent("blocked"), withIntermediateDirectories: true)
 
         await #expect(throws: (any Error).self) {
             try await store.revisePreview(group: try #require(offer.previewGroupID),

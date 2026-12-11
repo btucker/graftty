@@ -1,6 +1,7 @@
 #if canImport(AppKit)
 import AppKit
 import Foundation
+import GrafttyProtocol
 import ImageIO
 import Testing
 @testable import GrafttyCommandUI
@@ -59,6 +60,37 @@ struct WorktreeDrawingCacheTests {
         await cache.load(revision: "big") { Data(count: 262_145) }
         await cache.load(revision: "junk") { Data("not an image".utf8) }
         #expect(cache.images.isEmpty)
+    }
+
+    @Test("@spec PERF-1.75: When WorktreeDrawingCache caches a remote PNG, the application shall decode and re-encode it off @MainActor, and when caching a locally rendered SVG PNG, it shall store the bytes directly without redundant ImageIO re-encoding.")
+    func remotePNGRunsOffMainAndLocallyRenderedSVGSkipsReencode() async throws {
+        final class Probe: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _ranOnMain: [Bool] = []
+            var ranOnMain: [Bool] { lock.withLock { _ranOnMain } }
+            func record(_ onMain: Bool) { lock.withLock { _ranOnMain.append(onMain) } }
+        }
+
+        let probe = Probe()
+        let cache = WorktreeDrawingCache(diskCacheDirectory: nil) { raw in
+            probe.record(Thread.isMainThread)
+            guard let source = CGImageSourceCreateWithData(raw as CFData, nil) else { return nil }
+            return PNGThumbnail.encode(source: source, maxPixelSize: WorktreeDrawingCache.maxPixelSize)
+        }
+
+        let data = try png(side: 8)
+        #expect(cache.needsLoad(revision: "remote:1"))
+        await cache.loadFetched(revision: "remote:1") { .remotePNG(data) }
+        #expect(probe.ranOnMain == [false])
+        #expect(!cache.needsLoad(revision: "remote:1"))
+        #expect(cache.images["remote:1"] != nil)
+
+        // Locally rendered SVG PNG must bypass ImageIO decode/re-encode completely.
+        #expect(cache.needsLoad(revision: "local:1"))
+        await cache.loadFetched(revision: "local:1") { .locallyRenderedPNG(data) }
+        #expect(probe.ranOnMain.count == 1)
+        #expect(!cache.needsLoad(revision: "local:1"))
+        #expect(cache.images["local:1"] == data)
     }
 }
 #endif

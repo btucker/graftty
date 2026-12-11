@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import Foundation
 import GrafttyProtocol
+import Observation
 @testable import GrafttyMobileKit
 import Testing
 
@@ -53,6 +54,60 @@ struct MultiHostFeedObservationTests {
         feed.setHosts([studio])
         try await waitUntil { subscriptions.ended == [studio.id] && subscriptions.opened == [studio.id, studio.id] }
         #expect(dialed.last == studio.baseURL)
+    }
+
+    @Test("@spec PERF-1.72: While a paired host remains live in MultiHostFeed, subsequent panes-state deltas from that host shall not invalidate observers of liveHostIDs, and state-change callbacks shall debounce rapid deltas.", .timeLimit(.minutes(1)))
+    func liveHostIDsIsolatedFromSubsequentDeltasAndDebouncesStateChange() async throws {
+        var callbackCount = 0
+        let feed = MultiHostFeed(
+            coordinator: nil,
+            updates: { _ in nil },
+            onStateChange: { _ in callbackCount += 1 },
+            stateChangeDebounce: .milliseconds(30)
+        )
+        let host = Host(label: "Studio", baseURL: URL(string: "tailcat:")!, remoteDeviceID: .init(value: "studio"))
+        feed.setHosts([host])
+
+        func makeRow(_ title: String) -> WorktreePanes {
+            WorktreePanes(
+                path: "/repo/wt", displayName: title, repoDisplayName: "Repo", displayBranch: "main",
+                state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+                layout: nil, origin: .init(deviceID: .init(value: "studio"), deviceLabel: "Studio", relayDepth: 0)
+            )
+        }
+
+        // First live frame flips liveHostIDs from empty -> {host.id}.
+        var liveChanges = 0
+        withObservationTracking {
+            _ = feed.isLive(host.id)
+        } onChange: {
+            Task { @MainActor in liveChanges += 1 }
+        }
+        feed.receive(.frame(.snapshot([makeRow("one")])), from: host)
+        try await waitUntil { liveChanges == 1 }
+        #expect(feed.isLive(host.id))
+
+        // Subsequent deltas while host remains live must NOT invalidate observers of liveHostIDs.
+        liveChanges = 0
+        withObservationTracking {
+            _ = feed.isLive(host.id)
+        } onChange: {
+            Task { @MainActor in liveChanges += 1 }
+        }
+        callbackCount = 0
+        for index in 0..<5 {
+            feed.receive(.frame(.snapshot([makeRow("delta-\(index)")])), from: host)
+        }
+        try await waitUntil { callbackCount >= 1 }
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(liveChanges == 0)
+        // Rapid burst coalesced into a single debounced state-change callback.
+        #expect(callbackCount == 1)
+
+        // Going unavailable flips liveHostIDs back -> invalidates observer once.
+        feed.receive(.unavailable, from: host)
+        try await waitUntil { liveChanges == 1 }
+        #expect(!feed.isLive(host.id))
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {

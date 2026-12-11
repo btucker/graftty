@@ -449,7 +449,8 @@ final class TerminalManager: ObservableObject {
     func openURL(_ urlString: String, from sourceID: PaneSlotID?) -> Bool {
         let cwd = sourceID.flatMap { pwds[$0] }
 
-        let classified = EditorOpenRouter.classify(urlString: urlString, paneCwd: cwd)
+        let allowsLocalFiles = sourceID.map { !remoteViewerPaneSlots.contains($0) } ?? false
+        let classified = EditorOpenRouter.classify(urlString: urlString, paneCwd: cwd, allowsLocalFiles: allowsLocalFiles)
 
         let editorAction = EditorOpenRouter.resolve(
             target: classified,
@@ -459,6 +460,9 @@ final class TerminalManager: ObservableObject {
         switch editorAction {
         case .openInBrowser(let url):
             NSWorkspace.shared.open(url)
+
+        case .revealInFinder(let file):
+            NSWorkspace.shared.activateFileViewerSelecting([file])
 
         case .openWithDefaultApp(let file):
             NSWorkspace.shared.open(file)

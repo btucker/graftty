@@ -47,6 +47,7 @@ struct SSHHostSessionConfiguration: Sendable {
         activeRemotePeers: ActiveRemotePeerRegistry,
         peerBox: AuthenticatedPeerBox,
         closeTransport: @escaping @Sendable () async -> Void,
+        admitAuthenticated: (@Sendable () -> Bool)? = nil,
         onEnrollmentPending: InviteEnrollmentPending? = nil,
         onAuthenticatedPeer: @escaping @Sendable (TrustedPeer) -> Void
     ) -> NIOSSHHandler {
@@ -62,6 +63,7 @@ struct SSHHostSessionConfiguration: Sendable {
             expectedDeviceID: expectedDeviceID,
             allowReplicationOnly: gitControl != nil,
             activePeerRegistry: activeRemotePeers,
+            admitAuthenticated: admitAuthenticated,
             closeActiveTransport: closeTransport,
             onActivePeerRegistered: { entryID in
                 channel.closeFuture.whenComplete { _ in

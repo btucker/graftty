@@ -339,7 +339,7 @@ struct RemoteOpenButton: View {
                                     theme: theme,
                                     dismiss: { if self.preview?.id == preview.id { showingPreview = false } })
         } else if let url = preview.url, url.isFileURL {
-            NativeFilePreview(url: url)
+            NativeFilePreview(url: url, collectionTheme: theme)
         } else if let url = preview.url {
             HostBrowserView(url: url, host: preview.originHost ?? host,
                             connectionProvider: { await coordinator.connection(for: preview.originHost ?? host) })
@@ -718,10 +718,16 @@ struct NativeFilePreview: UIViewControllerRepresentable {
 
     static func makeController(url: URL, dataSource: any QLPreviewControllerDataSource,
                                collectionTheme: GhosttyThemeColors? = nil) -> UIViewController {
-        if let collectionTheme, SelectableFilePreview.rendersRichText(url),
-           let web = SelectableFilePreview.displaying(url, markdownTheme: collectionTheme) {
+        if SelectableFilePreview.rendersRichText(url) {
             let controller = UIViewController()
-            controller.view = web
+            if let web = SelectableFilePreview.displaying(url, markdownTheme: collectionTheme ?? .fallback) {
+                controller.view = web
+            } else {
+                let message = UILabel()
+                message.text = "This document could not be previewed."
+                message.textAlignment = .center
+                controller.view = message
+            }
             return controller
         }
         if QLPreviewController.canPreview(url as NSURL) {

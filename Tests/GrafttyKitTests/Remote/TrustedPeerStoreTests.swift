@@ -470,4 +470,63 @@ struct TrustedPeerStoreTests {
         #expect(afterRecovery.count == 1, "Expected one peer after recovery add")
         #expect(afterRecovery[0].displayName == "After Recovery")
     }
+
+    @Test("@spec PERF-1.80: When TrustedPeerStore reads an unchanged store file, the application shall serve lookups from a stat(2)-validated in-memory cache without re-reading disk and shall immediately reload when the file changes externally.")
+    func statValidatedCacheHitsAndInvalidatesOnExternalWrite() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            var count: Int { lock.withLock { value } }
+            func increment() { lock.withLock { value += 1 } }
+        }
+
+        let writerReads = Counter()
+        let writer = TrustedPeerStore(directory: dir, readData: { url in
+            writerReads.increment()
+            return try Data(contentsOf: url)
+        })
+        let peerA = makePeer(name: "Peer A", pairedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        try writer.add(peerA)
+        let readsAfterAdd = writerReads.count
+        // Cached directly by _save; subsequent reads perform zero disk reads.
+        #expect(try writer.get(id: peerA.id) == peerA)
+        #expect(try writer.get(fingerprint: peerA.fingerprint)?.id == peerA.id)
+        #expect(try writer.contains(fingerprint: peerA.fingerprint))
+        #expect(try writer.list().map(\.id) == [peerA.id])
+        #expect(writer.cachedGet(fingerprint: peerA.fingerprint) == .hit(peerA))
+        #expect(writerReads.count == readsAfterAdd)
+
+        // Fresh reader starts cold (.miss), reads once, then hits cache for all queries.
+        let readerReads = Counter()
+        let reader = TrustedPeerStore(directory: dir, readData: { url in
+            readerReads.increment()
+            return try Data(contentsOf: url)
+        })
+        #expect(reader.cachedGet(fingerprint: peerA.fingerprint) == .miss)
+        #expect(try reader.get(id: peerA.id) == peerA)
+        #expect(readerReads.count == 1)
+        #expect(try reader.get(fingerprint: peerA.fingerprint)?.id == peerA.id)
+        #expect(try reader.contains(fingerprint: peerA.fingerprint))
+        #expect(try reader.list().count == 1)
+        #expect(reader.cachedGet(fingerprint: peerA.fingerprint) == .hit(peerA))
+        #expect(readerReads.count == 1)
+
+        // External write via a separate store handle invalidates reader's stat stamp immediately.
+        let external = TrustedPeerStore(directory: dir)
+        let peerB = makePeer(name: "Peer B")
+        try external.add(peerB)
+        #expect(reader.cachedGet(fingerprint: peerB.fingerprint) == .miss)
+        #expect(try reader.get(id: peerB.id)?.id == peerB.id)
+        #expect(readerReads.count == 2)
+        #expect(try reader.list().count == 2)
+        #expect(readerReads.count == 2)
+
+        // External removal invalidates cache again.
+        try external.remove(id: peerA.id)
+        #expect(try reader.get(id: peerA.id) == nil)
+        #expect(readerReads.count == 3)
+    }
 }

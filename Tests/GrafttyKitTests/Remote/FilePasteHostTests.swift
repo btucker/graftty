@@ -128,6 +128,45 @@ struct FilePasteHostTests {
         #expect(FileManager.default.fileExists(atPath: fresh.path))
     }
 
+    @Test("@spec IOS-11.38: While file and image uploads are in flight, the host shall reserve their declared byte counts against one shared budget until the corresponding buffers are released.")
+    func reservesUploadCapacity() throws {
+        let budget = HostUploadBudget(limit: 10)
+        do {
+            let first = try budget.reserve(6, id: UUID())
+            defer { withExtendedLifetime(first) {} }
+            #expect(throws: (any Error).self) { try budget.reserve(5, id: UUID()) }
+        }
+        _ = try budget.reserve(10, id: UUID())
+    }
+
+    @Test("@spec IOS-11.37: When an upload would exceed the host staging byte or file quota, the host shall evict the oldest complete uploads before writing the new one.")
+    func stagingEnforcesQuotas() throws {
+        let root = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staging = HostFileStaging(root: root, maximumBytes: 4, maximumFiles: 2)
+        let a = try staging.stage(Data([1, 2, 3]), named: "a", id: UUID())
+        let b = try staging.stage(Data([4, 5]), named: "b", id: UUID())
+        #expect(!FileManager.default.fileExists(atPath: a.path))
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-60)], ofItemAtPath: b.deletingLastPathComponent().path)
+        _ = try staging.stage(Data([6]), named: "c", id: UUID())
+        _ = try staging.stage(Data([7]), named: "d", id: UUID())
+        #expect(!FileManager.default.fileExists(atPath: b.path))
+        #expect(throws: (any Error).self) { try staging.stage(Data(count: 5), named: "e", id: UUID()) }
+    }
+
+    @Test func quotaProtectsAnUploadWaitingForTransport() throws {
+        let root = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staging = HostFileStaging(root: root, maximumBytes: 2, maximumFiles: 1)
+        let pending = try staging.stageForPaste(Data([1]), named: "pending", id: UUID())
+        defer { withExtendedLifetime(pending) {} }
+        #expect(throws: HostFileStaging.StagingError.quotaExceeded) {
+            try staging.stage(Data([2]), named: "next", id: UUID())
+        }
+        let bytes = try Data(contentsOf: pending.url)
+        #expect(bytes == Data([1]))
+    }
+
     @Test("""
     @spec IOS-11.33: If a pane's shell cannot read the host's files, such as a pane relayed from another machine or one running in a dev container, then the host shall not advertise file uploads and shall reject one without writing a file or typing a path.
     """)

@@ -28,7 +28,7 @@ struct SidebarRefreshTests {
     }
 
     @Test("@spec LAYOUT-2.147: While a project's icon bytes remain unchanged, the application shall reuse its derived sidebar color and revision across refreshes and recalculate them when the icon changes.")
-    func iconMetadataIsReusedUntilBytesChange() throws {
+    func iconMetadataIsReusedUntilBytesChange() async throws {
         var computations = 0
         let controller = SidebarHostController(resolveAccent: { data in
             computations += 1
@@ -44,8 +44,16 @@ struct SidebarRefreshTests {
             let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
             return try #require(bitmap.representation(using: .png, properties: [:]))
         }
+        func waitResolved(_ entry: RepoEntry) async throws {
+            for _ in 0..<200 {
+                if controller.hasResolvedIcon(for: entry) { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("Timed out waiting for icon resolution")
+        }
         repo.iconOverride = .image(try png(.red))
         controller.refreshIcons([repo])
+        try await waitResolved(repo)
         let first = controller.project(for: repo, owner: owner)
         for _ in 0..<5 { #expect(controller.project(for: repo, owner: owner) == first) }
         #expect(computations == 1)
@@ -54,10 +62,12 @@ struct SidebarRefreshTests {
         controller.refreshIcons([repo])
         repo.iconOverride = currentOverride
         controller.refreshIcons([repo])
+        try await waitResolved(repo)
         #expect(controller.project(for: repo, owner: owner) == first,
                 "Restoring the same custom icon must supersede the pending automatic discovery")
         repo.iconOverride = .image(try png(.blue))
         controller.refreshIcons([repo])
+        try await waitResolved(repo)
         let changed = controller.project(for: repo, owner: owner)
         #expect(changed.iconRevision != first.iconRevision)
         #expect(changed.accentHex != first.accentHex)

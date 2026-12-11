@@ -486,7 +486,7 @@ struct AttentionFileHandoffTests {
         #expect(try handoff.consumeStops { _ in } == 1)
     }
 
-    @Test("@spec AGENT-3.38: When an agent reports a recap carrying a drawing of up to 16384 bytes, the application shall deliver that recap and its stopped turn through the file handoff.")
+    @Test("@spec AGENT-3.38: When an agent reports a recap carrying a valid drawing of up to 16384 bytes, the application shall deliver that recap and its stopped turn through the file handoff.")
     func largestDrawingSurvivesHandoff() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("graftty-attention-drawing-\(UUID().uuidString)")
@@ -494,8 +494,9 @@ struct AttentionFileHandoffTests {
         let handoff = AttentionFileHandoff(rootDirectory: root)
         let element = "<path d='M8 8h48' stroke='ink'/>"
         let open = "<svg viewBox='0 0 64 64'>", close = "</svg>"
-        let icon = open + String(repeating: element, count: (WorktreeDrawingSVG.maxBytes - open.utf8.count - close.utf8.count)
-            / element.utf8.count) + close
+        let padding = WorktreeDrawingSVG.maxBytes - (open + element + close).utf8.count
+        let icon = open + element + String(repeating: " ", count: padding) + close
+        #expect(icon.utf8.count == WorktreeDrawingSVG.maxBytes)
         #expect(try WorktreeDrawingSVG.validate(icon) == icon)
         var recap = AttentionRecap(title: "Parser cache", context: "Parsing dominates cold starts.",
                                    completed: "Cached parsed pages.", next: "Measure the warm path.", emoji: "🗃️")

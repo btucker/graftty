@@ -269,7 +269,7 @@ struct StaleWorktreeDismissalTests {
     }
 
     @MainActor
-    @Test func dismissalRechecksStaleStateBeforeRemoving() {
+    @Test func dismissalRechecksStaleStateBeforeRemoving() async {
         let worktree = WorktreeEntry(path: "/repo/wt", branch: "feature")
         let box = StateBox(AppState(repos: [
             RepoEntry(
@@ -279,7 +279,7 @@ struct StaleWorktreeDismissalTests {
             ),
         ]))
 
-        let dismissed = StaleWorktreeDismissal.dismiss(
+        let dismissed = await StaleWorktreeDismissal.dismiss(
             worktreeID: worktree.id,
             appState: Binding(
                 get: { box.value },

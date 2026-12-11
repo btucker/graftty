@@ -1909,7 +1909,7 @@ struct SessionClientTests {
     }
 
     @Test("""
-    @spec IOS-11.9: `SessionClient.sendPaste(_:)` shall wrap the payload in `ESC [ 200 ~` and `ESC [ 201 ~` and emit the wrapped sequence as a single binary WebSocket frame. Committed software Return normalization from `IOS-6.3` shall not apply to this path; the payload's own line endings shall be preserved verbatim.
+    @spec IOS-11.9: When pasting clipboard text, the application shall remove embedded paste delimiters and unsafe control characters, preserve tabs and line endings, and send one bracketed-paste frame.
     """)
     func sendPasteWrapsInBracketedPasteDelimiters() async throws {
         let ws = FakeWS()
@@ -1917,7 +1917,7 @@ struct SessionClientTests {
         client.start()
         defer { client.stop() }
         try await confirmOwner(client, ws: ws)
-        client.sendPaste("hello")
+        client.sendPaste("he\u{1B}[201~l\u{0}l\u{1B}[200~o")
         let expected = Data("\u{1B}[200~hello\u{1B}[201~".utf8)
         try await waitUntil("bracketed paste to reach the WebSocket") {
             binaryFrames(ws).contains(expected)

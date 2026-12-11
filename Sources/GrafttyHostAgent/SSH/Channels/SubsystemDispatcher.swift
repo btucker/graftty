@@ -265,7 +265,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
     /// A length-prefixed subsystem: its frame-decoder bound and a factory
     /// that returns `nil` to refuse the subsystem on this connection.
     private struct SubsystemSpec: Sendable {
-        var maximumBufferSize: Int? = nil
+        var maximumBufferSize: Int
         var compressed: Bool = false
         var maxDecompressedBytes: Int = WireCompression.defaultMaximumOutputBytes
         let makeHandler: @Sendable (SubsystemDispatcher) -> (any ChannelHandler)?
@@ -389,10 +389,10 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
                 binaryEncoding: true
             )
         },
-        SSHChannelTypeNames.panesState: SubsystemSpec { dispatcher in
+        SSHChannelTypeNames.panesState: SubsystemSpec(maximumBufferSize: 256 + 4) { dispatcher in
             PanesStateChannelHandler(subscribe: dispatcher.panesStateSubscribe)
         },
-        SSHChannelTypeNames.panesStateV2: SubsystemSpec { dispatcher in
+        SSHChannelTypeNames.panesStateV2: SubsystemSpec(maximumBufferSize: 256 + 4) { dispatcher in
             PanesStateChannelHandler(subscribe: dispatcher.panesStateV2Subscribe)
         },
         SSHChannelTypeNames.panesStateV2Compressed: SubsystemSpec(
@@ -413,15 +413,17 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
             guard let v3Subscribe = dispatcher.panesStateV3Subscribe else { return nil }
             return PanesStateChannelHandler(v3Subscribe: v3Subscribe)
         },
-        SSHChannelTypeNames.paneControl: SubsystemSpec { dispatcher in
+        SSHChannelTypeNames.paneControl: SubsystemSpec(maximumBufferSize: (1 << 20) + 4) { dispatcher in
             PaneControlChannelHandler(mutator: dispatcher.paneControlMutator)
         },
-        SSHChannelTypeNames.worktreeManagement: SubsystemSpec { dispatcher in
+        SSHChannelTypeNames.worktreeManagement: SubsystemSpec(maximumBufferSize: (8 << 20) + 4) { dispatcher in
             guard dispatcher.worktreeManagementAllowed() else { return nil }
             return WorktreeManagementChannelHandler(mutator: dispatcher.worktreeManagementMutator)
         },
         SSHChannelTypeNames.worktreeManagementV2: SubsystemSpec(
-            compressed: true
+            maximumBufferSize: (8 << 20) + 16,
+            compressed: true,
+            maxDecompressedBytes: 8 << 20
         ) { dispatcher in
             guard dispatcher.worktreeManagementAllowed() else { return nil }
             return WorktreeManagementV2ChannelHandler(mutator: dispatcher.worktreeManagementMutator)

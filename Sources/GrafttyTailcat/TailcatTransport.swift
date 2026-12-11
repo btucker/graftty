@@ -152,10 +152,21 @@ public final class TailcatPeer: @unchecked Sendable {
 
     /// `timeout` replaces the default 30-second limit when given.
     public func dial(port: UInt16, timeout: Duration? = nil) async throws -> TailcatPipe {
-        let nanoseconds = timeout.map { duration -> Int64 in
-            let (seconds, attoseconds) = duration.components
-            return seconds * 1_000_000_000 + attoseconds / 1_000_000_000
-        } ?? Runtime.defaultTimeout
+        let nanoseconds: Int64
+        if let timeout {
+            if timeout <= .zero {
+                nanoseconds = 1
+            } else {
+                let (seconds, attoseconds) = timeout.components
+                if seconds >= Int64.max / 1_000_000_000 {
+                    nanoseconds = Int64.max
+                } else {
+                    nanoseconds = max(1, seconds * 1_000_000_000 + attoseconds / 1_000_000_000)
+                }
+            }
+        } else {
+            nanoseconds = Runtime.defaultTimeout
+        }
         return try await Runtime.perform(timeout: nanoseconds) { [self] token in
             var handle: tc_handle = 0
             try Runtime.check(tc_client_dial(resource.handle, token, port, Int32(TC_TCP), &handle, nil))
@@ -198,11 +209,17 @@ public final class TailcatListener: @unchecked Sendable {
 /// After handing duplicates to NIO, close `file` so local SSH closure reaches
 /// the bridge. Retain the owning peer until the stream is finished.
 public final class TailcatPipe: @unchecked Sendable {
+    /// Socket send/receive buffer target (256 KiB) for the internal AF_UNIX
+    /// socketpair, overriding Darwin's 8 KiB default to match SSHChannelWindow's
+    /// 256 KiB packet size.
+    static let socketBufferSize: Int32 = 262_144
+    /// Per-direction SocketBridge staging buffer size (128 KiB).
+    static let bridgeStagingBufferSize: Int = 128 * 1024
+
     public let file: FileHandle
     private let bridge: SocketBridge
 
-    fileprivate init(_ handle: tc_handle) throws {
-        let resource = Resource(handle)
+    static func makeSocketPair() throws -> [Int32] {
         var sockets: [Int32] = [-1, -1]
         #if canImport(Darwin)
         let streamType = SOCK_STREAM
@@ -222,7 +239,24 @@ public final class TailcatPipe: @unchecked Sendable {
             _ = setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
             #endif
             _ = fcntl(socket, F_SETFD, FD_CLOEXEC)
+            configureSocketBuffer(socket, option: SO_SNDBUF, preferredSize: socketBufferSize)
+            configureSocketBuffer(socket, option: SO_RCVBUF, preferredSize: socketBufferSize)
         }
+        return sockets
+    }
+
+    private static func configureSocketBuffer(_ socket: Int32, option: Int32, preferredSize: Int32) {
+        for size in [preferredSize, 131_072, 65_536] {
+            var value = size
+            if setsockopt(socket, SOL_SOCKET, option, &value, socklen_t(MemoryLayout<Int32>.size)) == 0 {
+                return
+            }
+        }
+    }
+
+    fileprivate init(_ handle: tc_handle) throws {
+        let resource = Resource(handle)
+        let sockets = try Self.makeSocketPair()
         file = FileHandle(fileDescriptor: sockets[0], closeOnDealloc: true)
         bridge = SocketBridge(resource: resource, socket: sockets[1])
         bridge.start()
@@ -236,7 +270,7 @@ public final class TailcatPipe: @unchecked Sendable {
     deinit { bridge.stop() }
 }
 
-// Fixed 32 KiB staging in each direction on dedicated pump threads so long-lived
+// Fixed 128 KiB staging in each direction on dedicated pump threads so long-lived
 // blocking C reads/writes never starve DispatchQueue.global worker pools.
 // On clean local EOF, send a TCP FIN via tc_conn_close_write before teardown.
 private final class SocketBridge: @unchecked Sendable {
@@ -285,7 +319,7 @@ private final class SocketBridge: @unchecked Sendable {
         }
     }
     private func readTailcat() {
-        var buffer = [UInt8](repeating: 0, count: 32 * 1024)
+        var buffer = [UInt8](repeating: 0, count: TailcatPipe.bridgeStagingBufferSize)
         while true {
             var count = 0
             let status = buffer.withUnsafeMutableBytes {
@@ -306,7 +340,7 @@ private final class SocketBridge: @unchecked Sendable {
         }
     }
     private func writeTailcat() {
-        var buffer = [UInt8](repeating: 0, count: 32 * 1024)
+        var buffer = [UInt8](repeating: 0, count: TailcatPipe.bridgeStagingBufferSize)
         while true {
             let count = buffer.withUnsafeMutableBytes { readSocket(socket, $0.baseAddress, $0.count) }
             if count < 0 && errno == EINTR { continue }

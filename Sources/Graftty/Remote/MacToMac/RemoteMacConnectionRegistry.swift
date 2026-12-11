@@ -165,6 +165,8 @@ final class RemoteMacConnectionRegistry {
     private var portForwards: [ForwardKey: ForwardAttempt] = [:]
     private var entries: [RemoteMacIdentity: Entry] = [:]
     private var resumeSeeds: [RemoteDeviceID: PanesStateResumeSeed] = [:]
+    private var missingResumeSeedIDs: Set<RemoteDeviceID> = []
+    private var resumeSeedGenerations: [RemoteDeviceID: UInt64] = [:]
     private var resumeSeedSavedAt: [RemoteDeviceID: Date] = [:]
     private var suppressedResumeSaves: Set<RemoteDeviceID> = []
     private let snapshotCache: HostSnapshotCache
@@ -172,6 +174,7 @@ final class RemoteMacConnectionRegistry {
     private var failedPaneFeeds: [UUID: UUID] = [:]
     private var pendingPaneStores: [UUID: WorktreePanesStore] = [:]
     private var teamClients: [UUID: TeamChannelClient] = [:]
+    private var postConnectTasks: [UUID: [Task<Void, Never>]] = [:]
     private var reconnectOnTeamClose: Set<UUID> = []
     var canReconnectFromHost: @MainActor (RemoteMacIdentity) -> Bool = { _ in false }
     var onReconnectFromHost: @MainActor (Entry) async -> Void = { _ in }
@@ -189,6 +192,9 @@ final class RemoteMacConnectionRegistry {
     /// A direct-SSH runner reported a Tailcat endpoint, now saved; the owner
     /// switches the saved runner to Tailcat for later connections.
     var onTailcatEndpointLearned: @MainActor (RemoteMacIdentity) -> Void = { _ in }
+    /// A Mac host's signed Wake-on-LAN advertisement was saved asynchronously
+    /// after connect returned; the owner refreshes its wakeable-host set.
+    var onWakeOnLANLearned: @MainActor (RemoteMacIdentity) -> Void = { _ in }
     private let tailcat: TailcatRunnerAccess
     private let now: @Sendable () -> Date
 
@@ -332,6 +338,7 @@ final class RemoteMacConnectionRegistry {
                 try ensureCurrentAttempt(attemptID, identity: identity)
             }
             let entry: Entry
+            let refreshedPinnedHost: PinnedHost?
             if let legacyFactory {
                 entry = try await legacyFactory(
                     remoteMac,
@@ -339,14 +346,17 @@ final class RemoteMacConnectionRegistry {
                     replacingExistingHostConnection,
                     allowsWake
                 )
+                refreshedPinnedHost = nil
             } else {
-                entry = try await dial(
+                let dialed = try await dial(
                     remoteMac: remoteMac,
                     identity: identity,
                     attemptID: attemptID,
                     replacingExistingHostConnection: replacingExistingHostConnection,
                     allowsWake: allowsWake
                 )
+                entry = dialed.entry
+                refreshedPinnedHost = dialed.refreshedPinnedHost
             }
             do {
                 try ensureCurrentAttempt(attemptID, identity: identity)
@@ -364,6 +374,9 @@ final class RemoteMacConnectionRegistry {
             persistResumeSeedIfAvailable(from: entry, forceDisk: true)
             broadcastDirectDeviceIDs()
             Task { await self.openTeamChannel(for: entry) }
+            if let refreshedPinnedHost {
+                schedulePostConnectQueries(for: entry, refreshedPinnedHost: refreshedPinnedHost)
+            }
             return entry
         }
         inFlight[identity] = InFlightAttempt(
@@ -426,6 +439,9 @@ final class RemoteMacConnectionRegistry {
         sessionName: String,
         preferPaged: Bool = MacPagedTerminalRenderer.isSupported,
         initialGrid: DisplayGrid? = nil,
+        hello: TerminalAttachHello? = nil,
+        visibility: TerminalVisibility? = nil,
+        resume: TerminalResumeCursor? = nil,
         passThroughBinaryPaging: Bool = false
     ) async throws -> any WebSocketClient & Sendable {
         guard let entry = entries[identity] else {
@@ -435,9 +451,9 @@ final class RemoteMacConnectionRegistry {
             sessionName: sessionName,
             preferPaged: preferPaged,
             initialGrid: initialGrid,
-            hello: nil,
-            visibility: nil,
-            resume: nil,
+            hello: hello,
+            visibility: visibility,
+            resume: resume,
             passThroughBinaryPaging: passThroughBinaryPaging
         )
     }
@@ -511,7 +527,7 @@ final class RemoteMacConnectionRegistry {
         attemptID: UUID,
         replacingExistingHostConnection: Bool,
         allowsWake: Bool
-    ) async throws -> Entry {
+    ) async throws -> (entry: Entry, refreshedPinnedHost: PinnedHost) {
         if remoteMac.transport == .directSSH, remoteMac.directEndpoint == nil {
             throw ConnectionError.missingDirectEndpoint(identity)
         }
@@ -533,16 +549,6 @@ final class RemoteMacConnectionRegistry {
             do {
                 try await direct.connect(host: endpoint.host, port: endpoint.port)
                 try ensureCurrentAttempt(attemptID, identity: identity)
-                // An updated runner also listens on Tailcat; move to it from now on.
-                if pinnedHost.kind == .linux, let learned = await tailcat.query(direct) {
-                    try ensureCurrentAttempt(attemptID, identity: identity)
-                    do {
-                        try tailcat.saveEndpoint(learned, identity.fingerprint)
-                        onTailcatEndpointLearned(identity)
-                    } catch {
-                        NSLog("[Graftty] could not save a runner's Tailcat endpoint; it stays on direct SSH")
-                    }
-                }
                 var refreshed = pinnedHost
                 refreshed.lastConnectedAt = now()
                 connection = direct
@@ -623,14 +629,6 @@ final class RemoteMacConnectionRegistry {
                 throw ConnectionError.paneEnvironmentUnavailable(identity)
             }
             if let pinnedHostUpdater {
-                // Saved before connect returns, so the model's wakeable-host
-                // refresh right after it already sees a just-paired Mac.
-                if refreshedPinnedHost.kind == .mac {
-                    let advertisement = await TailcatHostDialer.queryWakeOnLAN(on: connection, pinnedHost: refreshedPinnedHost)
-                    // A cancelled query also returns nil; never save for a stale attempt.
-                    try ensureCurrentAttempt(attemptID, identity: identity)
-                    if let advertisement { refreshedPinnedHost.wakeOnLAN = advertisement }
-                }
                 try TailcatHostDialer.persistRefreshedPin(refreshedPinnedHost, using: pinnedHostUpdater) { error in
                     NSLog(
                         "[Graftty] connected to remote host, but could not persist metadata: %@",
@@ -639,7 +637,7 @@ final class RemoteMacConnectionRegistry {
                 }
             }
 
-            return Entry(
+            let entry = Entry(
                 id: attemptID,
                 identity: identity,
                 remoteMac: remoteMac,
@@ -647,6 +645,7 @@ final class RemoteMacConnectionRegistry {
                 connection: connection,
                 paneEnvironment: environment
             )
+            return (entry: entry, refreshedPinnedHost: refreshedPinnedHost)
         } catch {
             paneFeedTokens[attemptID] = nil
             await paneEnvironment?.close()
@@ -789,8 +788,23 @@ final class RemoteMacConnectionRegistry {
         return sidebar
     }
 
-    func resumeSeed(for deviceID: RemoteDeviceID) -> PanesStateResumeSeed? {
-        resumeSeeds[deviceID] ?? snapshotCache.loadResumeState(for: deviceID)
+    func resumeSeed(for deviceID: RemoteDeviceID) async -> PanesStateResumeSeed? {
+        if let cached = resumeSeeds[deviceID] { return cached }
+        if missingResumeSeedIDs.contains(deviceID) { return nil }
+        let generation = resumeSeedGenerations[deviceID, default: 0]
+        let cache = snapshotCache
+        let loaded = await Task.detached(priority: .utility) {
+            cache.loadResumeState(for: deviceID)
+        }.value
+        guard resumeSeedGenerations[deviceID, default: 0] == generation else {
+            return resumeSeeds[deviceID]
+        }
+        if let loaded {
+            resumeSeeds[deviceID] = loaded
+            return loaded
+        }
+        missingResumeSeedIDs.insert(deviceID)
+        return nil
     }
 
     func currentDirectDeviceIDs(excluding deviceID: RemoteDeviceID) -> [RemoteDeviceID] {
@@ -832,6 +846,8 @@ final class RemoteMacConnectionRegistry {
     func clearResumeSeed(for deviceID: RemoteDeviceID) {
         suppressedResumeSaves.insert(deviceID)
         resumeSeeds[deviceID] = nil
+        missingResumeSeedIDs.remove(deviceID)
+        resumeSeedGenerations[deviceID, default: 0] &+= 1
         resumeSeedSavedAt[deviceID] = nil
     }
 
@@ -844,6 +860,8 @@ final class RemoteMacConnectionRegistry {
             guard let seed = await store.currentResumeSeed, let self else { return }
             guard !self.suppressedResumeSaves.contains(deviceID) else { return }
             self.resumeSeeds[deviceID] = seed
+            self.missingResumeSeedIDs.remove(deviceID)
+            self.resumeSeedGenerations[deviceID, default: 0] &+= 1
             let timestamp = nowProvider()
             let shouldWriteDisk = forceDisk
                 || timestamp.timeIntervalSince(self.resumeSeedSavedAt[deviceID] ?? .distantPast) >= 30
@@ -919,7 +937,63 @@ final class RemoteMacConnectionRegistry {
         }
     }
 
+    private func schedulePostConnectQueries(
+        for entry: Entry,
+        refreshedPinnedHost: PinnedHost
+    ) {
+        let identity = entry.identity
+        let entryID = entry.id
+        var tasks: [Task<Void, Never>] = []
+
+        // An updated direct-SSH Linux runner also listens on Tailcat; learn its
+        // endpoint asynchronously after connect returns so cold connect skips the RTT.
+        if entry.remoteMac.transport == .directSSH, refreshedPinnedHost.kind == .linux {
+            let tailcat = self.tailcat
+            let task = Task { @MainActor [weak self] in
+                guard let learned = await tailcat.query(entry.connection) else { return }
+                guard !Task.isCancelled, let self, self.entries[identity]?.id == entryID else { return }
+                do {
+                    try tailcat.saveEndpoint(learned, identity.fingerprint)
+                    self.onTailcatEndpointLearned(identity)
+                } catch {
+                    NSLog("[Graftty] could not save a runner's Tailcat endpoint; it stays on direct SSH")
+                }
+            }
+            tasks.append(task)
+        }
+
+        // Request signed Wake-on-LAN addresses asynchronously after connect
+        // returns (matching Mobile) to avoid blocking cold connect by 3 RTTs.
+        if let pinnedHostUpdater, refreshedPinnedHost.kind == .mac {
+            let task = Task { @MainActor [weak self] in
+                let advertisement = await TailcatHostDialer.queryWakeOnLAN(
+                    on: entry.connection,
+                    pinnedHost: refreshedPinnedHost
+                )
+                guard !Task.isCancelled, let self, self.entries[identity]?.id == entryID,
+                      let advertisement else { return }
+                var updated = refreshedPinnedHost
+                updated.wakeOnLAN = advertisement
+                do {
+                    try TailcatHostDialer.persistRefreshedPin(updated, using: pinnedHostUpdater) { error in
+                        NSLog(
+                            "[Graftty] connected to remote host, but could not persist wake-on-LAN metadata: %@",
+                            String(describing: error)
+                        )
+                    }
+                    self.onWakeOnLANLearned(identity)
+                } catch {}
+            }
+            tasks.append(task)
+        }
+
+        if !tasks.isEmpty {
+            postConnectTasks[entryID] = tasks
+        }
+    }
+
     private func close(_ entry: Entry) async {
+        postConnectTasks.removeValue(forKey: entry.id)?.forEach { $0.cancel() }
         paneFeedTokens[entry.id] = nil
         failedPaneFeeds[entry.id] = nil
         let pendingStore = pendingPaneStores.removeValue(forKey: entry.id)
@@ -935,8 +1009,11 @@ final class RemoteMacConnectionRegistry {
         teamClients.removeValue(forKey: entry.id)?.close()
         await entry.connection.setOnStateChange(nil)
         if !suppressedResumeSaves.contains(entry.identity.id),
-           let seed = await entry.paneEnvironment.worktreePanesStore?.currentResumeSeed {
+           let seed = await entry.paneEnvironment.worktreePanesStore?.currentResumeSeed,
+           !suppressedResumeSaves.contains(entry.identity.id) {
             resumeSeeds[entry.identity.id] = seed
+            missingResumeSeedIDs.remove(entry.identity.id)
+            resumeSeedGenerations[entry.identity.id, default: 0] &+= 1
             let deviceID = entry.identity.id
             let cache = snapshotCache
             resumeSeedSavedAt[deviceID] = now()

@@ -790,6 +790,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-8.14** When a terminal selection starts mid-line, the application shall include the starting column when checking whether the next word fits on the first row, while preserving paragraph, item, and code boundaries.
 
+**TERM-8.15** When a terminal clipboard write requires confirmation, the application shall discard it before changing the pasteboard.
+
 ### TERM-9.x
 
 **TERM-9.1** When the user activates "Reload Ghostty Config"
@@ -1016,7 +1018,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-12.82** When peers negotiate binary-v2 terminal paging, PagedTerminalBinary shall compress checkpoint and page payloads, decode both v1 and v2 frames losslessly, and reject decompressed payloads exceeding paging limits.
 
-**TERM-12.83** When a terminal client reports `visibility(.hidden)`, the host shall pause live PTY output streaming and replay only missed bytes on returning to `visible`; when `visibility(.preview)` is active, the host shall suppress raw live PTY streaming and throttle updates to compact viewport checkpoints.
+**TERM-12.83** When a terminal client reports `visibility(.hidden)`, the host shall pause live PTY output streaming and replay only missed bytes on returning to `visible`; when `visibility(.preview)` is active, the host shall suppress raw live PTY streaming, throttle updates to delta bytes when missed output is small and fall back to compact viewport checkpoints on overflow or above threshold, and replay missed delta bytes on returning to `visible` before forcing a full checkpoint.
 
 **TERM-12.84** When a client pipelines two or more history page requests in flight on a paged terminal channel, `TerminalSessionHandler` shall forward them in strict FIFO order without dropping concurrent requests and deliver each page back to the client.
 
@@ -3054,7 +3056,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.8** When the user taps Paste in the long-press menu, the application shall upload a clipboard image when present, otherwise send non-empty clipboard text as bracketed paste; an empty clipboard shall be a silent no-op.
 
-**IOS-11.9** `SessionClient.sendPaste(_:)` shall wrap the payload in `ESC [ 200 ~` and `ESC [ 201 ~` and emit the wrapped sequence as a single binary WebSocket frame. Committed software Return normalization from `IOS-6.3` shall not apply to this path; the payload's own line endings shall be preserved verbatim.
+**IOS-11.9** When pasting clipboard text, the application shall remove embedded paste delimiters and unsafe control characters, preserve tabs and line endings, and send one bracketed-paste frame.
 
 **IOS-11.10** When the user selects or clears text in one mobile terminal pane, the application shall leave the selection of every other pane unchanged.
 
@@ -3108,6 +3110,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.36** When a paste or drop on the mobile terminal saves files on the device, the application shall hand them to the pane's host instead of typing their device paths, discarding them when no host takes them.
 
+**IOS-11.37** When an upload would exceed the host staging byte or file quota, the host shall evict the oldest complete uploads before writing the new one.
+
+**IOS-11.38** While file and image uploads are in flight, the host shall reserve their declared byte counts against one shared budget until the corresponding buffers are released.
+
 ### IOS-12.x
 
 **IOS-12.1** When graftty open offers a regular file, the application shall retain a bounded temporary snapshot scoped to the caller's worktree and allow paired clients to retrieve only that offered snapshot in bounded chunks.
@@ -3122,7 +3128,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-12.6** If a browser tunnel cannot connect before its deadline, then the application shall fail that browser connection without disconnecting terminal panes sharing the host transport.
 
-**IOS-12.7** When an offered file has a native Quick Look preview, the application shall show it with Quick Look; otherwise, it shall present the system sharing and Open In interface.
+**IOS-12.7** When displaying an offered file, the application shall use the sandboxed document viewer for HTML and Markdown, Quick Look for other supported files, and the system sharing interface for other file types.
 
 **IOS-12.8** When graftty open runs in a pane led by GrafttyMobile, the host shall offer its resource to mobile; when Mac or another client leads or no pane session is supplied, the host shall open it with macOS.
 
@@ -3878,7 +3884,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **EDITOR-1.4** If the cmd-clicked target carries a `:line(:col)` suffix, the application shall strip the suffix before resolving the path, and shall pass the line number to known CLI editors using `+<line>`.
 
-**EDITOR-1.5** If the cmd-clicked target is not a file path, the application shall open it via NSWorkspace (preserving existing handling for `http(s)`, `mailto:`, `ssh:`, and other URL schemes).
+**EDITOR-1.5** When dispatching a terminal link to a URL handler, the application shall allow only HTTP, HTTPS and mailto schemes.
 
 **EDITOR-1.6** If the cmd-clicked target resolves to a path that does not exist on disk, the application shall emit a system beep and not open anything.
 
@@ -3886,7 +3892,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **EDITOR-1.8** If `$EDITOR` is unset, the application shall fall back to `vi`.
 
-**EDITOR-1.9** When the user cmd-clicks a binary file path in a terminal pane, the application shall open the file with its system default app, equivalent to `open <file>`, without creating an editor pane.
+**EDITOR-1.9** When a terminal link targets a local binary document, the application shall route the document to its default app and reveal executable or active targets before default-app dispatch.
 
 **EDITOR-1.10** When a native terminal restores a snapshot containing an OSC 7 working-directory URI, the application shall resolve local relative file links without aborting, preserve absolute and OSC8 link activation, and remain usable after repeated restoration.
 
@@ -3897,6 +3903,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **EDITOR-1.13** If the login-shell probe exceeds its timeout, then the application shall kill the shell with SIGKILL, because an interactive shell ignores SIGTERM.
 
 **EDITOR-1.14** While login-shell rc files run, the application shall give them and the jobs they start /dev/null as stdout and write the probed value to a private result file only from the final command, so a profile background job can never hold or grow the result capture.
+
+**EDITOR-1.15** While a terminal pane is relayed from another host, the application shall allow web and mail links and reject local paths before filesystem access.
 
 ## REMOTE — Secure Remote Access
 
@@ -3930,7 +3938,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-2.12** When connecting to a paired host with verified wake addresses on a reachable local subnet, the client shall attempt a wake and make at most three Tailcat dial attempts, while preserving authentication and cancellation.
 
-**REMOTE-2.13** When the Mac application connects to a paired Mac host, it shall request the host's separately signed wake addresses and save them with the refreshed pin before reporting the connection ready.
+**REMOTE-2.13** When the Mac application connects to a paired Mac host, it shall return the ready connection without blocking on wake-address discovery and shall asynchronously request the host's separately signed wake addresses and save them with the refreshed pin while the connection remains current.
 
 **REMOTE-2.14** When a paired host supplies verified wake addresses, the client shall retain them across launches, while existing saved hosts without wake metadata shall continue to decode.
 
@@ -4042,6 +4050,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-6.22** If the client observes a panes-state SSH child close after subsystem acceptance and before open completes, then open shall fail regardless of when the close callback runs.
 
+**REMOTE-6.23** While a panes-state channel is unwritable, the host shall coalesce keepalive replies and send one pong when writability returns.
+
 ### REMOTE-7.x — pane_control Channel
 
 **REMOTE-7.1** When a client opens a channel with `channel_type: "pane_control"` over an authenticated `RemoteHostConnection`, the host shall accept the channel only when the requesting trusted peer holds the `terminal_control` capability.
@@ -4071,6 +4081,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-8.5** While accepting a remote attach, the host shall negotiate SSH transport protection from swift-nio-ssh's bundled AEAD ciphers (`aes256-gcm@openssh.com`, `aes128-gcm@openssh.com`) and shall not negotiate any weak or legacy cipher.
 
 **REMOTE-8.6** When a paired connection starts with a classical SSH key exchange, the application shall keep the connection available and identify the classical exchange in its host list.
+
+**REMOTE-8.7** When a connection reaches five authentication attempts rejected by the Graftty delegate, the host shall terminate its sign-in and reject subsequent requests.
+
+**REMOTE-8.8** While SSH connections await authentication, the host shall track them under a separate limit and release a pending slot on authentication or disconnect.
 
 ### REMOTE-9.x
 
@@ -4127,6 +4141,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-9.27** When an SSH terminal attachment starts, the host shall pass the attached display owner's grid to the terminal factory, or the requesting client's PTY grid when there is no owner, before the factory can create a zmx session.
 
 **REMOTE-9.28** When a terminal client opens an SSH session with a known viewport, the application shall send that grid in the initial PTY request before shell startup, including after paging falls back to legacy attachment.
+
+**REMOTE-9.29** When a paged-v3 terminal receives a control frame before its attach request, the host shall close the child channel.
+
+**REMOTE-9.30** While a paged-v3 terminal attach is pending, the host shall accept at most sixteen trailing control frames and one MiB of trailing wire data.
 
 ### REMOTE-10.x
 
@@ -5032,7 +5050,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-33.14** If a Tailcat runner cannot be dialed, then the application shall report it unreachable without trying another transport.
 
-**REMOTE-33.15** When a direct-SSH runner reports a Tailcat endpoint, the application shall save it and use Tailcat for later connections.
+**REMOTE-33.15** When a direct-SSH runner reports a Tailcat endpoint, the application shall save it asynchronously after registering the connection and use Tailcat for later connections.
 
 **REMOTE-33.16** When SSH setup finishes on a runner that reports a Tailcat endpoint, the application shall save the runner with the Tailcat transport and keep its OpenSSH destination for updates.
 
@@ -5228,15 +5246,33 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-36.11** When a client sends `pause` and later sends `resume(incarnation, mutationEpoch, lastSeq)` either on the same channel or across a brief reconnect via `TerminalAttachRequest`, the host shall replay only the missed PTY bytes when `(incarnation, mutationEpoch)` matches within the delta buffer without re-sending a full checkpoint.
 
-**REMOTE-36.12** Before feeding `WireDeflateStream`, the terminal host shall coalesce small outbound PTY writes over a 12–16 ms window and flush immediately upon synchronized-output ESU (`\x1b[?2026l`), reaching 32 KiB, or hitting an ordering barrier, reducing packet count by at least 5x during high-frequency spinner bursts.
+**REMOTE-36.12** Before feeding `WireDeflateStream`, the terminal host shall flush leading-edge and recent-input PTY output immediately, coalesce rapid follow-up writes over a 12–16 ms window (and use a zero coalesce window on relayed streams), and flush immediately upon synchronized-output ESU (`\x1b[?2026l`), reaching 32 KiB, or hitting an ordering barrier, reducing packet count by at least 5x during high-frequency spinner bursts.
 
 **REMOTE-36.13** When a Mac relay forwards compressed `PagedTerminalBinary` checkpoints and pages between peers sharing the same binary paging version, `RelayedPagedTerminalStream` and `TerminalSessionHandler` shall forward the opaque compressed wire bytes without inflating or re-encoding the payload.
 
 **REMOTE-36.14** When `TerminalSessionClient.closeAfterPause(flushTimeout:)` runs immediately before the parent SSH connection closes, the client shall flush `.pause` ahead of channel close within the bounded timeout so the host parks the warm stream in `TerminalWarmSessionStore` and replays only missed delta bytes on reconnect.
 
-**REMOTE-36.15** When a host revokes a peer, it shall evict warm streams registered while closing that peer's transport.
+**REMOTE-36.15** When a Mac viewer opens a remote terminal with a bundled hello, RemoteTerminalSurfaceBackend shall skip redundant sendHello, recognize ownership for the bundled client ID, track streamSync and resumeAck stream cursors, and call closeAfterPause when suspending for fast-resume.
 
-**REMOTE-36.16** When a peer resumes a parked terminal, the host shall require the pane or outward relay alias to remain registered.
+**REMOTE-36.16** When a Mac selects a remote worktree, the viewer shall attach SSH terminal sessions lazily for visible panes rather than unmounted gallery tabs or closed-drawer shells, and shall thread initial bundled hello and visibility into each remote terminal open.
+
+**REMOTE-36.17** While switching between remote worktrees or to local worktrees on Mac, the viewer shall retain a bounded LRU of recent remote worktree surfaces transitioned to hidden visibility instead of destroying them immediately, and on eviction or sleep shall call closeAfterPause and retain each pane's resume cursor for fast reattachment.
+
+**REMOTE-36.18** When a Mac connects to a remote host, RemoteMacPaneEnvironment.build shall open PanesStateSubscription and PaneControlClient concurrently and clean up any opened channel if its sibling fails.
+
+**REMOTE-36.19** While the main thread is busy, RemoteTerminalSurfaceBackend shall keep delivering remote paged binary output off the main actor straight to the surface without waiting for a main-actor turn, and RelayedPagedEventBuffer shall enqueue and dequeue relay items in O(1) time via a circular buffer.
+
+**REMOTE-36.20** When TailcatPipe creates its internal AF_UNIX socketpair, the application shall configure SO_SNDBUF and SO_RCVBUF to 262,144 bytes on both ends and use at least a 64 KiB SocketBridge staging buffer.
+
+**REMOTE-36.21** When a cached warm Tailcat peer stalls on dial, the pool shall time out within the short warm-peer timeout and replace it with a fresh peer; concurrent cold dials for the same address shall deduplicate makePeer; and network path transitions or system wake shall evict cached warm peers without evicting on the initial path snapshot.
+
+**REMOTE-36.22** When TailcatHostDialer sends Wake-on-LAN packets before dialing, it shall bypass cached warm peers and apply progressive per-attempt dial timeouts across Wake-on-LAN retries.
+
+**REMOTE-36.23** When CompressedFrameCodec encodes and decodes frames on a channel, it shall reuse per-channel deflate and inflate z_stream instances across frames, operate directly on ByteBuffers, and fast-bypass deflate for payloads starting with pre-compressed binary magic headers.
+
+**REMOTE-36.24** When a host revokes a peer, it shall evict warm streams registered while closing that peer's transport.
+
+**REMOTE-36.25** When a peer resumes a parked terminal, the host shall require the pane or outward relay alias to remain registered.
 
 ### REMOTE-37.x
 
@@ -5255,6 +5291,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-37.7** When RemoteWorktreeRelayRouter promotes snapshots with excludingDeviceIDs and updateRoutes disabled, it shall omit excluded remote Macs without clobbering existing alias routes, and MultiHostFeedState shall report live directly-connected device IDs.
 
 **REMOTE-37.8** When `PanesStateChannelClient.open()` opens a `panes-state-v3` channel, the client shall pipeline `.hello` on the same event-loop turn as `SubsystemRequest` while still surfacing `subsystemRejected` on older hosts, and `DirectSSHHostConnection` shall cache negotiated capability tiers for `panesState`, `agentChatV2`, and `chromeTabs` so subsequent opens skip rejected subsystems.
+
+**REMOTE-37.9** When a viewer advertises peer IDs absent from host relay data, the broker shall omit them from shared snapshot fetch exclusions.
 
 ## CHROME — Dedicated Chrome tabs
 
@@ -5460,7 +5498,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IMAGE-1.14** While the native preview tray toolbar is visible, the application shall hide single-file navigation and keep available file selection, Open and Close controls legible and reachable in both wide and narrow panes.
 
-**IMAGE-1.15** When the user selects Open from a native preview tray, the application shall open the selected original file in its default application and display launch errors without dismissing the collection.
+**IMAGE-1.15** When the user selects Open from a native preview tray, the application shall open a permitted snapshot in its default application, block executable content and downloaded HTML, and display launch errors without dismissing the collection.
 
 **IMAGE-1.16** When the user drags the image tray header, corner grip, or bottom edge, the application shall move or resize the tray within the terminal content bounds while retaining usable controls and an unobscured terminal region, without resizing the terminal grid.
 
@@ -5556,6 +5594,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.27** When a Mac preview renders Markdown, the application shall use Ghostty's configured font size for proportional prose, use the configured terminal font families for fenced code, and highlight syntax for recognized language tags.
 
+**PREVIEW-1.28** When a pane previews files or reloads their contents, the host shall restrict reads to regular files inside the originating worktree and exclude Graftty private state.
+
+**PREVIEW-1.29** When the Mac stores a downloaded preview, it shall quarantine the file and block external launch of active content.
+
 ### PREVIEW-2.x
 
 **PREVIEW-2.1** When file preview offers arrive on mobile, the application shall select the latest preview for its owning pane and device, recognize legacy image intent, and exclude both from Browser resources.
@@ -5587,6 +5629,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PREVIEW-2.14** When a mobile preview displays HTML, the application shall allow the user to select a word in the rendered document and copy it.
 
 **PREVIEW-2.15** When a mobile preview collection includes a Markdown file, the application shall render it as a selectable document using the host's Ghostty colors and font size, use the configured terminal font families for fenced code, and highlight syntax for recognized language tags.
+
+**PREVIEW-2.16** When retaining preview history, the host shall expire collections after seven days, retain at most 32 per worktree and 128 globally within 256 MiB, and remove a deleted worktree's offers and files.
 
 ### PREVIEW-3.x
 
@@ -5710,7 +5754,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.37** When an Attention report carries a drawing that fails validation, the CLI shall reject the report with the specific reason before staging it.
 
-**AGENT-3.38** When an agent reports a recap carrying a drawing of up to 16384 bytes, the application shall deliver that recap and its stopped turn through the file handoff.
+**AGENT-3.38** When an agent reports a recap carrying a valid drawing of up to 16384 bytes, the application shall deliver that recap and its stopped turn through the file handoff.
 
 **AGENT-3.39** When an agent reports a need with a catch-up, the application shall retain the catch-up, limited to 600 characters and allowing line breaks, while decoding older recaps without one.
 
@@ -5745,6 +5789,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-3.54** When an Antigravity session exports ANTIGRAVITY_CONVERSATION_ID, the application shall derive the same canonical report identity from it that a registered presence record carries and scope pane ownership to that conversation.
 
 **AGENT-3.55** When the application reads an Attention event, report, or context snapshot, it shall accept only a bounded regular file opened beneath its private handoff directory.
+
+**AGENT-3.56** When validating a worktree drawing, the application shall limit it to 256 elements, 16 levels, eight nested transparency layers, a single root canvas and bounded geometry and dash patterns.
 
 ### AGENT-4.x
 
@@ -6928,6 +6974,30 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.68** When the headless host refreshes a non-shallow repository, it shall reuse the combined remote-branch ref snapshot and commit-derived stats cache across unchanged tips instead of probing each worktree's upstream ref or recounting unchanged commits.
 
+**PERF-1.69** When PinnedHostStore reads an unchanged store file, the application shall serve lookups from a stat(2)-validated in-memory cache without re-reading disk and shall immediately reload when the file changes externally.
+
+**PERF-1.70** When SSHUserAuthDelegate handles a public-key auth request on a cold TrustedPeerStore cache over a live NIO event loop, the host shall execute the blocking store lookup off the event loop and serve subsequent warm lookups from cache without disk reads.
+
+**PERF-1.71** While a host is already live in MultiHostFeedState, when a single-host delta updates rows with unchanged identities and relay depths, the application shall update deliveries in-place without a full multi-host rebuild and short-circuit identical frames.
+
+**PERF-1.72** While a paired host remains live in MultiHostFeed, subsequent panes-state deltas from that host shall not invalidate observers of liveHostIDs, and state-change callbacks shall debounce rapid deltas.
+
+**PERF-1.73** When RemoteWorktreeRelayRouter promotes snapshots across repeated projections or single-host updates, the application shall memoize HMAC-SHA256 relay aliases and reuse cached promoted rows for unchanged hosts, evicting a host's caches when it disconnects.
+
+**PERF-1.74** When ProjectIconCache processes a fetched icon, the application shall verify its SHA-256 revision and encode its thumbnail off @MainActor and report needsLoad as false once resolved.
+
+**PERF-1.75** When WorktreeDrawingCache caches a remote PNG, the application shall decode and re-encode it off @MainActor, and when caching a locally rendered SVG PNG, it shall store the bytes directly without redundant ImageIO re-encoding.
+
+**PERF-1.76** When DiskRevisionCache writes entries within its capacity, the application shall avoid scanning the cache directory on every write while still evicting the oldest entries once capacity is exceeded.
+
+**PERF-1.77** When RemoteMacsModel.notificationProjectIdentity resolves a notification whose project icon revision is already cached in ProjectIconCache, the application shall return the cached thumbnail without sending a remote icon RPC.
+
+**PERF-1.78** When RemoteMacConnectionRegistry loads a missing HostSnapshotCache resume seed, it shall read off @MainActor and cache the negative hit until a seed is cleared or recorded.
+
+**PERF-1.79** When SidebarHostController loads remote SVG worktree drawings, it shall render locally and cache the PNG without redundant re-encoding, and skip already-cached revisions on subsequent refreshes.
+
+**PERF-1.80** When TrustedPeerStore reads an unchanged store file, the application shall serve lookups from a stat(2)-validated in-memory cache without re-reading disk and shall immediately reload when the file changes externally.
+
 ## PORTS — PORTS
 
 ### PORTS-1.x
@@ -7331,6 +7401,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **SSH-1.23** When a user runs the standalone iPhone Tailcat check, the application shall verify an echo between two on-device peers and report the route and elapsed echo time.
 
 **SSH-1.24** If an SSH client repeats a shell request on a terminal channel that is attaching or attached, then the host shall refuse the repeat and keep the one existing attachment.
+
+**SSH-1.25** When a typed request channel has four unfinished mutations, the host shall close that child on the next request.
+
+**SSH-1.26** While multiplexed RPCs are unfinished, the host shall admit new requests only within the remaining decompressed byte budget and return each reservation when its response completes.
 
 ## TEST — TEST
 
