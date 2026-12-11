@@ -145,16 +145,16 @@ Preserve full backward compatibility with older Mac hosts and Mobile clients via
   - While `turnState == .active`:
     - Show a compact **Live Status Strip** directly above the composer: subtle active pulse + current step label (or `"Working…"`) + **`Stop`** button (`accessibilityLabel("Stop turn")`).
     - Show the **Pending Queue Tray** when `!model.queuedMessages.isEmpty`: compact 1-line rows showing each queued message with **`Steer now`** (promote), **`Edit`** (`↑`), and **`×`** (cancel).
-    - Composer primary action adapts cleanly:
+    - Composer primary action adapts cleanly (never using the word `"steer"` in user-facing UI):
       - When `turnState == .idle`: standard Send button (`↑`).
-      - When `turnState == .active`: amber/accent **Steer** button (`↵`) + compact **Queue** button (`⌥↵`).
+      - When `turnState == .active`: amber/accent **`Send now`** button (`↵`) + compact **`Queue`** button (`⌥↵`).
     - Hardware keyboard handling in `handle(_ press:)`:
       - `Enter` (no Shift, no Option): `send(mode: .steer)`.
       - `Option+Enter` (`⌥↵`): `queue()`.
-      - `Up Arrow` when `draft.isEmpty` and `!model.queuedMessages.isEmpty` and slash menu closed: pull last queued message into `draft` for editing!
+      - `Up Arrow` when `draft.isEmpty` and `!model.queuedMessages.isEmpty` and slash menu closed: pull last queued message into `draft` for editing (preserving any existing draft on button recall)!
       - `Escape` when slash menu closed, `draft.isEmpty`, and `turnState == .active`: `interrupt()`.
 - `AgentChatTranscriptView`:
-  - When `item.kind == .user` and `item.isSteer == true`, render a subtle warm-accent left border and quiet `"Steered"` label above the message so mid-turn course corrections stand out cleanly in history.
+  - When `item.kind == .user` and `item.isSteer == true`, render a subtle warm-accent left border and quiet `"Sent while working"` label above the message so mid-turn redirects stand out cleanly in history.
 
 ### 6. Live Visual Progress Skill Guidance
 
