@@ -140,6 +140,8 @@ jobs:
     # stall before sending the first artifact chunk.
     runs-on: macos-26
     timeout-minutes: 120
+    outputs:
+      artifact-available: ${{ steps.upload.outcome == 'success' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -204,22 +206,17 @@ jobs:
         # Dereference the cache links; artifacts drop file modes, tar keeps them.
         run: tar -chf "$RUNNER_TEMP/native-deps.tar" -C .deps .
 
+      # The platform jobs can prepare the same pinned inputs locally if the
+      # upload stalls. The build and compatibility checks above must still pass.
       - name: Upload native dependencies
         id: upload
-        uses: actions/upload-artifact@v4
         continue-on-error: true
-        with: &native_deps_upload
+        uses: actions/upload-artifact@v4
+        with:
           name: native-deps
           path: ${{ runner.temp }}/native-deps.tar
           retention-days: 3
           if-no-files-found: error
-          overwrite: true
-
-      # Retry the same tarball if the transfer stalls after the native gates pass.
-      - name: Retry native dependency upload
-        if: steps.upload.outcome == 'failure'
-        uses: actions/upload-artifact@v4
-        with: *native_deps_upload
 
   macos-build-and-test:
     # Hosted Xcode 27 avoids the single-capacity self-hosted runner queue.
@@ -255,7 +252,7 @@ jobs:
 
       - uses: ./.github/actions/native-deps
         with:
-          download: 'true'
+          download: ${{ needs.native-deps.outputs.artifact-available }}
       - name: Cache SwiftPM dependencies
         uses: actions/cache@v4
         with:
@@ -350,8 +347,8 @@ jobs:
     # that skip does not propagate past a successful native-deps job.
     if: ${{ !cancelled() && needs.native-deps.result == 'success' }}
     runs-on: xcode-27
-    # Leave thirty minutes for the build, simulator boot, and result upload.
-    timeout-minutes: 70
+    # Allow extra time to build the native libraries on a cold runner.
+    timeout-minutes: ${{ needs.native-deps.outputs.artifact-available == 'true' && 70 || 120 }}
     strategy:
       fail-fast: false
       matrix:
@@ -373,7 +370,7 @@ jobs:
 
       - uses: ./.github/actions/native-deps
         with:
-          download: 'true'
+          download: ${{ needs.native-deps.outputs.artifact-available }}
           platforms: macos,ios
       - name: Install XcodeGen
         run: brew install xcodegen

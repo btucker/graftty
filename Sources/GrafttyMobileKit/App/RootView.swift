@@ -493,8 +493,7 @@ public struct RootView: View {
                 // Flush `.pause` frames onto the wire within a bounded window
                 // before tearing down parent SSH transports so the host parks
                 // warm streams instead of racing into unparked teardown.
-                let backgroundTask = PauseFlushBackgroundTask()
-                backgroundTask.begin()
+                let backgroundTask = MobileBackgroundTask(name: "Flush terminal pause")
                 suspendFlushTask = Task { @MainActor in
                     defer { backgroundTask.end() }
                     await retainedPanes.flushPendingPauses()
@@ -748,12 +747,15 @@ struct ProjectStep: Hashable {
 }
 
 @MainActor
-private final class PauseFlushBackgroundTask {
+final class MobileBackgroundTask {
     private var identifier: UIBackgroundTaskIdentifier = .invalid
 
-    func begin() {
-        identifier = UIApplication.shared.beginBackgroundTask(withName: "Flush terminal pause") { [weak self] in
-            MainActor.assumeIsolated { self?.end() }
+    init(name: String, onExpiration: @escaping @MainActor () -> Void = {}) {
+        identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated {
+                onExpiration()
+                self?.end()
+            }
         }
     }
 
