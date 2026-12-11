@@ -542,6 +542,12 @@ struct HeadlessHostRuntimeTests {
                 return
             }
         }
+        let privateFile = config.stateDirectory.appendingPathComponent("private.txt")
+        try Data("private".utf8).write(to: privateFile)
+        guard case .error = await runtime.handle(.previewFiles(path: root.path, targets: [privateFile.path], paneSessionName: session)) else {
+            Issue.record("The host published its private state")
+            return
+        }
         try Data("updated".utf8).write(to: urls[0], options: .atomic)
         let deadline = ContinuousClock.now + .seconds(8)
         var revised: [RemoteOpenOffer] = []
@@ -558,16 +564,41 @@ struct HeadlessHostRuntimeTests {
         let restored = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake())
         #expect(await restored.manage(.openResource(worktreeID: root.path, request: .read(id: first.id, offset: 0)))
             == .openResource(.chunk(Data("updated".utf8))))
-        let privateFile = config.stateDirectory.appendingPathComponent("private.txt")
-        try Data("private".utf8).write(to: privateFile)
-        guard case .error = await runtime.handle(.previewFiles(path: root.path, targets: [privateFile.path], paneSessionName: session)) else {
-            Issue.record("The host published its private state")
-            return
-        }
         guard case .error = await runtime.handle(.previewFiles(path: root.path, targets: urls.map(\.path), paneSessionName: "unknown")) else {
             Issue.record("The host accepted an unknown pane")
             return
         }
+    }
+
+    @Test("Removing a runner catalog revokes a queued publication even when the same worktree path is registered.")
+    func headlessPreviewCannotRepublishRemovedCatalog() async throws {
+        let (root, _, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = HostConfiguration(stateDirectory: root.appendingPathComponent("private-state"),
+            runtimeDirectory: root.appendingPathComponent("run"), zmxExecutable: URL(fileURLWithPath: "/bin/true"))
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let session = try await runtime.openWorktree(root.path)
+        let pane = try #require(runtime.state.worktree(forPath: root.path)?.focusedPaneSlotID)
+        let file = root.appendingPathComponent("queued.txt")
+        try Data("queued".utf8).write(to: file)
+
+        let (release, continuation) = AsyncStream<Void>.makeStream()
+        defer { continuation.finish() }
+        let prior = Task<ResponseMessage, Never> {
+            for await _ in release { break }
+            return .ok
+        }
+        runtime.previewPublications[pane] = prior
+        let request = Task { await runtime.handle(.previewFiles(path: "", targets: [file.path], paneSessionName: session)) }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while runtime.previewPublications[pane] == prior && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(runtime.previewPublications[pane] != prior)
+        await runtime.previewStore.worktreeRemoved(root.path)
+        continuation.finish()
+        #expect(await request.value == .error(RemoteOpenStore.Failure.superseded.localizedDescription))
+        #expect(await runtime.previewStore.list(worktree: root.path).isEmpty)
     }
 
     private func fixture() throws -> (URL, HostConfiguration, AppState) {

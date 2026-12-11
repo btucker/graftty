@@ -61,6 +61,7 @@ public final class HeadlessHostRuntime {
     public var tailcatEndpointProvider: (@MainActor @Sendable () -> TailcatEndpoint?)?
     let previewStore: RemoteOpenStore
     lazy var previewReload = FilePreviewLiveReload(store: previewStore)
+    var previewPublications: [PaneSlotID: Task<ResponseMessage, Never>] = [:]
     var pendingPreviews: [PaneSlotID: UUID] = [:]
     public var displayOwnershipStore: SessionDisplayOwnershipStore?
 
