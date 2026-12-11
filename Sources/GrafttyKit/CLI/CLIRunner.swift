@@ -102,6 +102,12 @@ public struct CLIRunner: CLIExecutor {
         return env
     }
 
+    func capturePrefix(command: String, args: [String], at directory: String, limit: Int) async throws -> String {
+        let result = try await execute(command: command, args: args, at: directory, timeout: .seconds(5), capturePrefix: true, captureLimit: limit)
+        guard result.exitCode == 0 else { throw CLIError.nonZeroExit(command: command, exitCode: result.exitCode, stderr: result.stderr) }
+        return result.stdout
+    }
+
     func captureStreaming(command: String, args: [String], at directory: String,
                           limit: Int, onOutput: @escaping @Sendable (Data) -> Void) async throws -> CLIOutput {
         try await execute(command: command, args: args, at: directory, timeout: nil,
@@ -113,6 +119,7 @@ public struct CLIRunner: CLIExecutor {
         args: [String],
         at directory: String,
         timeout: Duration?,
+        capturePrefix: Bool = false,
         captureLimit: Int? = nil,
         onOutput: (@Sendable (Data) -> Void)? = nil
     ) async throws -> CLIOutput {
@@ -125,6 +132,7 @@ public struct CLIRunner: CLIExecutor {
             args: args,
             at: directory,
             timeout: timeout,
+            capturePrefix: capturePrefix,
             captureLimit: captureLimit,
             onOutput: onOutput
         )
@@ -145,6 +153,7 @@ public struct CLIRunner: CLIExecutor {
         args: [String],
         at directory: String,
         timeout: Duration?,
+        capturePrefix: Bool,
         captureLimit: Int?,
         onOutput: (@Sendable (Data) -> Void)?
     ) async throws -> SubprocessOutput {
@@ -153,6 +162,7 @@ public struct CLIRunner: CLIExecutor {
                 executable: executable,
                 arguments: arguments,
                 directory: directory,
+                capturePrefix: capturePrefix,
                 captureLimit: captureLimit,
                 onOutput: onOutput,
                 timeout: timeout,

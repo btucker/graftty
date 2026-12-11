@@ -54,6 +54,10 @@ enum FilePreviewDownload {
         var files: [URL] = []
         do {
             for offer in offers {
+                if case .web(let url) = WorktreePreviewItem(offer: offer) {
+                    files.append(url)
+                    continue
+                }
                 let file = try await download(offer) { offset in try await read(offer, offset) }
                 files.append(file)
             }
@@ -78,6 +82,7 @@ enum FilePreviewDownload {
     }
 
     static func remove(_ file: URL) {
+        guard file.isFileURL else { return }
         try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     }
 }

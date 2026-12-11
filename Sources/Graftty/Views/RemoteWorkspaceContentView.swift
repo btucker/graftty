@@ -28,6 +28,7 @@ struct RemoteWorkspaceContentView: View {
     }
     /// Chat for one of this worktree's agents, through the host connection.
     var chatConnection: @MainActor (String) -> AgentChatConnection? = { _ in nil }
+    var previewRequest: ((RemoteOpenRequest) async throws -> RemoteOpenResponse)?
     @State private var chatModels = AgentChatModelStore<String>()
     @State private var zoomed: PaneSlotID?
     @State private var workspace: WorkspaceLayout<String>?
@@ -65,11 +66,18 @@ struct RemoteWorkspaceContentView: View {
         stage(session)  // LAYOUT-2.278
     }
     private func chatContent(_ session: String) -> AnyView? {
-        guard showsChat(session), let agent = chatAgent(session), let connection = chatConnection(agent.id) else { return nil }
-        return AnyView(AgentChatView(model: chatModels.model(for: session), tabID: "\(agent.id)/\(agent.assignmentID ?? "")", agentName: agent.name,
-                                     connection: connection, theme: terminalManager.theme.core,
-                                     worktreePath: worktree.path, isPaneFocused: layout.focusedSession == session,
-                                     showTerminal: { setView(session, chat: false) }))
+        guard showsChat(session), let agent = chatAgent(session) else { return nil }
+        let participants = (worktree.agents ?? []).compactMap { candidate -> ChatWorkspaceAgent? in
+            guard candidate.chatAvailable == true || candidate.finishedAt.map({ Date().timeIntervalSince($0) <= 900 }) == true,
+                  let pane = candidate.presentationSessionName else { return nil }
+            return ChatWorkspaceAgent(info: candidate, model: chatModels.model(for: pane),
+                                      connection: chatConnection(candidate.id) ?? .unavailable("The host connection is unavailable."))
+        }
+        return AnyView(MacAgentChatWorkspace(worktreeKey: "remote-preview:\(identity):\(worktree.path)", worktreePath: worktree.path, agents: participants,
+            initial: agent.id, theme: terminalManager.theme, focused: layout.focusedSession == session,
+            showTerminal: { id in
+                if let target = worktree.agents?.first(where: { $0.id == id })?.presentationSessionName { setView(target, chat: false) }
+            }, remoteRequest: previewRequest))
     }
     private func select(_ session: String) {
         guard viewer.isSelected(worktreeKey) else { return }

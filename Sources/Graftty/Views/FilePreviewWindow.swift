@@ -15,12 +15,25 @@ final class FilePreviewWindows: ObservableObject {
     fileprivate let windowAnimationBehavior: NSWindow.AnimationBehavior
     @Published private(set) var theme: GhosttyTheme = .fallback
     private var catalogRequests: [String: (RemoteOpenRequest) async throws -> RemoteOpenResponse] = [:]
+    private var pairedBrowsers: [String: PairedPreviewBrowser] = [:]
     private var controllers: [String: FilePreviewWindowController] = [:]
     private struct HiddenPreview {
         let entry: FilePreviewHistory.Entry
         let pane: PaneSlotID?
     }
     private var hiddenPreviews: [HiddenPreview] = []
+    @Published private(set) var revealPreview: [String: UUID] = [:]
+    @Published private(set) var chatSelections: [String: UUID] = [:]
+    private var chatSubscribers: [String: Set<UUID>] = [:]
+    func hasChat(for path: String) -> Bool { chatSubscribers[path]?.isEmpty == false }
+    func registerChat(_ id: UUID, for path: String) {
+        chatSubscribers[path, default: []].insert(id)
+        controllers[path]?.close()
+    }
+    func unregisterChat(_ id: UUID, for path: String) {
+        chatSubscribers[path]?.remove(id)
+        if !hasChat(for: path) { chatSubscribers[path] = nil; chatSelections[path] = nil; revealPreview[path] = nil }
+    }
     private var syncing: Set<UUID> = []
 
     func hiddenEntry(for path: String) -> FilePreviewHistory.Entry? {
@@ -90,8 +103,14 @@ final class FilePreviewWindows: ObservableObject {
 
     func show(_ entry: FilePreviewHistory.Entry, activate: Bool = true,
               inlinePane: PaneSlotID? = nil, resolveInlineWorktree: ((PaneSlotID) -> String?)? = nil,
-              catalogRequest: ((RemoteOpenRequest) async throws -> RemoteOpenResponse)? = nil) {
+              catalogRequest: ((RemoteOpenRequest) async throws -> RemoteOpenResponse)? = nil, pairedBrowser: PairedPreviewBrowser? = nil) {
         objectWillChange.send()
+        if hasChat(for: entry.worktreePath) {
+            inline.dismiss(previewID: entry.id)
+            chatSelections[entry.worktreePath] = entry.id
+            if activate { revealPreview[entry.worktreePath] = UUID() }
+            return
+        }
         // Reopening a hidden or closed window must keep its remote backend.
         // Do not retain callbacks after their worktree has lost all history.
         let retainedPaths = Set(worktreePaths + [entry.worktreePath])
@@ -113,6 +132,9 @@ final class FilePreviewWindows: ObservableObject {
                 self?.controllers.removeValue(forKey: path)
             }
         }
+        pairedBrowsers = pairedBrowsers.filter { retainedPaths.contains($0.key) }
+        if let route = pairedBrowser ?? entry.preview.files.compactMap(\.pairedBrowser).first { pairedBrowsers[entry.worktreePath] = route }
+        controller.model.pairedBrowser = pairedBrowsers[entry.worktreePath]
         controller.model.catalogRequest = catalogRequests[entry.worktreePath]
         controller.model.configureInline(pane: inlinePane, resolveWorktree: resolveInlineWorktree) { [weak self] selected, target, path in
             self?.showInline(selected, pane: target, worktreePath: path)
@@ -160,7 +182,7 @@ final class FilePreviewWindows: ObservableObject {
             Task { [weak self] in
                 defer { self?.syncing.remove(collection.id) }
                 // A failed download keeps the current content; the next poll retries.
-                guard let files = try? await FilePreviewCollectionLoader.load(collection, sourceURLs: sources, request: request),
+                guard let files = try? await FilePreviewCollectionLoader.load(collection, sourceURLs: sources, pairedBrowser: displayed.files.compactMap(\.pairedBrowser).first, remote: worktreePath.hasPrefix("remote-preview:"), request: request),
                       let self, let current = self.displayedPreview(of: collection.id, worktreePath: worktreePath),
                       current.contentRevision < collection.contentRevision else { return }
                 self.applyRevision(previewID: collection.id, worktreePath: worktreePath, files: files,
@@ -189,6 +211,7 @@ final class FilePreviewWindowModel: ObservableObject {
         willSet { selectionRevision &+= 1; selectionWillChange() }
     }
     private var selectionRevision: UInt64 = 0
+    var pairedBrowser: PairedPreviewBrowser?
     var catalogRequest: ((RemoteOpenRequest) async throws -> RemoteOpenResponse)?
     var selectionWillChange: () -> Void = {}
     private var inlinePane: PaneSlotID?
@@ -219,9 +242,9 @@ final class FilePreviewWindowModel: ObservableObject {
     }
 
     func open(_ collection: WorktreePreviewCollection, history: FilePreviewHistory,
-              isCurrent: () -> Bool = { true }, request: (RemoteOpenRequest) async throws -> RemoteOpenResponse) async throws {
+              isCurrent: () -> Bool = { true }, request: @escaping @MainActor (RemoteOpenRequest) async throws -> RemoteOpenResponse) async throws {
         let revision = selectionRevision
-        let files = try await FilePreviewCollectionLoader.load(collection, request: request)
+        let files = try await FilePreviewCollectionLoader.load(collection, pairedBrowser: pairedBrowser, remote: catalogRequest != nil, request: request)
         try Task.checkCancellation()
         // A newer agent delivery or user selection wins over this download.
         guard selectionRevision == revision, isCurrent() else { return }

@@ -10,11 +10,19 @@ struct HostBrowserView: View {
     let host: Host
     let connectionProvider: RemoteConnectionProvider
     let callbackHost: String?
+    private var previewAuthorization: (() async throws -> Void)?
     @Environment(\.dismiss) private var dismiss
     @StateObject private var browser = HostBrowserModel()
 
-    init(url: URL, host: Host, coordinator: RemoteConnectionCoordinator) {
+    init(url: URL, host: Host, coordinator: RemoteConnectionCoordinator, previewWorktree: String? = nil) {
         self.init(url: url, host: host, connectionProvider: { await coordinator.connection(for: host) })
+        if let worktree = previewWorktree {
+            previewAuthorization = {
+                try await WorktreePortClient.authorizePreview(url, in: worktree) { request in
+                    try await coordinator.sendWorktreeManagement(request, to: host, wake: .never)
+                }
+            }
+        }
     }
 
     init(url: URL, host: Host, callbackHost: String? = nil, connectionProvider: @escaping RemoteConnectionProvider) {
@@ -25,7 +33,25 @@ struct HostBrowserView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        Group {
+            if previewAuthorization != nil { page }
+            else {
+                NavigationStack {
+                    page.toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+                }
+            }
+        }
+        .task(id: url) {
+            do {
+                try await previewAuthorization?()
+                try Task.checkCancellation()
+                await browser.start(url: url, host: host, callbackHost: callbackHost, connectionProvider: connectionProvider)
+            } catch { if !Task.isCancelled { browser.error = error.localizedDescription } }
+        }
+        .onDisappear { browser.stop() }
+    }
+
+    private var page: some View {
             Group {
                 if let view = browser.webView { HostWebView(view: view) }
                 else { ProgressView("Connecting through host…") }
@@ -45,14 +71,7 @@ struct HostBrowserView: View {
                     onForward: { browser.webView?.goForward() },
                     onReload: { browser.error = nil; browser.webView?.reload() })
             }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }.font(.body)
-                }
-            }
-        }
-        .task { await browser.start(url: url, host: host, callbackHost: callbackHost, connectionProvider: connectionProvider) }
-        .onDisappear { browser.stop() }
+
     }
 }
 
@@ -90,30 +109,6 @@ private struct HostWebView: UIViewRepresentable {
     let view: WKWebView
     func makeUIView(context: Context) -> WKWebView { view }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
-}
-
-@MainActor
-enum HostBrowserProxyConfiguration {
-    static func make(
-        proxy: BrowserProxy,
-        port: UInt16,
-        dataStoreIdentifier: UUID,
-        proxyHost: String? = nil
-    ) -> WKWebViewConfiguration {
-        let configuration = WKWebViewConfiguration()
-        // This is GrafttyMobile's own per-host browser state. It never imports
-        // cookies or other storage from a browser on the Mac.
-        let store = WKWebsiteDataStore(forIdentifier: dataStoreIdentifier)
-        var settings = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!))
-        settings.applyCredential(username: proxy.username, password: proxy.password)
-        settings.allowFailover = false
-        // Unmatched requests use the phone's network.
-        settings.matchDomains = ["localhost", "127.0.0.1", "::1"] + (proxyHost.map { [$0] } ?? [])
-        settings.excludedDomains = []
-        store.proxyConfigurations = [settings]
-        configuration.websiteDataStore = store
-        return configuration
-    }
 }
 
 private enum HostBrowserError: Error { case unsupportedTunnelDestination }

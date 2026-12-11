@@ -14,6 +14,26 @@ struct FilePreviewWindowTests {
         FilePreviewWindows(history: history, inline: inline, windowAnimationBehavior: .none)
     }
 
+    @Test func chatReceivesPublicationsUntilTheLastViewerLeaves() throws {
+        let history = FilePreviewHistory()
+        let windows = makeWindows(history: history, inline: ImagePreviewStore())
+        let first = UUID(), second = UUID()
+        windows.registerChat(first, for: "/a")
+        windows.registerChat(second, for: "/a")
+        let entry = history.record(files: try files("preview.txt"), pane: PaneSlotID(), worktreePath: "/a")
+        windows.show(entry, activate: false)
+        #expect(windows.window(for: "/a") == nil)
+        #expect(windows.chatSelections["/a"] == entry.id)
+        #expect(windows.revealPreview["/a"] == nil)
+        windows.unregisterChat(first, for: "/a")
+        windows.show(entry)
+        #expect(windows.revealPreview["/a"] != nil)
+        #expect(!windows.hasChat(for: "/b"))
+        windows.unregisterChat(second, for: "/a")
+        #expect(!windows.hasChat(for: "/a"))
+        #expect(windows.chatSelections["/a"] == nil)
+    }
+
     @Test("@spec TECH-6.11: When the file preview test fixture opens a native preview window, the fixture shall disable native window animations before displaying the window.")
     func fixtureDisablesPreviewWindowAnimations() throws {
         _ = NSApplication.shared

@@ -194,8 +194,8 @@ struct MultiPaneDetailView: View {
                             paneBanner: currentWorkspace.group(containing: sessionName)?.id == inputRequestGroupID
                                 ? AnyView(inputRequestBanner) : nil,
                             showsChat: showsChat(sessionName),
-                            chatModel: showsChat(sessionName) ? chatModels.model(for: sessionName) : nil,
-                            onShowTerminal: { setShowsChat(false, for: sessionName) }
+                            chatModels: chatModels,
+                            onShowTerminal: { setShowsChat(false, for: $0) }
                         )
                         .id(sessionName)
                         }
@@ -446,8 +446,8 @@ private struct MultiPaneLeafView: View {
     var paneHeader: AnyView? = nil
     var paneBanner: AnyView? = nil
     var showsChat = false
-    var chatModel: AgentChatModel? = nil
-    var onShowTerminal: () -> Void = {}
+    var chatModels: AgentChatModelStore<String>? = nil
+    var onShowTerminal: (String) -> Void = { _ in }
 
     @State private var unusedNavigationPath = NavigationPath()
 
@@ -470,7 +470,7 @@ private struct MultiPaneLeafView: View {
             embeddedPaneBanner: paneBanner,
             embeddedShowsChat: showsChat,
             onEmbeddedShowTerminal: onShowTerminal,
-            embeddedChatModel: chatModel,
+            embeddedChatModels: chatModels,
             onPaneInteraction: onSelect,
             onBackToWorktrees: onBackToWorktrees,
             retainedPanes: retainedPanes

@@ -12,6 +12,22 @@ enum WorktreePortClient {
         var errorDescription: String? { message }
     }
 
+    static func authorizePreview(_ url: URL, in worktree: String,
+                                 send: (WorktreeManagementRequest) async throws -> WorktreeManagementResponse) async throws {
+        guard !worktree.hasPrefix("relay-worktree-"), let endpoint = BrowserDestination(url: url), !endpoint.isBlocked else {
+            throw Failure(message: "Connect directly to this worktree’s host to preview its web pages.")
+        }
+        guard endpoint.isLoopback || (endpoint.numericHost != nil && !endpoint.isPublicAddress) else { return }
+        let response = try await send(.openResource(worktreeID: worktree, request: .port(endpoint.port)))
+        switch response {
+        case .openResource(.url(let url)):
+            guard let approved = BrowserDestination(url: url), approved.port == endpoint.port,
+                  approved.numericHost == endpoint.numericHost else { throw Failure(message: "The worktree listener changed.") }
+        case .error(_, let message, _, _): throw Failure(message: message)
+        default: throw Failure(message: "The host could not open this worktree port.")
+        }
+    }
+
     static func authenticate(_ url: URL, in worktreeID: String,
                              send: (WorktreeManagementRequest) async throws -> WorktreeManagementResponse) async throws -> AuthenticationPreview {
         guard !worktreeID.hasPrefix("relay-worktree-") else {

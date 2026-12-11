@@ -6380,6 +6380,24 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.261** While ClaudeChatSession follows a live transcript file on macOS, the session shall react to file-write events via DispatchSource rather than waiting for a 1-second poll interval, while preserving rotation recovery and fallback polling.
 
+**AGENT-6.262** When a worktree preview includes web URLs and files, the application shall display both in one collection and route paired localhost views through the host.
+
+**AGENT-6.263** While Chat has preview content or changes, the application shall dock them at widths of at least 900 points on Mac and iPad and offer an inline switcher below that width and on iPhone.
+
+**AGENT-6.264** While agents share a worktree, the application shall place agent pins on touched files and mapped components, focus their conversation independently of Preview, and name off-stage approvals above the composer.
+
+**AGENT-6.265** While Chat is narrow or on iPhone, the application shall show agent chips only when at least two worktree agents are working, asking or recently active.
+
+**AGENT-6.266** When the user selects a completed reply or passage, the application shall open its read-only Five Whys depth stack with peeking headers and a right-edge scrubber.
+
+**AGENT-6.267** When Five Whys opens, the application shall display retained turn evidence immediately and run deeper explanation queries in isolation from the conversation.
+
+**AGENT-6.268** When live preview HTML changes, the application shall retain recent snapshots and offer a Time Machine scrubber for browsing their contents.
+
+**AGENT-6.269** While Agent Chat is visible, the application shall use plain wording for mid-turn actions, status, tooltips and accessibility labels.
+
+**AGENT-6.270** When a user opens a port chip or an agent publishes a web URL, the application shall open the worktree Preview and enforce the host browser tunnel policy for remote connections.
+
 ## CLI — CLI
 
 ### CLI-1.x

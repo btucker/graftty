@@ -416,15 +416,18 @@ struct WorkspaceContentView: View {
     }
     private func chatContent(_ slot: PaneSlotID) -> AnyView? {
         guard showsChat(slot), let chatService, let agent = agent(slot) else { return nil }
-        return AnyView(AgentChatView(
-            model: chatModels.model(for: slot),
-            tabID: "\(agent.id)/\(agent.providerSessionID ?? "")", agentName: agent.name,
-            connection: chatService.connection(
-                worktreePath: worktree.path, agentID: agent.id, features: [.terminalDraft, .midTurnSteering]
-            ),
-            theme: theme.core, worktreePath: worktree.path, isPaneFocused: layout.focusedSession == slot,
-            showTerminal: { setView(slot, chat: false) }
-        ))
+        let participants = worktree.agents.compactMap { candidate -> ChatWorkspaceAgent? in
+            let completion = candidate.completion
+            guard AgentChatHost.offers(candidate) || completion.map({ Date().timeIntervalSince($0.date) <= 900 }) == true, let pane = candidate.presentationSlotID else { return nil }
+            return ChatWorkspaceAgent(id: candidate.id, name: candidate.name, assignment: "\(candidate.id)/\(candidate.providerSessionID ?? "")",
+                active: completion == nil && (isBusy(pane) == true || needsInput(pane)), updated: completion?.date ?? candidate.nowUpdatedAt,
+                model: chatModels.model(for: pane), completion: completion?.result,
+                connection: chatService.connection(worktreePath: worktree.path, agentID: candidate.id, features: [.terminalDraft, .midTurnSteering]))
+        }
+        return AnyView(MacAgentChatWorkspace(worktreeKey: worktree.path, worktreePath: worktree.path, agents: participants, initial: agent.id,
+            theme: theme, focused: layout.focusedSession == slot, showTerminal: { id in
+                if let pane = worktree.agents.first(where: { $0.id == id })?.presentationSlotID { setView(pane, chat: false) }
+            }).id(worktree.path))
     }
     private func title(_ slot: PaneSlotID) -> String {
         WorkspaceTerminalTitle.text(terminalManager: terminalManager, slot: slot,

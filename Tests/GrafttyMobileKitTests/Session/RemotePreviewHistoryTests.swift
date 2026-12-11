@@ -53,6 +53,17 @@ struct RemotePreviewHistoryTests {
         #expect(!FileManager.default.fileExists(atPath: oldURL.path))
     }
 
+    @Test func scrubsRevisionsInPublicationOrder() throws {
+        let history = RemotePreviewHistory()
+        let first = offer()
+        let second = first.revised(byteCount: 4, contentRevision: 1)
+        history.record(offer: first, scope: scope, files: [try file()], byteCount: 4)
+        let current = history.record(offer: second, scope: scope, files: [try file()], byteCount: 4)
+        let lateDownload = history.record(offer: first, scope: scope, files: [try file()], byteCount: 4)
+        #expect(lateDownload.offer == second)
+        #expect(history.revisions(of: current).map(\.offer) == [first, second])
+    }
+
     @Test("Session preview retention obeys both collection and byte limits")
     func retentionIsBounded() throws {
         let history = RemotePreviewHistory()

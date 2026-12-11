@@ -28,7 +28,7 @@ struct ImageCLITests {
             server.onAsyncRequest = { message in received.withLock { $0 = message }; return response }
             try server.start()
             let result = try await runImage(executable: executable, target: target, socket: socket)
-            #expect(received.withLock { $0 } == .previewFiles(path: "", targets: [target, target + ".html"], paneSessionName: "fixture-pane"))
+            #expect(received.withLock { $0 } == .previewFiles(path: "", targets: [target, target + ".html", "http://localhost:3000/path?q=1"], paneSessionName: "fixture-pane"))
             #expect(result.stdout.isEmpty)
             #expect(result.status == (response == .ok ? 0 : 1))
             #expect(response == .ok ? result.stderr.isEmpty : result.stderr.contains("Image rejected"))
@@ -70,7 +70,7 @@ struct ImageCLITests {
         let process = Process()
         let stdout = Pipe(), stderr = Pipe()
         process.executableURL = executable
-        process.arguments = ["preview", target, target + ".html", "--width", "40", "--pad", "12"]
+        process.arguments = ["preview", target, target + ".html", "http://localhost:3000/path?q=1", "--width", "40", "--pad", "12"]
         var environment = ProcessInfo.processInfo.environment
         environment["GRAFTTY_SOCK"] = socket
         environment["ZMX_SESSION"] = "fixture-pane"

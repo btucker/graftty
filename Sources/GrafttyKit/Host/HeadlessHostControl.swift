@@ -116,6 +116,9 @@ public extension HeadlessHostRuntime {
                 } catch let error as GitWorktreeAdd.Error {
                     return .creationFailure(message: WorktreeCreationError(gitAddFailure: error).userMessage)
                 } catch { return .creationFailure(message: String(describing: error)) }
+            case .openResource(let path, .changes):
+                guard let worktree = state.worktree(forPath: path) else { throw HostRuntimeError.notFound("worktree not found") }
+                return .openResource(.changes(try await WorktreeChatChanges.read(in: worktree.path)))
             case .openResource(let path, .port(let port)):
                 await refreshPortBindings(waitForCurrent: true)
                 guard !Task.isCancelled, let worktree = state.worktree(forPath: path),

@@ -107,6 +107,64 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
         return view
     }
 
+    private final class PinHandler: NSObject, WKScriptMessageHandler {
+        var pins: [ChatPreviewPin] = []
+        var focus: ((String) -> Void)?
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame, let id = message.body as? String,
+                  pins.contains(where: { $0.agentID == id }) else { return }
+            focus?(id)
+        }
+    }
+    private var pinHandler: PinHandler?
+
+    public func setAgentPins(_ pins: [ChatPreviewPin], focus: ((String) -> Void)?) {
+        guard focus != nil || pinHandler != nil else { return }
+        let handler: PinHandler
+        if let existing = pinHandler { handler = existing }
+        else {
+            handler = PinHandler()
+            configuration.userContentController.add(handler, contentWorld: .defaultClient, name: "focusChatAgent")
+            pinHandler = handler
+        }
+        handler.focus = focus
+        guard pins != handler.pins else { return }
+        handler.pins = pins
+        if !isLoading { installPins() }
+    }
+
+    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { installPins() }
+
+    private func installPins() {
+        guard loadedDocumentURL == Self.documentURL, let handler = pinHandler else { return }
+        let script = """
+        for (const badge of (globalThis.grafttyPins || [])) badge.remove();
+        globalThis.grafttyPins = [];
+        const targets = Array.from(document.querySelectorAll('[data-agent-id], [data-path]')).slice(0, 2000);
+        for (const pin of pins) {
+            for (const node of targets) {
+                const path = node.getAttribute('data-path');
+                if (node.getAttribute('data-agent-id') !== pin.id && !(path && pin.paths.includes(path))) continue;
+                const badge = document.createElement('button');
+                badge.type = 'button';
+                const dot = document.createElement('span');
+                dot.textContent = '● ';
+                dot.style.color = pin.status === 'Asking' ? '#e69119' : pin.status === 'Working' ? '#3989ef' : '#888';
+                badge.append(dot, document.createTextNode(pin.name));
+                badge.setAttribute('aria-label', pin.name + ', ' + pin.status);
+                badge.addEventListener('click', e => {
+                    if (e.isTrusted) webkit.messageHandlers.focusChatAgent.postMessage(pin.id);
+                    e.preventDefault(); e.stopPropagation();
+                });
+                node.appendChild(badge);
+                globalThis.grafttyPins.push(badge);
+            }
+        }
+        """
+        let values: [[String: Any]] = handler.pins.map { ["id": $0.agentID, "name": $0.name, "paths": $0.paths, "status": $0.status] }
+        callAsyncJavaScript(script, arguments: ["pins": values], in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,

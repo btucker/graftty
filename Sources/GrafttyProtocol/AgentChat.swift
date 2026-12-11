@@ -30,6 +30,7 @@ public struct AgentChatItem: Codable, Sendable, Equatable, Identifiable {
     /// The submission ID of a message sent from Chat.
     public let submissionID: String?
     public var isComplete: Bool
+    public var fileDiffs: [String: String]?
     public var isSteer: Bool?
 
     public init(
