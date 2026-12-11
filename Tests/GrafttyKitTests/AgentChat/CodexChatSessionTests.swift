@@ -213,6 +213,7 @@ struct CodexChatSessionTests {
         #expect(await session.submit(message, features: .midTurnSteering) == .accepted)
         let steer = server.sent("turn/steer").first?["params"] as? [String: Any]
         #expect(steer?["expectedTurnId"] as? String == "t1")
+        #expect(steer?["clientUserMessageId"] as? String == "s")
         #expect((steer?["input"] as? [[String: Any]])?.map { $0["type"] as? String } == ["text", "skill"])
         server.push(#"{"method":"item/completed","params":{"threadId":"thread-1","turnId":"t1","item":{"type":"userMessage","id":"echo","content":[{"type":"text","text":"$review the changes"},{"type":"skill","name":"review","path":"/skills/review/SKILL.md"}]}}}"#)
         let echo = await eventually(session) { $0.items.last?.id == "echo" }
@@ -223,6 +224,45 @@ struct CodexChatSessionTests {
         #expect(stop?["turnId"] as? String == "t1")
     }
 
+    @Test func aLegacyEchoSkipsARepeatedItemWithTheSameText() async throws {
+        let server = FakeCodexServer(history: """
+        {"thread":{"id":"thread-1","turns":[{"id":"t1","status":"inProgress","items":[
+          {"type":"userMessage","id":"terminal","content":[{"type":"text","text":"Continue"}]}]}]}}
+        """)
+        let session = try await started(server)
+        let message = AgentChatSubmission(binding: binding, submissionID: "s", text: "Continue", mode: .steer)
+        #expect(await session.submit(message, features: .midTurnSteering) == .accepted)
+
+        for id in ["terminal", "echo"] {
+            server.push("""
+            {"method":"item/completed","params":{"threadId":"thread-1","turnId":"t1","item":{
+              "type":"userMessage","id":"\(id)","content":[{"type":"text","text":"Continue"}]}}}
+            """)
+        }
+        let snapshot = await eventually(session) { $0.items.count == 2 }
+        #expect(snapshot.items.map(\.submissionID) == [nil, "s"])
+        #expect(snapshot.items.map(\.isSteer) == [nil, true])
+    }
+
+    @Test func aLateStartReplyDoesNotResurrectATurnAfterAnIdleStatus() async throws {
+        let server = FakeCodexServer()
+        server.hold("turn/start")
+        let session = try await started(server)
+        async let starting = session.submit(submissionID: "s", text: "Quick task")
+        for _ in 0..<400 where server.sent("turn/start").isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(server.sent("turn/start").count == 1)
+        server.push(#"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-new"}}}"#)
+        #expect(await eventually(session) { $0.turnState == .active }.turnState == .active)
+        server.push(#"{"method":"thread/status/changed","params":{"threadId":"thread-1","status":{"type":"idle"}}}"#)
+        #expect(await eventually(session) { $0.turnState == .idle }.turnState == .idle)
+        server.release("turn/start")
+        let result = await starting
+        #expect(result == .accepted)
+        #expect(await session.snapshot.turnState == .idle)
+        #expect(await session.interrupt() == false)
+    }
 
     @Test func aSteerRefusedAfterTheTurnCompletesStartsOneNewTurn() async throws {
         let server = FakeCodexServer()
@@ -247,6 +287,24 @@ struct CodexChatSessionTests {
         let turn = try #require(server.sent("turn/start").first?["params"] as? [String: Any])
         #expect(turn["clientUserMessageId"] as? String == "s")
         #expect(server.sent("turn/start").count == 1)
+    }
+
+    @Test func aRefusedSteerNeverRestartsAClosedThread() async throws {
+        let server = FakeCodexServer(history: #"{"thread":{"id":"thread-1","turns":[{"id":"t1","status":"inProgress","items":[]}]}}"#)
+        let session = try await started(server)
+        server.hold("turn/steer")
+        server.refuse("turn/steer", with: "Thread closed")
+        let message = AgentChatSubmission(binding: binding, submissionID: "s", text: "Redirect", mode: .steer)
+        async let steering = session.submit(message, features: .midTurnSteering)
+        for _ in 0..<400 where server.sent("turn/steer").isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        server.push(#"{"method":"thread/closed","params":{"threadId":"thread-1"}}"#)
+        #expect(await eventually(session) { $0.endedReason != nil }.endedReason != nil)
+        server.release("turn/steer")
+        let result = await steering
+        #expect(result == .rejected(.ended))
+        #expect(server.sent("turn/start").isEmpty)
     }
 
     @Test func aChatSubmissionStartsOneTurnOnTheBoundThread() async throws {

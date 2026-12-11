@@ -36,8 +36,8 @@ actor CodexChatSession: AgentChatBackend {
     private var submittingID: String?
     private var isAdmitting: Bool { submittingID != nil }
     private var activeTurnID: String?
-    private var completedTurnID: String?
-    // turn/steer has no client message ID. Match its echo on the same turn.
+    private var lastIdleSequence = 0
+    // Older servers may omit the client ID from the user-message echo.
     private var pendingSteers: [(id: String, turnID: String, text: String, echoText: String)] = []
     private var skills: [CodexChatDecoder.Skill] = []
 
@@ -152,6 +152,7 @@ actor CodexChatSession: AgentChatBackend {
             let params: [String: Any] = [
                 "threadId": threadID,
                 "expectedTurnId": activeTurnID,
+                "clientUserMessageId": id,
                 "input": input,
             ]
             var wasSent = false
@@ -160,6 +161,7 @@ actor CodexChatSession: AgentChatBackend {
                 return .accepted
             } catch CodexChatTransportError.rpc {
                 discardSteer(id)
+                guard !feed.isEnded else { return .rejected(.ended) }
                 if feed.snapshot.turnState == .idle, feed.snapshot.requests.isEmpty {
                     return await startTurn(submission)
                 }
@@ -175,6 +177,7 @@ actor CodexChatSession: AgentChatBackend {
     }
 
     private func startTurn(_ submission: AgentChatSubmission) async -> AgentChatSubmissionResult {
+        let startingSequence = feed.snapshot.sequence
         let params: [String: Any] = [
             "threadId": threadID,
             "clientUserMessageId": submission.submissionID,
@@ -184,7 +187,8 @@ actor CodexChatSession: AgentChatBackend {
         do {
             let reply = try await call("turn/start", params) { wasSent = true }
             let id = (reply["turn"] as? [String: Any])?["id"] as? String
-            if !feed.isEnded, id == nil || id != completedTurnID {
+            // A fast turn can already have gone idle before its RPC reply arrives.
+            if !feed.isEnded, lastIdleSequence <= startingSequence {
                 if activeTurnID == nil { activeTurnID = id }
                 if feed.snapshot.turnState == .idle { emit(.turnState(.active)) }
             }
@@ -304,9 +308,7 @@ actor CodexChatSession: AgentChatBackend {
                 pendingSteers.removeAll { $0.turnID != id }
                 emit(.turnState(.active))
             case "turn/completed":
-                completedTurnID = id
                 if activeTurnID == nil || id == nil || id == activeTurnID {
-                    activeTurnID = nil
                     emit(.turnState(.idle))
                 }
             default: break
@@ -330,7 +332,7 @@ actor CodexChatSession: AgentChatBackend {
         guard let history = CodexChatDecoder.history(threadResult: result) else { return false }
         isLoaded = true
         activeTurnID = history.activeTurnID
-        for item in history.items { emit(.item(item)) }
+        for item in history.items { feed.emit(.item(item)) }
         emit(.turnState(history.turnState))
         earlyItems.forEach(emit)
         earlyItems = []
@@ -357,9 +359,17 @@ actor CodexChatSession: AgentChatBackend {
 
     private func emit(_ event: AgentChatEvent) {
         if case .item(let item) = event, item.kind == .user {
-            if let previous = feed.snapshot.items.last(where: { $0.id == item.id && $0.isSteer == true }) {
-                feed.emit(.item(steerEcho(item, submissionID: previous.submissionID)))
-                return
+            if let previous = feed.snapshot.items.last(where: { $0.id == item.id }) {
+                if previous.isSteer == true {
+                    feed.emit(.item(steerEcho(item, submissionID: previous.submissionID)))
+                    return
+                }
+                // A repeat notification for an existing terminal row cannot be
+                // the anonymous echo of a later submission with the same text.
+                if item.submissionID == nil {
+                    feed.emit(event)
+                    return
+                }
             }
             if let index = pendingSteers.firstIndex(where: {
                 $0.id == item.submissionID || (item.submissionID == nil && $0.turnID == item.turnID
@@ -372,7 +382,10 @@ actor CodexChatSession: AgentChatBackend {
         }
         feed.emit(event)
         switch event {
-        case .turnState(.idle): activeTurnID = nil; scheduleDrain()
+        case .turnState(.idle):
+            lastIdleSequence = feed.snapshot.sequence
+            activeTurnID = nil
+            scheduleDrain()
         case .requestResolved: scheduleDrain()
         default: break
         }

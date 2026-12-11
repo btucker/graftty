@@ -22,6 +22,8 @@ struct AgentChatChannelClientTests {
         var result: AgentChatSubmissionResult = .accepted
         /// Close the channel when a submission arrives, before any reply.
         var dropsOnSubmit = false
+        var holdQueueReplies = false
+        var resumeSequence: Int?
         var snapshot = AgentChatSnapshot(binding: AgentChatChannelClientTests.binding)
 
         var received: [AgentChatClientMessage] { lock.withLock { _received } }
@@ -53,7 +55,12 @@ struct AgentChatChannelClientTests {
                     write(.unavailable(reason: unavailable), on: channel)
                 } else {
                     lock.withLock { channels.append(channel) }
-                    write(.snapshot(snapshot), on: channel)
+                    if let resumeSequence {
+                        write(.resumed(binding: snapshot.binding, sequence: resumeSequence, updates: [],
+                                       sessionToken: snapshot.sessionToken), on: channel)
+                    } else {
+                        write(.snapshot(snapshot), on: channel)
+                    }
                 }
             case .submit(let submission):
                 if dropsOnSubmit {
@@ -64,7 +71,7 @@ struct AgentChatChannelClientTests {
             case .answer(_, let requestID, _):
                 write(.answered(requestID: requestID, accepted: true), on: channel)
             case .cancelQueued(_, let id), .promoteQueued(_, let id), .editQueued(_, let id, _):
-                write(.queueUpdated(submissionID: id, accepted: true), on: channel)
+                if !holdQueueReplies { write(.queueUpdated(submissionID: id, accepted: true), on: channel) }
             case .interrupt:
                 write(.interrupted(accepted: true), on: channel)
             }
@@ -156,6 +163,47 @@ struct AgentChatChannelClientTests {
             .interrupt(binding: binding),
         ]
         #expect(Array(host.received.dropFirst()) == (negotiated ? actions : []))
+        await link.close()
+    }
+
+    @Test(arguments: [true, false])
+    func deltaResumeKeepsThePreviousQueueCapability(negotiated: Bool) async throws {
+        let host = Host()
+        host.snapshot.sessionToken = "same-session"
+        host.resumeSequence = 5
+        let (link, connection) = try await connect(host)
+        let cursor = AgentChatResumeCursor(binding: Self.binding, sinceSequence: 4, sessionToken: "same-session",
+                                           supportsSteering: negotiated)
+        guard case .resumed(_, 5, _, let updates, _) = await connection.openResuming(cursor) else {
+            Issue.record("expected a delta resume")
+            await link.close()
+            return
+        }
+        defer { withExtendedLifetime(updates) {} }
+        #expect(await connection.cancelQueued(Self.binding, "q") == negotiated)
+        #expect(host.received.contains(.cancelQueued(binding: Self.binding, submissionID: "q")) == negotiated)
+        await link.close()
+    }
+
+    @Test func cancellingAnInFlightQueueEditRetiresTheChannel() async throws {
+        let host = Host()
+        host.snapshot.queuedMessages = []
+        host.holdQueueReplies = true
+        let (link, connection) = try await connect(host)
+        guard case .attached(_, let updates) = await connection.open() else {
+            Issue.record("expected a conversation")
+            await link.close()
+            return
+        }
+        defer { withExtendedLifetime(updates) {} }
+        let action = Task { await connection.editQueued(Self.binding, "q", "revised") }
+        let message = AgentChatClientMessage.editQueued(binding: Self.binding, submissionID: "q", text: "revised")
+        for _ in 0..<200 where !host.received.contains(message) { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(host.received.contains(message))
+        action.cancel()
+        #expect(await action.value == false)
+        #expect(await connection.interrupt(Self.binding) == false)
+        #expect(!host.received.contains(.interrupt(binding: Self.binding)))
         await link.close()
     }
 

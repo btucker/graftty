@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>M2 Build Progress · Mid-Turn Steering &amp; Live Queue</title>
+<title>M2 Build Progress · Mid-Turn Messages &amp; Live Queue</title>
 <style>
 :root {
   color-scheme: dark;
@@ -237,10 +237,10 @@ code {
   <header>
     <div>
       <div class="kicker">UX-of-chat-UI · Milestone M2 · Live Architecture Progress</div>
-      <h1>Mid-Turn Steering, Host Queue &amp; Interrupt</h1>
-      <p class="sub">All 224 focused tests and the iOS simulator build passed. The full SwiftPM run reported failures in existing project-generation, filesystem tracking, and native terminal tests.</p>
+      <h1>Mid-Turn Messages, Host Queue &amp; Interrupt</h1>
+      <p class="sub">All 228 focused tests passed, including queue replay, lost acknowledgments, and late provider replies. GrafttyMobile built for the iOS simulator.</p>
     </div>
-    <div class="summary-pill">M2 verified · Full SwiftPM remains red</div>
+    <div class="summary-pill">M2 checks passed</div>
   </header>
 
   <section class="arch-box">
@@ -267,11 +267,11 @@ code {
       <text x="165" y="45" text-anchor="middle" fill="#e5c07b" font-family="ui-monospace,monospace" font-size="9">evolved</text>
       <text x="28" y="67" fill="#848d98" font-family="ui-monospace,monospace" font-size="10.5">AgentChatView + Model</text>
       <rect x="28" y="82" width="160" height="32" rx="6" fill="#21252c" stroke="#363c46"/>
-      <text x="38" y="102" fill="#e5c07b" font-family="ui-monospace,monospace" font-size="10.5">↵ Steer · ⌥↵ Queue</text>
+      <text x="38" y="102" fill="#e5c07b" font-family="ui-monospace,monospace" font-size="10.5">↵ Send now · ⌥↵ Queue</text>
       <rect x="28" y="122" width="160" height="32" rx="6" fill="#21252c" stroke="#363c46"/>
       <text x="38" y="142" fill="#7aa6da" font-family="ui-monospace,monospace" font-size="10.5">Queue Tray (↑ edit · ×)</text>
       <rect x="28" y="162" width="160" height="32" rx="6" fill="#21252c" stroke="#363c46"/>
-      <text x="38" y="182" fill="#e06c75" font-family="ui-monospace,monospace" font-size="10.5">Esc / Stop · ↳ Steered</text>
+      <text x="38" y="182" fill="#e06c75" font-family="ui-monospace,monospace" font-size="10.5">Stop · Sent while working</text>
       <text x="28" y="211" fill="#98c379" font-family="ui-monospace,monospace" font-size="10">✓ Verified · AGENT-6.253</text>
 
       <!-- Arrow 1->2 -->
@@ -337,7 +337,7 @@ code {
     </div>
     <div class="evo-list">
       <div class="evo-row">
-        <div class="evo-where">CodexChatSession<small>Steer echo matching</small></div>
+        <div class="evo-where">CodexChatSession<small>Mid-turn message echo</small></div>
         <div class="evo-was"><b>Originally planned</b>Attribute echoed <code>userMessage</code> rows strictly via <code>clientUserMessageId</code>.</div>
         <div class="evo-arrow">→</div>
         <div class="evo-now"><b>Changed to</b>Added turn + normalized prompt-text fallback matching (including <code>$skill</code> mentions).<span class="evo-why">Why: Codex echoes steered messages without always preserving a client message ID.</span></div>
@@ -347,7 +347,7 @@ code {
         <div class="evo-where">AgentChatModel<small>Queue recall &amp; draft safety</small></div>
         <div class="evo-was"><b>Originally planned</b>Recall a queued message into the composer only by replacing an empty draft.</div>
         <div class="evo-arrow">→</div>
-        <div class="evo-now"><b>Changed to</b>Preserve any text already in the composer (prepending the recalled item above existing draft) and gate all steering UI on <code>supportsSteering</code>.<span class="evo-why">Why: Prevents losing in-flight typing on Edit and avoids broken Steer/Stop controls against older hosts.</span></div>
+        <div class="evo-now"><b>Changed to</b>Preserve any text already in the composer (prepending the recalled item above existing draft) and gate all steering UI on <code>supportsSteering</code>.<span class="evo-why">Why: Prevents losing in-flight typing on Edit and avoids unavailable Send now and Stop controls against older hosts.</span></div>
       </div>
 
       <div class="evo-row">
@@ -381,7 +381,7 @@ code {
 
     <div class="layer done">
       <div class="layer-top"><strong>2. Host Queue &amp; Broadcaster</strong><span class="st done">Verified</span></div>
-      <p>Shared host-owned queue with cancel, edit, promote-to-steer, and automatic idle drain across Mac &amp; Mobile.</p>
+      <p>Shared host-owned queue with cancel, edit, Send now, and automatic idle drain across Mac &amp; Mobile.</p>
       <div class="specs">AGENT-6.248 · AGENT-6.249</div>
     </div>
 

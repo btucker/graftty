@@ -76,6 +76,33 @@ struct AgentChatBroadcasterTests {
         #expect(broadcaster.snapshot.endedReason == "The agent exited.")
     }
 
+    @Test func deltaResumeFiltersQueuedEditsAndAdvancesBothViewers() {
+        var feed = AgentChatBroadcaster(binding: binding)
+        feed.enqueue(submissionID: "q", text: "Follow up")
+        let (modern, _) = feed.subscribe(features: .midTurnSteering)
+        let (legacy, _) = feed.subscribe(features: [])
+        let edited = feed.editQueued(submissionID: "q", text: "Edited")
+        #expect(edited)
+
+        let viewers: [(AgentChatSnapshot, AgentChatFeatures)] = [(modern, .midTurnSteering), (legacy, [])]
+        for (base, features) in viewers {
+            let cursor = AgentChatResumeCursor(
+                binding: binding, sinceSequence: base.sequence, sessionToken: base.sessionToken
+            )
+            guard case .resumed(_, let sequence, let missed, _, _) =
+                feed.subscribe(features: features, resume: cursor) else {
+                Issue.record("Expected to replay the queue edit")
+                continue
+            }
+            let current = feed.subscribe(features: features).0
+            var transcript = AgentChatTranscript(snapshot: base)
+            for update in missed { transcript.apply(update) }
+            transcript.advanceSequence(to: sequence)
+            #expect(transcript.snapshot == current)
+            #expect(missed.count == (features.contains(.midTurnSteering) ? 1 : 0))
+        }
+    }
+
     @Test func aViewerAttachingAfterTheEndGetsAFinishedStream() async {
         var broadcaster = AgentChatBroadcaster(binding: binding)
         broadcaster.finish(reason: "The agent exited.")

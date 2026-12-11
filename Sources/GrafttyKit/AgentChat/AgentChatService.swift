@@ -38,11 +38,13 @@ public final class AgentChatService {
                     ?? .unavailable("Chat is unavailable on this host.")
             },
             submit: { [weak self] submission in
-                await self?.submit(submission, worktreePath: worktreePath, features: features)
+                guard submission.binding.agentID == agentID else { return .rejected(.staleBinding) }
+                return await self?.submit(submission, worktreePath: worktreePath, features: features)
                     ?? .rejected(.unavailable)
             },
             answer: { [weak self] binding, requestID, decision in
-                await self?.answer(binding: binding, requestID: requestID, decision: decision,
+                guard binding.agentID == agentID else { return false }
+                return await self?.answer(binding: binding, requestID: requestID, decision: decision,
                                    worktreePath: worktreePath) ?? false
             },
             cancelQueued: { [weak self] binding, id in

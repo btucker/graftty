@@ -377,7 +377,7 @@ public struct AgentChatView: View {
             }
             .font(.caption.weight(.medium))
             .foregroundStyle(.secondary)
-            .disabled(!model.canSend)
+            .disabled(!model.canQueue)
             .help("Queue (⌥↵)")
         }
         if model.supportsSteering, model.isTurnActive {

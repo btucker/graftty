@@ -42,14 +42,14 @@ final class FakeAntigravityRPC: AntigravityRPC, @unchecked Sendable {
 
     func call(_ method: String, _ body: Data) async throws -> Data {
         let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
-        let shouldHold = lock.withLock { () -> Bool in
-            calls.append((method, object))
-            return holding.contains(method)
-        }
-        if shouldHold {
-            await withCheckedContinuation { continuation in
-                lock.withLock { held[method, default: []].append(continuation) }
+        await withCheckedContinuation { continuation in
+            let didHold = lock.withLock {
+                calls.append((method, object))
+                guard holding.contains(method) else { return false }
+                held[method, default: []].append(continuation)
+                return true
             }
+            if !didHold { continuation.resume() }
         }
         if let error = lock.withLock({ failing[method] }) { throw error }
         return lock.withLock { replies[method] } ?? Data("{}".utf8)
@@ -174,6 +174,57 @@ struct AntigravityChatSessionTests {
         #expect(drained.queuedMessages == [])
         let delivered = rpc.calls("SendUserCascadeMessage").compactMap { $0["clientMessageId"] as? String }
         #expect(delivered == ["initial", "steer", "fallback", "fallback"])
+    }
+
+    @Test func aPermanentMidTurnRefusalLeavesTheQueueEmpty() async throws {
+        let rpc = FakeAntigravityRPC(history: try history(first: 2))
+        let session = try await started(rpc)
+        try push(rpc, "stream-turn.jsonl", lines: 1..<2)
+        #expect(await eventually(session) { $0.turnState == .active }.turnState == .active)
+        rpc.fail("SendUserCascadeMessage", with: AntigravityAgentClientError.http(status: 404, body: "not_found"))
+        let message = AgentChatSubmission(binding: binding, submissionID: "missing", text: "Continue", mode: .steer)
+        #expect(await session.submit(message, features: .midTurnSteering) == .rejected(.unavailable))
+        #expect(await session.snapshot.queuedMessages?.isEmpty != false)
+    }
+
+    @Test func aStepWithoutStatusCannotDrainTheQueueDuringANewTurn() async throws {
+        let rpc = FakeAntigravityRPC(history: try history(first: 0))
+        let session = try await started(rpc)
+        let messages = try AntigravityFixtures.stream("stream-turn.jsonl")
+        rpc.push(messages[0])
+        #expect(await eventually(session) { !$0.items.isEmpty }.turnState == .idle)
+        let first = AgentChatSubmission(binding: binding, submissionID: "first", text: "Start")
+        let followUp = AgentChatSubmission(binding: binding, submissionID: "next", text: "Later", mode: .queue)
+        #expect(await session.submit(first, features: []) == .accepted)
+        #expect(await session.submit(followUp, features: .midTurnSteering) == .accepted)
+
+        let envelope = try #require(JSONSerialization.jsonObject(with: messages[2]) as? [String: Any])
+        var update = try #require(envelope["update"] as? [String: Any])
+        update.removeValue(forKey: "status")
+        rpc.push(try JSONSerialization.data(withJSONObject: ["update": update]))
+        let snapshot = await eventually(session) { $0.items.contains { $0.submissionID == "fixture-submission-1" } }
+        #expect(snapshot.items.contains { $0.submissionID == "fixture-submission-1" })
+        #expect(snapshot.turnState == .active)
+        #expect(snapshot.queuedMessages?.map(\.id) == ["next"])
+        #expect(rpc.calls("SendUserCascadeMessage").count == 1)
+    }
+
+    @Test func initialIdleHistoryDuringAdmissionDoesNotCompleteTheNewTurn() async throws {
+        let rpc = FakeAntigravityRPC(history: try history(first: 0))
+        let session = try await started(rpc)
+        rpc.hold("SendUserCascadeMessage")
+        let first = AgentChatSubmission(binding: binding, submissionID: "first", text: "Start")
+        let sending = Task { await session.submit(first, features: []) }
+        while rpc.calls("SendUserCascadeMessage").isEmpty { await Task.yield() }
+        let next = AgentChatSubmission(binding: binding, submissionID: "next", text: "Later", mode: .queue)
+        #expect(await session.submit(next, features: .midTurnSteering) == .accepted)
+        try push(rpc, "stream-turn.jsonl", lines: 0..<1)
+        #expect(await eventually(session) { !$0.items.isEmpty }.turnState == .idle)
+        rpc.release("SendUserCascadeMessage")
+        #expect(await sending.value == .accepted)
+        let snapshot = await session.snapshot
+        #expect(snapshot.turnState == .active)
+        #expect(snapshot.queuedMessages?.map(\.id) == ["next"])
     }
 
     @Test func aRefusedSendIsRejectedAndALostReplyIsUncertain() async throws {

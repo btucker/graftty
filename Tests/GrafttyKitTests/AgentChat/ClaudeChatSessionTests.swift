@@ -398,6 +398,22 @@ struct ClaudeChatSessionTests {
         #expect(pane.sent == ["\u{1B}[200~Revised\u{1B}[201~", "\r"])
     }
 
+    @Test func queueRequiresAMatchingLiveClaudeSession() async throws {
+        let pane = FakePane([try screen("permission-dialog")])
+        let statuses = Replay<ClaudeSessionStatus?>([status(.busy)])
+        let session = try await started(pane: pane, statuses: statuses)
+        let message = AgentChatSubmission(binding: binding, submissionID: "later", text: "Later", mode: .queue)
+        for absent in [nil, status(.busy, session: "another")] {
+            statuses.set([absent])
+            #expect(await session.submit(message, features: .midTurnSteering) == .rejected(.busy))
+        }
+        statuses.set([status(.busy), nil])
+        let immediate = AgentChatSubmission(binding: binding, submissionID: "now", text: "Now", mode: .steer)
+        #expect(await session.submit(immediate, features: .midTurnSteering) == .rejected(.busy))
+        #expect(await session.snapshot.queuedMessages?.isEmpty != false)
+        #expect(pane.sent.isEmpty)
+    }
+
     @Test func aPermissionThatAppearsAfterTheBusyPasteDoesNotReceiveReturn() async throws {
         let pane = FakePane([try screen("empty-placeholder")])
         let statuses = Replay<ClaudeSessionStatus?>([status(.busy)])
@@ -441,6 +457,7 @@ struct ClaudeChatSessionTests {
         let session = try await started(pane: pane, statuses: Replay([status(.idle)]))
         #expect(await session.submit(submission("/clear"), features: []) == .rejected(.unavailable))
         #expect(await session.submit(submission("  !rm -rf x", id: "sub-2"), features: []) == .rejected(.unavailable))
+        #expect(await session.submit(submission("\u{7}\t", id: "no-text"), features: []) == .rejected(.unavailable))
         #expect(pane.sent.isEmpty)
     }
 

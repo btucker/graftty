@@ -254,6 +254,7 @@ public actor AgentChatHost {
         guard let session = session(for: submission.binding, current: current) else {
             return .rejected(current == submission.binding ? .unavailable : .staleBinding)
         }
+        guard submission.mode == nil || features.contains(.midTurnSteering) else { return .rejected(.unavailable) }
         let result = await session.submit(submission, features: features)
         // An older viewer cannot decode `draftChanged`; to it the terminal is busy.
         if result == .rejected(.draftChanged), !features.contains(.terminalDraft) { return .rejected(.busy) }

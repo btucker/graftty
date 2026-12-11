@@ -32,18 +32,20 @@ public final class AgentChatModel {
     private var connection: AgentChatConnection?
     private static let uncertainNotice = "The agent may have received this message. Check the conversation before sending it again."
 
-    /// Keep the echo across a dropped feed, even if submit is still awaiting its result.
+    /// Keep the confirmation across a dropped feed, even if submit is still awaiting its result.
     private struct PendingSend {
         let binding: AgentChatBinding
         let submissionID: String
         var draftWasEdited = false
-        var sawEcho = false
+        var confirmed = false
     }
     private var pendingSend: PendingSend?
 
     /// The mirrored terminal draft the composer started from. A send carries
     /// it, so the host can refuse if the terminal's box changed since.
     private var mirroredBase: String?
+    /// The host can acknowledge a send before broadcasting the emptied terminal box.
+    private var awaitingTerminalClear = false
     /// The conversation lives in a terminal whose input box Chat mirrors.
     private var mirrorsTerminal = false
     /// Retained across Chat ↔ Terminal switches and brief disconnects so
@@ -64,11 +66,15 @@ public final class AgentChatModel {
         AgentChatSlashQuery(draft: draft, commands: snapshot?.commands ?? [])?.matches ?? []
     }
 
-    public var canSend: Bool {
+    private var hasSendableDraft: Bool {
         guard let snapshot, snapshot.endedReason == nil, !isSending else { return false }
         return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    public var canSend: Bool {
+        hasSendableDraft && (snapshot?.turnState == .idle || (isTurnActive && supportsSteering))
+    }
+    var canQueue: Bool { hasSendableDraft && supportsSteering }
     public var isTurnActive: Bool { snapshot?.turnState == .active }
     public var supportsSteering: Bool { snapshot?.queuedMessages != nil }
     public var queuedMessages: [AgentChatQueuedMessage] { snapshot?.queuedMessages ?? [] }
@@ -113,7 +119,7 @@ public final class AgentChatModel {
                 self.pendingSend = nil
                 if notice == Self.uncertainNotice { notice = nil }
             }
-            observeUserRows(in: initial)
+            observeConfirmation(in: initial)
             followTerminalDraft()
             await consume(updates, into: &transcript)
         case .resumed(let binding, let resumedSequence, let missed, let updates, let token):
@@ -129,12 +135,11 @@ public final class AgentChatModel {
             unavailable = nil
             var transcript = AgentChatTranscript(snapshot: base)
             for update in missed {
-                _ = transcript.apply(update)
+                if transcript.apply(update) { observeConfirmation(in: update.event) }
             }
             transcript.advanceSequence(to: resumedSequence)
             snapshot = transcript.snapshot
             resumeSnapshot = transcript.snapshot
-            observeUserRows(in: transcript.snapshot)
             followTerminalDraft()
             await consume(updates, into: &transcript)
         }
@@ -150,10 +155,7 @@ public final class AgentChatModel {
                 snapshot = transcript.snapshot
                 resumeSnapshot = transcript.snapshot
                 if case .terminalDraft = update.event { followTerminalDraft() }
-                if case .item(let item) = update.event, item.kind == .user,
-                   let id = item.submissionID, id == pendingSend?.submissionID {
-                    observeUserRows(in: transcript.snapshot)
-                }
+                observeConfirmation(in: update.event)
             }
         }
         // The feed stopped while the conversation is still going: the
@@ -171,14 +173,14 @@ public final class AgentChatModel {
     }
 
     public func send(mode: AgentChatSubmissionMode? = nil) async {
-        guard canSend, let connection, let binding = snapshot?.binding else { return }
+        guard mode == .queue ? canQueue : canSend, let connection, let binding = snapshot?.binding else { return }
         let text = draft
         isSending = true
         notice = nil
         replaceDraft("")
         let submission = AgentChatSubmission(
             binding: binding, submissionID: UUID().uuidString, text: text,
-            expectedDraft: mirroredBase, mode: mode ?? .steer
+            expectedDraft: mirroredBase, mode: supportsSteering ? mode ?? .steer : nil
         )
         pendingSend = PendingSend(binding: binding, submissionID: submission.submissionID)
         let result = await connection.submit(submission)
@@ -186,15 +188,9 @@ public final class AgentChatModel {
         guard let pendingSend, pendingSend.submissionID == submission.submissionID else { return }
         switch result {
         case .accepted:
-            self.pendingSend = nil
-            if draft.isEmpty { isDraftExpanded = false }
-            // An accepted queue entry may leave the terminal draft in place.
-            if snapshot?.terminalDraft != submission.expectedDraft || submission.expectedDraft == "" {
-                mirroredBase = nil
-                followTerminalDraft()
-            }
+            finishConfirmedSend(pendingSend)
         case .uncertain:
-            if pendingSend.sawEcho {
+            if pendingSend.confirmed {
                 finishConfirmedSend(pendingSend)
             } else {
                 if !pendingSend.draftWasEdited { replaceDraft(text) }
@@ -205,14 +201,17 @@ public final class AgentChatModel {
             if !pendingSend.draftWasEdited { replaceDraft(text) }
             notice = rejectionMessage(reason, text: text)
             if reason == .draftChanged {
-                // The viewer has now been shown the terminal's draft.
-                mirroredBase = snapshot?.terminalDraft
+                if !pendingSend.draftWasEdited, text.utf8.elementsEqual((mirroredBase ?? "").utf8) {
+                    followTerminalDraft()
+                } else {
+                    // Keep the viewer's edits against the draft shown in the notice.
+                    mirroredBase = snapshot?.terminalDraft
+                }
             }
         }
     }
 
     public func queue() async {
-        guard supportsSteering else { return }
         await send(mode: .queue)
     }
 
@@ -270,7 +269,12 @@ public final class AgentChatModel {
     private func followTerminalDraft() {
         guard let mirrored = snapshot?.terminalDraft else { return }
         mirrorsTerminal = true
-        guard !isSending, draft == (mirroredBase ?? "") else { return }
+        guard !isSending else { return }
+        if awaitingTerminalClear, mirrored != mirroredBase {
+            awaitingTerminalClear = false
+            if mirrored.isEmpty { mirroredBase = "" }
+        }
+        guard draft == (mirroredBase ?? "") else { return }
         mirroredBase = mirrored
         guard draft != mirrored else { return }
         replaceDraft(mirrored)
@@ -290,14 +294,32 @@ public final class AgentChatModel {
         return "Clear the terminal's draft to send from Chat."
     }
 
-    private func observeUserRows(in snapshot: AgentChatSnapshot) {
-        guard let pendingSend, pendingSend.binding == snapshot.binding,
-              snapshot.items.contains(where: { $0.kind == .user && $0.submissionID == pendingSend.submissionID })
-        else { return }
+    private func observeConfirmation(in snapshot: AgentChatSnapshot) {
+        guard let send = pendingSend, send.binding == snapshot.binding else { return }
+        if snapshot.queuedMessages?.contains(where: { $0.id == send.submissionID }) == true ||
+            snapshot.items.contains(where: { $0.kind == .user && $0.submissionID == send.submissionID }) {
+            confirmPendingSend()
+        }
+    }
+
+    private func observeConfirmation(in event: AgentChatEvent) {
+        guard let send = pendingSend else { return }
+        switch event {
+        case .item(let item) where item.kind == .user && item.submissionID == send.submissionID:
+            confirmPendingSend()
+        case .queuedMessages(let messages) where messages.contains(where: { $0.id == send.submissionID }):
+            confirmPendingSend()
+        default:
+            break
+        }
+    }
+
+    private func confirmPendingSend() {
+        guard let send = pendingSend else { return }
         if isSending {
-            self.pendingSend?.sawEcho = true
+            pendingSend?.confirmed = true
         } else {
-            finishConfirmedSend(pendingSend)
+            finishConfirmedSend(send)
         }
     }
 
@@ -306,13 +328,17 @@ public final class AgentChatModel {
         // Clearing a confirmed draft must not dismiss a newer answer error.
         let remainingNotice = notice == Self.uncertainNotice ? nil : notice
         if !send.draftWasEdited {
-            draft = ""
-            isDraftExpanded = false
+            replaceDraft("")
         }
+        if draft.isEmpty { isDraftExpanded = false }
         notice = remainingNotice
-        // The terminal's box was emptied to send. The mirror may not show
-        // that yet, so rebase without following it.
-        mirroredBase = nil
+        // Queuing can leave the terminal draft in place. Keep the known base
+        // until the mirror confirms that an actual send has emptied the box.
+        awaitingTerminalClear = mirroredBase?.isEmpty == false && snapshot?.terminalDraft == mirroredBase
+        if !awaitingTerminalClear {
+            mirroredBase = nil
+            followTerminalDraft()
+        }
     }
 
     public func answer(_ request: AgentChatPendingRequest, _ decision: AgentChatDecision) async {

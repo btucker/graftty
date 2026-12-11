@@ -172,7 +172,7 @@ struct AgentChatModelTests {
 
     @Test("@spec AGENT-6.201: When a user row in the same conversation confirms the current uncertain submission ID, the application shall dismiss its delivery warning, clear an untouched draft, and preserve the entire draft if edited.", arguments: [false, true], [false, true])
     func uncertainSubmissionIsConfirmed(echoBeforeResult: Bool, editDraft: Bool) async throws {
-        let host = idleHost()
+        let host = Host(.init(binding: binding, queuedMessages: []))
         host.result = .uncertain
         let (model, task) = await attached(host)
         defer { task.cancel() }
@@ -302,7 +302,7 @@ struct AgentChatModelTests {
         #expect(model.draft.utf8.elementsEqual(edited.utf8))
     }
 
-    @Test("@spec AGENT-6.253: While a Chat turn is active, AgentChatModel shall keep sending enabled, clear the draft optimistically on Steer or Queue, restore it on rejection, pull the last queued message into an empty draft on edit, and mark echoed mid-turn steers for inline display.")
+    @Test("@spec AGENT-6.253: While a Chat turn is active, AgentChatModel shall keep sending enabled, clear the draft optimistically on Send now or Queue, restore it on rejection, pull the last queued message into an empty draft on edit, and mark echoed mid-turn steers for inline display.")
     func workingComposerClearsImmediatelyAndRestoresARejectedDraft() async {
         let queued = ["first", "last"].map {
             AgentChatQueuedMessage(submissionID: $0, text: "Queued " + $0, createdAt: Date())
@@ -467,6 +467,21 @@ struct AgentChatModelTests {
         #expect(host.submissions.map(\.expectedDraft) == ["a", "b"])
     }
 
+    @Test func anUntouchedTerminalDraftFollowsAChangeDuringSubmit() async {
+        let host = idleHost()
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        await mirror("before", host, model, sequence: 1)
+        host.result = .rejected(.draftChanged)
+        host.whileSubmitting = {
+            host.push.yield(.init(sequence: 2, event: .terminalDraft("after")))
+            while await model.snapshot?.sequence != 2 { await Task.yield() }
+        }
+        await model.send()
+        #expect(model.draft == "after")
+        #expect(!model.terminalDraftDiverged)
+    }
+
     @Test func anAcceptedSendFollowsTheTerminalAgain() async {
         let host = idleHost()
         let (model, task) = await attached(host)
@@ -477,6 +492,96 @@ struct AgentChatModelTests {
         #expect(model.draft == "")
         await mirror("typed in the terminal", host, model, sequence: 2)
         #expect(model.draft == "typed in the terminal")
+    }
+
+    @Test func anOlderHostOffersOnlyIdleSubmissions() async {
+        let host = Host(.init(binding: binding, turnState: .active))
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        model.draft = "follow up"
+        #expect(!model.canSend)
+        await model.send()
+        #expect(host.submissions.isEmpty)
+        host.push.yield(.init(sequence: 1, event: .turnState(.idle)))
+        while model.snapshot?.sequence != 1 { await Task.yield() }
+        await model.send()
+        #expect(host.submissions.map(\.text) == ["follow up"])
+        #expect(host.submissions.first?.mode == nil)
+    }
+
+    @Test func aWaitingRequestOffersOnlyQueue() async {
+        let host = Host(.init(binding: binding, turnState: .waitingOnRequest, queuedMessages: []))
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        model.draft = "after the question"
+        await model.send()
+        #expect(host.submissions.isEmpty)
+        await model.queue()
+        #expect(host.submissions.map(\.mode) == [.queue])
+    }
+
+    @Test(arguments: [false, true])
+    func aQueueEchoConfirmsDeliveryEvenIfTheReplyIsLost(echoBeforeReply: Bool) async {
+        let host = Host(.init(binding: binding, turnState: .active, queuedMessages: []))
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        host.result = .uncertain
+        @MainActor @Sendable func confirmQueue() async {
+            guard let sent = host.submissions.first else { Issue.record("Missing queue submission"); return }
+            let message = AgentChatQueuedMessage(submissionID: sent.submissionID, text: sent.text, createdAt: Date())
+            host.push.yield(.init(sequence: 1, event: .queuedMessages([message])))
+            while model.snapshot?.sequence != 1 { await Task.yield() }
+        }
+        if echoBeforeReply { host.whileSubmitting = { await confirmQueue() } }
+        model.draft = "follow up"
+        await model.queue()
+        if !echoBeforeReply { await confirmQueue() }
+        #expect(model.draft.isEmpty)
+        #expect(model.notice == nil)
+    }
+
+    @Test func aResumedQueueConfirmsAnUncertainSubmissionEvenIfItWasRemovedWhileOffline() async throws {
+        let host = Host(.init(binding: binding, turnState: .active, queuedMessages: []))
+        host.snapshot.sessionToken = "session"
+        let (model, first) = await attached(host)
+        host.result = .uncertain
+        model.draft = "follow up"
+        await model.queue()
+        host.push.finish()
+        await first.value
+        let sent = try #require(host.submissions.first)
+        let message = AgentChatQueuedMessage(submissionID: sent.submissionID, text: sent.text, createdAt: Date())
+        let missed: [AgentChatUpdate] = [
+            .init(sequence: 1, event: .queuedMessages([message])),
+            .init(sequence: 2, event: .queuedMessages([]))
+        ]
+        var connection = host.connection
+        let bound = binding
+        let (updates, push) = AsyncStream<AgentChatUpdate>.makeStream()
+        connection.openResuming = { cursor in
+            #expect(cursor?.supportsSteering == true)
+            return .resumed(bound, sequence: 2, missed, updates, sessionToken: "session")
+        }
+        let second = Task { await model.run(connection) }
+        while model.snapshot?.sequence != 2 { await Task.yield() }
+        #expect(model.notice == nil)
+        #expect(model.draft.isEmpty)
+        #expect(model.queuedMessages.isEmpty)
+        push.finish()
+        await second.value
+    }
+
+    @Test func acceptedReplyCanPrecedeTheTerminalClear() async {
+        let host = idleHost()
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        await mirror("terminal text", host, model, sequence: 1)
+        await model.send()
+        #expect(model.draft.isEmpty)
+        await mirror("", host, model, sequence: 2)
+        #expect(!model.terminalDraftDiverged)
+        await mirror("new terminal draft", host, model, sequence: 3)
+        #expect(model.draft == "new terminal draft")
     }
 
     @Test func aConfirmedUncertainSendFollowsTheEmptiedTerminal() async {

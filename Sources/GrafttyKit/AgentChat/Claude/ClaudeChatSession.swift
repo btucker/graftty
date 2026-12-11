@@ -136,7 +136,7 @@ actor ClaudeChatSession: AgentChatBackend {
         guard submittingID != id else { return .rejected(.busy) }
         guard !feed.isEnded else { return .rejected(.ended) }
         guard Self.acceptsPrompt(submission.text) else { return .rejected(.unavailable) }
-        let current = liveStatus()
+        guard let current = liveStatus() else { return .rejected(.busy) }
         if (submission.mode == .queue && (current != .idle || !feed.queuedMessages.isEmpty))
             || (submission.mode != nil && (isSubmitting || current == .waiting
                 || !feed.snapshot.requests.isEmpty)) {
@@ -164,11 +164,13 @@ actor ClaudeChatSession: AgentChatBackend {
         let inputStatus: ClaudeSessionStatus.Status = steering ? .busy : .idle
         submittingID = submission.submissionID
         defer { submittingID = nil }
-        guard let draft = await readDraft() else {
+        let draft = await readDraft()
+        guard let latest = liveStatus() else { return .rejected(.busy) }
+        guard let draft else {
             if fromQueue { return .rejected(.busy) }
             return steering ? enqueue(submission) : .rejected(.unavailable)
         }
-        guard liveStatus() == inputStatus else {
+        guard latest == inputStatus else {
             if steering && !fromQueue { return enqueue(submission) }
             return .rejected(.busy)
         }
@@ -232,8 +234,8 @@ actor ClaudeChatSession: AgentChatBackend {
     }
 
     private static func acceptsPrompt(_ text: String) -> Bool {
-        let leading = text.drop(while: \.isWhitespace)
-        return !leading.hasPrefix("/") && !leading.hasPrefix("!")
+        let leading = pasteable(text).drop(while: \.isWhitespace)
+        return !leading.isEmpty && !leading.hasPrefix("/") && !leading.hasPrefix("!")
     }
 
     private func liveStatus() -> ClaudeSessionStatus.Status? {

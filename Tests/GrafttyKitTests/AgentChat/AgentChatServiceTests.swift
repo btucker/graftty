@@ -103,6 +103,19 @@ struct AgentChatServiceTests {
         #expect(fixture.servers.all.first?.sent("turn/start").count == 1)
     }
 
+    @Test func submissionsRequireTheOpenedTabAndNegotiatedMode() async throws {
+        let fixture = try Fixture()
+        let binding = fixture.binding()
+        let legacy = fixture.service.connection(worktreePath: fixture.path, agentID: binding.agentID, features: [])
+        let other = fixture.service.connection(worktreePath: fixture.path, agentID: "another-tab",
+                                               features: .midTurnSteering)
+        #expect(attached(await legacy.open()) != nil)
+        let message = AgentChatSubmission(binding: binding, submissionID: "q1", text: "follow up", mode: .queue)
+        #expect(await other.submit(message) == .rejected(.staleBinding))
+        #expect(await legacy.submit(message) == .rejected(.unavailable))
+        #expect(fixture.servers.all.first?.sent("turn/start").isEmpty == true)
+    }
+
     @Test("@spec AGENT-6.205: When an authenticated viewer submits a message or answers an approval in agent Chat, the application shall admit the action without requiring or altering terminal display ownership.")
     func authenticatedViewersActWithoutTerminalDisplayOwnership() async throws {
         let fixture = try Fixture()

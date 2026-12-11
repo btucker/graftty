@@ -11,8 +11,8 @@ At the same time, Graftty's native `graftty preview` already live-reloads HTML f
 **Success:** on Mac, iPhone, and iPad (local and paired remote hosts), while a Codex, Antigravity, or Claude turn is active:
 
 1. The composer stays open and responsive — never disabled while working.
-2. Pressing `Enter` (or tapping **Steer**) immediately redirects the active turn (`↳ Steered`) across providers without waiting for turn completion.
-3. Pressing `⌥Enter` (or tapping **Queue**) appends a follow-up to a **host-synced queue** visible on Mac and Mobile; items can be edited (`↑`), promoted to **Steer now**, or cancelled (`×`), and auto-drain when the turn returns to `.idle`.
+2. Pressing `Enter` (or tapping **Send now**) immediately redirects the active turn (`Sent while working`) across providers without waiting for turn completion.
+3. Pressing `⌥Enter` (or tapping **Queue**) appends a follow-up to a **host-synced queue** visible on Mac and Mobile; items can be edited (`↑`), promoted to **Send now**, or cancelled (`×`), and auto-drain when the turn returns to `.idle`.
 4. Pressing `Esc` (when composer is empty) or tapping **Stop** soft-interrupts the active turn without tearing down the conversation.
 5. Bundled Graftty skills instruct agents building non-trivial features or architectures to create and live-update a task-appropriate visual progress HTML via `graftty preview`.
 
@@ -28,7 +28,7 @@ Preserve full backward compatibility with older Mac hosts and Mobile clients via
   - `nil` preserves legacy idle-only semantics for older viewers.
   - `.steer` starts a turn when `.idle` or steers the active turn when `.active`.
   - `.queue` appends to the host-owned queue when `.active` (or submits immediately when `.idle` and the queue is empty).
-- Add optional `public var isSteer: Bool?` to `AgentChatItem` (set `true` on user items injected mid-turn so Chat renders the `↳ Steered` cue; omitted/nil for normal user prompts).
+- Add optional `public var isSteer: Bool?` to `AgentChatItem` (set `true` on user items injected mid-turn so Chat renders the `Sent while working` cue; omitted/nil for normal user prompts).
 - Add `public struct AgentChatQueuedMessage: Codable, Sendable, Equatable, Identifiable`:
   - `public var id: String { submissionID }`
   - `public let submissionID: String`
@@ -144,7 +144,7 @@ Preserve full backward compatibility with older Mac hosts and Mobile clients via
   - Remove the `"Working — you can send once this turn finishes."` lock message!
   - While `turnState == .active`:
     - Show a compact **Live Status Strip** directly above the composer: subtle active pulse + current step label (or `"Working…"`) + **`Stop`** button (`accessibilityLabel("Stop turn")`).
-    - Show the **Pending Queue Tray** when `!model.queuedMessages.isEmpty`: compact 1-line rows showing each queued message with **`Steer now`** (promote), **`Edit`** (`↑`), and **`×`** (cancel).
+    - Show the **Pending Queue Tray** when `!model.queuedMessages.isEmpty`: compact 1-line rows showing each queued message with **`Send now`** (promote), **`Edit`** (`↑`), and **`×`** (cancel).
     - Composer primary action adapts cleanly (never using the word `"steer"` in user-facing UI):
       - When `turnState == .idle`: standard Send button (`↑`).
       - When `turnState == .active`: amber/accent **`Send now`** button (`↵`) + compact **`Queue`** button (`⌥↵`).
@@ -179,7 +179,7 @@ Promote/write each `@spec` as a Swift Testing `@Test` (Linux-compatible in `Graf
 - **AGENT-6.250** When a viewer sends a mid-turn steer to an active Codex Chat tab, the application shall send `turn/steer` with the active turn's `expectedTurnId`, retry once with `turn/start` if the turn completed in flight, and send `turn/interrupt` on Stop.
 - **AGENT-6.251** When a viewer sends a mid-turn steer to an active Antigravity Chat tab, the application shall call `SendUserCascadeMessage` (falling back to the host queue if refused while busy), and call `CancelCascadeInvocation` on Stop.
 - **AGENT-6.252** When a viewer sends a mid-turn steer to a busy Claude Chat tab, the application shall paste and submit only if the session is busy (never waiting on a dialog) and the terminal input box is readable and matches the expected draft, otherwise enqueueing safely until idle; Stop shall send Escape only while busy.
-- **AGENT-6.253** While a Chat turn is active, `AgentChatModel` shall keep sending enabled, clear the draft optimistically on Steer or Queue (restoring it on rejection), pull the last queued message into an empty draft on edit, and mark echoed mid-turn steers for inline display.
+- **AGENT-6.253** While a Chat turn is active, `AgentChatModel` shall keep sending enabled, clear the draft optimistically on Send now or Queue (restoring it on rejection), pull the last queued message into an empty draft on edit, and mark echoed mid-turn steers for inline display.
 - **AGENT-6.254** When Graftty prepares provider plugins, the bundled `graftty-preview` skill for both providers shall instruct agents to maintain a task-tailored, live-reloading HTML visual progress view during multi-step builds by updating the same previewed file as milestones land and showing how the architecture and plan evolved.
 
 ---

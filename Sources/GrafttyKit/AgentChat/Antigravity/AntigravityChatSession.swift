@@ -111,18 +111,30 @@ actor AntigravityChatSession: AgentChatBackend {
             ])
             // The stream may already have reported the result of this turn.
             if !steering, !feed.isEnded, streamRevision == revision, feed.snapshot.turnState == .idle {
-                feed.emit(.turnState(.active))
+                runStatus = "CASCADE_RUN_STATUS_RUNNING"
+                publishTurnState()
             }
             return .accepted
-        } catch AntigravityAgentClientError.http {
+        } catch AntigravityAgentClientError.http(let status, let body) {
             if steering {
                 feed.unmarkSteered(submission.submissionID)
-                return promoting ? .rejected(.busy) : enqueue(submission)
+                if Self.canRetryAfterTurn(status: status, body: body) {
+                    return promoting ? .rejected(.busy) : enqueue(submission)
+                }
             }
             return .rejected(.unavailable)
         } catch {
             return .uncertain
         }
+    }
+
+    private static func canRetryAfterTurn(status: Int, body: String) -> Bool {
+        if status == 409 || status == 429 || status == 503 { return true }
+        // Connect maps failed_precondition and invalid_argument to the same HTTP status.
+        guard status == 400, let error = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] else {
+            return false
+        }
+        return error["code"] as? String == "failed_precondition"
     }
 
     func cancelQueued(submissionID: String) async -> Bool {
@@ -215,6 +227,7 @@ actor AntigravityChatSession: AgentChatBackend {
         let update = Decoder.streamUpdate(message)
         if let id = update.trajectoryID { trajectoryID = id }
         if let status = update.runStatus {
+            // An initial or repeated idle snapshot can arrive before the server admits a send.
             if Decoder.isRunning(runStatus) != Decoder.isRunning(status) { streamRevision += 1 }
             runStatus = status
         }

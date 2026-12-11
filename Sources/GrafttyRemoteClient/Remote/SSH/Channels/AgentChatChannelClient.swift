@@ -171,13 +171,13 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     }
 
     public func submit(_ submission: AgentChatSubmission) async -> AgentChatSubmissionResult {
-        if submission.mode == .queue, !lock.withLock({ supportsSteering }) { return .rejected(.unavailable) }
+        if submission.mode != nil, !lock.withLock({ supportsSteering }) { return .rejected(.unavailable) }
         // Once the frame is written the host may act on it, whatever happens
         // to its reply.
         let written = NIOLockedValueBox(false)
-        let reply = try? await request("submit:\(submission.submissionID)", .submit(submission)) {
+        let reply = try? await request("submit:\(submission.submissionID)", .submit(submission), onWritten: {
             written.withLockedValue { $0 = true }
-        }
+        })
         if case .submitted(_, let result) = reply { return result }
         return written.withLockedValue { $0 } ? .uncertain : .rejected(.unavailable)
     }
@@ -216,16 +216,9 @@ public final class AgentChatChannelClient: @unchecked Sendable {
 
     private func steeringRequest(_ key: String, _ message: AgentChatClientMessage) async -> AgentChatServerMessage? {
         guard lock.withLock({ supportsSteering }) else { return nil }
-        do {
-            return try await request(key, message)
-        } catch ClientError.timedOut {
-            // A late acknowledgment has the same key as a later action on
-            // this item. Retire this channel so it cannot answer a new action.
-            close()
-            return nil
-        } catch {
-            return nil
-        }
+        // These acknowledgments reuse the item ID (or a single interrupt key).
+        // Retire the channel before another action can consume an abandoned reply.
+        return try? await request(key, message, onAbort: { [weak self] in self?.close() })
     }
 
     public func close() {
@@ -240,7 +233,8 @@ public final class AgentChatChannelClient: @unchecked Sendable {
 
     /// Sends one message and waits for the reply filed under `key`.
     private func request(
-        _ key: String, _ message: AgentChatClientMessage, onWritten: @escaping @Sendable () -> Void = {}
+        _ key: String, _ message: AgentChatClientMessage, onAbort: @escaping @Sendable () -> Void = {},
+        onWritten: @escaping @Sendable () -> Void = {}
     ) async throws -> AgentChatServerMessage {
         let body = try JSONEncoder.shared.encode(message)
         guard body.count <= AgentChatClientMessage.maximumEncodedBytes,
@@ -258,7 +252,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         return try await waiter.wait(
             scheduleTimeout: deadline.schedule,
             timeoutError: ClientError.timedOut,
-            onAbort: {},
+            onAbort: onAbort,
             start: {
                 child.writeAndFlush(child.allocator.buffer(bytes: body)).whenComplete { result in
                     switch result {
