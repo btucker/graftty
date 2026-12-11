@@ -1,5 +1,7 @@
 #if canImport(UIKit)
 import Foundation
+import GrafttyCommandUI
+import os
 import NIO
 import NIOHTTP1
 import UIKit
@@ -8,13 +10,19 @@ import UIKit
 /// snapshot on loopback until the browser receives it or the handoff expires.
 enum PreviewBrowserHandoff {
     @MainActor static func open(_ file: URL) async throws {
-        let document = try Data(contentsOf: file, options: .mappedIfSafe)
+        let (body, contentType) = try await Task.detached {
+            let bytes = try Data(contentsOf: file, options: .mappedIfSafe)
+            return (ByteBuffer(bytes: bytes), SelectableFilePreview.textContentType("text/html", bytes: bytes))
+        }.value
+        let delivered = OSAllocatedUnfairLock(initialState: false)
         let path = "/" + UUID().uuidString + "/preview.html"
         let server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .childChannelInitializer { channel in
                 channel.parent?.closeFuture.whenComplete { [weak channel] _ in channel?.close(promise: nil) }
                 return channel.pipeline.configureHTTPServerPipeline().flatMap {
-                    channel.pipeline.addHandler(Document(path: path, bytes: document))
+                    channel.pipeline.addHandler(Document(path: path, body: body, contentType: contentType) {
+                        delivered.withLock { $0 = true }
+                    })
                 }
             }
             .bind(host: "127.0.0.1", port: 0).get()
@@ -24,22 +32,26 @@ enum PreviewBrowserHandoff {
 
         let timer = server.eventLoop.scheduleTask(in: .seconds(30)) { server.close(promise: nil) }
         defer { timer.cancel() }
-        let app = UIApplication.shared
-        let task = app.beginBackgroundTask(withName: "Open preview in browser") { server.close(promise: nil) }
-        defer { if task != .invalid { app.endBackgroundTask(task) } }
-        guard await app.open(url) else { throw URLError(.cannotLoadFromNetwork) }
+        let task = MobileBackgroundTask(name: "Open preview in browser") { server.close(promise: nil) }
+        defer { task.end() }
+        guard await UIApplication.shared.open(url) else { throw URLError(.cannotLoadFromNetwork) }
         try await server.closeFuture.get()
+        guard delivered.withLock({ $0 }) else { throw URLError(.timedOut) }
     }
 
     private final class Document: ChannelInboundHandler {
         typealias InboundIn = HTTPServerRequestPart
         typealias OutboundOut = HTTPServerResponsePart
         let path: String
-        let bytes: Data
+        let body: ByteBuffer
+        let contentType: String
+        let didSend: @Sendable () -> Void
 
-        init(path: String, bytes: Data) {
+        init(path: String, body: ByteBuffer, contentType: String, didSend: @escaping @Sendable () -> Void) {
             self.path = path
-            self.bytes = bytes
+            self.body = body
+            self.contentType = contentType
+            self.didSend = didSend
         }
 
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -48,21 +60,23 @@ enum PreviewBrowserHandoff {
             let sendDocument = found && request.method == .GET
             var headers = HTTPHeaders()
             headers.add(name: "Connection", value: "close")
-            headers.add(name: "Content-Length", value: String(found ? bytes.count : 0))
-            headers.add(name: "Content-Type", value: "text/html")
+            headers.add(name: "Content-Length", value: String(found ? body.readableBytes : 0))
+            headers.add(name: "Content-Type", value: contentType)
             headers.add(name: "Cache-Control", value: "no-store")
             headers.add(name: "Referrer-Policy", value: "no-referrer")
             headers.add(name: "Content-Security-Policy", value: "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; form-action 'none'; base-uri 'none'")
             let head = HTTPResponseHead(version: request.version, status: found ? .ok : .notFound, headers: headers)
             context.write(wrapOutboundOut(.head(head)), promise: nil)
             if sendDocument {
-                let body = context.channel.allocator.buffer(bytes: bytes)
                 context.write(wrapOutboundOut(.body(.byteBuffer(body))), promise: nil)
             }
             let channel = context.channel
-            context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete { result in
+            context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete { [didSend] result in
                 channel.close(promise: nil)
-                if sendDocument, case .success = result { channel.parent?.close(promise: nil) }
+                if sendDocument, case .success = result {
+                    didSend()
+                    channel.parent?.close(promise: nil)
+                }
             }
         }
     }

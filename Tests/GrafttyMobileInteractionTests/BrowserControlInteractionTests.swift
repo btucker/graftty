@@ -449,7 +449,7 @@ final class BrowserControlInteractionTests: XCTestCase {
             XCTAssertGreaterThan(app.navigationBars.firstMatch.frame.width, sheetWidth)
             if html {
                 let visibleReport = NSPredicate { _, _ in
-                    app.staticTexts.matching(identifier: "Preview report").allElementsBoundByIndex.contains(where: \.isHittable)
+                    app.staticTexts.matching(identifier: "Résumé — preview").allElementsBoundByIndex.contains(where: \.isHittable)
                 }
                 expectation(for: visibleReport, evaluatedWith: app)
                 waitForExpectations(timeout: 10)
@@ -467,6 +467,7 @@ final class BrowserControlInteractionTests: XCTestCase {
                 open.tap()
                 let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
                 XCTAssertTrue(safari.staticTexts[text].waitForExistence(timeout: 15), safari.debugDescription)
+                XCTAssertTrue(safari.staticTexts["Résumé — preview"].exists, safari.debugDescription)
                 app.activate()
                 app.buttons["Done"].tap()
                 XCTAssertTrue(expand.waitForNonExistence(timeout: 5))

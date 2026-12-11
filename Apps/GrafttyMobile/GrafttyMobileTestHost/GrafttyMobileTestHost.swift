@@ -364,7 +364,7 @@ private struct ImageControlsFixture: View {
     private let device = RemoteDeviceID(value: "fixture-phone")
     private var bytes: Data {
         if previewsHTML {
-            let title = ProcessInfo.processInfo.arguments.contains("--preview-collection") ? "<h1>Preview report</h1>" : ""
+            let title = ProcessInfo.processInfo.arguments.contains("--preview-collection") ? "<h1>Résumé — preview</h1>" : ""
             return Data("<!doctype html><meta name='viewport' content='width=device-width'><style>p { -webkit-user-select: none }</style>\(title)<p>\(selectionWord) in this passage</p>".utf8)
         }
         return UIGraphicsImageRenderer(size: CGSize(width: 160, height: 120)).pngData { context in
