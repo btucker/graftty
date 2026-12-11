@@ -41,7 +41,7 @@ struct RemotePlacementTarget: ParsableArguments {
         guard matches.count == 1, let host = matches.first else {
             throw ValidationError("Host is unknown or ambiguous. Use a unique paired device ID from remote hosts.")
         }
-        guard host.state == .connected else { throw ValidationError("Host is not connected. Reconnect it before placement.") }
+        guard host.state == .connected else { throw ValidationError("Host is not connected. Reconnect it with graftty remote reconnect.") }
         return host.id
     }
     func run(_ request: HostPlacementRequest) throws {

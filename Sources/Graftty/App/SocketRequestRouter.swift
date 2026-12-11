@@ -230,6 +230,10 @@ final class SocketRequestRouter {
     private func authorizeSocketAction(_ message: NotificationMessage, peer: SocketServer.RequestPeer) async -> Bool {
         let reason: String
         switch message {
+        case let .hostFile(host, .openSource(path)):
+            reason = "Read \(Self.quoted(path)) on paired host \(Self.quoted(host.deviceID.value)) for a file copy."
+        case let .hostFile(host, .openDestination(path, filename, _)):
+            reason = "Copy \(Self.quoted(filename)) to \(Self.quoted(path)) on paired host \(Self.quoted(host.deviceID.value)), replacing an existing destination file."
         case .mcpConnection(.start(let config)):
             reason = "Start a parent MCP connection for \(Self.quoted(config.provider)), enrollment \(config.operationID), using policy \(Self.quoted(config.policyPath))."
         case .mcpConnection(.stop(let provider, let id)):
@@ -452,6 +456,15 @@ extension SocketRequestRouter {
                 return .error(error.localizedDescription)
             }
 
+        case let .hostFile(host, request):
+            let identity = RemoteMacIdentity(id: host.deviceID, fingerprint: host.fingerprint)
+            do {
+                switch try await remoteMacsModel.sendWorktreeManagement(identity: identity, request: .hostFile(request)) {
+                case .hostFile(let reply): return .hostFile(reply)
+                case .error(_, let message, _, _): return .error(message)
+                default: return .error("Unexpected file copy response. Update Graftty on both hosts.")
+                }
+            } catch { return .error(error.localizedDescription) }
         case .remoteSkills(let host, let request):
             return await remoteMacsModel.transferSkills(on: host, request: request)
         case .remotePlacement(let host, let request):
